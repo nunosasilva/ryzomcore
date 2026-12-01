@@ -1047,6 +1047,64 @@ static bool textureLevelLayout(VkFormat format, uint32 width, uint32 height, VkE
 	}
 }
 
+/// Fill the clear staging buffer with opaque red in the image's own format.
+/// Diagnostic only, enabled by NLVK_TEX_CLEAR_RED=1: if this colour reaches
+/// the rendered surface, the clear copy itself is writing the sampled image.
+static void fillTextureClearRed(VkFormat format, uint8 *dst, VkDeviceSize bytes)
+{
+	// BC1 block: colour0 = red (RGB565 0xF800), colour1 = black, index 0.
+	static const uint8 bc1Red[8] = { 0x00, 0xF8, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00 };
+	// BC3/BC4 alpha block: alpha0 = alpha1 = 255, indices 0 -> opaque.
+	static const uint8 alphaOpaque[8] = { 0xFF, 0xFF, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00 };
+	switch (format)
+	{
+	case VK_FORMAT_BC1_RGB_UNORM_BLOCK:
+	case VK_FORMAT_BC1_RGBA_UNORM_BLOCK:
+		for (VkDeviceSize i = 0; i + 8 <= bytes; i += 8)
+			memcpy(dst + i, bc1Red, 8);
+		break;
+	case VK_FORMAT_BC2_UNORM_BLOCK:
+		for (VkDeviceSize i = 0; i + 16 <= bytes; i += 16)
+		{
+			memset(dst + i, 0xFF, 8);		// DXT3 4-bit alpha, all opaque
+			memcpy(dst + i + 8, bc1Red, 8);
+		}
+		break;
+	case VK_FORMAT_BC3_UNORM_BLOCK:
+		for (VkDeviceSize i = 0; i + 16 <= bytes; i += 16)
+		{
+			memcpy(dst + i, alphaOpaque, 8);
+			memcpy(dst + i + 8, bc1Red, 8);
+		}
+		break;
+	case VK_FORMAT_BC4_UNORM_BLOCK:
+		for (VkDeviceSize i = 0; i + 8 <= bytes; i += 8)
+			memcpy(dst + i, alphaOpaque, 8);
+		break;
+	case VK_FORMAT_BC5_UNORM_BLOCK:
+		for (VkDeviceSize i = 0; i + 16 <= bytes; i += 16)
+		{
+			memcpy(dst + i, alphaOpaque, 8);
+			memcpy(dst + i + 8, alphaOpaque, 8);
+		}
+		break;
+	case VK_FORMAT_R8G8B8A8_UNORM:
+	case VK_FORMAT_R8G8B8A8_SRGB:
+		for (VkDeviceSize i = 0; i + 4 <= bytes; i += 4)
+		{
+			dst[i + 0] = 0xFF;
+			dst[i + 1] = 0x00;
+			dst[i + 2] = 0x00;
+			dst[i + 3] = 0xFF;
+		}
+		break;
+	default:
+		// BC6H/BC7 and anything else: visible but not a meaningful colour.
+		memset(dst, 0xFF, (size_t)bytes);
+		break;
+	}
+}
+
 /// Fill every mip level with zeros (black, or transparent for the BC formats
 /// with alpha). Used when an image is created before its pixels are streamed
 /// in: without it the sampler reads *undefined* device memory in the frames
@@ -1079,7 +1137,11 @@ bool CDriverVulkan::clearTextureImage(CTextureVulkan &out, uint32 mipCount)
 	STextureStaging staging;
 	if (!allocTextureStaging(levelBytes, staging))
 		return false;
-	memset(staging.Mapped, 0, (size_t)levelBytes);
+	static const bool redClear = getenv("NLVK_TEX_CLEAR_RED") != NULL;
+	if (redClear)
+		fillTextureClearRed(out.Format, (uint8 *)staging.Mapped, levelBytes);
+	else
+		memset(staging.Mapped, 0, (size_t)levelBytes);
 
 	STextureCopy copy;
 	copy.Image = out.Image;
