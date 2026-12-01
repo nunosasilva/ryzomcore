@@ -26,6 +26,7 @@
 #include "nel/misc/hierarchical_timer.h"
 
 #include <algorithm>
+#include <cstdlib>
 
 using namespace std;
 using namespace NLMISC;
@@ -248,7 +249,8 @@ void CTextureFile::buildBitmapFromFile(NLMISC::CBitmap &dest, const std::string 
 		dest.PixelFormat == CBitmap::DXTC3 ||
 		dest.PixelFormat == CBitmap::DXTC5) && dest.getMipMapCount() == 1;
 	if (enlargeCanvasNonPOW2Tex && oneMipCompressed &&
-		dest.getWidth() >= 1024 && dest.getHeight() >= 1024)
+		dest.getWidth() >= 1024 && dest.getHeight() >= 1024 &&
+		getenv("NLVK_NO_ONE_MIP_MIPS") == NULL)
 	{
 		const uint32 srcW = dest.getWidth();
 		const uint32 srcH = dest.getHeight();

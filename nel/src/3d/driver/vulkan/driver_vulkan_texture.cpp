@@ -1047,13 +1047,29 @@ static bool textureLevelLayout(VkFormat format, uint32 width, uint32 height, VkE
 	}
 }
 
-/// Fill the clear staging buffer with opaque red in the image's own format.
-/// Diagnostic only, enabled by NLVK_TEX_CLEAR_RED=1: if this colour reaches
-/// the rendered surface, the clear copy itself is writing the sampled image.
-static void fillTextureClearRed(VkFormat format, uint8 *dst, VkDeviceSize bytes)
+/// Fill the clear staging buffer with an opaque colour in the image's own
+/// format. Diagnostic only: NLVK_TEX_CLEAR_RED=1 uses red for every level,
+/// NLVK_TEX_CLEAR_MIPS=1 uses a distinct colour per mip level. If a colour
+/// reaches a rendered surface, the clear copy is writing the sampled image.
+static void fillTextureClearColor(VkFormat format, uint8 *dst, VkDeviceSize bytes, uint32 color)
 {
-	// BC1 block: colour0 = red (RGB565 0xF800), colour1 = black, index 0.
-	static const uint8 bc1Red[8] = { 0x00, 0xF8, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00 };
+	// Palette used by the mip diagnostic (RGB565 and RGB888).
+	static const uint16 rgb565[10] = {
+		0xF800, 0x07E0, 0x001F, 0xFFE0, 0xF81F,
+		0x07FF, 0xFFFF, 0xFC00, 0x8010, 0x8410
+	};
+	static const uint8 rgb888[10][3] = {
+		{ 255, 0, 0 }, { 0, 255, 0 }, { 0, 0, 255 }, { 255, 255, 0 }, { 255, 0, 255 },
+		{ 0, 255, 255 }, { 255, 255, 255 }, { 255, 128, 0 }, { 128, 0, 128 }, { 128, 128, 128 }
+	};
+	color %= 10;
+	const uint16 c565 = rgb565[color];
+	const uint8 *c888 = rgb888[color];
+	uint8 bc1[8];
+	bc1[0] = (uint8)(c565 & 0xFF);
+	bc1[1] = (uint8)(c565 >> 8);
+	bc1[2] = 0; bc1[3] = 0;						// colour1 = black
+	bc1[4] = bc1[5] = bc1[6] = bc1[7] = 0;		// all texels use colour0
 	// BC3/BC4 alpha block: alpha0 = alpha1 = 255, indices 0 -> opaque.
 	static const uint8 alphaOpaque[8] = { 0xFF, 0xFF, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00 };
 	switch (format)
@@ -1061,20 +1077,20 @@ static void fillTextureClearRed(VkFormat format, uint8 *dst, VkDeviceSize bytes)
 	case VK_FORMAT_BC1_RGB_UNORM_BLOCK:
 	case VK_FORMAT_BC1_RGBA_UNORM_BLOCK:
 		for (VkDeviceSize i = 0; i + 8 <= bytes; i += 8)
-			memcpy(dst + i, bc1Red, 8);
+			memcpy(dst + i, bc1, 8);
 		break;
 	case VK_FORMAT_BC2_UNORM_BLOCK:
 		for (VkDeviceSize i = 0; i + 16 <= bytes; i += 16)
 		{
-			memset(dst + i, 0xFF, 8);		// DXT3 4-bit alpha, all opaque
-			memcpy(dst + i + 8, bc1Red, 8);
+			memset(dst + i, 0xFF, 8);			// DXT3 4-bit alpha, all opaque
+			memcpy(dst + i + 8, bc1, 8);
 		}
 		break;
 	case VK_FORMAT_BC3_UNORM_BLOCK:
 		for (VkDeviceSize i = 0; i + 16 <= bytes; i += 16)
 		{
 			memcpy(dst + i, alphaOpaque, 8);
-			memcpy(dst + i + 8, bc1Red, 8);
+			memcpy(dst + i + 8, bc1, 8);
 		}
 		break;
 	case VK_FORMAT_BC4_UNORM_BLOCK:
@@ -1092,9 +1108,9 @@ static void fillTextureClearRed(VkFormat format, uint8 *dst, VkDeviceSize bytes)
 	case VK_FORMAT_R8G8B8A8_SRGB:
 		for (VkDeviceSize i = 0; i + 4 <= bytes; i += 4)
 		{
-			dst[i + 0] = 0xFF;
-			dst[i + 1] = 0x00;
-			dst[i + 2] = 0x00;
+			dst[i + 0] = c888[0];
+			dst[i + 1] = c888[1];
+			dst[i + 2] = c888[2];
 			dst[i + 3] = 0xFF;
 		}
 		break;
@@ -1130,49 +1146,84 @@ bool CDriverVulkan::clearTextureImage(CTextureVulkan &out, uint32 mipCount)
 	if (!textureLevelLayout(out.Format, out.Width, out.Height, extent, levelBytes) || levelBytes == 0)
 		return false;
 
+	const uint32 clearMips = min(mipCount, MaxTextureCopyRegions);
+	VkDeviceSize totalBytes = 0;
+	{
+		uint32 w = out.Width, h = out.Height;
+		for (uint32 i = 0; i < clearMips; ++i)
+		{
+			VkExtent3D levelExtent;
+			VkDeviceSize bytes = 0;
+			if (!textureLevelLayout(out.Format, w, h, levelExtent, bytes))
+				break;
+			totalBytes += bytes;
+			w = max(1u, w >> 1);
+			h = max(1u, h >> 1);
+		}
+	}
+	if (totalBytes == 0)
+		return false;
+
 	CTextureCreateTimer statsTimer(_StatsEnabled, &_StatsTexClearNs, &_StatsTexClearCount);
 	if (_StatsEnabled)
-		_StatsTexClearBytes += levelBytes;
+		_StatsTexClearBytes += totalBytes;
+
+	static const bool redClear = getenv("NLVK_TEX_CLEAR_RED") != NULL;
+	static const bool mipsClear = getenv("NLVK_TEX_CLEAR_MIPS") != NULL;
+	static const bool dedicatedClear = getenv("NLVK_TEX_CLEAR_DEDICATED") != NULL;
+	const bool colourClear = redClear || mipsClear;
 
 	STextureStaging staging;
-	if (!allocTextureStaging(levelBytes, staging))
+	if (dedicatedClear)
+	{
+		// Keep the clear out of the shared staging ring: a large/early clear
+		// must not shift or overwrite the slices used by later texture streams.
+		void *mapped = NULL;
+		VkDeviceMemory memory = VK_NULL_HANDLE;
+		staging.Buffer = createStagingBuffer(totalBytes, &memory, &mapped);
+		if (staging.Buffer == VK_NULL_HANDLE)
+			return false;
+		staging.Dedicated = memory;
+		staging.Offset = 0;
+		staging.Mapped = mapped;
+	}
+	else if (!allocTextureStaging(totalBytes, staging))
 		return false;
-	static const bool redClear = getenv("NLVK_TEX_CLEAR_RED") != NULL;
-	if (redClear)
-		fillTextureClearRed(out.Format, (uint8 *)staging.Mapped, levelBytes);
-	else
-		memset(staging.Mapped, 0, (size_t)levelBytes);
+
+	if (!colourClear)
+		memset(staging.Mapped, 0, (size_t)totalBytes);
 
 	STextureCopy copy;
 	copy.Image = out.Image;
 	copy.OldLayout = out.Layout;
 	copy.BaseLevel = 0;
-	copy.LevelCount = mipCount;
+	copy.LevelCount = clearMips;
 	copy.BaseLayer = 0;
 	copy.LayerCount = 1;
 	copy.Staging = staging.Buffer;
-	copy.StagingBytes = levelBytes;
+	copy.StagingBytes = totalBytes;
 
 	uint32 w = out.Width, h = out.Height;
-	for (uint i = 0; i < mipCount; ++i)
+	VkDeviceSize mipOffset = 0;
+	for (uint32 i = 0; i < clearMips; ++i)
 	{
 		VkExtent3D levelExtent;
 		VkDeviceSize bytes = 0;
 		if (!textureLevelLayout(out.Format, w, h, levelExtent, bytes))
 			break;
+		if (colourClear)
+			fillTextureClearColor(out.Format, (uint8 *)staging.Mapped + mipOffset, bytes,
+				mipsClear ? i : 0);
 		VkBufferImageCopy &region = copy.Regions[copy.RegionCount];
 		memset(&region, 0, sizeof(region));
-		// Every level reads from the start of the zero buffer: the buffer only
-		// has to hold the biggest level (mip 0).
-		region.bufferOffset = staging.Offset;
+		region.bufferOffset = staging.Offset + mipOffset;
 		region.imageSubresource.aspectMask = VK_IMAGE_ASPECT_COLOR_BIT;
 		region.imageSubresource.mipLevel = i;
 		region.imageSubresource.baseArrayLayer = 0;
 		region.imageSubresource.layerCount = 1;
 		region.imageExtent = levelExtent;
 		++copy.RegionCount;
-		if (copy.RegionCount == MaxTextureCopyRegions)
-			break;
+		mipOffset += bytes;
 		w = max(1u, w >> 1);
 		h = max(1u, h >> 1);
 	}
@@ -2100,6 +2151,25 @@ bool CDriverVulkan::setupTextureEx(ITexture &tex, bool bUpload, bool &bAllUpload
 		// NLVK_NO_SHARED_STREAM=1 is kept as the explicit "skip" switch.
 		static const bool duplicateStream = getenv("NLVK_SHARED_STREAM_DUP") != NULL;
 		static const bool noSharedStream = getenv("NLVK_NO_SHARED_STREAM") != NULL;
+		static const bool sharedDbg = getenv("NLVK_SHAREDDBG") != NULL;
+		if (sharedDbg)
+		{
+			const uint32 texMips = tex.mipMapOn() ? tex.getMipMapCount() : 1;
+			if (vk.Width != tex.getWidth() || vk.Height != tex.getHeight() ||
+				vk.MipLevels != texMips || vk.SourceFormat != tex.getPixelFormat())
+			{
+				static int remain = 200;
+				if (remain > 0)
+				{
+					--remain;
+					std::string dbgName;
+					texDbgName(tex, dbgName);
+					nlinfo("SharedDbg: '%s' texture %ux%u mips=%u fmt=%d; image %ux%u mips=%u fmt=%d fully=%d",
+						dbgName.c_str(), tex.getWidth(), tex.getHeight(), texMips, (int)tex.getPixelFormat(),
+						vk.Width, vk.Height, vk.MipLevels, (int)vk.SourceFormat, (int)vk.FullyUploaded);
+				}
+			}
+		}
 		if (vk.FullyUploaded || noSharedStream)
 		{
 			tex.clearTouched();
