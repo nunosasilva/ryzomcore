@@ -2204,6 +2204,11 @@ void CDriverVulkan::swapTextureHandle(ITexture &tex0, ITexture &tex1)
 	CTextureDrvInfosVulkan *b = getTextureDrvInfos(tex1);
 	swap(a->Texture, b->Texture);
 	swap(a->TextureMemory, b->TextureMemory);
+	// The stage cache may have recorded a descriptor built from the old images.
+	// LOD swaps are rare, so a generation bump here is cheap; without it the
+	// new view can stay invisible until the texture is touched or the client
+	// relogs.
+	++_TextureGeneration;
 }
 
 } /* namespace NLVULKAN */

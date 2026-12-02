@@ -30,6 +30,22 @@
 using namespace std;
 using namespace NLMISC;
 
+namespace
+{
+	// Alpha-tested foliage must keep enough alpha texels to survive the test.
+	// The async texture manager starts every streamed texture at mip 3 (1/8):
+	// for the 128x256 tree textures that is a 16x32 alpha mask, and the coarse
+	// mask turns the canopy into a few opaque blocks with rectangular holes.
+	// Keep at least 64 texels on the short side; the higher LODs are still
+	// streamed by the texture LOD system when the budget allows it.
+	const uint32 NL_ALPHA_TEXTURE_MIN_COARSE_SIDE = 64;
+
+	bool isAlphaCompressed(CBitmap::TType type)
+	{
+		return type == CBitmap::DXTC1Alpha || type == CBitmap::DXTC3 || type == CBitmap::DXTC5;
+	}
+}
+
 #ifdef DEBUG_NEW
 #define new DEBUG_NEW
 #endif
@@ -92,6 +108,26 @@ void CTextureFile::buildBitmapFromFile(NLMISC::CBitmap &dest, const std::string 
 			{
 				// skip DDS mipmap if wanted
 				dest.load (f, mipMapSkip);
+
+				// Do not start an alpha-tested texture from a mask that is too
+				// small to describe the leaf coverage. Load a higher mip level
+				// instead; the full chain can still stream in later.
+				if (mipMapSkip > 0 && isAlphaCompressed(dest.PixelFormat) &&
+					dest.getWidth() > 0 && dest.getHeight() > 0)
+				{
+					const uint64 minSide = (uint64)std::min(dest.getWidth(), dest.getHeight()) << mipMapSkip;
+					uint32 keepSkip = 0;
+					while (keepSkip < mipMapSkip &&
+						(minSide >> (keepSkip + 1)) >= NL_ALPHA_TEXTURE_MIN_COARSE_SIDE)
+						++keepSkip;
+
+					if (keepSkip < mipMapSkip)
+					{
+						CBitmap better;
+						if (f.seek(0, IStream::begin) && better.load(f, keepSkip))
+							dest.swap(better);
+					}
+				}
 			}
 		}
 		else
