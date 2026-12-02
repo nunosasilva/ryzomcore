@@ -485,6 +485,9 @@ CDriverVulkan::CDriverVulkan()
 	_StagingRingFrameBase = 0;
 	_StagingRingHalf = 0;
 	_StagingRingIdleFrames = 0;
+	_ClearStaging = VK_NULL_HANDLE;
+	_ClearStagingMemory = VK_NULL_HANDLE;
+	_ClearStagingSize = 0;
 
 
 	// X right, Y into the screen, Z up (NeL) -> X right, Y up, Z back (graphics eye space).
@@ -1752,6 +1755,9 @@ void CDriverVulkan::shutdownVulkan()
 		if (_VertexRingMemory) { vkFreeMemory(_Device, _VertexRingMemory, NULL); _VertexRingMemory = VK_NULL_HANDLE; }
 		if (_StagingRing) { vkDestroyBuffer(_Device, _StagingRing, NULL); _StagingRing = VK_NULL_HANDLE; }
 		if (_StagingRingMemory) { vkFreeMemory(_Device, _StagingRingMemory, NULL); _StagingRingMemory = VK_NULL_HANDLE; }
+		if (_ClearStaging) { vkDestroyBuffer(_Device, _ClearStaging, NULL); _ClearStaging = VK_NULL_HANDLE; }
+		if (_ClearStagingMemory) { vkFreeMemory(_Device, _ClearStagingMemory, NULL); _ClearStagingMemory = VK_NULL_HANDLE; }
+		_ClearStagingSize = 0;
 		if (_ScreenshotBuffer) { vkDestroyBuffer(_Device, _ScreenshotBuffer, NULL); _ScreenshotBuffer = VK_NULL_HANDLE; }
 		if (_ScreenshotMemory) { vkFreeMemory(_Device, _ScreenshotMemory, NULL); _ScreenshotMemory = VK_NULL_HANDLE; }
 
