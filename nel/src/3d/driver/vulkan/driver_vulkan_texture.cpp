@@ -1052,6 +1052,40 @@ static bool textureLevelLayout(VkFormat format, uint32 width, uint32 height, VkE
 /// in: without it the sampler reads *undefined* device memory in the frames
 /// between the creation and the end of the upload, which shows up as
 /// green/magenta garbage on the meshes that are drawn meanwhile.
+bool CDriverVulkan::ensureClearStaging(VkDeviceSize size)
+{
+	if (_ClearStaging != VK_NULL_HANDLE && _ClearStagingSize >= size)
+		return true;
+
+	// 16 MiB covers every streamed mip zero we have seen; a larger image
+	// grows the buffer instead of silently reading past it. The old buffer
+	// can still be referenced by a pending copy, so retire it normally.
+	const VkDeviceSize sixteenMiB = (VkDeviceSize)16 * 1024 * 1024;
+	const VkDeviceSize capacity = size > sixteenMiB ? size : sixteenMiB;
+	void *mapped = NULL;
+	VkDeviceMemory memory = VK_NULL_HANDLE;
+	VkBuffer buffer = createStagingBuffer(capacity, &memory, &mapped);
+	if (buffer == VK_NULL_HANDLE)
+		return false;
+	memset(mapped, 0, (size_t)capacity);
+	if (_ClearStaging != VK_NULL_HANDLE)
+		deferDestroyBuffer(_ClearStaging, _ClearStagingMemory);
+	_ClearStaging = buffer;
+	_ClearStagingMemory = memory;
+	_ClearStagingSize = capacity;
+	return true;
+}
+
+/// Fill every mip level with zeros (black, or transparent for the BC formats
+/// with alpha). Used when an image is created before its pixels are streamed
+/// in: without it the sampler reads *undefined* device memory in the frames
+/// between the creation and the end of the upload, which shows up as
+/// green/magenta garbage on the meshes that are drawn meanwhile.
+///
+/// The zero source is a persistent buffer outside the shared staging ring.
+/// When the clear used the ring it could shift or be overwritten by the large
+/// map/UI/streamed uploads, and the 3D image then sampled their pixels (the
+/// Fairhaven stable/arched artefacts).
 bool CDriverVulkan::clearTextureImage(CTextureVulkan &out, uint32 mipCount)
 {
 	// NLVK_NO_TEX_CLEAR=1 A/B switch: fall back to the old layout-only
@@ -1072,27 +1106,26 @@ bool CDriverVulkan::clearTextureImage(CTextureVulkan &out, uint32 mipCount)
 	if (!textureLevelLayout(out.Format, out.Width, out.Height, extent, levelBytes) || levelBytes == 0)
 		return false;
 
+	const uint32 clearMips = min(mipCount, MaxTextureCopyRegions);
+	if (!ensureClearStaging(levelBytes))
+		return false;
+
 	CTextureCreateTimer statsTimer(_StatsEnabled, &_StatsTexClearNs, &_StatsTexClearCount);
 	if (_StatsEnabled)
 		_StatsTexClearBytes += levelBytes;
-
-	STextureStaging staging;
-	if (!allocTextureStaging(levelBytes, staging))
-		return false;
-	memset(staging.Mapped, 0, (size_t)levelBytes);
 
 	STextureCopy copy;
 	copy.Image = out.Image;
 	copy.OldLayout = out.Layout;
 	copy.BaseLevel = 0;
-	copy.LevelCount = mipCount;
+	copy.LevelCount = clearMips;
 	copy.BaseLayer = 0;
 	copy.LayerCount = 1;
-	copy.Staging = staging.Buffer;
+	copy.Staging = _ClearStaging;
 	copy.StagingBytes = levelBytes;
 
 	uint32 w = out.Width, h = out.Height;
-	for (uint i = 0; i < mipCount; ++i)
+	for (uint32 i = 0; i < clearMips; ++i)
 	{
 		VkExtent3D levelExtent;
 		VkDeviceSize bytes = 0;
@@ -1100,25 +1133,20 @@ bool CDriverVulkan::clearTextureImage(CTextureVulkan &out, uint32 mipCount)
 			break;
 		VkBufferImageCopy &region = copy.Regions[copy.RegionCount];
 		memset(&region, 0, sizeof(region));
-		// Every level reads from the start of the zero buffer: the buffer only
-		// has to hold the biggest level (mip 0).
-		region.bufferOffset = staging.Offset;
+		// Every level reads from the start of the persistent zero buffer:
+		// the buffer only has to hold the biggest level (mip 0).
+		region.bufferOffset = 0;
 		region.imageSubresource.aspectMask = VK_IMAGE_ASPECT_COLOR_BIT;
 		region.imageSubresource.mipLevel = i;
 		region.imageSubresource.baseArrayLayer = 0;
 		region.imageSubresource.layerCount = 1;
 		region.imageExtent = levelExtent;
 		++copy.RegionCount;
-		if (copy.RegionCount == MaxTextureCopyRegions)
-			break;
 		w = max(1u, w >> 1);
 		h = max(1u, h >> 1);
 	}
 
-	const bool recorded = recordTextureCopy(copy);
-	if (staging.Dedicated != VK_NULL_HANDLE)
-		deferDestroyBuffer(staging.Buffer, staging.Dedicated);
-	return recorded;
+	return recordTextureCopy(copy);
 }
 
 bool CDriverVulkan::uploadTextureVulkan(ITexture &tex, CTextureVulkan &out, bool upload)

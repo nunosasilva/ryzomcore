@@ -1653,6 +1653,13 @@ private:
 	uint32					_StagingRingOffset;
 	uint32					_StagingRingFrameBase;
 	uint32					_StagingRingHalf;
+
+	/// Persistent zero source for texture clears, outside the shared staging
+	/// ring. A clear must never be able to shift or overwrite the slices used
+	/// by streamed uploads; this buffer is written once and only read.
+	VkBuffer				_ClearStaging;
+	VkDeviceMemory			_ClearStagingMemory;
+	VkDeviceSize			_ClearStagingSize;
 	/// Staging memory for one upload.
 	struct STextureStaging
 	{
@@ -1671,6 +1678,7 @@ private:
 	bool					recordTextureCopy(const STextureCopy &copy);
 	/// Reserve upload staging for `size` bytes in the current frame.
 	bool					allocTextureStaging(VkDeviceSize size, STextureStaging &out);
+	bool					ensureClearStaging(VkDeviceSize size);
 	/// Zero every mip level of a freshly created image (see the .cpp).
 	bool					clearTextureImage(CTextureVulkan &out, uint32 mipCount);
 	/// Host visible buffer for texture traffic that does not go through the
