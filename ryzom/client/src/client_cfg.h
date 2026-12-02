@@ -158,6 +158,8 @@ struct CClientConfig
 	float			InterfaceScale_max;
 	float			InterfaceScale_step;
 	bool			InterfaceScaleAuto;
+	/// Target compass (minimap) width as a fraction of the screen width
+	float			RadarWidthRatio;
 	bool			BilinearUI;
 
 	// Window snap

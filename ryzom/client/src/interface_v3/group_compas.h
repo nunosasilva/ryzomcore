@@ -24,6 +24,8 @@
 #ifndef CL_GROUP_COMPAS_HELP_H
 #define CL_GROUP_COMPAS_HELP_H
 
+#include <vector>
+
 #include "nel/misc/types_nl.h"
 #include "nel/misc/vector_2f.h"
 #include "nel/gui/group_container.h"
@@ -147,6 +149,31 @@ private:
 		bool _changed;
 	};
 	CDBUseCameraObs _UseCameraObs;
+
+	// The compass is authored at a fixed size. Scale its whole subtree so that
+	// it follows the screen width, keeping the authored layout as the minimum.
+	struct SBaseLayoutElement
+	{
+		CInterfaceElement	*Element;
+		sint32				X, Y, W, H;
+		sint32				FontSize;			// -1 if not a text view
+		sint32				LineMaxW;			// -1 if not a text view
+		bool				EnableBitmapScale;	// view drawn at its texture size
+	};
+
+	void captureBaseLayout(CInterfaceGroup *group);
+	void captureBaseLayoutElement(CInterfaceElement *element);
+	void updateLayoutScale();
+	void applyLayoutScale();
+	void clampWindowToScreen(sint32 screenW, sint32 screenH);
+
+	std::vector<SBaseLayoutElement>	_BaseLayoutElements;
+	sint32							_BaseLayoutWidth;
+	sint32							_BaseLayoutHeight;
+	sint32							_LayoutScreenWidth;
+	sint32							_LayoutScreenHeight;
+	float							_LayoutScale;
+	bool							_BaseLayoutCaptured;
 };
 
 /**

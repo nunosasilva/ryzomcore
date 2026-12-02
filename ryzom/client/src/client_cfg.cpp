@@ -316,6 +316,7 @@ CClientConfig::CClientConfig()
 	InterfaceScale_max	= 4.0f;
 	InterfaceScale_step	= 0.05;
 	InterfaceScaleAuto  = true;
+	RadarWidthRatio		= 0.15f;
 	BilinearUI			= true;
 
 	WindowSnapInvert	= false;
@@ -880,6 +881,8 @@ void CClientConfig::setValues()
 	READ_FLOAT_FV(InterfaceScale_max);
 	READ_FLOAT_FV(InterfaceScale_step);
 	clamp(ClientCfg.InterfaceScale, ClientCfg.InterfaceScale_min, ClientCfg.InterfaceScale_max);
+	READ_FLOAT_FV(RadarWidthRatio);
+	clamp(ClientCfg.RadarWidthRatio, 0.0f, 1.0f);
 
 	READ_BOOL_FV(BilinearUI);
 	READ_BOOL_FV(WindowSnapInvert);

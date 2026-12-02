@@ -67,10 +67,15 @@ public:
 
 	void setUseCamera(bool b) { _UseCamera = b; }
 
+	/// Scale applied to the spot icons; the view rectangle itself is sized by the UI.
+	void setSpotScale(float scale);
+	float getSpotScale() const { return _SpotScale; }
+
 protected:
 
 	double _WorldSize;
 	bool   _UseCamera;
+	float  _SpotScale;
 
 	struct CRadarSpotDesc
 	{
@@ -81,6 +86,10 @@ protected:
 		sint32 TxH;
 		sint32 MTxW;
 		sint32 MTxH;
+		sint32 ScaledTxW;	// TxW, MTxW, ... after _SpotScale
+		sint32 ScaledTxH;
+		sint32 ScaledMTxW;
+		sint32 ScaledMTxH;
 	};
 
 private:

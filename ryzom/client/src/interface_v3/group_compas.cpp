@@ -29,6 +29,11 @@
 #include "interface_3d_scene.h"
 #include "../entities.h"
 #include "nel/gui/action_handler.h"
+#include "nel/gui/view_bitmap.h"
+#include "nel/gui/view_text.h"
+
+#include <cmath>
+#include <limits>
 #include "group_map.h"
 #include "../continent.h"
 #include "../continent_manager.h"
@@ -144,6 +149,12 @@ CGroupCompas::CGroupCompas(const TCtorParam &param)
 	_LastDynamicTargetPos = 0xFFFFFFFF;
 	_SavedTargetValid = false;
 	_TargetSetOnce = false;
+	_BaseLayoutWidth = 0;
+	_BaseLayoutHeight = 0;
+	_LayoutScreenWidth = 0;
+	_LayoutScreenHeight = 0;
+	_LayoutScale = 0.f;
+	_BaseLayoutCaptured = false;
 
 	CCDBNodeLeaf *pRC = CDBManager::getInstance()->getDbProp("UI:SAVE:RADAR:USE_CAMERA");
 	if (pRC)
@@ -190,6 +201,20 @@ void CGroupCompas::serialConfig(NLMISC::IStream &f)
 // ***************************************************************************
 void CGroupCompas::updateCoords()
 {
+	if (!_BaseLayoutCaptured)
+	{
+		// Let the fixed-size bitmaps take their size from their textures before
+		// storing the authored layout.
+		CGroupContainer::updateCoords();
+		_BaseLayoutWidth = getW(false);
+		_BaseLayoutHeight = getH(false);
+		captureBaseLayout(this);
+		_BaseLayoutCaptured = true;
+	}
+
+	updateLayoutScale();
+	if (_LayoutScreenWidth > 0 && _LayoutScreenHeight > 0)
+		clampWindowToScreen(_LayoutScreenWidth, _LayoutScreenHeight);
 	CGroupContainer::updateCoords();
 
 	// Set the compas
@@ -233,6 +258,168 @@ void CGroupCompas::updateCoords()
 		if (element)
 			_RadarRangeView = dynamic_cast<CViewText*>(element);
 	}
+}
+
+// ***************************************************************************
+static sint32 scaledLayoutValue(sint32 value, float scale)
+{
+	return (sint32)floorf(value * scale + 0.5f);
+}
+
+// ***************************************************************************
+void CGroupCompas::captureBaseLayout(CInterfaceGroup *group)
+{
+	const std::vector<CInterfaceGroup*> &groups = group->getGroups();
+	for (uint i = 0; i < groups.size(); ++i)
+	{
+		captureBaseLayoutElement(groups[i]);
+		captureBaseLayout(groups[i]);
+	}
+
+	const std::vector<CCtrlBase*> &controls = group->getControls();
+	for (uint i = 0; i < controls.size(); ++i)
+		captureBaseLayoutElement(controls[i]);
+
+	const std::vector<CViewBase*> &views = group->getViews();
+	for (uint i = 0; i < views.size(); ++i)
+		captureBaseLayoutElement(views[i]);
+}
+
+// ***************************************************************************
+void CGroupCompas::captureBaseLayoutElement(CInterfaceElement *element)
+{
+	SBaseLayoutElement base;
+	base.Element = element;
+	base.X = element->getX();
+	base.Y = element->getY();
+	CGroupContainer *container = dynamic_cast<CGroupContainer*>(element);
+	base.W = container ? container->getW(false) : element->getW();
+	base.H = container ? container->getH(false) : element->getH();
+	base.FontSize = -1;
+	base.LineMaxW = -1;
+	base.EnableBitmapScale = false;
+
+	CViewText *text = dynamic_cast<CViewText*>(element);
+	if (text)
+	{
+		base.FontSize = text->getFontSize();
+		if (text->getLineMaxW() > 0 && text->getLineMaxW() != std::numeric_limits<sint32>::max())
+			base.LineMaxW = text->getLineMaxW();
+	}
+
+	CViewBitmap *bitmap = dynamic_cast<CViewBitmap*>(element);
+	if (bitmap && !bitmap->getScale())
+		base.EnableBitmapScale = true;
+
+	_BaseLayoutElements.push_back(base);
+}
+
+// ***************************************************************************
+void CGroupCompas::applyLayoutScale()
+{
+	const float scale = _LayoutScale;
+
+	setW(scaledLayoutValue(_BaseLayoutWidth, scale));
+	setH(scaledLayoutValue(_BaseLayoutHeight, scale));
+
+	for (uint i = 0; i < _BaseLayoutElements.size(); ++i)
+	{
+		const SBaseLayoutElement &base = _BaseLayoutElements[i];
+
+		base.Element->setX(scaledLayoutValue(base.X, scale));
+		base.Element->setY(scaledLayoutValue(base.Y, scale));
+		base.Element->setW(scaledLayoutValue(base.W, scale));
+		base.Element->setH(scaledLayoutValue(base.H, scale));
+
+		if (base.EnableBitmapScale)
+		{
+			CViewBitmap *bitmap = dynamic_cast<CViewBitmap*>(base.Element);
+			if (bitmap)
+				bitmap->setScale(true);
+		}
+
+		if (base.FontSize > 0)
+		{
+			CViewText *text = dynamic_cast<CViewText*>(base.Element);
+			if (text)
+				text->setFontSize(scaledLayoutValue(base.FontSize, scale), true);
+		}
+
+		if (base.LineMaxW > 0)
+		{
+			CViewText *text = dynamic_cast<CViewText*>(base.Element);
+			if (text)
+				text->setLineMaxW(scaledLayoutValue(base.LineMaxW, scale));
+		}
+
+		if (CViewRadar *radar = dynamic_cast<CViewRadar*>(base.Element))
+			radar->setSpotScale(scale);
+	}
+}
+
+// ***************************************************************************
+void CGroupCompas::updateLayoutScale()
+{
+	uint32 screenW, screenH;
+	CViewRenderer::getInstance()->getScreenSize(screenW, screenH);
+	if (screenW == 0 || screenH == 0 || _BaseLayoutWidth <= 0)
+		return;
+
+	if ((sint32)screenW == _LayoutScreenWidth && _LayoutScale > 0.f)
+	{
+		_LayoutScreenHeight = (sint32)screenH;
+		return;
+	}
+	_LayoutScreenWidth = (sint32)screenW;
+	_LayoutScreenHeight = (sint32)screenH;
+
+	float ratio = ClientCfg.RadarWidthRatio;
+	if (ratio < 0.f) ratio = 0.f;
+	if (ratio > 1.f) ratio = 1.f;
+
+	float targetWidth = (float)_BaseLayoutWidth;
+	float ratioWidth = (float)screenW * ratio;
+	if (ratioWidth > targetWidth)
+		targetWidth = ratioWidth;
+
+	float scale = targetWidth / (float)_BaseLayoutWidth;
+	if (scale < 1.f)
+		scale = 1.f;
+
+	if (_LayoutScale > 0.f && fabsf(scale - _LayoutScale) < 0.001f)
+		return;
+
+	_LayoutScale = scale;
+	applyLayoutScale();
+
+	nlinfo("COMPASS layout: screen %ux%u, base %dx%d, width %d, scale %.3f",
+		screenW, screenH, _BaseLayoutWidth, _BaseLayoutHeight, getW(false), scale);
+}
+
+// ***************************************************************************
+void CGroupCompas::clampWindowToScreen(sint32 screenW, sint32 screenH)
+{
+	// Windows are positioned from the bottom-left corner: Y is the top edge.
+	// Only move the window when the new size actually pushes it off-screen, so
+	// a window the user placed at an edge keeps its position across sessions.
+	sint32 x = getX();
+	sint32 y = getY();
+	sint32 w = getW(false);
+	sint32 h = getH(false);
+
+	if (x + w > screenW)
+		x = screenW - w;
+	if (x < 0)
+		x = 0;
+	if (y - h < 0)
+		y = h;
+	if (y > screenH)
+		y = screenH;
+
+	if (x != getX())
+		setX(x);
+	if (y != getY())
+		setY(y);
 }
 
 // ***************************************************************************
@@ -510,6 +697,15 @@ bool CGroupCompas::parse (xmlNodePtr cur, CInterfaceGroup *parentGroup)
 {
 	// Call parent
 	CGroupContainer::parse (cur, parentGroup);
+
+	// The children have been rebuilt; the authored layout must be captured again.
+	_BaseLayoutElements.clear();
+	_BaseLayoutWidth = 0;
+	_BaseLayoutHeight = 0;
+	_LayoutScreenWidth = 0;
+	_LayoutScreenHeight = 0;
+	_LayoutScale = 0.f;
+	_BaseLayoutCaptured = false;
 
 	// Look for the arrow shape
 	_ArrowShape = NULL;

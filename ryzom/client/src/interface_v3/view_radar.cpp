@@ -52,6 +52,7 @@ NLMISC_REGISTER_OBJECT(CViewBase, CViewRadar, std::string, "radar");
 CViewRadar::CViewRadar(const TCtorParam &param)
 	: CViewBase(param)
 {
+	_SpotScale = 1.0f;
 	CInterfaceManager *pIM = CInterfaceManager::getInstance();
 	CCDBNodeLeaf *pUIMI = CDBManager::getInstance()->getDbProp( "UI:SAVE:INSCENE:FRIEND:MISSION_ICON" );
 	if (pUIMI)
@@ -118,6 +119,11 @@ bool CViewRadar::parse(xmlNodePtr cur, CInterfaceGroup * parentGroup)
 		}
 		_SpotDescriptions[i].MiniTextureId.setTexture(txName.c_str());
 		rVR.getTextureSizeFromId (_SpotDescriptions[i].MiniTextureId, _SpotDescriptions[i].MTxW, _SpotDescriptions[i].MTxH);
+
+		_SpotDescriptions[i].ScaledTxW = (sint32)(_SpotDescriptions[i].TxW * _SpotScale + 0.5f);
+		_SpotDescriptions[i].ScaledTxH = (sint32)(_SpotDescriptions[i].TxH * _SpotScale + 0.5f);
+		_SpotDescriptions[i].ScaledMTxW = (sint32)(_SpotDescriptions[i].MTxW * _SpotScale + 0.5f);
+		_SpotDescriptions[i].ScaledMTxH = (sint32)(_SpotDescriptions[i].MTxH * _SpotScale + 0.5f);
 
 		if (i == 0)
 			_SpotDescriptions[i].isMissionSpot = false;
@@ -212,11 +218,34 @@ void CViewRadar::draw ()
 
 		// Draw it (and make sure mission icons are drawn over regular dot; caution: don't exceed the render layer range)
 		if (spotDesc.isMissionSpot && _MiniMissionSpotsObs._displayMiniMissionSpots)
-			rVR.drawRotFlipBitmap (_RenderLayer+spotId, _XReal+x-(spotDesc.MTxW/2)+(_WReal/2), _YReal+y-(spotDesc.MTxH/2)+(_HReal/2),
-								spotDesc.MTxW, spotDesc.MTxH, 0, false, spotDesc.MiniTextureId, col );
+			rVR.drawRotFlipBitmap (_RenderLayer+spotId, _XReal+x-(spotDesc.ScaledMTxW/2)+(_WReal/2), _YReal+y-(spotDesc.ScaledMTxH/2)+(_HReal/2),
+								spotDesc.ScaledMTxW, spotDesc.ScaledMTxH, 0, false, spotDesc.MiniTextureId, col );
 		else
-			rVR.drawRotFlipBitmap (_RenderLayer+spotId, _XReal+x-(spotDesc.TxW/2)+(_WReal/2), _YReal+y-(spotDesc.TxH/2)+(_HReal/2),
-							spotDesc.TxW, spotDesc.TxH, 0, false, spotDesc.TextureId, col );
+			rVR.drawRotFlipBitmap (_RenderLayer+spotId, _XReal+x-(spotDesc.ScaledTxW/2)+(_WReal/2), _YReal+y-(spotDesc.ScaledTxH/2)+(_HReal/2),
+							spotDesc.ScaledTxW, spotDesc.ScaledTxH, 0, false, spotDesc.TextureId, col );
+	}
+}
+
+// ----------------------------------------------------------------------------
+void CViewRadar::setSpotScale(float scale)
+{
+	if (scale < 0.01f)
+		scale = 0.01f;
+	if (fabsf(scale - _SpotScale) < 0.001f)
+		return;
+
+	_SpotScale = scale;
+	for (uint i = 0; i != NbRadarSpotIds; ++i)
+	{
+		CRadarSpotDesc &spot = _SpotDescriptions[i];
+		spot.ScaledTxW = (sint32)(spot.TxW * scale + 0.5f);
+		spot.ScaledTxH = (sint32)(spot.TxH * scale + 0.5f);
+		spot.ScaledMTxW = (sint32)(spot.MTxW * scale + 0.5f);
+		spot.ScaledMTxH = (sint32)(spot.MTxH * scale + 0.5f);
+		if (spot.ScaledTxW < 1) spot.ScaledTxW = 1;
+		if (spot.ScaledTxH < 1) spot.ScaledTxH = 1;
+		if (spot.ScaledMTxW < 1) spot.ScaledMTxW = 1;
+		if (spot.ScaledMTxH < 1) spot.ScaledMTxH = 1;
 	}
 }
 
