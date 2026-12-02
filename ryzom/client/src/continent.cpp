@@ -794,6 +794,17 @@ void CContinent::select(const CVectorD &pos, NLMISC::IProgressCallback &progress
 			loadMicroLife();
 		}
 	}
+
+	if (complete && !Indoor && !ClientCfg.Light && Landscape)
+	{
+		// The zones just loaded have their baked lightmaps. The light cycle may
+		// already have set the static light before they were added, so the
+		// incremental update budget would leave the new patches lit with the
+		// wrong brightness for a while; this is the first-login ground patch
+		// artifact. Update everything once the complete zone set is in place.
+		H_AUTO(InitRZWorldUpdateLighting)
+		Landscape->updateLightingAll();
+	}
 	// Register callback on streaming
 	CAsyncFileManager::getInstance().registerTaskPriorityCallback(&ChangeTaskPriority);
 }// select //
