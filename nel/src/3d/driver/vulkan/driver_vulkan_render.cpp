@@ -1035,7 +1035,8 @@ static const char *s_FinalFragmentShader =
 
 /// Push-constant layout shared with s_FinalFragmentShader. A vec3 in a push
 /// constant block occupies 16 bytes (12 + padding), so the three 3-float
-/// arrays step by 16 bytes.
+/// arrays step by 16 bytes (offsets 0/16/32); the padding is required for the
+/// std140/push-constant layout, not just decoration.
 struct SMonColorPushConstants
 {
 	float contrast[3];
@@ -1071,6 +1072,7 @@ bool CDriverVulkan::ensureFinalPass()
 	if (vkCreateDescriptorSetLayout(_Device, &dslci, NULL, &_FinalDescriptorSetLayout) != VK_SUCCESS)
 	{
 		nlwarning("Vulkan: vkCreateDescriptorSetLayout(final) failed");
+		_FinalDescriptorSetLayout = VK_NULL_HANDLE;
 		_FinalPassBroken = true;
 		return false;
 	}
@@ -1089,6 +1091,9 @@ bool CDriverVulkan::ensureFinalPass()
 	if (vkCreatePipelineLayout(_Device, &plci, NULL, &_FinalPipelineLayout) != VK_SUCCESS)
 	{
 		nlwarning("Vulkan: vkCreatePipelineLayout(final) failed");
+		if (_FinalDescriptorSetLayout) vkDestroyDescriptorSetLayout(_Device, _FinalDescriptorSetLayout, NULL);
+		_FinalDescriptorSetLayout = VK_NULL_HANDLE;
+		_FinalPipelineLayout = VK_NULL_HANDLE;
 		_FinalPassBroken = true;
 		return false;
 	}
@@ -1110,6 +1115,11 @@ bool CDriverVulkan::ensureFinalPass()
 	if (vkCreateSampler(_Device, &sci, NULL, &_FinalSampler) != VK_SUCCESS)
 	{
 		nlwarning("Vulkan: vkCreateSampler(final) failed");
+		if (_FinalPipelineLayout) vkDestroyPipelineLayout(_Device, _FinalPipelineLayout, NULL);
+		_FinalPipelineLayout = VK_NULL_HANDLE;
+		if (_FinalDescriptorSetLayout) vkDestroyDescriptorSetLayout(_Device, _FinalDescriptorSetLayout, NULL);
+		_FinalDescriptorSetLayout = VK_NULL_HANDLE;
+		_FinalSampler = VK_NULL_HANDLE;
 		_FinalPassBroken = true;
 		return false;
 	}
@@ -1118,9 +1128,15 @@ bool CDriverVulkan::ensureFinalPass()
 	VkShaderModule fs = VK_NULL_HANDLE;
 	if (!compileShader(s_FinalVertexShader, &vs, true) || !compileShader(s_FinalFragmentShader, &fs, false))
 	{
-		_FinalPassBroken = true;
 		if (vs) vkDestroyShaderModule(_Device, vs, NULL);
 		if (fs) vkDestroyShaderModule(_Device, fs, NULL);
+		if (_FinalSampler) vkDestroySampler(_Device, _FinalSampler, NULL);
+		_FinalSampler = VK_NULL_HANDLE;
+		if (_FinalPipelineLayout) vkDestroyPipelineLayout(_Device, _FinalPipelineLayout, NULL);
+		_FinalPipelineLayout = VK_NULL_HANDLE;
+		if (_FinalDescriptorSetLayout) vkDestroyDescriptorSetLayout(_Device, _FinalDescriptorSetLayout, NULL);
+		_FinalDescriptorSetLayout = VK_NULL_HANDLE;
+		_FinalPassBroken = true;
 		return false;
 	}
 
@@ -1206,8 +1222,14 @@ bool CDriverVulkan::ensureFinalPass()
 	if (pci_result != VK_SUCCESS)
 	{
 		nlwarning("Vulkan: final pipeline creation failed (%d)", (int)pci_result);
-		_FinalPassBroken = true;
+		if (_FinalSampler) vkDestroySampler(_Device, _FinalSampler, NULL);
+		_FinalSampler = VK_NULL_HANDLE;
+		if (_FinalPipelineLayout) vkDestroyPipelineLayout(_Device, _FinalPipelineLayout, NULL);
+		_FinalPipelineLayout = VK_NULL_HANDLE;
+		if (_FinalDescriptorSetLayout) vkDestroyDescriptorSetLayout(_Device, _FinalDescriptorSetLayout, NULL);
+		_FinalDescriptorSetLayout = VK_NULL_HANDLE;
 		_FinalPipeline = VK_NULL_HANDLE;
+		_FinalPassBroken = true;
 		return false;
 	}
 	return true;
@@ -1219,14 +1241,59 @@ bool CDriverVulkan::ensureFinalPass()
 /// post-processed frame.
 void CDriverVulkan::recordFinalPass(VkCommandBuffer cmd)
 {
-	if (!_MonitorColorActive || !_FrameOpen)
+	// The scene pass must have begun this frame (beginMainPass() -> beginScenePass()).
+	if (!_MonitorColorActive || !_FrameOpen || !_ScenePassBeganThisFrame)
 		return;
+	_ScenePassBeganThisFrame = false;
 	if (!ensureFinalPass())
 		return;
 
+	// Layout invariant: the scene target is scene-only, so its colour image is
+	// neither rendered nor sampled by anything but the scene pass and this
+	// final pass. beginScenePass() transitions it to COLOR_ATTACHMENT_OPTIMAL;
+	// this pass sets it to SHADER_READ_ONLY_OPTIMAL (below), which the resume
+	// path of beginScenePass() consumes.
 	CSceneTargetVulkan &scene = _SceneTargets[_FrameIndex];
-	ensureSceneTarget(scene);
-	if (scene.Framebuffer == VK_NULL_HANDLE || _FinalFramebuffers.empty() || _ImageIndex >= _FinalFramebuffers.size())
+	// ensureSceneTarget() is not repeated here: beginScenePass() already created
+	// the scene target. The framebuffer check stays as the safety net.
+	if (scene.Framebuffer == VK_NULL_HANDLE)
+		return;
+
+	// Lazy creation of the final-pass framebuffers (one per swapchain image).
+	// Both are only needed once the ramp is actually used. On failure, destroy
+	// whatever was created and leave the list empty so the next attempt starts
+	// clean.
+	if (_FinalFramebuffers.empty())
+	{
+		_FinalFramebuffers.assign(_SwapchainViews.size(), VK_NULL_HANDLE);
+		bool created = true;
+		for (uint i = 0; i < _SwapchainViews.size(); ++i)
+		{
+			VkFramebufferCreateInfo fci;
+			memset(&fci, 0, sizeof(fci));
+			fci.sType = VK_STRUCTURE_TYPE_FRAMEBUFFER_CREATE_INFO;
+			fci.renderPass = _FinalPassRenderPass;
+			fci.attachmentCount = 1;
+			fci.pAttachments = &_SwapchainViews[i];
+			fci.width = _SwapchainExtent.width;
+			fci.height = _SwapchainExtent.height;
+			fci.layers = 1;
+			if (vkCreateFramebuffer(_Device, &fci, NULL, &_FinalFramebuffers[i]) != VK_SUCCESS)
+			{
+				nlwarning("Vulkan: vkCreateFramebuffer(final) failed");
+				created = false;
+				break;
+			}
+		}
+		if (!created)
+		{
+			for (uint i = 0; i < _FinalFramebuffers.size(); ++i)
+				if (_FinalFramebuffers[i]) vkDestroyFramebuffer(_Device, _FinalFramebuffers[i], NULL);
+			_FinalFramebuffers.clear();
+			return;
+		}
+	}
+	if (_ImageIndex >= _FinalFramebuffers.size())
 		return;
 
 	// The scene pass left the colour image in COLOR_ATTACHMENT_OPTIMAL.

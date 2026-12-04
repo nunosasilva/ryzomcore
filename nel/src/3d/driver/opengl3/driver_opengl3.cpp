@@ -31,17 +31,16 @@
 #include "nel/3d/vertex_buffer.h"
 #include "nel/3d/light.h"
 #include "nel/3d/index_buffer.h"
-#include "nel/misc/rect.h"
-#include "nel/misc/hierarchical_timer.h"
-#include "nel/misc/dynloadlib.h"
-#include "driver_opengl3_vertex_buffer.h"
-#include "driver_opengl3_uniform_buffer.h"
-
 #include "nel/3d/texture_blank.h"
 #include "nel/3d/uniform_buffer_format.h"
 #include "nel/3d/uniform_buffer.h"
 #include "nel/3d/vertex_program.h"
 #include "nel/3d/pixel_program.h"
+#include "nel/misc/rect.h"
+#include "nel/misc/hierarchical_timer.h"
+#include "nel/misc/dynloadlib.h"
+#include "driver_opengl3_vertex_buffer.h"
+#include "driver_opengl3_uniform_buffer.h"
 
 
 using namespace std;
@@ -342,6 +341,10 @@ CDriverGL3::CDriverGL3()
 	_ToneMapLuminosityOffset = -1;
 	_ToneMapGammaOffset = -1;
 	_ToneMapAppliedThisFrame = false;
+	_ToneMapValuesSent = false;
+	memset(_ToneMapLastContrast, 0, sizeof(_ToneMapLastContrast));
+	memset(_ToneMapLastLuminosity, 0, sizeof(_ToneMapLastLuminosity));
+	memset(_ToneMapLastGamma, 0, sizeof(_ToneMapLastGamma));
 
 #ifdef USE_OPENGLES3
 	_ScratchElementBuffer = 0;
@@ -1415,6 +1418,24 @@ bool CDriverGL3::fillBuffer (CBitmap &bitmap)
 // this module is never entered.
 namespace {
 
+// The ramp is applied per channel (Win32-style RGB triple), replicating the
+// formula of the legacy opengl driver ramp code
+// (nel/src/3d/driver/opengl/driver_opengl_window.cpp). The GLSL300 and GLSL330
+// fragment shaders differ only in version/preamble, so the shared ramp body
+// (contrast -> gamma -> luminosity) is defined once and concatenated into both.
+constexpr char kToneMapRampBody[] =
+    "  vec3 v = texture(sampler0, fragUv0).rgb;\n"
+    "  v.r = max(0.0, (v.r - 0.5) * pow(3.0, NlContrastGamma.Contrast.r) + 0.5);\n"
+    "  v.g = max(0.0, (v.g - 0.5) * pow(3.0, NlContrastGamma.Contrast.g) + 0.5);\n"
+    "  v.b = max(0.0, (v.b - 0.5) * pow(3.0, NlContrastGamma.Contrast.b) + 0.5);\n"
+    "  v.r = pow(v.r, NlContrastGamma.Gamma.r > 0.0 ? 1.0 - 3.0 * NlContrastGamma.Gamma.r / 4.0 : 1.0 - NlContrastGamma.Gamma.r);\n"
+    "  v.g = pow(v.g, NlContrastGamma.Gamma.g > 0.0 ? 1.0 - 3.0 * NlContrastGamma.Gamma.g / 4.0 : 1.0 - NlContrastGamma.Gamma.g);\n"
+    "  v.b = pow(v.b, NlContrastGamma.Gamma.b > 0.0 ? 1.0 - 3.0 * NlContrastGamma.Gamma.b / 4.0 : 1.0 - NlContrastGamma.Gamma.b);\n"
+    "  v.r = v.r + NlContrastGamma.Luminosity.r / 2.0;\n"
+    "  v.g = v.g + NlContrastGamma.Luminosity.g / 2.0;\n"
+    "  v.b = v.b + NlContrastGamma.Luminosity.b / 2.0;\n"
+    "  fragColor = vec4(clamp(v, 0.0, 1.0), 1.0);\n";
+
 const char *kToneMapVPSourceGLSL300 =
     "#version 300 es\n"
     "precision highp float;\n"
@@ -1440,7 +1461,7 @@ const char *kToneMapVPSourceGLSL330 =
     "  fragUv0 = inuv;\n"
     "}\n";
 
-const char *kToneMapPPSourceGLSL300 =
+const std::string kToneMapPPSourceGLSL300 =
     "#version 300 es\n"
     "precision highp float;\n"
     "in vec2 fragUv0;\n"
@@ -1448,20 +1469,10 @@ const char *kToneMapPPSourceGLSL300 =
     "uniform sampler2D sampler0;\n"
     "void main()\n"
     "{\n"
-    "  vec3 v = texture(sampler0, fragUv0).rgb;\n"
-    "  v.r = max(0.0, (v.r - 0.5) * pow(3.0, NlContrastGamma.Contrast.r) + 0.5);\n"
-    "  v.g = max(0.0, (v.g - 0.5) * pow(3.0, NlContrastGamma.Contrast.g) + 0.5);\n"
-    "  v.b = max(0.0, (v.b - 0.5) * pow(3.0, NlContrastGamma.Contrast.b) + 0.5);\n"
-    "  v.r = pow(v.r, NlContrastGamma.Gamma.r > 0.0 ? 1.0 - 3.0 * NlContrastGamma.Gamma.r / 4.0 : 1.0 - NlContrastGamma.Gamma.r);\n"
-    "  v.g = pow(v.g, NlContrastGamma.Gamma.g > 0.0 ? 1.0 - 3.0 * NlContrastGamma.Gamma.g / 4.0 : 1.0 - NlContrastGamma.Gamma.g);\n"
-    "  v.b = pow(v.b, NlContrastGamma.Gamma.b > 0.0 ? 1.0 - 3.0 * NlContrastGamma.Gamma.b / 4.0 : 1.0 - NlContrastGamma.Gamma.b);\n"
-    "  v.r = v.r + NlContrastGamma.Luminosity.r / 2.0;\n"
-    "  v.g = v.g + NlContrastGamma.Luminosity.g / 2.0;\n"
-    "  v.b = v.b + NlContrastGamma.Luminosity.b / 2.0;\n"
-    "  fragColor = vec4(clamp(v, 0.0, 1.0), 1.0);\n"
-    "}\n";
+    + std::string(kToneMapRampBody)
+    + "}\n";
 
-const char *kToneMapPPSourceGLSL330 =
+const std::string kToneMapPPSourceGLSL330 =
     "#version 330\n"
     "#extension GL_ARB_separate_shader_objects : enable\n"
     "layout(location = 8) smooth in vec2 fragUv0;\n"
@@ -1470,18 +1481,8 @@ const char *kToneMapPPSourceGLSL330 =
     "// Contrast, luminosity, gamma from NlContrastGamma (UBO)\n"
     "void main()\n"
     "{\n"
-    "  vec3 v = texture(sampler0, fragUv0).rgb;\n"
-    "  v.r = max(0.0, (v.r - 0.5) * pow(3.0, NlContrastGamma.Contrast.r) + 0.5);\n"
-    "  v.g = max(0.0, (v.g - 0.5) * pow(3.0, NlContrastGamma.Contrast.g) + 0.5);\n"
-    "  v.b = max(0.0, (v.b - 0.5) * pow(3.0, NlContrastGamma.Contrast.b) + 0.5);\n"
-    "  v.r = pow(v.r, NlContrastGamma.Gamma.r > 0.0 ? 1.0 - 3.0 * NlContrastGamma.Gamma.r / 4.0 : 1.0 - NlContrastGamma.Gamma.r);\n"
-    "  v.g = pow(v.g, NlContrastGamma.Gamma.g > 0.0 ? 1.0 - 3.0 * NlContrastGamma.Gamma.g / 4.0 : 1.0 - NlContrastGamma.Gamma.g);\n"
-    "  v.b = pow(v.b, NlContrastGamma.Gamma.b > 0.0 ? 1.0 - 3.0 * NlContrastGamma.Gamma.b / 4.0 : 1.0 - NlContrastGamma.Gamma.b);\n"
-    "  v.r = v.r + NlContrastGamma.Luminosity.r / 2.0;\n"
-    "  v.g = v.g + NlContrastGamma.Luminosity.g / 2.0;\n"
-    "  v.b = v.b + NlContrastGamma.Luminosity.b / 2.0;\n"
-    "  fragColor = vec4(clamp(v, 0.0, 1.0), 1.0);\n"
-    "}\n";
+    + std::string(kToneMapRampBody)
+    + "}\n";
 
 // Quad vertex positions in clip space (-1..1), texcoords in [0,1].
 const float kToneMapPositions[4][3] = {
@@ -1553,7 +1554,7 @@ bool CDriverGL3::ensureToneMapPass()
         src->Features.OnlyUBOs = true;
         src->Features.NoBuiltinUniforms = true;
         src->UniformBufferFormats[UBBindingPixelProgram] = _ToneMapUBFormat;
-        src->setSourcePtr(kToneMapPPSourceGLSL300);
+        src->setSourcePtr(kToneMapPPSourceGLSL300.c_str());
         _ToneMapPP->addSource(src);
     }
     {
@@ -1563,7 +1564,7 @@ bool CDriverGL3::ensureToneMapPass()
         src->Features.OnlyUBOs = true;
         src->Features.NoBuiltinUniforms = true;
         src->UniformBufferFormats[UBBindingPixelProgram] = _ToneMapUBFormat;
-        src->setSourcePtr(kToneMapPPSourceGLSL330);
+        src->setSourcePtr(kToneMapPPSourceGLSL330.c_str());
         _ToneMapPP->addSource(src);
     }
 
@@ -1573,11 +1574,13 @@ bool CDriverGL3::ensureToneMapPass()
     if (!compileVertexProgram(_ToneMapVP))
     {
         nlwarning("GL3: ToneMap VP failed to compile");
+        releaseToneMapPass();
         return false;
     }
     if (!compilePixelProgram(_ToneMapPP))
     {
         nlwarning("GL3: ToneMap PP failed to compile");
+        releaseToneMapPass();
         return false;
     }
 
@@ -1611,11 +1614,18 @@ bool CDriverGL3::ensureToneMapPass()
     _ToneMapMaterial->initUnlit();
     _ToneMapMaterial->setBlend(false);
     _ToneMapMaterial->setAlphaTest(false);
-    _ToneMapMaterial->setDoubleSided(true);
     _ToneMapMaterial->setZWrite(false);
     _ToneMapMaterial->setZFunc(CMaterial::always);
     _ToneMapMaterial->setColor(CRGBA::White);
     _ToneMapMaterial->setTexture(0, _ToneMapTexture);
+
+    // Anything missing (texture/VB/material creation, upload failure) must
+    // not leave half-built state behind — a retry starts clean.
+    if (!_ToneMapTexture || !_ToneMapVB || !_ToneMapMaterial || !_ToneMapVP || !_ToneMapPP || !_ToneMapUB || !_ToneMapUBFormat)
+    {
+        releaseToneMapPass();
+        return false;
+    }
 
     return true;
 }
@@ -1646,12 +1656,24 @@ bool CDriverGL3::applyToneMapPass()
     // Note: copyFrameBufferToTexture sets _CurrentTexture[0] = nullptr afterwards.
     copyFrameBufferToTexture(_ToneMapTexture, 0, 0, 0, 0, 0, width, height);
 
-    // Update the UBO.
-    _ToneMapUB->lock();
-    _ToneMapUB->set(_ToneMapContrastOffset, _Contrast[0], _Contrast[1], _Contrast[2], 0.0f);
-    _ToneMapUB->set(_ToneMapLuminosityOffset, _Luminosity[0], _Luminosity[1], _Luminosity[2], 0.0f);
-    _ToneMapUB->set(_ToneMapGammaOffset, _Gamma[0], _Gamma[1], _Gamma[2], 0.0f);
-    _ToneMapUB->unlock();
+    // Update the UBO — but only when the values actually changed: the lock /
+    // set / unlock cycle is skipped entirely when the pass was already sent
+    // these exact floats (verified against the cached copy of the last send).
+    if (!_ToneMapValuesSent
+        || _ToneMapLastContrast[0] != _Contrast[0] || _ToneMapLastContrast[1] != _Contrast[1] || _ToneMapLastContrast[2] != _Contrast[2]
+        || _ToneMapLastLuminosity[0] != _Luminosity[0] || _ToneMapLastLuminosity[1] != _Luminosity[1] || _ToneMapLastLuminosity[2] != _Luminosity[2]
+        || _ToneMapLastGamma[0] != _Gamma[0] || _ToneMapLastGamma[1] != _Gamma[1] || _ToneMapLastGamma[2] != _Gamma[2])
+    {
+        _ToneMapUB->lock();
+        _ToneMapUB->set(_ToneMapContrastOffset, _Contrast[0], _Contrast[1], _Contrast[2], 0.0f);
+        _ToneMapUB->set(_ToneMapLuminosityOffset, _Luminosity[0], _Luminosity[1], _Luminosity[2], 0.0f);
+        _ToneMapUB->set(_ToneMapGammaOffset, _Gamma[0], _Gamma[1], _Gamma[2], 0.0f);
+        _ToneMapUB->unlock();
+        _ToneMapLastContrast[0] = _Contrast[0]; _ToneMapLastContrast[1] = _Contrast[1]; _ToneMapLastContrast[2] = _Contrast[2];
+        _ToneMapLastLuminosity[0] = _Luminosity[0]; _ToneMapLastLuminosity[1] = _Luminosity[1]; _ToneMapLastLuminosity[2] = _Luminosity[2];
+        _ToneMapLastGamma[0] = _Gamma[0]; _ToneMapLastGamma[1] = _Gamma[1]; _ToneMapLastGamma[2] = _Gamma[2];
+        _ToneMapValuesSent = true;
+    }
 
     // Save and restore state around the pass.
     CViewport savedViewport = _CurrViewport;
@@ -1721,6 +1743,8 @@ void CDriverGL3::releaseToneMapPass()
     _ToneMapContrastOffset = -1;
     _ToneMapLuminosityOffset = -1;
     _ToneMapGammaOffset = -1;
+
+    _ToneMapValuesSent = false;
 }
 
 void CDriverGL3::copyFrameBufferToTexture(ITexture *tex,

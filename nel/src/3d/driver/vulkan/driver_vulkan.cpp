@@ -153,6 +153,7 @@ CDriverVulkan::CDriverVulkan()
 	, _PipelineLayout(VK_NULL_HANDLE)
 	, _TestPipeline(VK_NULL_HANDLE)
 	, _MonitorColorActive(false)
+	, _ScenePassBeganThisFrame(false)
 	, _FinalPassRenderPass(VK_NULL_HANDLE)
 	, _FinalPipelineLayout(VK_NULL_HANDLE)
 	, _FinalDescriptorSetLayout(VK_NULL_HANDLE)
@@ -1385,23 +1386,8 @@ bool CDriverVulkan::createFramebuffers()
 		if (!checkVk(vkCreateFramebuffer(_Device, &fci, NULL, &_Framebuffers[i]), "vkCreateFramebuffer"))
 			return false;
 	}
-	// Final pass: one framebuffer per swapchain image, attached to the image
-	// that is presented (no depth attachment).
-	_FinalFramebuffers.assign(_SwapchainViews.size(), VK_NULL_HANDLE);
-	for (uint i = 0; i < _SwapchainViews.size(); ++i)
-	{
-		VkFramebufferCreateInfo fci;
-		memset(&fci, 0, sizeof(fci));
-		fci.sType = VK_STRUCTURE_TYPE_FRAMEBUFFER_CREATE_INFO;
-		fci.renderPass = _FinalPassRenderPass;
-		fci.attachmentCount = 1;
-		fci.pAttachments = &_SwapchainViews[i];
-		fci.width = _SwapchainExtent.width;
-		fci.height = _SwapchainExtent.height;
-		fci.layers = 1;
-		if (!checkVk(vkCreateFramebuffer(_Device, &fci, NULL, &_FinalFramebuffers[i]), "vkCreateFramebuffer(final)"))
-			return false;
-	}
+	// The final-pass framebuffers are created lazily in recordFinalPass():
+	// they are only needed once the ramp is actually used.
 	return true;
 }
 

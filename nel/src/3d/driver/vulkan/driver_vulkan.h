@@ -1477,6 +1477,9 @@ private:
 	// frame takes the exact same path as before (no extra pass, no extra image).
 	CMonitorColorProperties	_MonitorColor;
 	bool				_MonitorColorActive;
+	/// True only while a scene pass is open this frame (set in beginScenePass()
+	/// after it begins the pass; consumed by recordFinalPass()).
+	bool			_ScenePassBeganThisFrame;
 	CSceneTargetVulkan		_SceneTargets[2];
 	// The final pass: a swapchain-view single-attachment pass with the same
 	// UNORM format and PRESENT_SRC_KHR final layout as the swapchain pass,
@@ -1489,7 +1492,9 @@ private:
 	/// Set when the final pass cannot be created at all: present the scene
 	/// through the swapchain as if the ramp were disabled.
 	bool				_FinalPassBroken;
-	/// One framebuffer per swapchain image for the final pass.
+	/// One framebuffer per swapchain image for the final pass. Created lazily
+	/// in recordFinalPass() (only once the ramp is actually used); destroyed in
+	/// destroySwapchain().
 	std::vector<VkFramebuffer>	_FinalFramebuffers;
 	/// One descriptor pool list per frame slot. A draw allocates one set from
 	/// the last pool; a frame with more draws than the current pool holds adds

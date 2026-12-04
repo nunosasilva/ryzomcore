@@ -1791,7 +1791,18 @@ private:
 	int				_ToneMapContrastOffset;
 	int				_ToneMapLuminosityOffset;
 	int				_ToneMapGammaOffset;
+	// _ToneMapAppliedThisFrame: single-shot flag for the post-process pass.
+	// Set in swapBuffers() (and in getBufferPart() for screenshots) once
+	// applyToneMapPass() has successfully run; reset at the very end of
+	// swapBuffers() so the pass runs at most once per frame, and a screenshot
+	// inside a frame does not double-apply the ramp.
 	bool				_ToneMapAppliedThisFrame;
+	// Last values actually sent to the UBO (and whether anything was sent) —
+	// used to skip the UBO lock/set/unlock cycle when the ramp is unchanged.
+	float				_ToneMapLastContrast[3];
+	float				_ToneMapLastLuminosity[3];
+	float				_ToneMapLastGamma[3];
+	bool				_ToneMapValuesSent;
 
 	bool				ensureToneMapPass();
 	bool				applyToneMapPass();

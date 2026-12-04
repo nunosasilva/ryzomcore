@@ -182,6 +182,12 @@ void CDriverVulkan::applyViewportScissor(VkCommandBuffer cmd, VkExtent2D extent)
 /// the swapchain with the contrast/luminosity/gamma ramp.
 bool CDriverVulkan::beginScenePass(VkCommandBuffer cmd, bool first)
 {
+	// Layout invariant: the scene target is scene-only — offscreen targets
+	// are separate images, so the colour image here is exclusively the scene's.
+	// This pass relies on that (it transitions the colour image to
+	// COLOR_ATTACHMENT_OPTIMAL for the offscreen render pass), and
+	// recordFinalPass() sets that same image to SHADER_READ_ONLY_OPTIMAL,
+	// which this resume path consumes (the barrier above).
 	CSceneTargetVulkan &scene = _SceneTargets[_FrameIndex];
 	ensureSceneTarget(scene);
 	if (scene.Framebuffer == VK_NULL_HANDLE)
@@ -259,6 +265,8 @@ bool CDriverVulkan::beginScenePass(VkCommandBuffer cmd, bool first)
 	rbi.clearValueCount = 0;
 	rbi.pClearValues = NULL;
 	vkCmdBeginRenderPass(cmd, &rbi, VK_SUBPASS_CONTENTS_INLINE);
+	// The scene pass is open: recordFinalPass() must consume it this frame.
+	_ScenePassBeganThisFrame = true;
 
 	// Clear the frame once, at the start of the frame (the resume passes load
 	// instead): the colour keeps the same clear values as the swapchain pass.
@@ -309,18 +317,18 @@ void CDriverVulkan::beginMainPass(VkCommandBuffer cmd, bool first)
 	// the first draw after every switch re-binds its pipeline and blend
 	// constants instead of trusting the previous pass's hardware state. One
 	// extra bind per pass switch, not per draw.
-	if (_MonitorColorActive)
-	{
-		// The scene renders into the scene target instead of the swapchain.
-		// The final pass is created here (not in recordFinalPass) so a failure
-		// is caught before any drawing happens: the scene then falls back to
-		// the plain swapchain pass for this frame (no ramp). The same guard
-		// keeps _FinalPassBroken from silently showing a stale swapchain image
-		// (recordFinalPass() checks for the scene framebuffer too, as a safety
-		// net, but a scene pass that is begun must always reach a final pass).
-		if (ensureFinalPass() && beginScenePass(cmd, first))
-			return;
-	}
+	// The scene renders into the scene target instead of the swapchain.
+	// The final pass is created here (not in recordFinalPass) so a failure
+	// is caught before any drawing happens: the scene then falls back to
+	// the plain swapchain pass for this frame (no ramp). The same guard
+	// keeps _FinalPassBroken from silently showing a stale swapchain image
+	// (recordFinalPass() checks for the scene framebuffer too, as a safety
+	// net, but a scene pass that is begun must always reach a final pass).
+	if (_MonitorColorActive && ensureFinalPass() && beginScenePass(cmd, first))
+		return;
+	// Plain swapchain pass (no scene pass begun this frame): the final pass
+	// must not run at the end of the frame.
+	_ScenePassBeganThisFrame = false;
 	forgetDrawState();
 
 	VkClearValue clears[2];
