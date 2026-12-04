@@ -324,7 +324,10 @@ void CDriverVulkan::beginMainPass(VkCommandBuffer cmd, bool first)
 	// keeps _FinalPassBroken from silently showing a stale swapchain image
 	// (recordFinalPass() checks for the scene framebuffer too, as a safety
 	// net, but a scene pass that is begun must always reach a final pass).
-	if (_MonitorColorActive && ensureFinalPass() && beginScenePass(cmd, first))
+	// _FinalFramebuffersBroken latches a permanent failure: the plain
+	// swapchain pass is used instead of rendering the scene into a target
+	// whose image can never be presented.
+	if (_MonitorColorActive && !_FinalFramebuffersBroken && ensureFinalPass() && beginScenePass(cmd, first))
 		return;
 	// Plain swapchain pass (no scene pass begun this frame): the final pass
 	// must not run at the end of the frame.

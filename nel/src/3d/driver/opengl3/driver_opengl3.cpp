@@ -345,6 +345,7 @@ CDriverGL3::CDriverGL3()
 	memset(_ToneMapLastContrast, 0, sizeof(_ToneMapLastContrast));
 	memset(_ToneMapLastLuminosity, 0, sizeof(_ToneMapLastLuminosity));
 	memset(_ToneMapLastGamma, 0, sizeof(_ToneMapLastGamma));
+	_ToneMapBroken = false;
 
 #ifdef USE_OPENGLES3
 	_ScratchElementBuffer = 0;
@@ -1575,12 +1576,14 @@ bool CDriverGL3::ensureToneMapPass()
     {
         nlwarning("GL3: ToneMap VP failed to compile");
         releaseToneMapPass();
+        _ToneMapBroken = true;
         return false;
     }
     if (!compilePixelProgram(_ToneMapPP))
     {
         nlwarning("GL3: ToneMap PP failed to compile");
         releaseToneMapPass();
+        _ToneMapBroken = true;
         return false;
     }
 
@@ -1620,10 +1623,12 @@ bool CDriverGL3::ensureToneMapPass()
     _ToneMapMaterial->setTexture(0, _ToneMapTexture);
 
     // Anything missing (texture/VB/material creation, upload failure) must
-    // not leave half-built state behind — a retry starts clean.
+    // not leave half-built state behind — a retry starts clean. Latch the
+    // broken state: a permanent failure must not recompile shaders every frame.
     if (!_ToneMapTexture || !_ToneMapVB || !_ToneMapMaterial || !_ToneMapVP || !_ToneMapPP || !_ToneMapUB || !_ToneMapUBFormat)
     {
         releaseToneMapPass();
+        _ToneMapBroken = true;
         return false;
     }
 
@@ -1633,6 +1638,8 @@ bool CDriverGL3::ensureToneMapPass()
 bool CDriverGL3::applyToneMapPass()
 {
     H_AUTO_OGL(CDriverGL3_applyToneMapPass)
+    if (_ToneMapBroken)
+        return false;
     if (!ensureToneMapPass())
         return false;
 
@@ -1745,6 +1752,7 @@ void CDriverGL3::releaseToneMapPass()
     _ToneMapGammaOffset = -1;
 
     _ToneMapValuesSent = false;
+    _ToneMapBroken = false;
 }
 
 void CDriverGL3::copyFrameBufferToTexture(ITexture *tex,

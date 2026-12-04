@@ -1475,8 +1475,10 @@ void CDriverVulkan::destroySwapchain()
 	for (uint i = 0; i < _FinalFramebuffers.size(); ++i)
 		if (_FinalFramebuffers[i]) vkDestroyFramebuffer(_Device, _FinalFramebuffers[i], NULL);
 	_FinalFramebuffers.clear();
-	// The lazy final framebuffers were destroyed: allow a retry on the next
-	// frame (a fresh swapchain may resize or be restored clean).
+	// The lazy final framebuffers were destroyed: allow a retry once the
+	// swapchain is recreated (a fresh swapchain may resize or be restored
+	// clean). Note the latch is reset here, before any scene pass of the
+	// next frame.
 	_FinalFramebuffersBroken = false;
 	// The scene targets are sized to the swapchain: they are recreated at the
 	// next scene pass of each frame slot.

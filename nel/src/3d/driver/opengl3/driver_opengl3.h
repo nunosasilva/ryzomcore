@@ -1806,6 +1806,12 @@ private:
 
 	bool				ensureToneMapPass();
 	bool				applyToneMapPass();
+	// _ToneMapBroken: latched when ensureToneMapPass() fails (shader compile,
+	// texture/VB/material setup). While latched, applyToneMapPass() early-outs
+	// — matching the Vulkan _FinalFramebuffersBroken pattern — so a permanent
+	// failure does not re-run the shader compile every frame. Reset in
+	// releaseToneMapPass() (on reinit/release) and when the values go all-zero.
+	bool				_ToneMapBroken;
 	void				releaseToneMapPass();
 	bool				monitorColorPropertiesActive() const;
 
