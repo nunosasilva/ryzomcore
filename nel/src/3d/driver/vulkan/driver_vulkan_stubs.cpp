@@ -52,6 +52,11 @@ bool CDriverVulkan::setMonitorColorProperties(const CMonitorColorProperties &pro
 			break;
 		}
 	}
+	// The ramp is disabled while the values are all zero. Toggling to all-zero
+	// clears the failure latch so a subsequent non-zero ramp retries — the
+	// same pattern as the GL3 _ToneMapBroken latch.
+	if (!_MonitorColorActive)
+		_FinalFramebuffersBroken = false;
 	return true;
 }
 

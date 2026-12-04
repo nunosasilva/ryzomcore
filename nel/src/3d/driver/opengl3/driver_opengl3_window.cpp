@@ -2786,12 +2786,21 @@ bool CDriverGL3::supportMonitorColorProperties () const
 bool CDriverGL3::setMonitorColorProperties (const CMonitorColorProperties &properties)
 {
 	H_AUTO_OGL(CDriverGL3_setMonitorColorProperties)
+	bool allZero = true;
 	for (uint i = 0; i < 3; ++i)
 	{
 		_Contrast[i] = properties.Contrast[i];
 		_Luminosity[i] = properties.Luminosity[i];
 		_Gamma[i] = properties.Gamma[i];
+		if (_Contrast[i] || _Luminosity[i] || _Gamma[i])
+			allZero = false;
 	}
+	// The ramp is disabled while the values are all zero (the gate in
+	// applyToneMapPass() / the swapBuffers call site). Toggling to all-zero
+	// clears the failure latch: a subsequent non-zero ramp may retry creation
+	// (a transient failure may well have gone away).
+	if (allZero)
+		_ToneMapBroken = false;
 	return true;
 }
 
