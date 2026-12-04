@@ -35,12 +35,24 @@ void CDriverVulkan::endDialogMode()
 
 bool CDriverVulkan::supportMonitorColorProperties() const
 {
-	return false;
+	return true;
 }
 
 bool CDriverVulkan::setMonitorColorProperties(const CMonitorColorProperties &properties)
 {
-	return false;
+	_MonitorColor = properties;
+	// The final pass is only worth recording when one of the three values is
+	// non-zero: an all-zero frame would pay for an extra pass for nothing.
+	_MonitorColorActive = false;
+	for (uint i = 0; i < 3; ++i)
+	{
+		if (properties.Contrast[i] != 0.f || properties.Luminosity[i] != 0.f || properties.Gamma[i] != 0.f)
+		{
+			_MonitorColorActive = true;
+			break;
+		}
+	}
+	return true;
 }
 
 bool CDriverVulkan::copyTextToClipboard(const std::string &text)

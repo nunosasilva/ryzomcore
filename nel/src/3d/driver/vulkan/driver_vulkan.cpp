@@ -152,6 +152,13 @@ CDriverVulkan::CDriverVulkan()
 	, _XRenderVersion(0)
 	, _PipelineLayout(VK_NULL_HANDLE)
 	, _TestPipeline(VK_NULL_HANDLE)
+	, _MonitorColorActive(false)
+	, _FinalPassRenderPass(VK_NULL_HANDLE)
+	, _FinalPipelineLayout(VK_NULL_HANDLE)
+	, _FinalDescriptorSetLayout(VK_NULL_HANDLE)
+	, _FinalPipeline(VK_NULL_HANDLE)
+	, _FinalSampler(VK_NULL_HANDLE)
+	, _FinalPassBroken(false)
 	, _Instance(VK_NULL_HANDLE)
 	, _DebugMessenger(VK_NULL_HANDLE)
 	, _PhysicalDevice(VK_NULL_HANDLE)
@@ -201,6 +208,7 @@ CDriverVulkan::CDriverVulkan()
 {
 	_SwapchainExtent.width = 0;
 	_SwapchainExtent.height = 0;
+	memset(&_MonitorColor, 0, sizeof(_MonitorColor));
 	memset(&_DeviceProps, 0, sizeof(_DeviceProps));
 
 	// Zero every Vulkan handle/state that is not in the member init list.
@@ -1221,6 +1229,52 @@ bool CDriverVulkan::createRenderPass()
 	if (!checkVk(vkCreateRenderPass(_Device, &rpci, NULL, &_OffscreenRenderPass), "vkCreateRenderPass(offscreen)"))
 		return false;
 
+	// Final present pass: a single UNORM colour attachment (no depth), the
+	// same swapchain format and PRESENT_SRC_KHR final layout as the swapchain
+	// pass, so the final pass can write the image straight into the swapchain
+	// and the screenshot copy / present keep working unchanged. The frame is
+	// always overwritten by the fullscreen triangle, so the load op is skipped
+	// entirely (DONT_CARE).
+	VkAttachmentDescription finalAttachments[1];
+	memset(finalAttachments, 0, sizeof(finalAttachments));
+	finalAttachments[0].format = _SwapchainFormat;
+	finalAttachments[0].samples = VK_SAMPLE_COUNT_1_BIT;
+	finalAttachments[0].loadOp = VK_ATTACHMENT_LOAD_OP_DONT_CARE;
+	finalAttachments[0].storeOp = VK_ATTACHMENT_STORE_OP_STORE;
+	finalAttachments[0].stencilLoadOp = VK_ATTACHMENT_LOAD_OP_DONT_CARE;
+	finalAttachments[0].stencilStoreOp = VK_ATTACHMENT_STORE_OP_DONT_CARE;
+	finalAttachments[0].initialLayout = VK_IMAGE_LAYOUT_PRESENT_SRC_KHR;
+	finalAttachments[0].finalLayout = VK_IMAGE_LAYOUT_PRESENT_SRC_KHR;
+
+	VkAttachmentReference finalColorRef;
+	finalColorRef.attachment = 0;
+	finalColorRef.layout = VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL;
+	VkSubpassDescription finalSubpass;
+	memset(&finalSubpass, 0, sizeof(finalSubpass));
+	finalSubpass.pipelineBindPoint = VK_PIPELINE_BIND_POINT_GRAPHICS;
+	finalSubpass.colorAttachmentCount = 1;
+	finalSubpass.pColorAttachments = &finalColorRef;
+	finalSubpass.pDepthStencilAttachment = NULL;
+	VkSubpassDependency finalDependency;
+	memset(&finalDependency, 0, sizeof(finalDependency));
+	finalDependency.srcSubpass = VK_SUBPASS_EXTERNAL;
+	finalDependency.dstSubpass = 0;
+	finalDependency.srcStageMask = VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT;
+	finalDependency.dstStageMask = VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT;
+	finalDependency.srcAccessMask = 0;
+	finalDependency.dstAccessMask = VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT;
+	VkRenderPassCreateInfo finalRpci;
+	memset(&finalRpci, 0, sizeof(finalRpci));
+	finalRpci.sType = VK_STRUCTURE_TYPE_RENDER_PASS_CREATE_INFO;
+	finalRpci.attachmentCount = 1;
+	finalRpci.pAttachments = finalAttachments;
+	finalRpci.subpassCount = 1;
+	finalRpci.pSubpasses = &finalSubpass;
+	finalRpci.dependencyCount = 1;
+	finalRpci.pDependencies = &finalDependency;
+	if (!checkVk(vkCreateRenderPass(_Device, &finalRpci, NULL, &_FinalPassRenderPass), "vkCreateRenderPass(final)"))
+		return false;
+
 	return true;
 }
 
@@ -1331,6 +1385,23 @@ bool CDriverVulkan::createFramebuffers()
 		if (!checkVk(vkCreateFramebuffer(_Device, &fci, NULL, &_Framebuffers[i]), "vkCreateFramebuffer"))
 			return false;
 	}
+	// Final pass: one framebuffer per swapchain image, attached to the image
+	// that is presented (no depth attachment).
+	_FinalFramebuffers.assign(_SwapchainViews.size(), VK_NULL_HANDLE);
+	for (uint i = 0; i < _SwapchainViews.size(); ++i)
+	{
+		VkFramebufferCreateInfo fci;
+		memset(&fci, 0, sizeof(fci));
+		fci.sType = VK_STRUCTURE_TYPE_FRAMEBUFFER_CREATE_INFO;
+		fci.renderPass = _FinalPassRenderPass;
+		fci.attachmentCount = 1;
+		fci.pAttachments = &_SwapchainViews[i];
+		fci.width = _SwapchainExtent.width;
+		fci.height = _SwapchainExtent.height;
+		fci.layers = 1;
+		if (!checkVk(vkCreateFramebuffer(_Device, &fci, NULL, &_FinalFramebuffers[i]), "vkCreateFramebuffer(final)"))
+			return false;
+	}
 	return true;
 }
 
@@ -1414,6 +1485,12 @@ void CDriverVulkan::destroySwapchain()
 	for (uint i = 0; i < _Framebuffers.size(); ++i)
 		if (_Framebuffers[i]) vkDestroyFramebuffer(_Device, _Framebuffers[i], NULL);
 	_Framebuffers.clear();
+	for (uint i = 0; i < _FinalFramebuffers.size(); ++i)
+		if (_FinalFramebuffers[i]) vkDestroyFramebuffer(_Device, _FinalFramebuffers[i], NULL);
+	_FinalFramebuffers.clear();
+	// The scene targets are sized to the swapchain: they are recreated at the
+	// next scene pass of each frame slot.
+	destroySceneTargets();
 	for (uint i = 0; i < _SwapchainViews.size(); ++i)
 		if (_SwapchainViews[i]) vkDestroyImageView(_Device, _SwapchainViews[i], NULL);
 	_SwapchainViews.clear();
@@ -1721,6 +1798,10 @@ void CDriverVulkan::shutdownVulkan()
 			if (it->second.Pipeline) vkDestroyPipeline(_Device, it->second.Pipeline, NULL);
 		_PipelineCache.clear();
 		if (_TestPipeline) { vkDestroyPipeline(_Device, _TestPipeline, NULL); _TestPipeline = VK_NULL_HANDLE; }
+		if (_FinalPipeline) { vkDestroyPipeline(_Device, _FinalPipeline, NULL); _FinalPipeline = VK_NULL_HANDLE; }
+		if (_FinalSampler) { vkDestroySampler(_Device, _FinalSampler, NULL); _FinalSampler = VK_NULL_HANDLE; }
+		if (_FinalPipelineLayout) { vkDestroyPipelineLayout(_Device, _FinalPipelineLayout, NULL); _FinalPipelineLayout = VK_NULL_HANDLE; }
+		if (_FinalDescriptorSetLayout) { vkDestroyDescriptorSetLayout(_Device, _FinalDescriptorSetLayout, NULL); _FinalDescriptorSetLayout = VK_NULL_HANDLE; }
 		// All pipelines are gone: the cache can be written and destroyed.
 		savePipelineCache();
 		if (_PipelineLayout) { vkDestroyPipelineLayout(_Device, _PipelineLayout, NULL); _PipelineLayout = VK_NULL_HANDLE; }
@@ -1763,6 +1844,7 @@ void CDriverVulkan::shutdownVulkan()
 
 		// The render passes are kept for the lifetime of the device.
 		if (_OffscreenRenderPass) { vkDestroyRenderPass(_Device, _OffscreenRenderPass, NULL); _OffscreenRenderPass = VK_NULL_HANDLE; }
+		if (_FinalPassRenderPass) { vkDestroyRenderPass(_Device, _FinalPassRenderPass, NULL); _FinalPassRenderPass = VK_NULL_HANDLE; }
 		if (_ResumeRenderPass) { vkDestroyRenderPass(_Device, _ResumeRenderPass, NULL); _ResumeRenderPass = VK_NULL_HANDLE; }
 		if (_RenderPass) { vkDestroyRenderPass(_Device, _RenderPass, NULL); _RenderPass = VK_NULL_HANDLE; }
 		destroyDepthTargets();
@@ -2563,6 +2645,11 @@ bool CDriverVulkan::swapBuffers()
 	}
 
 	vkCmdEndRenderPass(cmd);
+	// The present pass: draw the scene target through the contrast/luminosity/
+	// gamma ramp into the swapchain image. The screenshot copy (and the present)
+	// then read the post-processed frame.
+	if (_MonitorColorActive)
+		recordFinalPass(cmd);
 	if (_GpuTimeEnabled)
 		vkCmdWriteTimestamp(cmd, VK_PIPELINE_STAGE_BOTTOM_OF_PIPE_BIT, _GpuTimeQuery, frame * 2 + 1);
 

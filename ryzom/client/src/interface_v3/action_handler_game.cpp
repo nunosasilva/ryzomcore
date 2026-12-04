@@ -3035,6 +3035,11 @@ static vector<UDriver::CMode> VideoModes;
 #define GAME_CONFIG_ANISOTROPIC_COMBO	"ui:interface:game_config:content:fx:anisotropic_gr:anisotropic"
 #define GAME_CONFIG_ANISOTROPIC_DB		"UI:TEMP:ANISOTROPIC"
 
+// Monitor color properties (contrast, luminosity, gamma)
+#define GAME_CONFIG_CONTRAST_GROUP		"ui:interface:game_config:content:general:con"
+#define GAME_CONFIG_LUMINOSITY_GROUP	"ui:interface:game_config:content:general:lum"
+#define GAME_CONFIG_GAMMA_GROUP		"ui:interface:game_config:content:general:gam"
+
 // The 3 possible modes editable (NB: do not allow client.cfg HDEntityTexture==1 and DivideTextureSizeBy2=2
 enum	TTextureMode	{LowTextureMode= 0, NormalTextureMode= 1, HighTextureMode= 2};
 
@@ -3185,6 +3190,18 @@ public:
 		}
 
 		updateVRDevicesComboUI(ClientCfg.VREnable);
+
+		// Gray out gamma/contrast/luminosity if unsupported by driver
+		{
+			bool gammaSupported = Driver && Driver->supportMonitorColorProperties();
+			CInterfaceElement *pElm;
+			pElm = CWidgetManager::getInstance()->getElementFromId(GAME_CONFIG_CONTRAST_GROUP);
+			if (pElm) pElm->setActive(gammaSupported);
+			pElm = CWidgetManager::getInstance()->getElementFromId(GAME_CONFIG_LUMINOSITY_GROUP);
+			if (pElm) pElm->setActive(gammaSupported);
+			pElm = CWidgetManager::getInstance()->getElementFromId(GAME_CONFIG_GAMMA_GROUP);
+			if (pElm) pElm->setActive(gammaSupported);
+		}
 
 		// init the mode in DB
 		TTextureMode	texMode;

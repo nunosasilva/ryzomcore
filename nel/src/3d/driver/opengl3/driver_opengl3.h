@@ -106,6 +106,11 @@ using NLMISC::CVector;
 #define NL3D_GL3_SYNC_IMMEDIATE 0 // Don't allow frame processing backlog if set to 1. Reduce input lag. Testing only
 
 namespace NL3D {
+
+// Forward declarations for the contrast/luminosity/gamma post-process pass
+class CTextureBlank;
+class CUniformBufferFormat;
+
 namespace NLDRIVERGL3 {
 
 class	CDriverGL3;
@@ -1769,6 +1774,30 @@ public:
 
 	emptyProc ExitFunc;
 private:
+	// Contrast / luminosity / gamma post-process pass (Stage 2 of the brightness/gamma plan).
+	// Uniforms stored in a small user UBO; the pass is applied to the backbuffer
+	// after the frame is fully rendered and before the OS swap (and at screenshot time).
+	float				_Contrast[3];
+	float				_Luminosity[3];
+	float				_Gamma[3];
+
+	CVertexProgram		*_ToneMapVP;
+	CPixelProgram		*_ToneMapPP;
+	CMaterial			*_ToneMapMaterial;
+	CTextureBlank		*_ToneMapTexture;
+	CVertexBuffer		*_ToneMapVB;
+	NLMISC::CSmartPtr<CUniformBuffer>	_ToneMapUB;
+	NLMISC::CSmartPtr<CUniformBufferFormat>	_ToneMapUBFormat;
+	int				_ToneMapContrastOffset;
+	int				_ToneMapLuminosityOffset;
+	int				_ToneMapGammaOffset;
+	bool				_ToneMapAppliedThisFrame;
+
+	bool				ensureToneMapPass();
+	bool				applyToneMapPass();
+	void				releaseToneMapPass();
+	bool				monitorColorPropertiesActive() const;
+
 	/** Bind a texture at stage 0 for the good texture mode(2d or cube)
 	  * Parameters / part of the texture are ready to be changed in the gl after that
 	  * _CurrentTexture & _CurrentTextureInfoGL are not modified !

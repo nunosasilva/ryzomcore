@@ -1853,7 +1853,7 @@ void CClientConfig::setValues()
 		Scene->setGlobalWindDirection(ClientCfg.GlobalWindDirection);
 	}
 
-	if (Driver)
+	if (Driver && Driver->supportMonitorColorProperties())
 	{
 		// Set the monitor color properties
 		CMonitorColorProperties monitorColor;
@@ -1865,6 +1865,10 @@ void CClientConfig::setValues()
 		}
 		if(!Driver->setMonitorColorProperties(monitorColor))
 			cfgWarning("reloadCFG: setMonitorColorProperties fails");
+	}
+	else if (Driver)
+	{
+		nldebug("reloadCFG: monitor color properties not supported by driver");
 	}
 
 

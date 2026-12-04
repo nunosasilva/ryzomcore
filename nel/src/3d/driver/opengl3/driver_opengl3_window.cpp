@@ -2777,14 +2777,22 @@ bool CDriverGL3::isActive()
 // ***************************************************************************
 bool CDriverGL3::supportMonitorColorProperties () const
 {
-	// Gamma ramp control is deprecated on modern displays
-	return false;
+	// The GL3 driver implements this with a fullscreen post-process pass
+	// (Contrast/Luminosity/Gamma) applied in swapBuffers() and at screenshot time.
+	return true;
 }
 
 // ***************************************************************************
 bool CDriverGL3::setMonitorColorProperties (const CMonitorColorProperties &properties)
 {
-	return false;
+	H_AUTO_OGL(CDriverGL3_setMonitorColorProperties)
+	for (uint i = 0; i < 3; ++i)
+	{
+		_Contrast[i] = properties.Contrast[i];
+		_Luminosity[i] = properties.Luminosity[i];
+		_Gamma[i] = properties.Gamma[i];
+	}
+	return true;
 }
 
 #ifdef NL_OS_MAC

@@ -501,6 +501,28 @@ public:
 /// Depth/stencil attachment shared by every offscreen target of a given size,
 /// like GL3's CDepthStencilFBO cache. The image is never destroyed before the
 /// device: targets of that size may come and go.
+/// Per-frame-slot scene target for the monitor-color post-process. The scene
+/// pass renders into this RGBA8 image (with its own depth attachment, like any
+/// offscreen target) instead of the swapchain, so two frames in flight can be
+/// recorded against two different scene images; the final present pass then
+/// samples it and draws into the swapchain image.
+struct CSceneTargetVulkan
+{
+	CSceneTargetVulkan()
+		: Framebuffer(VK_NULL_HANDLE), DepthImage(VK_NULL_HANDLE), DepthMemory(VK_NULL_HANDLE)
+		, DepthView(VK_NULL_HANDLE), DepthInitialized(false), Width(0), Height(0) {}
+
+	CTextureVulkan	Texture;
+	VkFramebuffer	Framebuffer;
+	VkImage		DepthImage;
+	VkDeviceMemory	DepthMemory;
+	VkImageView		DepthView;
+	/// False until the depth image has been transitioned out of UNDEFINED layout.
+	bool			DepthInitialized;
+	uint32		Width;
+	uint32		Height;
+};
+
 struct CDepthTargetVulkan
 {
 	CDepthTargetVulkan()
@@ -1145,6 +1167,18 @@ private:
 	/// Start the swapchain pass. 'first' begins the frame (clears the target),
 	/// otherwise the pass resumes after an offscreen target (loads it).
 	void					beginMainPass(VkCommandBuffer cmd, bool first);
+	/// Scene pass for the monitor-color post-process: the same as beginMainPass()
+	/// but renders into the frame slot's scene target instead of the swapchain.
+	bool					beginScenePass(VkCommandBuffer cmd, bool first);
+	/// (Re)create the scene target of one frame slot to the current swapchain extent.
+	void					ensureSceneTarget(CSceneTargetVulkan &scene);
+	void					destroySceneTarget(CSceneTargetVulkan &scene);
+	void					destroySceneTargets();
+	/// Lazy creation of the final pass (descriptor set layout, pipeline, sampler).
+	bool					ensureFinalPass();
+	/// End-of-frame present pass: sample the scene target and apply the
+	/// contrast/luminosity/gamma ramp into the swapchain image.
+	void					recordFinalPass(VkCommandBuffer cmd);
 	/// Extent of the bound render target, or of the swapchain.
 	VkExtent2D				currentTargetExtent() const;
 	/// The current scissor as an image-space rect clamped to 'extent' (the
@@ -1435,6 +1469,28 @@ private:
 	VkPipelineLayout			_PipelineLayout;
 	VkPipeline				_TestPipeline;
 	VkDescriptorSetLayout		_DescriptorSetLayout;
+	// --- Monitor color post-process (driver_vulkan_render.cpp) ---
+	// While any of the three values is non-zero, beginMainPass() renders the
+	// scene into one of the per-frame-slot scene targets instead of the
+	// swapchain; recordFinalPass() then draws a fullscreen triangle from the
+	// scene target into the swapchain image applying the ramp. An all-zero
+	// frame takes the exact same path as before (no extra pass, no extra image).
+	CMonitorColorProperties	_MonitorColor;
+	bool				_MonitorColorActive;
+	CSceneTargetVulkan		_SceneTargets[2];
+	// The final pass: a swapchain-view single-attachment pass with the same
+	// UNORM format and PRESENT_SRC_KHR final layout as the swapchain pass,
+	// so the screenshot copy and the present keep working unchanged.
+	VkRenderPass			_FinalPassRenderPass;
+	VkPipelineLayout			_FinalPipelineLayout;
+	VkDescriptorSetLayout		_FinalDescriptorSetLayout;
+	VkPipeline			_FinalPipeline;
+	VkSampler			_FinalSampler;
+	/// Set when the final pass cannot be created at all: present the scene
+	/// through the swapchain as if the ramp were disabled.
+	bool				_FinalPassBroken;
+	/// One framebuffer per swapchain image for the final pass.
+	std::vector<VkFramebuffer>	_FinalFramebuffers;
 	/// One descriptor pool list per frame slot. A draw allocates one set from
 	/// the last pool; a frame with more draws than the current pool holds adds
 	/// another pool, and all of them are reset (not recreated) when the frame

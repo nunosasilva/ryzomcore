@@ -1459,16 +1459,23 @@ void prelogInit()
 		FPU_CHECKER_ONCE
 
 		// Set the monitor color properties
-		CMonitorColorProperties monitorColor;
-		for (uint i=0; i<3; i++)
+		if (Driver->supportMonitorColorProperties())
 		{
-			monitorColor.Contrast[i] = ClientCfg.Contrast;
-			monitorColor.Luminosity[i] = ClientCfg.Luminosity;
-			monitorColor.Gamma[i] = ClientCfg.Gamma;
+			CMonitorColorProperties monitorColor;
+			for (uint i=0; i<3; i++)
+			{
+				monitorColor.Contrast[i] = ClientCfg.Contrast;
+				monitorColor.Luminosity[i] = ClientCfg.Luminosity;
+				monitorColor.Gamma[i] = ClientCfg.Gamma;
+			}
+			if (!Driver->setMonitorColorProperties (monitorColor))
+			{
+				nlwarning("init : setMonitorColorProperties fails");
+			}
 		}
-		if (!Driver->setMonitorColorProperties (monitorColor))
+		else
 		{
-			nlwarning("init : setMonitorColorProperties fails");
+			nldebug("init : monitor color properties not supported by driver");
 		}
 
 		// The client require at least 2 textures.
