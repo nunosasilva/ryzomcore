@@ -1492,6 +1492,11 @@ private:
 	/// Set when the final pass cannot be created at all: present the scene
 	/// through the swapchain as if the ramp were disabled.
 	bool				_FinalPassBroken;
+	/// Set when lazy final-framebuffer creation fails: do not retry every
+	/// frame. Presenting a stale swapchain image is the graceful degradation
+	/// (the scene is never stale for long; this path only fires when
+	/// vkCreateFramebuffer fails on an already-working device).
+	bool				_FinalFramebuffersBroken;
 	/// One framebuffer per swapchain image for the final pass. Created lazily
 	/// in recordFinalPass() (only once the ramp is actually used); destroyed in
 	/// destroySwapchain().

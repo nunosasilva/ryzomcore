@@ -1260,10 +1260,12 @@ void CDriverVulkan::recordFinalPass(VkCommandBuffer cmd)
 		return;
 
 	// Lazy creation of the final-pass framebuffers (one per swapchain image).
-	// Both are only needed once the ramp is actually used. On failure, destroy
-	// whatever was created and leave the list empty so the next attempt starts
-	// clean.
-	if (_FinalFramebuffers.empty())
+	// Only needed once the ramp is actually used. On failure, destroy whatever
+	// was created, latch a broken state (do not retry every frame) and warn
+	// once: the scene is already rendered into the offscreen target and the
+	// swapchain image is not re-written (presenting the previous frame is the
+	// graceful degradation).
+	if (!_FinalFramebuffersBroken && _FinalFramebuffers.empty())
 	{
 		_FinalFramebuffers.assign(_SwapchainViews.size(), VK_NULL_HANDLE);
 		bool created = true;
@@ -1280,7 +1282,6 @@ void CDriverVulkan::recordFinalPass(VkCommandBuffer cmd)
 			fci.layers = 1;
 			if (vkCreateFramebuffer(_Device, &fci, NULL, &_FinalFramebuffers[i]) != VK_SUCCESS)
 			{
-				nlwarning("Vulkan: vkCreateFramebuffer(final) failed");
 				created = false;
 				break;
 			}
@@ -1290,9 +1291,13 @@ void CDriverVulkan::recordFinalPass(VkCommandBuffer cmd)
 			for (uint i = 0; i < _FinalFramebuffers.size(); ++i)
 				if (_FinalFramebuffers[i]) vkDestroyFramebuffer(_Device, _FinalFramebuffers[i], NULL);
 			_FinalFramebuffers.clear();
+			_FinalFramebuffersBroken = true;
+			nlwarning("Vulkan: final pass framebuffers unavailable; presenting without the ramp (this frame and every later one)");
 			return;
 		}
 	}
+	if (_FinalFramebuffersBroken)
+		return;
 	if (_ImageIndex >= _FinalFramebuffers.size())
 		return;
 
