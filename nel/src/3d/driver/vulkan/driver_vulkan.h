@@ -1163,7 +1163,7 @@ private:
 	void					recordFrameCommands(VkCommandBuffer cmd);
 	bool					beginFrame();
 	void					dumpScreenshot(const char *path);
-	void					recordScreenshotCopy(VkCommandBuffer cmd);
+	bool					recordScreenshotCopy(VkCommandBuffer cmd);
 	void					writeScreenshot(const char *path);
 
 	// --- Render targets (driver_vulkan_target.cpp) ---

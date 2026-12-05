@@ -2671,12 +2671,18 @@ bool CDriverVulkan::swapBuffers()
 	// Only copy (and later write) the swapchain image when this frame wrote it:
 	// on a scene-pass failure the image may hold stale content (a valid layout
 	// after the first-use barrier, but not the current frame). Gating the copy
-	// alone would still write the previous copy's staging buffer to the file.
-	const bool screenshotCopied = wantScreenshot && wroteSwapchain;
-	if (screenshotCopied)
-		recordScreenshotCopy(cmd);
-	else if (wantScreenshot)
-		nlwarning("Vulkan: screenshot skipped, this frame did not write the swapchain image");
+	// alone would still write the previous copy's staging buffer to the file, so
+	// the write is gated on the copy actually being recorded as well.
+	bool screenshotCopied = false;
+	if (wantScreenshot)
+	{
+		if (!wroteSwapchain)
+			nlwarning("Vulkan: screenshot skipped, this frame did not write the swapchain image");
+		else if (!recordScreenshotCopy(cmd))
+			nlwarning("Vulkan: screenshot skipped, copy setup failed");
+		else
+			screenshotCopied = true;
+	}
 
 	if (!checkVk(vkEndCommandBuffer(cmd), "vkEndCommandBuffer"))
 		return false;
@@ -3061,7 +3067,7 @@ void CDriverVulkan::countVertexFormat(uint32 flags, uint32 stride)
 	}
 }
 
-void CDriverVulkan::recordScreenshotCopy(VkCommandBuffer cmd)
+bool CDriverVulkan::recordScreenshotCopy(VkCommandBuffer cmd)
 {
 	VkDeviceSize size = (VkDeviceSize)_SwapchainExtent.width * _SwapchainExtent.height * 4;
 	if (_ScreenshotBuffer == VK_NULL_HANDLE || _ScreenshotSize < size)
@@ -3070,6 +3076,10 @@ void CDriverVulkan::recordScreenshotCopy(VkCommandBuffer cmd)
 		{
 			vkDestroyBuffer(_Device, _ScreenshotBuffer, NULL);
 			vkFreeMemory(_Device, _ScreenshotMemory, NULL);
+			_ScreenshotBuffer = VK_NULL_HANDLE;
+			_ScreenshotMemory = VK_NULL_HANDLE;
+			_ScreenshotMapped = nullptr;
+			_ScreenshotSize = 0;
 		}
 		VkBufferCreateInfo bci;
 		memset(&bci, 0, sizeof(bci));
@@ -3078,7 +3088,7 @@ void CDriverVulkan::recordScreenshotCopy(VkCommandBuffer cmd)
 		bci.usage = VK_BUFFER_USAGE_TRANSFER_DST_BIT;
 		bci.sharingMode = VK_SHARING_MODE_EXCLUSIVE;
 		if (vkCreateBuffer(_Device, &bci, NULL, &_ScreenshotBuffer) != VK_SUCCESS)
-			return;
+			return false;
 		VkMemoryRequirements req;
 		vkGetBufferMemoryRequirements(_Device, _ScreenshotBuffer, &req);
 		VkMemoryAllocateInfo mai;
@@ -3088,9 +3098,22 @@ void CDriverVulkan::recordScreenshotCopy(VkCommandBuffer cmd)
 		mai.memoryTypeIndex = findMemoryType(req.memoryTypeBits,
 			VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK_MEMORY_PROPERTY_HOST_COHERENT_BIT);
 		if (vkAllocateMemory(_Device, &mai, NULL, &_ScreenshotMemory) != VK_SUCCESS)
-			return;
-		vkBindBufferMemory(_Device, _ScreenshotBuffer, _ScreenshotMemory, 0);
-		vkMapMemory(_Device, _ScreenshotMemory, 0, VK_WHOLE_SIZE, 0, &_ScreenshotMapped);
+		{
+			vkDestroyBuffer(_Device, _ScreenshotBuffer, NULL);
+			_ScreenshotBuffer = VK_NULL_HANDLE;
+			_ScreenshotMemory = VK_NULL_HANDLE;
+			return false;
+		}
+		if (vkBindBufferMemory(_Device, _ScreenshotBuffer, _ScreenshotMemory, 0) != VK_SUCCESS ||
+			vkMapMemory(_Device, _ScreenshotMemory, 0, VK_WHOLE_SIZE, 0, &_ScreenshotMapped) != VK_SUCCESS)
+		{
+			vkDestroyBuffer(_Device, _ScreenshotBuffer, NULL);
+			vkFreeMemory(_Device, _ScreenshotMemory, NULL);
+			_ScreenshotBuffer = VK_NULL_HANDLE;
+			_ScreenshotMemory = VK_NULL_HANDLE;
+			_ScreenshotMapped = nullptr;
+			return false;
+		}
 		_ScreenshotSize = size;
 	}
 
@@ -3122,11 +3145,13 @@ void CDriverVulkan::recordScreenshotCopy(VkCommandBuffer cmd)
 	barrier.srcAccessMask = VK_ACCESS_TRANSFER_READ_BIT;
 	barrier.dstAccessMask = 0;
 	vkCmdPipelineBarrier(cmd, VK_PIPELINE_STAGE_TRANSFER_BIT, VK_PIPELINE_STAGE_BOTTOM_OF_PIPE_BIT, 0, 0, NULL, 0, NULL, 1, &barrier);
+	return true;
 }
 
 void CDriverVulkan::writeScreenshot(const char *path)
 {
-	if (!_ScreenshotMapped)
+	const VkDeviceSize size = (VkDeviceSize)_SwapchainExtent.width * _SwapchainExtent.height * 4;
+	if (!_ScreenshotMapped || _ScreenshotSize < size)
 		return;
 	FILE *fp = fopen(path, "wb");
 	if (!fp)
