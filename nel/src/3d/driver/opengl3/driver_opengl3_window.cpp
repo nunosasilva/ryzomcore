@@ -23,6 +23,8 @@
 #include "driver_opengl3_extension.h"
 #include "driver_opengl3_vertex_buffer.h"
 
+#include <cmath>
+
 // by default, we disable the windows menu keys (F10, ALT and ALT+SPACE key doesn't freeze or open the menu)
 #define NL_DISABLE_MENU
 
@@ -2779,6 +2781,12 @@ bool CDriverGL3::supportMonitorColorProperties () const
 {
 	// The GL3 driver implements this with a fullscreen post-process pass
 	// (Contrast/Luminosity/Gamma) applied in swapBuffers() and at screenshot time.
+	//
+	// Report support unconditionally: the pass is created lazily and a creation
+	// failure is latched and falls back to the plain frame. Reporting false after
+	// such a failure would also stop the client from calling
+	// setMonitorColorProperties(), which is what clears the latch when the ramp
+	// goes all-zero, so the control would become unrecoverable.
 	return true;
 }
 
@@ -2792,6 +2800,13 @@ bool CDriverGL3::setMonitorColorProperties (const CMonitorColorProperties &prope
 		_Contrast[i] = properties.Contrast[i];
 		_Luminosity[i] = properties.Luminosity[i];
 		_Gamma[i] = properties.Gamma[i];
+		// Precompute the per-channel pow() terms on the CPU, like the legacy
+		// Win32 ramp does: the shader then needs one pow() per channel instead
+		// of three (contrast scale and gamma exponent).
+		_ContrastScale[i] = (float)std::pow(3.0, (double)_Contrast[i]);
+		_GammaExp[i] = _Gamma[i] > 0.0f
+			? 1.0f - 3.0f * _Gamma[i] / 4.0f
+			: 1.0f - _Gamma[i];
 		if (_Contrast[i] || _Luminosity[i] || _Gamma[i])
 			allZero = false;
 	}

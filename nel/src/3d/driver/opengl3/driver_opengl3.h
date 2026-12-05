@@ -1780,6 +1780,11 @@ private:
 	float				_Contrast[3];
 	float				_Luminosity[3];
 	float				_Gamma[3];
+	// Per-channel terms precomputed in setMonitorColorProperties() from the
+	// values above: pow(3, Contrast) and the gamma exponent (1 - 3*gamma/4 for
+	// gamma > 0, 1 - gamma otherwise), so the shader needs one pow() per channel.
+	float				_ContrastScale[3];
+	float				_GammaExp[3];
 
 	CVertexProgram		*_ToneMapVP;
 	CPixelProgram		*_ToneMapPP;
@@ -1795,7 +1800,9 @@ private:
 	// Set in swapBuffers() (and in getBufferPart() for screenshots) once
 	// applyToneMapPass() has successfully run; reset at the very end of
 	// swapBuffers() so the pass runs at most once per frame, and a screenshot
-	// inside a frame does not double-apply the ramp.
+	// inside a frame does not double-apply the ramp. This assumes getBufferPart()
+	// is used at the end of a frame (the client's screenshot path); a mid-frame
+	// readback (e.g. /bugReport) consumes the pass for that frame.
 	bool				_ToneMapAppliedThisFrame;
 	// Last values actually sent to the UBO (and whether anything was sent) —
 	// used to skip the UBO lock/set/unlock cycle when the ramp is unchanged.
