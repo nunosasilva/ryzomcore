@@ -202,6 +202,11 @@ CDriverVulkan::CDriverVulkan()
 	, _MaterialZBias(0.f)
 	, _ExitFunc(NULL)
 	, _ScreenshotFrame(120)
+	, _ScreenshotBuffer(VK_NULL_HANDLE)
+	, _ScreenshotMemory(VK_NULL_HANDLE)
+	, _ScreenshotMapped(nullptr)
+	, _ScreenshotSize(0)
+	, _ScreenshotPending(false)
 	, _ClearColor(0, 0, 0, 255)
 	, _ClearDepth(1.f)
 	, _ClearStencil(0)
@@ -1837,6 +1842,7 @@ void CDriverVulkan::shutdownVulkan()
 		if (_ClearStaging) { vkDestroyBuffer(_Device, _ClearStaging, NULL); _ClearStaging = VK_NULL_HANDLE; }
 		if (_ClearStagingMemory) { vkFreeMemory(_Device, _ClearStagingMemory, NULL); _ClearStagingMemory = VK_NULL_HANDLE; }
 		_ClearStagingSize = 0;
+		if (_ScreenshotMapped) { vkUnmapMemory(_Device, _ScreenshotMemory); _ScreenshotMapped = nullptr; }
 		if (_ScreenshotBuffer) { vkDestroyBuffer(_Device, _ScreenshotBuffer, NULL); _ScreenshotBuffer = VK_NULL_HANDLE; }
 		if (_ScreenshotMemory) { vkFreeMemory(_Device, _ScreenshotMemory, NULL); _ScreenshotMemory = VK_NULL_HANDLE; }
 
@@ -3074,21 +3080,29 @@ bool CDriverVulkan::recordScreenshotCopy(VkCommandBuffer cmd)
 	{
 		if (_ScreenshotBuffer)
 		{
+			if (_ScreenshotMapped) { vkUnmapMemory(_Device, _ScreenshotMemory); _ScreenshotMapped = nullptr; }
 			vkDestroyBuffer(_Device, _ScreenshotBuffer, NULL);
 			vkFreeMemory(_Device, _ScreenshotMemory, NULL);
-			_ScreenshotBuffer = VK_NULL_HANDLE;
-			_ScreenshotMemory = VK_NULL_HANDLE;
-			_ScreenshotMapped = nullptr;
-			_ScreenshotSize = 0;
 		}
+		// Reset everything before creating: a creation failure leaves the output
+		// handle undefined (the spec does not require VK_NULL_HANDLE), and the
+		// stale mapping/size must not survive a partial allocation.
+		_ScreenshotBuffer = VK_NULL_HANDLE;
+		_ScreenshotMemory = VK_NULL_HANDLE;
+		_ScreenshotMapped = nullptr;
+		_ScreenshotSize = 0;
 		VkBufferCreateInfo bci;
 		memset(&bci, 0, sizeof(bci));
 		bci.sType = VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO;
 		bci.size = size;
 		bci.usage = VK_BUFFER_USAGE_TRANSFER_DST_BIT;
 		bci.sharingMode = VK_SHARING_MODE_EXCLUSIVE;
+		_ScreenshotBuffer = VK_NULL_HANDLE;
 		if (vkCreateBuffer(_Device, &bci, NULL, &_ScreenshotBuffer) != VK_SUCCESS)
+		{
+			_ScreenshotBuffer = VK_NULL_HANDLE;
 			return false;
+		}
 		VkMemoryRequirements req;
 		vkGetBufferMemoryRequirements(_Device, _ScreenshotBuffer, &req);
 		VkMemoryAllocateInfo mai;
@@ -3097,11 +3111,14 @@ bool CDriverVulkan::recordScreenshotCopy(VkCommandBuffer cmd)
 		mai.allocationSize = req.size;
 		mai.memoryTypeIndex = findMemoryType(req.memoryTypeBits,
 			VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK_MEMORY_PROPERTY_HOST_COHERENT_BIT);
+		_ScreenshotMemory = VK_NULL_HANDLE;
 		if (vkAllocateMemory(_Device, &mai, NULL, &_ScreenshotMemory) != VK_SUCCESS)
 		{
 			vkDestroyBuffer(_Device, _ScreenshotBuffer, NULL);
 			_ScreenshotBuffer = VK_NULL_HANDLE;
 			_ScreenshotMemory = VK_NULL_HANDLE;
+			_ScreenshotMapped = nullptr;
+			_ScreenshotSize = 0;
 			return false;
 		}
 		if (vkBindBufferMemory(_Device, _ScreenshotBuffer, _ScreenshotMemory, 0) != VK_SUCCESS ||
@@ -3112,6 +3129,7 @@ bool CDriverVulkan::recordScreenshotCopy(VkCommandBuffer cmd)
 			_ScreenshotBuffer = VK_NULL_HANDLE;
 			_ScreenshotMemory = VK_NULL_HANDLE;
 			_ScreenshotMapped = nullptr;
+			_ScreenshotSize = 0;
 			return false;
 		}
 		_ScreenshotSize = size;
@@ -3152,7 +3170,10 @@ void CDriverVulkan::writeScreenshot(const char *path)
 {
 	const VkDeviceSize size = (VkDeviceSize)_SwapchainExtent.width * _SwapchainExtent.height * 4;
 	if (!_ScreenshotMapped || _ScreenshotSize < size)
+	{
+		nlwarning("Vulkan: screenshot not written: staging buffer unavailable or too small");
 		return;
+	}
 	FILE *fp = fopen(path, "wb");
 	if (!fp)
 		return;
