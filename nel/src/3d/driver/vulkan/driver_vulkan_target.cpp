@@ -296,6 +296,15 @@ bool CDriverVulkan::beginScenePass(VkCommandBuffer cmd, bool first)
 		attachments[1].colorAttachment = 1;
 		attachments[1].clearValue.depthStencil.depth = _ClearDepth;
 		attachments[1].clearValue.depthStencil.stencil = (uint32)_ClearStencil;
+		// vkCmdClearAttachments is affected by the scissor test, and this is the
+		// first command of a new frame: no scissor has been recorded in this
+		// command buffer yet. Give the clear an explicit full-screen scissor;
+		// applyViewportScissor() below then sets the engine's one.
+		VkRect2D clearScissor;
+		clearScissor.offset.x = 0;
+		clearScissor.offset.y = 0;
+		clearScissor.extent = extent;
+		vkCmdSetScissor(cmd, 0, 1, &clearScissor);
 		VkClearRect rect;
 		memset(&rect, 0, sizeof(rect));
 		rect.rect.offset.x = 0;

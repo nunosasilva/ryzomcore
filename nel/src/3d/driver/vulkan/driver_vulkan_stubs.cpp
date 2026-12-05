@@ -35,6 +35,11 @@ void CDriverVulkan::endDialogMode()
 
 bool CDriverVulkan::supportMonitorColorProperties() const
 {
+	// The final pass is created lazily and a failure is latched, falling back to
+	// the plain swapchain pass. Report support unconditionally: reporting false
+	// after such a failure would also stop the client from calling
+	// setMonitorColorProperties(), which is what clears the latch when the ramp
+	// goes all-zero (same reasoning as the GL3 driver).
 	return true;
 }
 

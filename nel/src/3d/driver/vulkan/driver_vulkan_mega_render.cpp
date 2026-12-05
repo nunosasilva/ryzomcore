@@ -118,8 +118,12 @@ void CDriverVulkan::fillMegaPipelineKey(CPipelineKey &key)
 {
 	// Pipelines are render-pass specific: the swapchain pass and the offscreen
 	// pass have different colour formats, so the target selector is part of the
-	// key. Every draw path finishes its key here, hence the assignment here.
-	key.Target = _RenderTargetInfo ? 1 : 0;
+	// key. The monitor-color scene target is rendered through _OffscreenRenderPass
+	// as well, so it must take the offscreen variant even though no engine render
+	// target is bound. Every draw path finishes its key here, hence the
+	// assignment here.
+	const bool scenePass = _MonitorColorActive && _ScenePassBeganThisFrame;
+	key.Target = (_RenderTargetInfo || scenePass) ? 1 : 0;
 
 	bool cube = false;
 	const bool materialOk = canUseMegaPath(cube);

@@ -1501,6 +1501,12 @@ private:
 	/// in recordFinalPass() (only once the ramp is actually used); destroyed in
 	/// destroySwapchain().
 	std::vector<VkFramebuffer>	_FinalFramebuffers;
+	/// One flag per swapchain image: set once the image has been submitted at
+	/// least once (both the plain swapchain pass and the final pass leave it in
+	/// PRESENT_SRC_KHR). The final pass declares PRESENT_SRC_KHR as its initial
+	/// layout, which is only valid after that; a freshly created image starts in
+	/// UNDEFINED and is transitioned by recordFinalPass() on first use.
+	std::vector<uint8_t>	_SwapchainImagePresented;
 	/// One descriptor pool list per frame slot. A draw allocates one set from
 	/// the last pool; a frame with more draws than the current pool holds adds
 	/// another pool, and all of them are reset (not recreated) when the frame

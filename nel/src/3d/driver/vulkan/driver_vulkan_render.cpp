@@ -1007,43 +1007,47 @@ static const char *s_FinalVertexShader =
 
 /// Per-channel ramp, identical to the Windows SetDeviceGammaRamp formula
 /// (contrast around 0.5 with pow(3, contrast), gamma exponent, luminosity
-/// offset, clamped to [0, 1]).
+/// offset, clamped to [0, 1]). The contrast scale and gamma exponent are
+/// precomputed on the CPU, so the shader needs one pow() per channel instead
+/// of three.
 static const char *s_FinalFragmentShader =
 	"#version 450\n"
 	"layout(location = 0) in vec2 vUv;\n"
 	"layout(location = 0) out vec4 outColor;\n"
 	"layout(binding = 0) uniform sampler2D uScene;\n"
 	"layout(push_constant) uniform PushConsts {\n"
-	"    vec3 contrast;\n"
+	"    vec3 contrastScale;\n"
 	"    vec3 luminosity;\n"
-	"    vec3 gamma;\n"
+	"    vec3 gammaExp;\n"
 	"} pc;\n"
-	"float ramp(float v, float contrast, float luminosity, float gamma) {\n"
-	"    v = max(0.0, (v - 0.5) * pow(3.0, contrast) + 0.5);\n"
-	"    v = pow(v, gamma > 0.0 ? 1.0 - 3.0 * gamma / 4.0 : 1.0 - gamma);\n"
+	"float ramp(float v, float contrastScale, float luminosity, float gammaExp) {\n"
+	"    v = max(0.0, (v - 0.5) * contrastScale + 0.5);\n"
+	"    v = pow(v, gammaExp);\n"
 	"    v = v + luminosity / 2.0;\n"
 	"    return clamp(v, 0.0, 1.0);\n"
 	"}\n"
 	"void main() {\n"
 	"    vec4 color = texture(uScene, vUv);\n"
 	"    vec3 value = color.rgb;\n"
-	"    value.r = ramp(value.r, pc.contrast.r, pc.luminosity.r, pc.gamma.r);\n"
-	"    value.g = ramp(value.g, pc.contrast.g, pc.luminosity.g, pc.gamma.g);\n"
-	"    value.b = ramp(value.b, pc.contrast.b, pc.luminosity.b, pc.gamma.b);\n"
+	"    value.r = ramp(value.r, pc.contrastScale.r, pc.luminosity.r, pc.gammaExp.r);\n"
+	"    value.g = ramp(value.g, pc.contrastScale.g, pc.luminosity.g, pc.gammaExp.g);\n"
+	"    value.b = ramp(value.b, pc.contrastScale.b, pc.luminosity.b, pc.gammaExp.b);\n"
 	"    outColor = vec4(value, color.a);\n"
 	"}\n";
 
 /// Push-constant layout shared with s_FinalFragmentShader. A vec3 in a push
 /// constant block occupies 16 bytes (12 + padding), so the three 3-float
 /// arrays step by 16 bytes (offsets 0/16/32); the padding is required for the
-/// std140/push-constant layout, not just decoration.
+/// std140/push-constant layout, not just decoration. contrastScale is
+/// pow(3, Contrast[c]), gammaExp is the gamma exponent, both computed in
+/// recordFinalPass() from the values set by setMonitorColorProperties().
 struct SMonColorPushConstants
 {
-	float contrast[3];
+	float contrastScale[3];
 	float pad0;
 	float luminosity[3];
 	float pad1;
-	float gamma[3];
+	float gammaExp[3];
 	float pad2;
 };
 
@@ -1098,13 +1102,13 @@ bool CDriverVulkan::ensureFinalPass()
 		return false;
 	}
 
-	// Clamp + linear: samples the scene image 1:1 and must not wrap its edges.
+	// Clamp + nearest: samples the scene image 1:1 and must not wrap its edges.
 	VkSamplerCreateInfo sci;
 	memset(&sci, 0, sizeof(sci));
 	sci.sType = VK_STRUCTURE_TYPE_SAMPLER_CREATE_INFO;
-	sci.magFilter = VK_FILTER_LINEAR;
-	sci.minFilter = VK_FILTER_LINEAR;
-	sci.mipmapMode = VK_SAMPLER_MIPMAP_MODE_LINEAR;
+	sci.magFilter = VK_FILTER_NEAREST;
+	sci.minFilter = VK_FILTER_NEAREST;
+	sci.mipmapMode = VK_SAMPLER_MIPMAP_MODE_NEAREST;
 	sci.addressModeU = VK_SAMPLER_ADDRESS_MODE_CLAMP_TO_EDGE;
 	sci.addressModeV = VK_SAMPLER_ADDRESS_MODE_CLAMP_TO_EDGE;
 	sci.addressModeW = VK_SAMPLER_ADDRESS_MODE_CLAMP_TO_EDGE;
@@ -1317,6 +1321,29 @@ void CDriverVulkan::recordFinalPass(VkCommandBuffer cmd)
 		VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT, 0, 0, NULL, 0, NULL, 1, &barrier);
 	scene.Texture.Layout = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
 
+	// A swapchain image starts in UNDEFINED. _FinalPassRenderPass expects
+	// PRESENT_SRC_KHR (the layout a presented image is left in); on the first
+	// use of each image, transition it once before the pass. The final pass
+	// overwrites every pixel, so the content is irrelevant.
+	if (_ImageIndex < _SwapchainImagePresented.size() && !_SwapchainImagePresented[_ImageIndex])
+	{
+		VkImageMemoryBarrier initialBarrier;
+		memset(&initialBarrier, 0, sizeof(initialBarrier));
+		initialBarrier.sType = VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER;
+		initialBarrier.oldLayout = VK_IMAGE_LAYOUT_UNDEFINED;
+		initialBarrier.newLayout = VK_IMAGE_LAYOUT_PRESENT_SRC_KHR;
+		initialBarrier.srcQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
+		initialBarrier.dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
+		initialBarrier.image = _SwapchainImages[_ImageIndex];
+		initialBarrier.subresourceRange.aspectMask = VK_IMAGE_ASPECT_COLOR_BIT;
+		initialBarrier.subresourceRange.levelCount = 1;
+		initialBarrier.subresourceRange.layerCount = 1;
+		initialBarrier.srcAccessMask = 0;
+		initialBarrier.dstAccessMask = 0;
+		vkCmdPipelineBarrier(cmd, VK_PIPELINE_STAGE_TOP_OF_PIPE_BIT,
+			VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT, 0, 0, NULL, 0, NULL, 1, &initialBarrier);
+	}
+
 	VkExtent2D extent = _SwapchainExtent;
 	VkRenderPassBeginInfo rbi;
 	memset(&rbi, 0, sizeof(rbi));
@@ -1373,9 +1400,12 @@ void CDriverVulkan::recordFinalPass(VkCommandBuffer cmd)
 	memset(&push, 0, sizeof(push));
 	for (uint i = 0; i < 3; ++i)
 	{
-		push.contrast[i] = _MonitorColor.Contrast[i];
+		// One pow() per channel and frame on the CPU instead of three per pixel.
+		push.contrastScale[i] = (float)pow(3.0, (double)_MonitorColor.Contrast[i]);
 		push.luminosity[i] = _MonitorColor.Luminosity[i];
-		push.gamma[i] = _MonitorColor.Gamma[i];
+		push.gammaExp[i] = _MonitorColor.Gamma[i] > 0.0f
+			? 1.0f - 3.0f * _MonitorColor.Gamma[i] / 4.0f
+			: 1.0f - _MonitorColor.Gamma[i];
 	}
 	vkCmdPushConstants(cmd, _FinalPipelineLayout, VK_SHADER_STAGE_FRAGMENT_BIT, 0, sizeof(push), &push);
 	vkCmdDraw(cmd, 3, 1, 0, 0);

@@ -1086,6 +1086,7 @@ bool CDriverVulkan::createSwapchain()
 	_SwapchainImages.resize(imageCount);
 	vkGetSwapchainImagesKHR(_Device, _Swapchain, &imageCount, &_SwapchainImages[0]);
 
+	_SwapchainImagePresented.assign(imageCount, 0);
 	_SwapchainViews.resize(imageCount);
 	for (uint i = 0; i < imageCount; ++i)
 	{
@@ -1487,6 +1488,7 @@ void CDriverVulkan::destroySwapchain()
 		if (_SwapchainViews[i]) vkDestroyImageView(_Device, _SwapchainViews[i], NULL);
 	_SwapchainViews.clear();
 	_SwapchainImages.clear();
+	_SwapchainImagePresented.clear();
 	destroyDepthResources();
 	// The render pass only depends on the attachment formats, which do not change
 	// with the swapchain size: keep it (and therefore every cached pipeline).
@@ -2687,6 +2689,11 @@ bool CDriverVulkan::swapBuffers()
 	_LastSubmitResult = submit;
 	if (!checkVk(submit, "vkQueueSubmit"))
 		return false;
+	// The submitted frame leaves the acquired image in PRESENT_SRC_KHR (the
+	// final layout of both the plain swapchain pass and the final pass). The
+	// next use of this image may rely on that initial layout.
+	if (_ImageIndex < _SwapchainImagePresented.size())
+		_SwapchainImagePresented[_ImageIndex] = 1;
 
 	// The loading phase can fill the staging ring to tens of MiB in one frame;
 	// in game the texture traffic is a few KiB of font-glyph updates per frame.
