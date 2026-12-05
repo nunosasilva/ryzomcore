@@ -952,6 +952,9 @@ bool CDriverGL::swapBuffers()
 
 	// Contrast / luminosity / gamma post-process pass (no-op when all values
 	// are zero or the pass already ran this frame, e.g. for a screenshot).
+	// Deliberately not gated on _WndActive: it is focus state on Windows and
+	// is not maintained by the macOS window code; the zero-size window case
+	// is skipped inside applyToneMapPass().
 	if (!_ToneMapAppliedThisFrame && monitorColorPropertiesActive())
 	{
 		if (applyToneMapPass())

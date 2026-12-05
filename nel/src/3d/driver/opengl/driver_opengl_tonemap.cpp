@@ -252,6 +252,16 @@ bool CDriverGL::applyToneMapPass()
 	if (_ToneMapBroken)
 		return false;
 
+	// Only post-process the default backbuffer. When rendering to a texture
+	// target the readback is not the frame the user sees.
+	if (_RenderTargetFBO || _TextureTarget)
+		return false;
+
+	uint32 width = 0, height = 0;
+	getWindowSize(width, height);
+	if (width == 0 || height == 0)
+		return false;
+
 	// Save the program state before ensureToneMapPass(): compiling the
 	// programs disables the vertex and fragment program stages, and the
 	// legacy driver's _LastSetupped* pointers are not the active state.
@@ -261,22 +271,6 @@ bool CDriverGL::applyToneMapPass()
 	NLMISC::CRefPtr<CPixelProgram> savedPP = _LastSetuppedPP;
 
 	if (!ensureToneMapPass())
-	{
-		restoreToneMapPrograms(vpWasEnabled, savedVP, ppWasEnabled, savedPP);
-		return false;
-	}
-
-	// Only post-process the default backbuffer. When rendering to a texture
-	// target the readback is not the frame the user sees.
-	if (_RenderTargetFBO || _TextureTarget)
-	{
-		restoreToneMapPrograms(vpWasEnabled, savedVP, ppWasEnabled, savedPP);
-		return false;
-	}
-
-	uint32 width = 0, height = 0;
-	getWindowSize(width, height);
-	if (width == 0 || height == 0)
 	{
 		restoreToneMapPrograms(vpWasEnabled, savedVP, ppWasEnabled, savedPP);
 		return false;
@@ -301,6 +295,10 @@ bool CDriverGL::applyToneMapPass()
 	// overwritten. Later frames early-return here.
 	if (resized)
 	{
+		// bUpload=false allocates the GL storage without uploading the
+		// zero-filled CPU bitmap. The texture is always RGBA/RGBA8888, so
+		// setupTextureEx's RGBA-conversion fallback (which forces an upload)
+		// is not taken. allUploaded is an unused out-parameter.
 		bool allUploaded = false;
 		if (!setupTextureEx(*_ToneMapTexture, false, allUploaded))
 		{
