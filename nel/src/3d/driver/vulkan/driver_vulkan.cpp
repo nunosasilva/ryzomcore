@@ -2668,11 +2668,15 @@ bool CDriverVulkan::swapBuffers()
 		else
 			wantScreenshot = _SwapBufferCounter == (uint64)_ScreenshotFrame;
 	}
-	// Only copy the swapchain image when this frame wrote it: on a scene-pass
-	// failure the image may hold stale content (a valid layout after the
-	// first-use barrier, but not the current frame).
-	if (wantScreenshot && wroteSwapchain)
+	// Only copy (and later write) the swapchain image when this frame wrote it:
+	// on a scene-pass failure the image may hold stale content (a valid layout
+	// after the first-use barrier, but not the current frame). Gating the copy
+	// alone would still write the previous copy's staging buffer to the file.
+	const bool screenshotCopied = wantScreenshot && wroteSwapchain;
+	if (screenshotCopied)
 		recordScreenshotCopy(cmd);
+	else if (wantScreenshot)
+		nlwarning("Vulkan: screenshot skipped, this frame did not write the swapchain image");
 
 	if (!checkVk(vkEndCommandBuffer(cmd), "vkEndCommandBuffer"))
 		return false;
@@ -2735,7 +2739,7 @@ bool CDriverVulkan::swapBuffers()
 		_StagingRingIdleFrames = 0;
 	}
 
-	if (wantScreenshot)
+	if (screenshotCopied)
 	{
 		vkWaitForFences(_Device, 1, &_Fences[frame], VK_TRUE, UINT64_MAX);
 		if (_ScreenshotEvery)
