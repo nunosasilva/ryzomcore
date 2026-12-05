@@ -2668,7 +2668,10 @@ bool CDriverVulkan::swapBuffers()
 		else
 			wantScreenshot = _SwapBufferCounter == (uint64)_ScreenshotFrame;
 	}
-	if (wantScreenshot)
+	// Only copy the swapchain image when this frame wrote it: on a scene-pass
+	// failure the image may hold stale content (a valid layout after the
+	// first-use barrier, but not the current frame).
+	if (wantScreenshot && wroteSwapchain)
 		recordScreenshotCopy(cmd);
 
 	if (!checkVk(vkEndCommandBuffer(cmd), "vkEndCommandBuffer"))

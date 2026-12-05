@@ -337,6 +337,9 @@ CDriverGL3::CDriverGL3()
 	_ToneMapMaterial = nullptr;
 	_ToneMapTexture = nullptr;
 	_ToneMapVB = nullptr;
+	// _ToneMapUB/_ToneMapUBFormat are CSmartPtrs: nulling them releases the last
+	// reference and deletes the objects (the PP sources' references were dropped
+	// when the programs were deleted above). No explicit delete is needed.
 	_ToneMapUB = nullptr;
 	_ToneMapUBFormat = nullptr;
 	_ToneMapContrastOffset = -1;
@@ -1484,9 +1487,9 @@ const std::string kToneMapPPSourceGLSL330 =
 	"#version 330\n"
 	"#extension GL_ARB_separate_shader_objects : enable\n"
 	"layout(location = 8) smooth in vec2 fragUv0;\n"
-	"out vec4 fragColor;\n"
+	"layout(location = 0) out vec4 fragColor;\n"
 	"uniform sampler2D sampler0;\n"
-	"// ContrastScale, luminosity, GammaExp from NlContrastGamma (UBO)\n"
+	"// ContrastScale, Luminosity, GammaExp from NlContrastGamma (UBO)\n"
 	"void main()\n"
 	"{\n"
 	+ std::string(kToneMapRampBody)

@@ -1294,6 +1294,33 @@ bool CDriverVulkan::recordFinalPass(VkCommandBuffer cmd, bool &transitioned)
 	if (!_FrameOpen || !_ScenePassBeganThisFrame)
 		return false;
 	_ScenePassBeganThisFrame = false;
+
+	// A swapchain image starts in UNDEFINED. _FinalPassRenderPass expects
+	// PRESENT_SRC_KHR (the layout a presented image is left in); on the first
+	// use of each image, transition it once before anything else. This is done
+	// ahead of the defensive checks below, so even an early return leaves the
+	// image in a presentable layout (stale/undefined content, never an invalid
+	// layout), and the caller marks it as presented after the submit.
+	if (_ImageIndex < _SwapchainImagePresented.size() && !_SwapchainImagePresented[_ImageIndex])
+	{
+		VkImageMemoryBarrier initialBarrier;
+		memset(&initialBarrier, 0, sizeof(initialBarrier));
+		initialBarrier.sType = VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER;
+		initialBarrier.oldLayout = VK_IMAGE_LAYOUT_UNDEFINED;
+		initialBarrier.newLayout = VK_IMAGE_LAYOUT_PRESENT_SRC_KHR;
+		initialBarrier.srcQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
+		initialBarrier.dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
+		initialBarrier.image = _SwapchainImages[_ImageIndex];
+		initialBarrier.subresourceRange.aspectMask = VK_IMAGE_ASPECT_COLOR_BIT;
+		initialBarrier.subresourceRange.levelCount = 1;
+		initialBarrier.subresourceRange.layerCount = 1;
+		initialBarrier.srcAccessMask = 0;
+		initialBarrier.dstAccessMask = 0;
+		vkCmdPipelineBarrier(cmd, VK_PIPELINE_STAGE_TOP_OF_PIPE_BIT,
+			VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT, 0, 0, NULL, 0, NULL, 1, &initialBarrier);
+		transitioned = true;
+	}
+
 	if (!ensureFinalPass())
 		return false;
 
@@ -1332,32 +1359,6 @@ bool CDriverVulkan::recordFinalPass(VkCommandBuffer cmd, bool &transitioned)
 	vkCmdPipelineBarrier(cmd, VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT,
 		VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT, 0, 0, NULL, 0, NULL, 1, &barrier);
 	scene.Texture.Layout = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
-
-	// A swapchain image starts in UNDEFINED. _FinalPassRenderPass expects
-	// PRESENT_SRC_KHR (the layout a presented image is left in); on the first
-	// use of each image, transition it once before the pass. Done before the
-	// descriptor allocation so a failure below still leaves the image in a
-	// presentable layout; the present then shows stale/undefined content, not an
-	// invalid layout.
-	if (_ImageIndex < _SwapchainImagePresented.size() && !_SwapchainImagePresented[_ImageIndex])
-	{
-		VkImageMemoryBarrier initialBarrier;
-		memset(&initialBarrier, 0, sizeof(initialBarrier));
-		initialBarrier.sType = VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER;
-		initialBarrier.oldLayout = VK_IMAGE_LAYOUT_UNDEFINED;
-		initialBarrier.newLayout = VK_IMAGE_LAYOUT_PRESENT_SRC_KHR;
-		initialBarrier.srcQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
-		initialBarrier.dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
-		initialBarrier.image = _SwapchainImages[_ImageIndex];
-		initialBarrier.subresourceRange.aspectMask = VK_IMAGE_ASPECT_COLOR_BIT;
-		initialBarrier.subresourceRange.levelCount = 1;
-		initialBarrier.subresourceRange.layerCount = 1;
-		initialBarrier.srcAccessMask = 0;
-		initialBarrier.dstAccessMask = 0;
-		vkCmdPipelineBarrier(cmd, VK_PIPELINE_STAGE_TOP_OF_PIPE_BIT,
-			VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT, 0, 0, NULL, 0, NULL, 1, &initialBarrier);
-		transitioned = true;
-	}
 
 	// Allocate and write the descriptor set before beginning the final pass: if
 	// the pool is exhausted, the scene keeps the previous frame (the image is in
