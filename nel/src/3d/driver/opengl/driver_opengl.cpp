@@ -339,6 +339,7 @@ CDriverGL::CDriverGL()
 	_ToneMapVB = nullptr;
 	_ToneMapAppliedThisFrame = false;
 	_ToneMapBroken = false;
+	_ColorMask[0] = _ColorMask[1] = _ColorMask[2] = _ColorMask[3] = true;
 
 	std::fill(_StageSupportEMBM, _StageSupportEMBM + IDRV_MAT_MAXTEXTURES, false);
 
@@ -859,6 +860,10 @@ bool CDriverGL::clearStencilBuffer(sint stencilval)
 void CDriverGL::setColorMask (bool bRed, bool bGreen, bool bBlue, bool bAlpha)
 {
 	H_AUTO_OGL(CDriverGL_setColorMask )
+	_ColorMask[0] = bRed;
+	_ColorMask[1] = bGreen;
+	_ColorMask[2] = bBlue;
+	_ColorMask[3] = bAlpha;
 	glColorMask (bRed, bGreen, bBlue, bAlpha);
 }
 

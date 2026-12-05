@@ -1739,9 +1739,14 @@ private:
 	// non-zero ramp may retry) and in releaseToneMapPass().
 	bool					_ToneMapBroken;
 
+	// Current color write mask, tracked so the pass does not need a
+	// synchronous glGetBooleanv() every frame.
+	bool					_ColorMask[4];
+
 	bool					monitorColorPropertiesActive() const;
 	bool					ensureToneMapPass();
 	bool					applyToneMapPass();
+	void					restoreToneMapPrograms(bool vpWasEnabled, CVertexProgram *vp, bool ppWasEnabled, CPixelProgram *pp);
 	void					releaseToneMapPass();
 	// @}
 

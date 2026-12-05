@@ -3378,6 +3378,11 @@ bool CDriverGL::setMonitorColorProperties (const CMonitorColorProperties &proper
 		nlwarning ("(CDriverGL::setMonitorColorProperties): can't create DC");
 	}
 
+#elif defined(USE_OPENGLES)
+	// The GLES build has no ARB vertex/fragment programs, so the pass is not
+	// available there.
+	return false;
+
 #else
 	// Linux and macOS use the backbuffer post-process pass instead of a
 	// display gamma ramp. Store the values and precompute the per-channel

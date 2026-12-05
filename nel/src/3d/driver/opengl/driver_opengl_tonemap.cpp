@@ -214,6 +214,28 @@ bool CDriverGL::ensureToneMapPass()
 }
 
 // ***************************************************************************
+void CDriverGL::restoreToneMapPrograms(bool vpWasEnabled, CVertexProgram *vp, bool ppWasEnabled, CPixelProgram *pp)
+{
+	// Restore the programs that were actually active before the pass, not the
+	// legacy driver's cached "last set" pointers (which are not cleared when a
+	// program is deactivated).
+	if (vpWasEnabled && vp)
+		activeVertexProgram(vp);
+	else
+		activeVertexProgram(nullptr);
+	if (ppWasEnabled && pp)
+		activePixelProgram(pp);
+	else
+		activePixelProgram(nullptr);
+
+	// Restore the cached pointers too: activeVertexProgram(nullptr) and
+	// activePixelProgram(nullptr) intentionally leave them on the last
+	// activated program.
+	_LastSetuppedVP = vp;
+	_LastSetuppedPP = pp;
+}
+
+// ***************************************************************************
 bool CDriverGL::applyToneMapPass()
 {
 #ifdef USE_OPENGLES
@@ -227,18 +249,36 @@ bool CDriverGL::applyToneMapPass()
 
 	if (_ToneMapBroken)
 		return false;
+
+	// Save the program state before ensureToneMapPass(): compiling the
+	// programs disables the vertex and fragment program stages, and the
+	// legacy driver's _LastSetupped* pointers are not the active state.
+	const bool vpWasEnabled = _VertexProgramEnabled;
+	const bool ppWasEnabled = _PixelProgramEnabled;
+	NLMISC::CRefPtr<CVertexProgram> savedVP = _LastSetuppedVP;
+	NLMISC::CRefPtr<CPixelProgram> savedPP = _LastSetuppedPP;
+
 	if (!ensureToneMapPass())
+	{
+		restoreToneMapPrograms(vpWasEnabled, savedVP, ppWasEnabled, savedPP);
 		return false;
+	}
 
 	// Only post-process the default backbuffer. When rendering to a texture
 	// target the readback is not the frame the user sees.
 	if (_RenderTargetFBO || _TextureTarget)
+	{
+		restoreToneMapPrograms(vpWasEnabled, savedVP, ppWasEnabled, savedPP);
 		return false;
+	}
 
 	uint32 width = 0, height = 0;
 	getWindowSize(width, height);
 	if (width == 0 || height == 0)
+	{
+		restoreToneMapPrograms(vpWasEnabled, savedVP, ppWasEnabled, savedPP);
 		return false;
+	}
 
 	// Copy the backbuffer into a power-of-two texture. The extra border is
 	// never sampled: the vertex program maps [0, 1] to [0, width/texWidth] x
@@ -261,6 +301,7 @@ bool CDriverGL::applyToneMapPass()
 	{
 		nlwarning("OpenGL: tone map copy texture setup failed; disabling the pass until the ramp is set to all-zero");
 		_ToneMapBroken = true;
+		restoreToneMapPrograms(vpWasEnabled, savedVP, ppWasEnabled, savedPP);
 		return false;
 	}
 	CTextureDrvInfosGL *gltext = (CTextureDrvInfosGL*)(ITextureDrvInfos*)_ToneMapTexture->TextureDrvShare->DrvTexture;
@@ -268,6 +309,7 @@ bool CDriverGL::applyToneMapPass()
 	{
 		nlwarning("OpenGL: tone map copy texture has no driver object; disabling the pass until the ramp is set to all-zero");
 		_ToneMapBroken = true;
+		restoreToneMapPrograms(vpWasEnabled, savedVP, ppWasEnabled, savedPP);
 		return false;
 	}
 	_DriverGLStates.activeTextureARB(0);
@@ -282,19 +324,29 @@ bool CDriverGL::applyToneMapPass()
 	_CurrentTexture[0] = nullptr;
 	_CurrentTextureInfoGL[0] = nullptr;
 
-	// Save the state the pass touches. The legacy driver caches some of it,
-	// so the cached values must be restored (or invalidated) together with
-	// the raw GL state.
+	// Save the remaining state the pass touches. The legacy driver caches
+	// some of it, so the cached values must be restored (or invalidated)
+	// together with the raw GL state.
 	CViewport savedViewport = _CurrViewport;
 	CScissor savedScissor = _CurrScissor;
-	NLMISC::CRefPtr<CVertexProgram> savedVP = _LastSetuppedVP;
-	NLMISC::CRefPtr<CPixelProgram> savedPP = _LastSetuppedPP;
-	GLboolean savedColorMask[4];
-	glGetBooleanv(GL_COLOR_WRITEMASK, savedColorMask);
+	const bool savedFog = _FogEnabled;
+	const TPolygonMode savedPolygonMode = _PolygonMode;
+	const bool savedColorMask[4] = { _ColorMask[0], _ColorMask[1], _ColorMask[2], _ColorMask[3] };
+	const GLboolean stencilWasEnabled = glIsEnabled(GL_STENCIL_TEST);
+	const uint savedClipPlaneMask = _UserClipPlaneEnableMask;
 
 	setupViewport(CViewport());
 	setupScissor(CScissor());
 	setColorMask(true, true, true, true);
+	enableFog(false);
+	setPolygonMode(Filled);
+	if (stencilWasEnabled)
+		glDisable(GL_STENCIL_TEST);
+	for (uint i = 0; i < CDriverGLStates::MaxClipPlanes; ++i)
+	{
+		if (savedClipPlaneMask & (1u << i))
+			enableClipPlane(i, false);
+	}
 
 	bool ok = false;
 	if (activeVertexProgram(_ToneMapVP) && activePixelProgram(_ToneMapPP))
@@ -312,7 +364,6 @@ bool CDriverGL::applyToneMapPass()
 			// Bind the copy explicitly on unit 0; the material's Program path
 			// also does this, but doing it here keeps the sampler independent
 			// of the material texture-stage bookkeeping.
-			CTextureDrvInfosGL *gltext = (CTextureDrvInfosGL*)(ITextureDrvInfos*)_ToneMapTexture->TextureDrvShare->DrvTexture;
 			_DriverGLStates.activeTextureARB(0);
 			nglActiveTextureARB(GL_TEXTURE0_ARB);
 			_DriverGLStates.setTextureMode(CDriverGLStates::Texture2D);
@@ -323,18 +374,22 @@ bool CDriverGL::applyToneMapPass()
 		}
 	}
 
-	// Restore the caller's programs and the 2D state.
-	activeVertexProgram(savedVP);
-	activePixelProgram(savedPP);
-	// The legacy driver's ARB activation path does not clear the cached
-	// program pointers when deactivating; keep them consistent with the
-	// restored state so the next frame's array/material setup sees the truth.
-	_LastSetuppedVP = savedVP;
-	_LastSetuppedPP = savedPP;
+	// Restore the caller's state. The clip planes must be restored before the
+	// programs: activeVertexProgram() picks the clip variant based on the
+	// plane mask, and the user's program may have been the clip variant.
 	setupViewport(savedViewport);
 	setupScissor(savedScissor);
-	setColorMask(savedColorMask[0] != GL_FALSE, savedColorMask[1] != GL_FALSE,
-		savedColorMask[2] != GL_FALSE, savedColorMask[3] != GL_FALSE);
+	setColorMask(savedColorMask[0], savedColorMask[1], savedColorMask[2], savedColorMask[3]);
+	enableFog(savedFog);
+	setPolygonMode(savedPolygonMode);
+	if (stencilWasEnabled)
+		glEnable(GL_STENCIL_TEST);
+	for (uint i = 0; i < CDriverGLStates::MaxClipPlanes; ++i)
+	{
+		if (savedClipPlaneMask & (1u << i))
+			enableClipPlane(i, true);
+	}
+	restoreToneMapPrograms(vpWasEnabled, savedVP, ppWasEnabled, savedPP);
 
 	// Invalidate the driver caches that now describe our material, vertex
 	// buffer and texture, so the next draw rebinds its own objects.
@@ -358,7 +413,9 @@ void CDriverGL::releaseToneMapPass()
 {
 	_ToneMapAppliedThisFrame = false;
 
-	// Forget any cached reference to the objects deleted below.
+	// Forget any cached reference to the objects deleted below. No draw
+	// follows releaseToneMapPass(), but a future runtime call site must not
+	// leave the driver pointing at the deleted VB.
 	if (_LastSetuppedVP == _ToneMapVP)
 		_LastSetuppedVP = nullptr;
 	if (_LastSetuppedPP == _ToneMapPP)
@@ -370,6 +427,9 @@ void CDriverGL::releaseToneMapPass()
 		_CurrentTexture[0] = nullptr;
 		_CurrentTextureInfoGL[0] = nullptr;
 	}
+	_CurrentVertexBufferHard = nullptr;
+	_LastSetupGLArrayVertexProgram = false;
+	_LastVB.VBMode = CVertexBufferInfo::TVBModeNone;
 
 	if (_ToneMapMaterial)
 	{
