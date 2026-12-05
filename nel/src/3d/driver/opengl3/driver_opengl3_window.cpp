@@ -2783,8 +2783,8 @@ bool CDriverGL3::supportMonitorColorProperties () const
 	// (Contrast/Luminosity/Gamma) applied in swapBuffers() and at screenshot time.
 	//
 	// Report support unconditionally: the pass is created lazily and a creation
-	// failure is latched and falls back to the plain frame. Reporting false after
-	// such a failure would also stop the client from calling
+	// or draw failure is latched and falls back to the plain frame. Reporting
+	// false after such a failure would also stop the client from calling
 	// setMonitorColorProperties(), which is what clears the latch when the ramp
 	// goes all-zero, so the control would become unrecoverable.
 	return true;

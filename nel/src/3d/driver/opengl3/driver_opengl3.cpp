@@ -1597,7 +1597,7 @@ bool CDriverGL3::ensureToneMapPass()
 	// Copy texture (recreated per size change; releasable, no mipmaps).
 	_ToneMapTexture = new CTextureBlank();
 	_ToneMapTexture->setReleasable(false);
-	_ToneMapTexture->setFilterMode(ITexture::Nearest, ITexture::LinearMipMapOff);
+	_ToneMapTexture->setFilterMode(ITexture::Nearest, ITexture::NearestMipMapOff);
 	_ToneMapTexture->setWrapS(ITexture::Clamp);
 	_ToneMapTexture->setWrapT(ITexture::Clamp);
 	_ToneMapTexture->setUploadFormat(ITexture::RGBA8888);
@@ -1706,7 +1706,8 @@ bool CDriverGL3::applyToneMapPass()
 	// Draw with the default viewport/scissor over the full screen.
 	if (activeVertexProgram(_ToneMapVP) && activePixelProgram(_ToneMapPP)
 		&& bindUniformBuffer(UBBindingPixelProgram, _ToneMapUB)
-		&& activeVertexBuffer(*_ToneMapVB))
+		&& activeVertexBuffer(*_ToneMapVB)
+		&& _CurrentVertexBufferGL != nullptr && !_CurrentVertexBufferGL->isInvalid())
 	{
 		// Upload the UBO now. renderRawQuads() -> setupMaterial() would flush it
 		// as well (via setupBuiltinPrograms), but doing it here keeps the upload
@@ -1740,7 +1741,6 @@ void CDriverGL3::releaseToneMapPass()
 	// objects deleted below; forget them so a later draw rebinds (and a stale
 	// pointer never outlives the material/VB/texture).
 	_CurrentMaterial = nullptr;
-	_CurrentMaterialSupportedShader = CMaterial::Normal;
 	_CurrentVertexBufferGL = nullptr;
 	_CurrentTexture[0] = nullptr;
 	_CurrentTextureInfoGL[0] = nullptr;

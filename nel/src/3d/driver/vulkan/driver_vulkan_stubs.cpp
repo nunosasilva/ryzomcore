@@ -58,10 +58,10 @@ bool CDriverVulkan::setMonitorColorProperties(const CMonitorColorProperties &pro
 		}
 	}
 	// The ramp is disabled while the values are all zero. Toggling to all-zero
-	// clears both failure latches so a subsequent non-zero ramp retries — the
-	// same pattern as the GL3 _ToneMapBroken latch. Their failure paths destroy
-	// the partial objects and null the handles before latching, so a retry
-	// starts clean.
+	// clears the failure latches so a subsequent non-zero ramp retries — the same
+	// pattern as the GL3 _ToneMapBroken latch. ensureFinalPass() destroys and
+	// nulls its partial objects before latching; a partial scene target is
+	// destroyed in beginScenePass() before its latch is set.
 	if (!_MonitorColorActive)
 	{
 		_FinalPassBroken = false;

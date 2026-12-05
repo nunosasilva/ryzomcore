@@ -1281,11 +1281,13 @@ bool CDriverVulkan::ensureFinalFramebuffers()
 /// End-of-frame present pass: samples the scene target and draws the ramped
 /// image into the swapchain image. Runs after vkCmdEndRenderPass() in
 /// swapBuffers() and before the screenshot copy, so the screenshot sees the
-/// post-processed frame. Returns true when the swapchain image was written
-/// (the caller then marks it as presented for the first-use layout tracking);
-/// on failure the image is left untouched.
-bool CDriverVulkan::recordFinalPass(VkCommandBuffer cmd)
+/// post-processed frame. Returns true when the swapchain image was written;
+/// 'transitioned' is set when the first-use barrier was recorded, in which case
+/// the image is presentable even if the draw did not happen. On failure before
+/// that barrier the image is left untouched.
+bool CDriverVulkan::recordFinalPass(VkCommandBuffer cmd, bool &transitioned)
 {
+	transitioned = false;
 	// The main-target choice was made by beginMainPass() and is captured by
 	// _ScenePassBeganThisFrame; a live monitor-color change must not switch the
 	// target mid-frame.
@@ -1331,33 +1333,12 @@ bool CDriverVulkan::recordFinalPass(VkCommandBuffer cmd)
 		VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT, 0, 0, NULL, 0, NULL, 1, &barrier);
 	scene.Texture.Layout = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
 
-	// Allocate and write the descriptor set before touching the swapchain image:
-	// a failure here must leave the acquired image in whatever layout it had, so
-	// the present is merely stale and the first-use tracking below stays correct.
-	VkDescriptorSet set = allocDescriptorSet(_FinalDescriptorSetLayout);
-	if (set == VK_NULL_HANDLE)
-	{
-		nlwarning("Vulkan: final pass descriptor allocation failed; presenting the previous frame");
-		return false;
-	}
-	VkDescriptorImageInfo imageInfo;
-	imageInfo.sampler = _FinalSampler;
-	imageInfo.imageView = scene.Texture.View;
-	imageInfo.imageLayout = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
-	VkWriteDescriptorSet write;
-	memset(&write, 0, sizeof(write));
-	write.sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET;
-	write.dstSet = set;
-	write.dstBinding = 0;
-	write.descriptorCount = 1;
-	write.descriptorType = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER;
-	write.pImageInfo = &imageInfo;
-	vkUpdateDescriptorSets(_Device, 1, &write, 0, NULL);
-
 	// A swapchain image starts in UNDEFINED. _FinalPassRenderPass expects
 	// PRESENT_SRC_KHR (the layout a presented image is left in); on the first
-	// use of each image, transition it once before the pass. Nothing below can
-	// fail anymore, so the image is guaranteed to reach PRESENT_SRC.
+	// use of each image, transition it once before the pass. Done before the
+	// descriptor allocation so a failure below still leaves the image in a
+	// presentable layout; the present then shows stale/undefined content, not an
+	// invalid layout.
 	if (_ImageIndex < _SwapchainImagePresented.size() && !_SwapchainImagePresented[_ImageIndex])
 	{
 		VkImageMemoryBarrier initialBarrier;
@@ -1375,7 +1356,31 @@ bool CDriverVulkan::recordFinalPass(VkCommandBuffer cmd)
 		initialBarrier.dstAccessMask = 0;
 		vkCmdPipelineBarrier(cmd, VK_PIPELINE_STAGE_TOP_OF_PIPE_BIT,
 			VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT, 0, 0, NULL, 0, NULL, 1, &initialBarrier);
+		transitioned = true;
 	}
+
+	// Allocate and write the descriptor set before beginning the final pass: if
+	// the pool is exhausted, the scene keeps the previous frame (the image is in
+	// a valid present layout either way) instead of a DONT_CARE pass over it.
+	VkDescriptorSet set = allocDescriptorSet(_FinalDescriptorSetLayout);
+	if (set == VK_NULL_HANDLE)
+	{
+		nlwarning("Vulkan: final pass descriptor allocation failed; presenting without the ramp this frame");
+		return false;
+	}
+	VkDescriptorImageInfo imageInfo;
+	imageInfo.sampler = _FinalSampler;
+	imageInfo.imageView = scene.Texture.View;
+	imageInfo.imageLayout = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
+	VkWriteDescriptorSet write;
+	memset(&write, 0, sizeof(write));
+	write.sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET;
+	write.dstSet = set;
+	write.dstBinding = 0;
+	write.descriptorCount = 1;
+	write.descriptorType = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER;
+	write.pImageInfo = &imageInfo;
+	vkUpdateDescriptorSets(_Device, 1, &write, 0, NULL);
 
 	VkExtent2D extent = _SwapchainExtent;
 	VkRenderPassBeginInfo rbi;

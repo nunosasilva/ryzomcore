@@ -186,12 +186,18 @@ bool CDriverVulkan::beginScenePass(VkCommandBuffer cmd, bool first)
 	// are separate images, so the colour image here is exclusively the scene's.
 	// This pass relies on that (it transitions the colour image to
 	// COLOR_ATTACHMENT_OPTIMAL for the offscreen render pass), and
-	// recordFinalPass() sets that same image to SHADER_READ_ONLY_OPTIMAL,
-	// which this resume path consumes (the barrier above).
+	// recordFinalPass() sets that same image to SHADER_READ_ONLY_OPTIMAL; the
+	// next frame's beginScenePass() (the barrier above) transitions it back.
 	CSceneTargetVulkan &scene = _SceneTargets[_FrameIndex];
 	ensureSceneTarget(scene);
 	if (scene.Framebuffer == VK_NULL_HANDLE)
 	{
+		// Free whatever the failed creation allocated (the colour image, a
+		// partial depth or view) before latching; otherwise the latch would keep
+		// the partial memory until the ramp goes all-zero or the swapchain is
+		// recreated. Nothing can reference it: the framebuffer is null and the
+		// previous frame that may have used this slot is fenced.
+		destroySceneTarget(scene);
 		// Latch: a persistent allocation failure must not retry (and log) every
 		// frame; the all-zero toggle and swapchain recreation reset it.
 		if (!_SceneTargetBroken)
@@ -337,8 +343,10 @@ void CDriverVulkan::beginMainPass(VkCommandBuffer cmd, bool first)
 	// recordFinalPass) so a failure is caught before any drawing happens: the
 	// scene then falls back to the plain swapchain pass for this frame (no
 	// ramp, no wasted scene render). recordFinalPass() still checks for the
-	// scene/final framebuffers as a safety net, but a scene pass that is begun
-	// must always reach a final pass. _FinalFramebuffersBroken/_SceneTargetBroken
+	// scene/final framebuffers as a safety net; a scene pass that is begun
+	// reaches the final pass unless the descriptor pool is exhausted, in which
+	// case the frame presents the previous content with a valid layout.
+	// _FinalFramebuffersBroken/_SceneTargetBroken
 	// latch permanent failures; the plain swapchain pass is used instead of
 	// rendering into a target whose image can never be presented.
 	//

@@ -1389,8 +1389,9 @@ bool CDriverVulkan::createFramebuffers()
 		if (!checkVk(vkCreateFramebuffer(_Device, &fci, NULL, &_Framebuffers[i]), "vkCreateFramebuffer"))
 			return false;
 	}
-	// The final-pass framebuffers are created lazily in recordFinalPass():
-	// they are only needed once the ramp is actually used.
+	// The final-pass framebuffers are created lazily by
+	// ensureFinalFramebuffers() (from beginMainPass()): they are only needed
+	// once the ramp is actually used.
 	return true;
 }
 
@@ -2653,7 +2654,8 @@ bool CDriverVulkan::swapBuffers()
 	// below, so the first-use layout tracking stays correct on a failed pass.
 	const bool scenePassThisFrame = _ScenePassBeganThisFrame;
 	bool wroteSwapchain = !scenePassThisFrame;
-	if (scenePassThisFrame && recordFinalPass(cmd))
+	bool transitionedSwapchain = false;
+	if (scenePassThisFrame && recordFinalPass(cmd, transitionedSwapchain))
 		wroteSwapchain = true;
 	if (_GpuTimeEnabled)
 		vkCmdWriteTimestamp(cmd, VK_PIPELINE_STAGE_BOTTOM_OF_PIPE_BIT, _GpuTimeQuery, frame * 2 + 1);
@@ -2703,8 +2705,9 @@ bool CDriverVulkan::swapBuffers()
 	// The submitted frame leaves the acquired image in PRESENT_SRC_KHR (the
 	// final layout of both the plain swapchain pass and the final pass). The
 	// next use of this image may rely on that initial layout. A failed final
-	// pass leaves the image untouched, so it is only marked when it was written.
-	if (wroteSwapchain && _ImageIndex < _SwapchainImagePresented.size())
+	// pass marks the image only when its first-use barrier was recorded; a
+	// failure before that leaves it untouched and unmarked.
+	if ((wroteSwapchain || transitionedSwapchain) && _ImageIndex < _SwapchainImagePresented.size())
 		_SwapchainImagePresented[_ImageIndex] = 1;
 
 	// The loading phase can fill the staging ring to tens of MiB in one frame;

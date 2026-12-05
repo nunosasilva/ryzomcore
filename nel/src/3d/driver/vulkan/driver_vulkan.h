@@ -503,7 +503,9 @@ public:
 /// offscreen target) instead of the swapchain, so two frames in flight can be
 /// recorded against two different scene images; the final present pass then
 /// samples it and draws into the swapchain image. The two colour + two depth
-/// images cost about 2 x 8 bytes per swapchain pixel while the pass is active.
+/// images cost about 2 x 8 bytes per swapchain pixel while the pass is active;
+/// they are retained after it is disabled, until the swapchain is recreated or
+/// the driver shuts down.
 struct CSceneTargetVulkan
 {
 	CSceneTargetVulkan()
@@ -1183,8 +1185,9 @@ private:
 	bool					ensureFinalFramebuffers();
 	/// End-of-frame present pass: sample the scene target and apply the
 	/// contrast/luminosity/gamma ramp into the swapchain image. Returns true when
-	/// the image was written (the caller then marks it presented).
-	bool					recordFinalPass(VkCommandBuffer cmd);
+	/// the image was written; 'transitioned' is set when the first-use barrier was
+	/// recorded (the image is then presentable even if the draw did not happen).
+	bool					recordFinalPass(VkCommandBuffer cmd, bool &transitioned);
 	/// Extent of the bound render target, or of the swapchain.
 	VkExtent2D				currentTargetExtent() const;
 	/// The current scissor as an image-space rect clamped to 'extent' (the
@@ -1483,10 +1486,11 @@ private:
 	// frame takes the exact same path as before (no extra pass, no extra image).
 	CMonitorColorProperties	_MonitorColor;
 	bool				_MonitorColorActive;
-	/// True only while a scene pass is open this frame (set in beginScenePass()
-	/// after it begins the pass; consumed by recordFinalPass()). It also fixes
-	/// the frame's main-target choice: a frame that started on the swapchain
-	/// never switches to the scene target on a resume, and vice versa.
+	/// The frame's main-target choice: set by beginScenePass() when the scene
+	/// target pass begins, still true while an offscreen target is bound and
+	/// after the scene pass is ended, consumed by recordFinalPass(). A frame that
+	/// started on the swapchain never switches to the scene target on a resume,
+	/// and vice versa.
 	bool			_ScenePassBeganThisFrame;
 	/// Set when the scene target cannot be created: stop retrying (and stop
 	/// logging) until the ramp goes all-zero or the swapchain is recreated.
@@ -1510,14 +1514,15 @@ private:
 	/// in destroySwapchain() and when the ramp goes all-zero.
 	bool				_FinalFramebuffersBroken;
 	/// One framebuffer per swapchain image for the final pass. Created lazily
-	/// in recordFinalPass() (only once the ramp is actually used); destroyed in
-	/// destroySwapchain().
+	/// by ensureFinalFramebuffers() from beginMainPass() (only once the ramp is
+	/// actually used); destroyed in destroySwapchain().
 	std::vector<VkFramebuffer>	_FinalFramebuffers;
-	/// One flag per swapchain image: set once the image has been submitted at
-	/// least once (both the plain swapchain pass and the final pass leave it in
-	/// PRESENT_SRC_KHR). The final pass declares PRESENT_SRC_KHR as its initial
-	/// layout, which is only valid after that; a freshly created image starts in
-	/// UNDEFINED and is transitioned by recordFinalPass() on first use.
+	/// One flag per swapchain image: set once the image has been written by a
+	/// submitted frame (both the plain swapchain pass and the final pass leave it
+	/// in PRESENT_SRC_KHR), or when the final pass recorded its first-use
+	/// UNDEFINED -> PRESENT_SRC_KHR barrier. The final pass declares
+	/// PRESENT_SRC_KHR as its initial layout, which is only valid after that; a
+	/// freshly created image starts in UNDEFINED and is transitioned on first use.
 	std::vector<uint8_t>	_SwapchainImagePresented;
 	/// One descriptor pool list per frame slot. A draw allocates one set from
 	/// the last pool; a frame with more draws than the current pool holds adds
