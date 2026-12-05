@@ -323,6 +323,23 @@ CDriverGL::CDriverGL()
 
 	_ProjMatDirty = true;
 
+	// Contrast / luminosity / gamma post-process.
+	for (i = 0; i < 3; ++i)
+	{
+		_Contrast[i] = 0.f;
+		_Luminosity[i] = 0.f;
+		_Gamma[i] = 0.f;
+		_ContrastScale[i] = 1.f; // pow(3, 0)
+		_GammaExp[i] = 1.f;      // 1 - 0
+	}
+	_ToneMapTexture = nullptr;
+	_ToneMapVP = nullptr;
+	_ToneMapPP = nullptr;
+	_ToneMapMaterial = nullptr;
+	_ToneMapVB = nullptr;
+	_ToneMapAppliedThisFrame = false;
+	_ToneMapBroken = false;
+
 	std::fill(_StageSupportEMBM, _StageSupportEMBM + IDRV_MAT_MAXTEXTURES, false);
 
 	ATIWaterShaderHandleNoDiffuseMap = 0;
@@ -927,6 +944,14 @@ bool CDriverGL::swapBuffers()
 		if (_VRAMVertexArrayRange) _VRAMVertexArrayRange->updateLostBuffers();
 	}
 
+	// Contrast / luminosity / gamma post-process pass (no-op when all values
+	// are zero or the pass already ran this frame, e.g. for a screenshot).
+	if (!_ToneMapAppliedThisFrame && monitorColorPropertiesActive())
+	{
+		if (applyToneMapPass())
+			_ToneMapAppliedThisFrame = true;
+	}
+
 #ifdef USE_OPENGLES
 
 	eglSwapBuffers (_EglDisplay, _EglSurface);
@@ -995,6 +1020,9 @@ bool CDriverGL::swapBuffers()
 	// on ati, if the window is inactive, check all vertex buffer to see which one are lost
 	if (_AGPVertexArrayRange) _AGPVertexArrayRange->updateLostBuffers();
 	if (_VRAMVertexArrayRange) _VRAMVertexArrayRange->updateLostBuffers();
+
+	_ToneMapAppliedThisFrame = false;
+
 	return true;
 }
 
@@ -1008,6 +1036,11 @@ bool CDriverGL::release()
 
 	// hide window
 	showWindow(false);
+
+	// Release the tone map pass while the GL context is still current: its
+	// material/texture/programs must be deleted before the driver lists that
+	// own their driver-side data are cleared by IDriver::release().
+	releaseToneMapPass();
 
 	// Call IDriver::release() before, to destroy textures, shaders and VBs...
 	IDriver::release();
@@ -1328,6 +1361,13 @@ void CDriverGL::getBufferPart (CBitmap &bitmap, NLMISC::CRect &rect)
 
 	if(clipRect(rect))
 	{
+		// The contrast/luminosity/gamma pass must be applied before the
+		// readback (no-op if swapBuffers() already applied it this frame).
+		if (!_ToneMapAppliedThisFrame && monitorColorPropertiesActive())
+		{
+			if (applyToneMapPass())
+				_ToneMapAppliedThisFrame = true;
+		}
 		bitmap.resize(rect.Width, rect.Height, CBitmap::RGBA);
 		glReadPixels (rect.X, rect.Y, rect.Width, rect.Height, GL_RGBA, GL_UNSIGNED_BYTE, bitmap.getPixels ().getPtr());
 	}

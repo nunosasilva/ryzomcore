@@ -1,0 +1,408 @@
+// NeL - MMORPG Framework <http://dev.ryzom.com/projects/nel/>
+// Copyright (C) 2010  Winch Gate Property Limited
+//
+// This program is free software: you can redistribute it and/or modify
+// it under the terms of the GNU Affero General Public License as
+// published by the Free Software Foundation, either version 3 of the
+// License, or (at your option) any later version.
+//
+// This program is distributed in the hope that it will be useful,
+// but WITHOUT ANY WARRANTY; without even the implied warranty of
+// MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
+// GNU Affero General Public License for more details.
+//
+// You should have received a copy of the GNU Affero General Public License
+// along with this program.  If not, see <http://www.gnu.org/licenses/>.
+
+#include "stdopengl.h"
+
+#include "driver_opengl.h"
+
+#include "nel/3d/texture_blank.h"
+#include "nel/3d/vertex_program.h"
+#include "nel/3d/pixel_program.h"
+#include "nel/misc/common.h"
+
+#ifdef DEBUG_NEW
+#define new DEBUG_NEW
+#endif
+
+namespace NL3D {
+
+#ifdef NL_STATIC
+#ifdef USE_OPENGLES
+namespace NLDRIVERGLES {
+#else
+namespace NLDRIVERGL {
+#endif
+#endif
+
+// ***************************************************************************
+// Contrast / luminosity / gamma post-process for the legacy OpenGL driver.
+//
+// The Windows version of this driver applies the ramp through the display
+// gamma LUT (SetDeviceGammaRamp). Linux and macOS have no portable equivalent
+// that works under Wayland/gamescope or is visible in screenshots, so instead
+// the backbuffer is copied to a texture and an ARB fragment program applies
+// the same ramp to it before the buffer swap (and before a screenshot
+// readback). The formula matches the Win32 one:
+//
+//   value = max(0, (value - 0.5) * pow(3, contrast) + 0.5)
+//   value = pow(value, gamma > 0 ? 1 - 3*gamma/4 : 1 - gamma)
+//   value = value + luminosity / 2, then clamp to [0, 1]
+//
+// The CPU precomputes pow(3, contrast), the gamma exponent and luminosity/2,
+// so the fragment program only needs the gamma POW (one per channel) instead
+// of the two powers per channel of the direct formula.
+// ***************************************************************************
+namespace {
+
+// Fullscreen clip-space quad. The vertex program passes the position through
+// untouched, so the pass does not depend on the current 2D/3D matrices.
+const char *kToneMapVPSource =
+	"!!ARBvp1.0\n"
+	"PARAM uvScale = program.env[0];\n"
+	"PARAM uvBias = program.env[1];\n"
+	"PARAM zw = { 0.0, 0.0, 0.0, 1.0 };\n"
+	"MOV result.position, vertex.position;\n"
+	"MAD result.texcoord[0].xy, vertex.position, uvScale, uvBias;\n"
+	"MOV result.texcoord[0].zw, zw;\n"
+	"END\n";
+
+// Fragment program env registers:
+//   [0] = pow(3, contrast) per channel
+//   [1] = luminosity / 2 per channel
+//   [2] = gamma exponent per channel
+const char *kToneMapPPSource =
+	"!!ARBfp1.0\n"
+	"OPTION ARB_precision_hint_nicest;\n"
+	"PARAM contrastScale = program.env[0];\n"
+	"PARAM luminosity = program.env[1];\n"
+	"PARAM gammaExp = program.env[2];\n"
+	"PARAM half = { 0.5, 0.5, 0.5, 0.5 };\n"
+	"PARAM zero = { 0.0, 0.0, 0.0, 0.0 };\n"
+	"TEMP c;\n"
+	"TEMP v;\n"
+	"TEX c, fragment.texcoord[0], texture[0], 2D;\n"
+	"ADD v.x, c.x, -half.x;\n"
+	"MAD v.x, v.x, contrastScale.x, half.x;\n"
+	"MAX v.x, v.x, zero.x;\n"
+	"POW v.x, v.x, gammaExp.x;\n"
+	"ADD v.y, c.y, -half.y;\n"
+	"MAD v.y, v.y, contrastScale.y, half.y;\n"
+	"MAX v.y, v.y, zero.y;\n"
+	"POW v.y, v.y, gammaExp.y;\n"
+	"ADD v.z, c.z, -half.z;\n"
+	"MAD v.z, v.z, contrastScale.z, half.z;\n"
+	"MAX v.z, v.z, zero.z;\n"
+	"POW v.z, v.z, gammaExp.z;\n"
+	"ADD v.x, v.x, luminosity.x;\n"
+	"ADD v.y, v.y, luminosity.y;\n"
+	"ADD v.z, v.z, luminosity.z;\n"
+	"MOV v.w, c.w;\n"
+	"MOV_SAT result.color, v;\n"
+	"END\n";
+
+// Fullscreen quad in clip space. The vertex program derives the texture
+// coordinates from these positions and scales them to the used part of the
+// (power-of-two) copy texture.
+const float kToneMapPositions[4][3] = {
+	{ -1.f, -1.f, 0.f },
+	{  1.f, -1.f, 0.f },
+	{  1.f,  1.f, 0.f },
+	{ -1.f,  1.f, 0.f }
+};
+} // anonymous namespace
+
+// ***************************************************************************
+bool CDriverGL::monitorColorPropertiesActive() const
+{
+	for (int i = 0; i < 3; ++i)
+	{
+		if (_Contrast[i] != 0.f || _Luminosity[i] != 0.f || _Gamma[i] != 0.f)
+			return true;
+	}
+	return false;
+}
+
+// ***************************************************************************
+bool CDriverGL::ensureToneMapPass()
+{
+	if (_ToneMapVP != nullptr)
+		return true;
+
+	_ToneMapVP = new CVertexProgram();
+	{
+		IProgram::CSource *src = new IProgram::CSource();
+		src->Profile = CVertexProgram::arbvp1;
+		src->DisplayName = "ToneMapVP/arbvp1";
+		src->setSourcePtr(kToneMapVPSource);
+		_ToneMapVP->addSource(src);
+	}
+
+	_ToneMapPP = new CPixelProgram();
+	{
+		IProgram::CSource *src = new IProgram::CSource();
+		src->Profile = IProgram::arbfp1;
+		src->DisplayName = "ToneMapPP/arbfp1";
+		// The legacy driver only binds material textures when the pixel
+		// program declares that it uses the material's texture stages.
+		src->Features.MaterialFlags = CProgramFeatures::TextureStages;
+		src->setSourcePtr(kToneMapPPSource);
+		_ToneMapPP->addSource(src);
+	}
+
+	if (!compileVertexProgram(_ToneMapVP))
+	{
+		nlwarning("OpenGL: ToneMap VP failed to compile");
+		releaseToneMapPass();
+		_ToneMapBroken = true;
+		return false;
+	}
+	if (!compilePixelProgram(_ToneMapPP))
+	{
+		nlwarning("OpenGL: ToneMap PP failed to compile");
+		releaseToneMapPass();
+		_ToneMapBroken = true;
+		return false;
+	}
+
+	// Backbuffer copy texture. It stays a power-of-two 2D texture (some old
+	// GL2 drivers have rectangle textures but no non-power-of-two support);
+	// the vertex program scales the texture coordinates to the used area.
+	_ToneMapTexture = new CTextureBlank();
+	_ToneMapTexture->setReleasable(false);
+	_ToneMapTexture->setFilterMode(ITexture::Nearest, ITexture::NearestMipMapOff);
+	_ToneMapTexture->setWrapS(ITexture::Clamp);
+	_ToneMapTexture->setWrapT(ITexture::Clamp);
+	_ToneMapTexture->setUploadFormat(ITexture::RGBA8888);
+
+	_ToneMapVB = new CVertexBuffer();
+	_ToneMapVB->setVertexFormat(CVertexBuffer::PositionFlag);
+	_ToneMapVB->setNumVertices(4);
+	_ToneMapVB->setBufferUsage(CVertexBuffer::Immutable, true);
+	{
+		CVertexBufferReadWrite vba;
+		_ToneMapVB->lock(vba);
+		for (uint i = 0; i < 4; ++i)
+			vba.setVertexCoord(i, kToneMapPositions[i][0], kToneMapPositions[i][1], kToneMapPositions[i][2]);
+	}
+
+	_ToneMapMaterial = new CMaterial();
+	_ToneMapMaterial->initUnlit();
+	_ToneMapMaterial->setShader(CMaterial::Normal);
+	_ToneMapMaterial->setBlend(false);
+	_ToneMapMaterial->setBlendFunc(CMaterial::one, CMaterial::zero);
+	_ToneMapMaterial->setAlphaTest(false);
+	_ToneMapMaterial->setZWrite(false);
+	_ToneMapMaterial->setZFunc(CMaterial::always);
+	_ToneMapMaterial->setDoubleSided(true);
+	_ToneMapMaterial->setColor(CRGBA::White);
+	_ToneMapMaterial->setTexture(0, _ToneMapTexture);
+
+	// A failure (allocation, missing extension, ...) must not leave a
+	// half-built pass behind: release everything and latch until the ramp is
+	// reset to all-zero.
+	if (!_ToneMapTexture || !_ToneMapVB || !_ToneMapMaterial || !_ToneMapVP || !_ToneMapPP)
+	{
+		releaseToneMapPass();
+		_ToneMapBroken = true;
+		return false;
+	}
+
+	return true;
+}
+
+// ***************************************************************************
+bool CDriverGL::applyToneMapPass()
+{
+#ifdef USE_OPENGLES
+	// The GLES build has no ARB fragment programs.
+	return false;
+#elif defined(NL_OS_WINDOWS)
+	// Windows keeps its display gamma ramp; do not apply a second ramp.
+	return false;
+#else
+	H_AUTO_OGL(CDriverGL_applyToneMapPass)
+
+	if (_ToneMapBroken)
+		return false;
+	if (!ensureToneMapPass())
+		return false;
+
+	// Only post-process the default backbuffer. When rendering to a texture
+	// target the readback is not the frame the user sees.
+	if (_RenderTargetFBO || _TextureTarget)
+		return false;
+
+	uint32 width = 0, height = 0;
+	getWindowSize(width, height);
+	if (width == 0 || height == 0)
+		return false;
+
+	// Copy the backbuffer into a power-of-two texture. The extra border is
+	// never sampled: the vertex program maps [0, 1] to [0, width/texWidth] x
+	// [0, height/texHeight], so the used part is exactly the window.
+	const uint32 texWidth = NLMISC::raiseToNextPowerOf2(width);
+	const uint32 texHeight = NLMISC::raiseToNextPowerOf2(height);
+	bool resized = false;
+	if (_ToneMapTexture->getWidth() != texWidth || _ToneMapTexture->getHeight() != texHeight)
+	{
+		_ToneMapTexture->resize(texWidth, texHeight, CBitmap::RGBA, true);
+		_ToneMapTexture->touch();
+		resized = true;
+	}
+
+	// Copy the backbuffer into the texture. setupTexture() is only needed to
+	// create the driver-side texture object; the first copy (and any resize)
+	// fully specifies the image with glCopyTexImage2D. Subsequent frames use
+	// the cheaper sub-image copy.
+	if (!setupTexture(*_ToneMapTexture))
+	{
+		nlwarning("OpenGL: tone map copy texture setup failed; disabling the pass until the ramp is set to all-zero");
+		_ToneMapBroken = true;
+		return false;
+	}
+	CTextureDrvInfosGL *gltext = (CTextureDrvInfosGL*)(ITextureDrvInfos*)_ToneMapTexture->TextureDrvShare->DrvTexture;
+	if (!gltext)
+	{
+		nlwarning("OpenGL: tone map copy texture has no driver object; disabling the pass until the ramp is set to all-zero");
+		_ToneMapBroken = true;
+		return false;
+	}
+	_DriverGLStates.activeTextureARB(0);
+	nglActiveTextureARB(GL_TEXTURE0_ARB);
+	_DriverGLStates.setTextureMode(CDriverGLStates::Texture2D);
+	glBindTexture(GL_TEXTURE_2D, gltext->ID);
+	if (resized)
+		glCopyTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA, 0, 0, texWidth, texHeight, 0);
+	else
+		glCopyTexSubImage2D(GL_TEXTURE_2D, 0, 0, 0, 0, 0, width, height);
+	_DriverGLStates.setTextureMode(CDriverGLStates::TextureDisabled);
+	_CurrentTexture[0] = nullptr;
+	_CurrentTextureInfoGL[0] = nullptr;
+
+	// Save the state the pass touches. The legacy driver caches some of it,
+	// so the cached values must be restored (or invalidated) together with
+	// the raw GL state.
+	CViewport savedViewport = _CurrViewport;
+	CScissor savedScissor = _CurrScissor;
+	NLMISC::CRefPtr<CVertexProgram> savedVP = _LastSetuppedVP;
+	NLMISC::CRefPtr<CPixelProgram> savedPP = _LastSetuppedPP;
+	GLboolean savedColorMask[4];
+	glGetBooleanv(GL_COLOR_WRITEMASK, savedColorMask);
+
+	setupViewport(CViewport());
+	setupScissor(CScissor());
+	setColorMask(true, true, true, true);
+
+	bool ok = false;
+	if (activeVertexProgram(_ToneMapVP) && activePixelProgram(_ToneMapPP))
+	{
+		const float texScaleX = (float)width / (float)texWidth;
+		const float texScaleY = (float)height / (float)texHeight;
+		setUniform4f(VertexProgram, 0, texScaleX * 0.5f, texScaleY * 0.5f, 0.f, 0.f);
+		setUniform4f(VertexProgram, 1, texScaleX * 0.5f, texScaleY * 0.5f, 0.f, 0.f);
+		setUniform4f(PixelProgram, 0, _ContrastScale[0], _ContrastScale[1], _ContrastScale[2], 0.f);
+		setUniform4f(PixelProgram, 1, _Luminosity[0] * 0.5f, _Luminosity[1] * 0.5f, _Luminosity[2] * 0.5f, 0.f);
+		setUniform4f(PixelProgram, 2, _GammaExp[0], _GammaExp[1], _GammaExp[2], 0.f);
+
+		if (activeVertexBuffer(*_ToneMapVB))
+		{
+			// Bind the copy explicitly on unit 0; the material's Program path
+			// also does this, but doing it here keeps the sampler independent
+			// of the material texture-stage bookkeeping.
+			CTextureDrvInfosGL *gltext = (CTextureDrvInfosGL*)(ITextureDrvInfos*)_ToneMapTexture->TextureDrvShare->DrvTexture;
+			_DriverGLStates.activeTextureARB(0);
+			nglActiveTextureARB(GL_TEXTURE0_ARB);
+			_DriverGLStates.setTextureMode(CDriverGLStates::Texture2D);
+			glBindTexture(GL_TEXTURE_2D, gltext->ID);
+			_CurrentTexture[0] = nullptr;
+			_CurrentTextureInfoGL[0] = nullptr;
+			ok = renderRawQuads(*_ToneMapMaterial, 0, 1);
+		}
+	}
+
+	// Restore the caller's programs and the 2D state.
+	activeVertexProgram(savedVP);
+	activePixelProgram(savedPP);
+	// The legacy driver's ARB activation path does not clear the cached
+	// program pointers when deactivating; keep them consistent with the
+	// restored state so the next frame's array/material setup sees the truth.
+	_LastSetuppedVP = savedVP;
+	_LastSetuppedPP = savedPP;
+	setupViewport(savedViewport);
+	setupScissor(savedScissor);
+	setColorMask(savedColorMask[0] != GL_FALSE, savedColorMask[1] != GL_FALSE,
+		savedColorMask[2] != GL_FALSE, savedColorMask[3] != GL_FALSE);
+
+	// Invalidate the driver caches that now describe our material, vertex
+	// buffer and texture, so the next draw rebinds its own objects.
+	if (_CurrentMaterial == _ToneMapMaterial)
+		_CurrentMaterial = nullptr;
+	_CurrentTexture[0] = nullptr;
+	_CurrentTextureInfoGL[0] = nullptr;
+
+	if (!ok)
+	{
+		// Do not retry every frame; the all-zero ramp clears the latch.
+		nlwarning("OpenGL: tone map pass failed; disabling it until the ramp is set to all-zero");
+		_ToneMapBroken = true;
+	}
+	return ok;
+#endif
+}
+
+// ***************************************************************************
+void CDriverGL::releaseToneMapPass()
+{
+	_ToneMapAppliedThisFrame = false;
+
+	// Forget any cached reference to the objects deleted below.
+	if (_LastSetuppedVP == _ToneMapVP)
+		_LastSetuppedVP = nullptr;
+	if (_LastSetuppedPP == _ToneMapPP)
+		_LastSetuppedPP = nullptr;
+	if (_CurrentMaterial == _ToneMapMaterial)
+		_CurrentMaterial = nullptr;
+	if (_CurrentTexture[0] == _ToneMapTexture)
+	{
+		_CurrentTexture[0] = nullptr;
+		_CurrentTextureInfoGL[0] = nullptr;
+	}
+
+	if (_ToneMapMaterial)
+	{
+		_ToneMapMaterial->setTexture(0, nullptr);
+		delete _ToneMapMaterial;
+		_ToneMapMaterial = nullptr;
+	}
+	if (_ToneMapVB)
+	{
+		delete _ToneMapVB;
+		_ToneMapVB = nullptr;
+	}
+	if (_ToneMapTexture)
+	{
+		delete _ToneMapTexture;
+		_ToneMapTexture = nullptr;
+	}
+	if (_ToneMapPP)
+	{
+		delete _ToneMapPP;
+		_ToneMapPP = nullptr;
+	}
+	if (_ToneMapVP)
+	{
+		delete _ToneMapVP;
+		_ToneMapVP = nullptr;
+	}
+
+	_ToneMapBroken = false;
+}
+
+#ifdef NL_STATIC
+} // NLDRIVERGL/ES
+#endif
+
+} // NL3D
