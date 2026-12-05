@@ -3403,7 +3403,10 @@ bool CDriverGL::setMonitorColorProperties (const CMonitorColorProperties &proper
 			allZero = false;
 	}
 	// An all-zero ramp clears the failure latch, so a later non-zero ramp
-	// retries the pass creation (the failure may have been transient).
+	// retries the pass creation (the failure may have been transient). The
+	// pass resources themselves are kept until driver shutdown: releasing
+	// and recreating the texture/programs on every slider change would be
+	// more expensive than the all-zero call-site skip.
 	if (allZero)
 		_ToneMapBroken = false;
 	return true;

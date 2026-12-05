@@ -59,7 +59,7 @@ namespace {
 
 // Fullscreen clip-space quad. The vertex program passes the position through
 // untouched, so the pass does not depend on the current 2D/3D matrices.
-const char *kToneMapVPSource =
+constexpr char kToneMapVPSource[] =
 	"!!ARBvp1.0\n"
 	"PARAM uvScale = program.env[0];\n"
 	"PARAM uvBias = program.env[1];\n"
@@ -73,7 +73,7 @@ const char *kToneMapVPSource =
 //   [0] = pow(3, contrast) per channel
 //   [1] = luminosity / 2 per channel
 //   [2] = gamma exponent per channel
-const char *kToneMapPPSource =
+constexpr char kToneMapPPSource[] =
 	"!!ARBfp1.0\n"
 	"OPTION ARB_precision_hint_nicest;\n"
 	"PARAM contrastScale = program.env[0];\n"
@@ -106,7 +106,7 @@ const char *kToneMapPPSource =
 // Fullscreen quad in clip space. The vertex program derives the texture
 // coordinates from these positions and scales them to the used part of the
 // (power-of-two) copy texture.
-const float kToneMapPositions[4][3] = {
+constexpr float kToneMapPositions[4][3] = {
 	{ -1.f, -1.f, 0.f },
 	{  1.f, -1.f, 0.f },
 	{  1.f,  1.f, 0.f },
@@ -128,10 +128,26 @@ bool CDriverGL::monitorColorPropertiesActive() const
 // ***************************************************************************
 bool CDriverGL::ensureToneMapPass()
 {
+	// All five objects are created and released together; a complete pass is
+	// implied by a non-null vertex program.
 	if (_ToneMapVP != nullptr)
 		return true;
 
+	// Allocate first, then configure: new throws on failure in this codebase,
+	// so this is a defensive guard, but it runs before the first dereference
+	// rather than after all the method calls.
 	_ToneMapVP = new CVertexProgram();
+	_ToneMapPP = new CPixelProgram();
+	_ToneMapTexture = new CTextureBlank();
+	_ToneMapVB = new CVertexBuffer();
+	_ToneMapMaterial = new CMaterial();
+	if (!_ToneMapVP || !_ToneMapPP || !_ToneMapTexture || !_ToneMapVB || !_ToneMapMaterial)
+	{
+		releaseToneMapPass();
+		_ToneMapBroken = true;
+		return false;
+	}
+
 	{
 		IProgram::CSource *src = new IProgram::CSource();
 		src->Profile = CVertexProgram::arbvp1;
@@ -140,7 +156,6 @@ bool CDriverGL::ensureToneMapPass()
 		_ToneMapVP->addSource(src);
 	}
 
-	_ToneMapPP = new CPixelProgram();
 	{
 		IProgram::CSource *src = new IProgram::CSource();
 		src->Profile = IProgram::arbfp1;
@@ -170,14 +185,12 @@ bool CDriverGL::ensureToneMapPass()
 	// Backbuffer copy texture. It stays a power-of-two 2D texture (some old
 	// GL2 drivers have rectangle textures but no non-power-of-two support);
 	// the vertex program scales the texture coordinates to the used area.
-	_ToneMapTexture = new CTextureBlank();
 	_ToneMapTexture->setReleasable(false);
 	_ToneMapTexture->setFilterMode(ITexture::Nearest, ITexture::NearestMipMapOff);
 	_ToneMapTexture->setWrapS(ITexture::Clamp);
 	_ToneMapTexture->setWrapT(ITexture::Clamp);
 	_ToneMapTexture->setUploadFormat(ITexture::RGBA8888);
 
-	_ToneMapVB = new CVertexBuffer();
 	_ToneMapVB->setVertexFormat(CVertexBuffer::PositionFlag);
 	_ToneMapVB->setNumVertices(4);
 	_ToneMapVB->setBufferUsage(CVertexBuffer::Immutable, true);
@@ -188,7 +201,6 @@ bool CDriverGL::ensureToneMapPass()
 			vba.setVertexCoord(i, kToneMapPositions[i][0], kToneMapPositions[i][1], kToneMapPositions[i][2]);
 	}
 
-	_ToneMapMaterial = new CMaterial();
 	_ToneMapMaterial->initUnlit();
 	_ToneMapMaterial->setShader(CMaterial::Normal);
 	_ToneMapMaterial->setBlend(false);
@@ -199,16 +211,6 @@ bool CDriverGL::ensureToneMapPass()
 	_ToneMapMaterial->setDoubleSided(true);
 	_ToneMapMaterial->setColor(CRGBA::White);
 	_ToneMapMaterial->setTexture(0, _ToneMapTexture);
-
-	// A failure (allocation, missing extension, ...) must not leave a
-	// half-built pass behind: release everything and latch until the ramp is
-	// reset to all-zero.
-	if (!_ToneMapTexture || !_ToneMapVB || !_ToneMapMaterial || !_ToneMapVP || !_ToneMapPP)
-	{
-		releaseToneMapPass();
-		_ToneMapBroken = true;
-		return false;
-	}
 
 	return true;
 }
@@ -293,11 +295,22 @@ bool CDriverGL::applyToneMapPass()
 		resized = true;
 	}
 
-	// Copy the backbuffer into the texture. setupTexture() is only needed to
-	// create the driver-side texture object; the first copy (and any resize)
-	// fully specifies the image with glCopyTexImage2D. Subsequent frames use
-	// the cheaper sub-image copy.
-	if (!setupTexture(*_ToneMapTexture))
+	// Create the driver texture. On a resize only allocate the storage (the
+	// copy below fills the used part; the power-of-two border is never
+	// sampled), so the zero-filled CPU bitmap is not uploaded just to be
+	// overwritten. Later frames early-return here.
+	if (resized)
+	{
+		bool allUploaded = false;
+		if (!setupTextureEx(*_ToneMapTexture, false, allUploaded))
+		{
+			nlwarning("OpenGL: tone map copy texture setup failed; disabling the pass until the ramp is set to all-zero");
+			_ToneMapBroken = true;
+			restoreToneMapPrograms(vpWasEnabled, savedVP, ppWasEnabled, savedPP);
+			return false;
+		}
+	}
+	else if (!setupTexture(*_ToneMapTexture))
 	{
 		nlwarning("OpenGL: tone map copy texture setup failed; disabling the pass until the ramp is set to all-zero");
 		_ToneMapBroken = true;
@@ -316,10 +329,9 @@ bool CDriverGL::applyToneMapPass()
 	nglActiveTextureARB(GL_TEXTURE0_ARB);
 	_DriverGLStates.setTextureMode(CDriverGLStates::Texture2D);
 	glBindTexture(GL_TEXTURE_2D, gltext->ID);
-	if (resized)
-		glCopyTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA, 0, 0, texWidth, texHeight, 0);
-	else
-		glCopyTexSubImage2D(GL_TEXTURE_2D, 0, 0, 0, 0, 0, width, height);
+	// Copy only the window-sized part of the backbuffer: never read outside
+	// the framebuffer, and never touch the unused power-of-two border.
+	glCopyTexSubImage2D(GL_TEXTURE_2D, 0, 0, 0, 0, 0, width, height);
 	_DriverGLStates.setTextureMode(CDriverGLStates::TextureDisabled);
 	_CurrentTexture[0] = nullptr;
 	_CurrentTextureInfoGL[0] = nullptr;
@@ -332,6 +344,10 @@ bool CDriverGL::applyToneMapPass()
 	const bool savedFog = _FogEnabled;
 	const TPolygonMode savedPolygonMode = _PolygonMode;
 	const bool savedColorMask[4] = { _ColorMask[0], _ColorMask[1], _ColorMask[2], _ColorMask[3] };
+	// Raw query: the driver's _CurStencilTest cache is not trustworthy here
+	// (forceDefaults() resets it without touching the raw GL state, and
+	// setupMaterial() does not manage the stencil test), so restore exactly
+	// the raw state found at entry.
 	const GLboolean stencilWasEnabled = glIsEnabled(GL_STENCIL_TEST);
 	const uint savedClipPlaneMask = _UserClipPlaneEnableMask;
 

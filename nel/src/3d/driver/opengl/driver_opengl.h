@@ -1730,13 +1730,16 @@ private:
 	float					_ContrastScale[3];
 	float					_GammaExp[3];
 
-	CTextureBlank			*_ToneMapTexture;
-	CVertexProgram			*_ToneMapVP;
-	CPixelProgram			*_ToneMapPP;
-	CMaterial				*_ToneMapMaterial;
-	CVertexBuffer			*_ToneMapVB;
+	CTextureBlank			*_ToneMapTexture;	// power-of-two backbuffer copy
+	CVertexProgram			*_ToneMapVP;		// fullscreen clip-space quad
+	CPixelProgram			*_ToneMapPP;		// contrast / gamma / luminosity ramp
+	CMaterial				*_ToneMapMaterial;	// unlit, no blend/zwrite
+	CVertexBuffer			*_ToneMapVB;		// four clip-space vertices
 	// Set when applyToneMapPass() succeeded for the current frame; reset at
-	// the end of swapBuffers() so the pass is applied exactly once.
+	// the end of swapBuffers() so the pass is applied exactly once. This
+	// assumes getBufferPart() is called at the end of a frame (the client's
+	// screenshot path); a mid-frame readback (e.g. /bugReport) consumes the
+	// pass for that frame, as in the GL3 driver.
 	bool					_ToneMapAppliedThisFrame;
 	// Latched after a creation/draw failure. While set, the pass is skipped;
 	// it is cleared when the client sets the ramp back to all-zero (a later
