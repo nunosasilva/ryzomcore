@@ -413,9 +413,11 @@ void CDriverGL::releaseToneMapPass()
 {
 	_ToneMapAppliedThisFrame = false;
 
-	// Forget any cached reference to the objects deleted below. No draw
-	// follows releaseToneMapPass(), but a future runtime call site must not
-	// leave the driver pointing at the deleted VB.
+	// Forget any cached reference to the objects deleted below. Do not touch
+	// the vertex-buffer state here: ensureToneMapPass() calls this on a
+	// failure path mid-frame, and clearing _CurrentVertexBufferHard /
+	// _LastVB / _LastSetupGLArrayVertexProgram there would corrupt the next
+	// draw's array setup.
 	if (_LastSetuppedVP == _ToneMapVP)
 		_LastSetuppedVP = nullptr;
 	if (_LastSetuppedPP == _ToneMapPP)
@@ -427,9 +429,6 @@ void CDriverGL::releaseToneMapPass()
 		_CurrentTexture[0] = nullptr;
 		_CurrentTextureInfoGL[0] = nullptr;
 	}
-	_CurrentVertexBufferHard = nullptr;
-	_LastSetupGLArrayVertexProgram = false;
-	_LastVB.VBMode = CVertexBufferInfo::TVBModeNone;
 
 	if (_ToneMapMaterial)
 	{

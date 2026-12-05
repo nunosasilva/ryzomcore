@@ -1708,6 +1708,10 @@ private:
 	  */
 	inline void setupTextureBasicParameters(ITexture &tex);
 
+	// Current color write mask, tracked so the pass does not need a
+	// synchronous glGetBooleanv() every frame.
+	bool					_ColorMask[4];
+
 	/// \name Contrast / luminosity / gamma post-process.
 	// On Linux and macOS the legacy driver applies the ramp with a fullscreen
 	// pass on the backbuffer (implemented in driver_opengl_tonemap.cpp),
@@ -1738,10 +1742,6 @@ private:
 	// it is cleared when the client sets the ramp back to all-zero (a later
 	// non-zero ramp may retry) and in releaseToneMapPass().
 	bool					_ToneMapBroken;
-
-	// Current color write mask, tracked so the pass does not need a
-	// synchronous glGetBooleanv() every frame.
-	bool					_ColorMask[4];
 
 	bool					monitorColorPropertiesActive() const;
 	bool					ensureToneMapPass();

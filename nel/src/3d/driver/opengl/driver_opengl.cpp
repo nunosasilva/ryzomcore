@@ -471,6 +471,7 @@ bool CDriverGL::setupDisplay()
 
 	_CurrViewport.init(0.f, 0.f, 1.f, 1.f);
 	_CurrScissor.initFullScreen();
+	_ColorMask[0] = _ColorMask[1] = _ColorMask[2] = _ColorMask[3] = true;
 	_CurrentGlNormalize= false;
 	_ForceNormalize= false;
 	// Setup defaults for blend, lighting ...
@@ -998,6 +999,10 @@ bool CDriverGL::swapBuffers()
 	//===========================================================
 	// Same reasoning as textures :)
 	_DriverGLStates.forceDefaults(inlGetNumTextStages());
+	// forceDefaults() disables all user clip planes but does not know about the
+	// driver mirror; keep the mirror in sync so the next frame does not select
+	// a clip variant for a plane that is already off.
+	_UserClipPlaneEnableMask = 0;
 	if (_NVTextureShaderEnabled)
 	{
 		glDisable(GL_TEXTURE_SHADER_NV);
