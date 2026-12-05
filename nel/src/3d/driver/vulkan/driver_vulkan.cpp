@@ -154,6 +154,7 @@ CDriverVulkan::CDriverVulkan()
 	, _TestPipeline(VK_NULL_HANDLE)
 	, _MonitorColorActive(false)
 	, _ScenePassBeganThisFrame(false)
+	, _SceneTargetBroken(false)
 	, _FinalPassRenderPass(VK_NULL_HANDLE)
 	, _FinalPipelineLayout(VK_NULL_HANDLE)
 	, _FinalDescriptorSetLayout(VK_NULL_HANDLE)
@@ -1482,8 +1483,10 @@ void CDriverVulkan::destroySwapchain()
 	// next frame.
 	_FinalFramebuffersBroken = false;
 	// The scene targets are sized to the swapchain: they are recreated at the
-	// next scene pass of each frame slot.
+	// next scene pass of each frame slot. A new swapchain is a fresh chance for
+	// a scene-target creation that failed earlier.
 	destroySceneTargets();
+	_SceneTargetBroken = false;
 	for (uint i = 0; i < _SwapchainViews.size(); ++i)
 		if (_SwapchainViews[i]) vkDestroyImageView(_Device, _SwapchainViews[i], NULL);
 	_SwapchainViews.clear();
@@ -2501,7 +2504,10 @@ bool CDriverVulkan::beginFrame()
 	// Cached user-block offsets point into this frame's half of the ring.
 	memset(_UserUBStageCache, 0, sizeof(_UserUBStageCache));
 	memset(_UserUBStageSize, 0, sizeof(_UserUBStageSize));
-	if (_TestTriangle)
+	// The NLVK_TESTTRI pipeline is built for the swapchain render pass. While the
+	// monitor-color scene target is the main target, skip it (dev-only path; the
+	// scene pass requires the offscreen pipeline variant).
+	if (_TestTriangle && !_ScenePassBeganThisFrame)
 		drawTestTriangle(cmd);
 	// NLVK_TEXTEST=1: one-shot compressed stretchRect check (see
 	// driver_vulkan_target.cpp). Inert unless the variable is set.
@@ -2641,9 +2647,14 @@ bool CDriverVulkan::swapBuffers()
 	vkCmdEndRenderPass(cmd);
 	// The present pass: draw the scene target through the contrast/luminosity/
 	// gamma ramp into the swapchain image. The screenshot copy (and the present)
-	// then read the post-processed frame.
-	if (_MonitorColorActive)
-		recordFinalPass(cmd);
+	// then read the post-processed frame. The main-target choice was made by
+	// beginMainPass(); a frame that used the scene pass must be presented through
+	// it. Only a frame that actually wrote the image is marked as presented
+	// below, so the first-use layout tracking stays correct on a failed pass.
+	const bool scenePassThisFrame = _ScenePassBeganThisFrame;
+	bool wroteSwapchain = !scenePassThisFrame;
+	if (scenePassThisFrame && recordFinalPass(cmd))
+		wroteSwapchain = true;
 	if (_GpuTimeEnabled)
 		vkCmdWriteTimestamp(cmd, VK_PIPELINE_STAGE_BOTTOM_OF_PIPE_BIT, _GpuTimeQuery, frame * 2 + 1);
 
@@ -2691,8 +2702,9 @@ bool CDriverVulkan::swapBuffers()
 		return false;
 	// The submitted frame leaves the acquired image in PRESENT_SRC_KHR (the
 	// final layout of both the plain swapchain pass and the final pass). The
-	// next use of this image may rely on that initial layout.
-	if (_ImageIndex < _SwapchainImagePresented.size())
+	// next use of this image may rely on that initial layout. A failed final
+	// pass leaves the image untouched, so it is only marked when it was written.
+	if (wroteSwapchain && _ImageIndex < _SwapchainImagePresented.size())
 		_SwapchainImagePresented[_ImageIndex] = 1;
 
 	// The loading phase can fill the staging ring to tens of MiB in one frame;

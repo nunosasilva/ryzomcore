@@ -192,7 +192,13 @@ bool CDriverVulkan::beginScenePass(VkCommandBuffer cmd, bool first)
 	ensureSceneTarget(scene);
 	if (scene.Framebuffer == VK_NULL_HANDLE)
 	{
-		nlwarning("Vulkan: scene target unavailable; presenting the scene without the ramp");
+		// Latch: a persistent allocation failure must not retry (and log) every
+		// frame; the all-zero toggle and swapchain recreation reset it.
+		if (!_SceneTargetBroken)
+		{
+			_SceneTargetBroken = true;
+			nlwarning("Vulkan: scene target unavailable; falling back to the plain swapchain pass");
+		}
 		return false;
 	}
 	forgetDrawState();
@@ -327,16 +333,25 @@ void CDriverVulkan::beginMainPass(VkCommandBuffer cmd, bool first)
 	// constants instead of trusting the previous pass's hardware state. One
 	// extra bind per pass switch, not per draw.
 	// The scene renders into the scene target instead of the swapchain.
-	// The final pass is created here (not in recordFinalPass) so a failure
-	// is caught before any drawing happens: the scene then falls back to
-	// the plain swapchain pass for this frame (no ramp). The same guard
-	// keeps _FinalPassBroken from silently showing a stale swapchain image
-	// (recordFinalPass() checks for the scene framebuffer too, as a safety
-	// net, but a scene pass that is begun must always reach a final pass).
-	// _FinalFramebuffersBroken latches a permanent failure: the plain
-	// swapchain pass is used instead of rendering the scene into a target
-	// whose image can never be presented.
-	if (_MonitorColorActive && !_FinalFramebuffersBroken && ensureFinalPass() && beginScenePass(cmd, first))
+	// The final pass and its per-image framebuffers are created here (not in
+	// recordFinalPass) so a failure is caught before any drawing happens: the
+	// scene then falls back to the plain swapchain pass for this frame (no
+	// ramp, no wasted scene render). recordFinalPass() still checks for the
+	// scene/final framebuffers as a safety net, but a scene pass that is begun
+	// must always reach a final pass. _FinalFramebuffersBroken/_SceneTargetBroken
+	// latch permanent failures; the plain swapchain pass is used instead of
+	// rendering into a target whose image can never be presented.
+	//
+	// The main-target choice is made at frame start (first == true) and kept for
+	// the whole frame: a frame that began on the scene target must resume there
+	// after an offscreen target, and a frame that began on the swapchain (ramp
+	// off, or a creation failure) must never switch to the scene target on a
+	// resume, which would lose the earlier frame content.
+	const bool sceneTargetWanted = first
+		? (_MonitorColorActive && !_FinalFramebuffersBroken && !_SceneTargetBroken)
+		: _ScenePassBeganThisFrame;
+	if (sceneTargetWanted && ensureFinalPass() && ensureFinalFramebuffers()
+		&& beginScenePass(cmd, first))
 		return;
 	// Plain swapchain pass (no scene pass begun this frame): the final pass
 	// must not run at the end of the frame.

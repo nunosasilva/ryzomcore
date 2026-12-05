@@ -3191,7 +3191,8 @@ public:
 
 		updateVRDevicesComboUI(ClientCfg.VREnable);
 
-		// Gray out gamma/contrast/luminosity if unsupported by driver
+		// Hide gamma/contrast/luminosity (inactive groups are not drawn) if the
+		// driver does not support them.
 		{
 			bool gammaSupported = Driver && Driver->supportMonitorColorProperties();
 			CInterfaceElement *pElm;

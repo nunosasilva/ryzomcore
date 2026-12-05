@@ -1239,69 +1239,79 @@ bool CDriverVulkan::ensureFinalPass()
 	return true;
 }
 
+/// Lazy creation of the final-pass framebuffers (one per swapchain image).
+/// Called from beginMainPass() before the scene is rendered, so a failure can
+/// fall back to the plain swapchain pass without discarding a frame. The
+/// failure is latched; destroySwapchain() clears it for a new swapchain and
+/// setMonitorColorProperties() clears it when the ramp is turned off.
+bool CDriverVulkan::ensureFinalFramebuffers()
+{
+	if (_FinalFramebuffersBroken)
+		return false;
+	if (!_FinalFramebuffers.empty())
+		return true;
+	if (_SwapchainViews.empty())
+		return false;
+
+	_FinalFramebuffers.assign(_SwapchainViews.size(), VK_NULL_HANDLE);
+	for (uint i = 0; i < _SwapchainViews.size(); ++i)
+	{
+		VkFramebufferCreateInfo fci;
+		memset(&fci, 0, sizeof(fci));
+		fci.sType = VK_STRUCTURE_TYPE_FRAMEBUFFER_CREATE_INFO;
+		fci.renderPass = _FinalPassRenderPass;
+		fci.attachmentCount = 1;
+		fci.pAttachments = &_SwapchainViews[i];
+		fci.width = _SwapchainExtent.width;
+		fci.height = _SwapchainExtent.height;
+		fci.layers = 1;
+		if (vkCreateFramebuffer(_Device, &fci, NULL, &_FinalFramebuffers[i]) != VK_SUCCESS)
+		{
+			for (uint j = 0; j < _FinalFramebuffers.size(); ++j)
+				if (_FinalFramebuffers[j]) vkDestroyFramebuffer(_Device, _FinalFramebuffers[j], NULL);
+			_FinalFramebuffers.clear();
+			_FinalFramebuffersBroken = true;
+			nlwarning("Vulkan: final pass framebuffers unavailable; falling back to the plain swapchain pass.");
+			return false;
+		}
+	}
+	return true;
+}
+
 /// End-of-frame present pass: samples the scene target and draws the ramped
 /// image into the swapchain image. Runs after vkCmdEndRenderPass() in
 /// swapBuffers() and before the screenshot copy, so the screenshot sees the
-/// post-processed frame.
-void CDriverVulkan::recordFinalPass(VkCommandBuffer cmd)
+/// post-processed frame. Returns true when the swapchain image was written
+/// (the caller then marks it as presented for the first-use layout tracking);
+/// on failure the image is left untouched.
+bool CDriverVulkan::recordFinalPass(VkCommandBuffer cmd)
 {
-	// The scene pass must have begun this frame (beginMainPass() -> beginScenePass()).
-	if (!_MonitorColorActive || !_FrameOpen || !_ScenePassBeganThisFrame)
-		return;
+	// The main-target choice was made by beginMainPass() and is captured by
+	// _ScenePassBeganThisFrame; a live monitor-color change must not switch the
+	// target mid-frame.
+	if (!_FrameOpen || !_ScenePassBeganThisFrame)
+		return false;
 	_ScenePassBeganThisFrame = false;
 	if (!ensureFinalPass())
-		return;
+		return false;
 
 	// Layout invariant: the scene target is scene-only, so its colour image is
 	// neither rendered nor sampled by anything but the scene pass and this
 	// final pass. beginScenePass() transitions it to COLOR_ATTACHMENT_OPTIMAL;
-	// this pass sets it to SHADER_READ_ONLY_OPTIMAL (below), which the resume
-	// path of beginScenePass() consumes.
+	// this pass sets it to SHADER_READ_ONLY_OPTIMAL (below), which the next
+	// frame's beginScenePass() transitions back. (Within a frame, a resume
+	// after an offscreen target happens before this pass.)
 	CSceneTargetVulkan &scene = _SceneTargets[_FrameIndex];
 	// ensureSceneTarget() is not repeated here: beginScenePass() already created
 	// the scene target. The framebuffer check stays as the safety net.
 	if (scene.Framebuffer == VK_NULL_HANDLE)
-		return;
+		return false;
 
-	// Lazy creation of the final-pass framebuffers (one per swapchain image).
-	// Only needed once the ramp is actually used. On failure, destroy whatever
-	// was created, latch a broken state (do not retry every frame — beginMainPass()
-	// then takes the plain swapchain path) and warn once.
-	if (!_FinalFramebuffersBroken && _FinalFramebuffers.empty())
-	{
-		_FinalFramebuffers.assign(_SwapchainViews.size(), VK_NULL_HANDLE);
-		bool created = true;
-		for (uint i = 0; i < _SwapchainViews.size(); ++i)
-		{
-			VkFramebufferCreateInfo fci;
-			memset(&fci, 0, sizeof(fci));
-			fci.sType = VK_STRUCTURE_TYPE_FRAMEBUFFER_CREATE_INFO;
-			fci.renderPass = _FinalPassRenderPass;
-			fci.attachmentCount = 1;
-			fci.pAttachments = &_SwapchainViews[i];
-			fci.width = _SwapchainExtent.width;
-			fci.height = _SwapchainExtent.height;
-			fci.layers = 1;
-			if (vkCreateFramebuffer(_Device, &fci, NULL, &_FinalFramebuffers[i]) != VK_SUCCESS)
-			{
-				created = false;
-				break;
-			}
-		}
-		if (!created)
-		{
-			for (uint i = 0; i < _FinalFramebuffers.size(); ++i)
-				if (_FinalFramebuffers[i]) vkDestroyFramebuffer(_Device, _FinalFramebuffers[i], NULL);
-			_FinalFramebuffers.clear();
-			_FinalFramebuffersBroken = true;
-			nlwarning("Vulkan: final pass framebuffers unavailable; falling back to the plain swapchain pass.");
-			return;
-		}
-	}
-	if (_FinalFramebuffersBroken)
-		return;
-	if (_ImageIndex >= _FinalFramebuffers.size())
-		return;
+	// The framebuffers were created by beginMainPass() -> ensureFinalFramebuffers()
+	// before the scene was rendered. This is only a safety net; reaching it means
+	// the pass was bypassed (a frame is then discarded rather than drawn wrong).
+	if (_FinalFramebuffers.empty() || _ImageIndex >= _FinalFramebuffers.size())
+		return false;
 
 	// The scene pass left the colour image in COLOR_ATTACHMENT_OPTIMAL.
 	VkImageMemoryBarrier barrier;
@@ -1321,10 +1331,33 @@ void CDriverVulkan::recordFinalPass(VkCommandBuffer cmd)
 		VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT, 0, 0, NULL, 0, NULL, 1, &barrier);
 	scene.Texture.Layout = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
 
+	// Allocate and write the descriptor set before touching the swapchain image:
+	// a failure here must leave the acquired image in whatever layout it had, so
+	// the present is merely stale and the first-use tracking below stays correct.
+	VkDescriptorSet set = allocDescriptorSet(_FinalDescriptorSetLayout);
+	if (set == VK_NULL_HANDLE)
+	{
+		nlwarning("Vulkan: final pass descriptor allocation failed; presenting the previous frame");
+		return false;
+	}
+	VkDescriptorImageInfo imageInfo;
+	imageInfo.sampler = _FinalSampler;
+	imageInfo.imageView = scene.Texture.View;
+	imageInfo.imageLayout = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
+	VkWriteDescriptorSet write;
+	memset(&write, 0, sizeof(write));
+	write.sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET;
+	write.dstSet = set;
+	write.dstBinding = 0;
+	write.descriptorCount = 1;
+	write.descriptorType = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER;
+	write.pImageInfo = &imageInfo;
+	vkUpdateDescriptorSets(_Device, 1, &write, 0, NULL);
+
 	// A swapchain image starts in UNDEFINED. _FinalPassRenderPass expects
 	// PRESENT_SRC_KHR (the layout a presented image is left in); on the first
-	// use of each image, transition it once before the pass. The final pass
-	// overwrites every pixel, so the content is irrelevant.
+	// use of each image, transition it once before the pass. Nothing below can
+	// fail anymore, so the image is guaranteed to reach PRESENT_SRC.
 	if (_ImageIndex < _SwapchainImagePresented.size() && !_SwapchainImagePresented[_ImageIndex])
 	{
 		VkImageMemoryBarrier initialBarrier;
@@ -1373,26 +1406,6 @@ void CDriverVulkan::recordFinalPass(VkCommandBuffer cmd)
 	scissor.extent = extent;
 	vkCmdSetScissor(cmd, 0, 1, &scissor);
 
-	VkDescriptorSet set = allocDescriptorSet(_FinalDescriptorSetLayout);
-	if (set == VK_NULL_HANDLE)
-	{
-		vkCmdEndRenderPass(cmd);
-		return;
-	}
-	VkDescriptorImageInfo imageInfo;
-	imageInfo.sampler = _FinalSampler;
-	imageInfo.imageView = scene.Texture.View;
-	imageInfo.imageLayout = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
-	VkWriteDescriptorSet write;
-	memset(&write, 0, sizeof(write));
-	write.sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET;
-	write.dstSet = set;
-	write.dstBinding = 0;
-	write.descriptorCount = 1;
-	write.descriptorType = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER;
-	write.pImageInfo = &imageInfo;
-	vkUpdateDescriptorSets(_Device, 1, &write, 0, NULL);
-
 	vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, _FinalPipeline);
 	vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, _FinalPipelineLayout, 0, 1, &set, 0, NULL);
 
@@ -1410,6 +1423,7 @@ void CDriverVulkan::recordFinalPass(VkCommandBuffer cmd)
 	vkCmdPushConstants(cmd, _FinalPipelineLayout, VK_SHADER_STAGE_FRAGMENT_BIT, 0, sizeof(push), &push);
 	vkCmdDraw(cmd, 3, 1, 0, 0);
 	vkCmdEndRenderPass(cmd);
+	return true;
 }
 
 void CDriverVulkan::drawTestTriangle(VkCommandBuffer cmd)

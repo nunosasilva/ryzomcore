@@ -36,10 +36,10 @@ void CDriverVulkan::endDialogMode()
 bool CDriverVulkan::supportMonitorColorProperties() const
 {
 	// The final pass is created lazily and a failure is latched, falling back to
-	// the plain swapchain pass. Report support unconditionally: reporting false
-	// after such a failure would also stop the client from calling
-	// setMonitorColorProperties(), which is what clears the latch when the ramp
-	// goes all-zero (same reasoning as the GL3 driver).
+	// the plain swapchain pass; the latches are cleared when the ramp goes
+	// all-zero. Report support unconditionally: reporting false after such a
+	// failure would also stop the client from calling setMonitorColorProperties(),
+	// which is what clears the latches (same reasoning as the GL3 driver).
 	return true;
 }
 
@@ -58,10 +58,16 @@ bool CDriverVulkan::setMonitorColorProperties(const CMonitorColorProperties &pro
 		}
 	}
 	// The ramp is disabled while the values are all zero. Toggling to all-zero
-	// clears the failure latch so a subsequent non-zero ramp retries — the
-	// same pattern as the GL3 _ToneMapBroken latch.
+	// clears both failure latches so a subsequent non-zero ramp retries — the
+	// same pattern as the GL3 _ToneMapBroken latch. Their failure paths destroy
+	// the partial objects and null the handles before latching, so a retry
+	// starts clean.
 	if (!_MonitorColorActive)
+	{
+		_FinalPassBroken = false;
 		_FinalFramebuffersBroken = false;
+		_SceneTargetBroken = false;
+	}
 	return true;
 }
 

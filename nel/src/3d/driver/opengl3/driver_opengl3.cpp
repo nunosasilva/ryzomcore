@@ -1431,7 +1431,8 @@ constexpr char kToneMapRampBody[] =
 	"  // exponent, precomputed on the CPU: one pow() per channel, not three.\n"
 	"  // The generated uniform block has no instance name (see\n"
 	"  // generateUniformBufferGLSL), so its members are referenced directly.\n"
-	"  vec3 v = texture(sampler0, fragUv0).rgb;\n"
+	"  vec4 c = texture(sampler0, fragUv0);\n"
+	"  vec3 v = c.rgb;\n"
 	"  v.r = max(0.0, (v.r - 0.5) * ContrastScale.r + 0.5);\n"
 	"  v.g = max(0.0, (v.g - 0.5) * ContrastScale.g + 0.5);\n"
 	"  v.b = max(0.0, (v.b - 0.5) * ContrastScale.b + 0.5);\n"
@@ -1441,7 +1442,7 @@ constexpr char kToneMapRampBody[] =
 	"  v.r = v.r + Luminosity.r / 2.0;\n"
 	"  v.g = v.g + Luminosity.g / 2.0;\n"
 	"  v.b = v.b + Luminosity.b / 2.0;\n"
-	"  fragColor = vec4(clamp(v, 0.0, 1.0), 1.0);\n";
+	"  fragColor = vec4(clamp(v, 0.0, 1.0), c.a);\n";
 
 const char *kToneMapVPSourceGLSL300 =
 	"#version 300 es\n"
@@ -1576,9 +1577,8 @@ bool CDriverGL3::ensureToneMapPass()
 		_ToneMapPP->addSource(src);
 	}
 
-	// Programs must be compiled before use. Compile via the standard path so
-	// the shared PPO cache is populated; activeVertexProgram/activePixelProgram
-	// also validate the sources.
+	// Compile the programs before use (the standard compile path also validates
+	// the sources and records the per-program driver data used by the activators).
 	if (!compileVertexProgram(_ToneMapVP))
 	{
 		nlwarning("GL3: ToneMap VP failed to compile");
@@ -1597,7 +1597,7 @@ bool CDriverGL3::ensureToneMapPass()
 	// Copy texture (recreated per size change; releasable, no mipmaps).
 	_ToneMapTexture = new CTextureBlank();
 	_ToneMapTexture->setReleasable(false);
-	_ToneMapTexture->setFilterMode(ITexture::Linear, ITexture::LinearMipMapOff);
+	_ToneMapTexture->setFilterMode(ITexture::Nearest, ITexture::LinearMipMapOff);
 	_ToneMapTexture->setWrapS(ITexture::Clamp);
 	_ToneMapTexture->setWrapT(ITexture::Clamp);
 	_ToneMapTexture->setUploadFormat(ITexture::RGBA8888);
@@ -1660,12 +1660,13 @@ bool CDriverGL3::applyToneMapPass()
 	if (width == 0 || height == 0)
 		return false;
 
-	// Resize the copy texture if the window size changed. resetTo0=false: the
-	// framebuffer copy below fills the whole level and the texture is not
-	// sampled before it, so the zero fill would only cost a full-size memset.
+	// Resize the copy texture if the window size changed. resetTo0=true: the
+	// texture is fully uploaded by setupTexture() in copyFrameBufferToTexture()
+	// before glCopyTexSubImage2D() overwrites it, so the zero fill keeps that
+	// upload deterministic (a full-size memset on a resize, not per frame).
 	if (_ToneMapTexture->getWidth() != width || _ToneMapTexture->getHeight() != height)
 	{
-		_ToneMapTexture->resize(width, height, CBitmap::RGBA, false);
+		_ToneMapTexture->resize(width, height, CBitmap::RGBA, true);
 		_ToneMapTexture->touch();
 	}
 
@@ -1707,8 +1708,9 @@ bool CDriverGL3::applyToneMapPass()
 		&& bindUniformBuffer(UBBindingPixelProgram, _ToneMapUB)
 		&& activeVertexBuffer(*_ToneMapVB))
 	{
-		// The material is Normal (single-pass), so setupPass does not call
-		// setupBuiltinPrograms/flushUserUBOs — upload + bind the UBO explicitly.
+		// Upload the UBO now. renderRawQuads() -> setupMaterial() would flush it
+		// as well (via setupBuiltinPrograms), but doing it here keeps the upload
+		// next to the bind and independent of the material path.
 		flushUserUBOs();
 		ok = renderRawQuads(*_ToneMapMaterial, 0, 1);
 	}
@@ -1720,12 +1722,28 @@ bool CDriverGL3::applyToneMapPass()
 	setupViewport(savedViewport);
 	setupScissor(savedScissor);
 
+	if (!ok)
+	{
+		// Same policy as a creation failure: do not retry every frame. The
+		// all-zero toggle in setMonitorColorProperties() clears the latch.
+		nlwarning("GL3: tone map pass failed; disabling it until the ramp is set to all-zero");
+		_ToneMapBroken = true;
+	}
 	return ok;
 }
 
 void CDriverGL3::releaseToneMapPass()
 {
 	_ToneMapAppliedThisFrame = false;
+
+	// release() can call this while the driver caches still point at the
+	// objects deleted below; forget them so a later draw rebinds (and a stale
+	// pointer never outlives the material/VB/texture).
+	_CurrentMaterial = nullptr;
+	_CurrentMaterialSupportedShader = CMaterial::Normal;
+	_CurrentVertexBufferGL = nullptr;
+	_CurrentTexture[0] = nullptr;
+	_CurrentTextureInfoGL[0] = nullptr;
 
 	if (_ToneMapMaterial)
 	{

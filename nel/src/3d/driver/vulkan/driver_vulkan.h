@@ -498,14 +498,12 @@ public:
 	uint32					TextureMemory;
 };
 
-/// Depth/stencil attachment shared by every offscreen target of a given size,
-/// like GL3's CDepthStencilFBO cache. The image is never destroyed before the
-/// device: targets of that size may come and go.
 /// Per-frame-slot scene target for the monitor-color post-process. The scene
 /// pass renders into this RGBA8 image (with its own depth attachment, like any
 /// offscreen target) instead of the swapchain, so two frames in flight can be
 /// recorded against two different scene images; the final present pass then
-/// samples it and draws into the swapchain image.
+/// samples it and draws into the swapchain image. The two colour + two depth
+/// images cost about 2 x 8 bytes per swapchain pixel while the pass is active.
 struct CSceneTargetVulkan
 {
 	CSceneTargetVulkan()
@@ -523,6 +521,9 @@ struct CSceneTargetVulkan
 	uint32		Height;
 };
 
+/// Depth/stencil attachment shared by every offscreen target of a given size,
+/// like GL3's CDepthStencilFBO cache. The image is never destroyed before the
+/// device: targets of that size may come and go.
 struct CDepthTargetVulkan
 {
 	CDepthTargetVulkan()
@@ -1176,9 +1177,14 @@ private:
 	void					destroySceneTargets();
 	/// Lazy creation of the final pass (descriptor set layout, pipeline, sampler).
 	bool					ensureFinalPass();
+	/// Lazy creation of the final-pass framebuffers (one per swapchain image),
+	/// done in beginMainPass() before the scene is rendered so a failure can fall
+	/// back to the plain swapchain pass without discarding a frame.
+	bool					ensureFinalFramebuffers();
 	/// End-of-frame present pass: sample the scene target and apply the
-	/// contrast/luminosity/gamma ramp into the swapchain image.
-	void					recordFinalPass(VkCommandBuffer cmd);
+	/// contrast/luminosity/gamma ramp into the swapchain image. Returns true when
+	/// the image was written (the caller then marks it presented).
+	bool					recordFinalPass(VkCommandBuffer cmd);
 	/// Extent of the bound render target, or of the swapchain.
 	VkExtent2D				currentTargetExtent() const;
 	/// The current scissor as an image-space rect clamped to 'extent' (the
@@ -1478,8 +1484,13 @@ private:
 	CMonitorColorProperties	_MonitorColor;
 	bool				_MonitorColorActive;
 	/// True only while a scene pass is open this frame (set in beginScenePass()
-	/// after it begins the pass; consumed by recordFinalPass()).
+	/// after it begins the pass; consumed by recordFinalPass()). It also fixes
+	/// the frame's main-target choice: a frame that started on the swapchain
+	/// never switches to the scene target on a resume, and vice versa.
 	bool			_ScenePassBeganThisFrame;
+	/// Set when the scene target cannot be created: stop retrying (and stop
+	/// logging) until the ramp goes all-zero or the swapchain is recreated.
+	bool			_SceneTargetBroken;
 	CSceneTargetVulkan		_SceneTargets[2];
 	// The final pass: a swapchain-view single-attachment pass with the same
 	// UNORM format and PRESENT_SRC_KHR final layout as the swapchain pass,
@@ -1492,10 +1503,11 @@ private:
 	/// Set when the final pass cannot be created at all: present the scene
 	/// through the swapchain as if the ramp were disabled.
 	bool				_FinalPassBroken;
-	/// Set when lazy final-framebuffer creation fails: do not retry every
-	/// frame. beginMainPass() then uses the plain swapchain pass (the scene
-	/// is rendered straight to the swapchain; no offscreen target, no
-	/// presentation of a stale image). Reset in destroySwapchain().
+	/// Set when final-framebuffer creation fails in ensureFinalFramebuffers():
+	/// do not retry every frame. beginMainPass() then uses the plain swapchain
+	/// pass (the scene is rendered straight to the swapchain; the failure is
+	/// decided before anything is drawn, so no stale image is presented). Reset
+	/// in destroySwapchain() and when the ramp goes all-zero.
 	bool				_FinalFramebuffersBroken;
 	/// One framebuffer per swapchain image for the final pass. Created lazily
 	/// in recordFinalPass() (only once the ramp is actually used); destroyed in
