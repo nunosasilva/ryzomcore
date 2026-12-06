@@ -37,7 +37,8 @@ class IosFetcher(RyzomService):
 		self.name = "IosFetcher"
 		self.version = "1.2"
 		self.scriptfile = __file__
-		self.logname = "/home/nevrax/shard/logs/chat/chat.log"
+		# chat log of the game: [rtz] chat_log of /etc/ryzom/rtz.ini (default: the place on the rebuilt arma, /srv/shard/logs/chat/chat.log)
+		self.logname = self.config.get("rtz", "chat_log", fallback="/srv/shard/logs/chat/chat.log")
 		self.log_sections["logs"] = ("file", self.logname, "", "")
 		self.log_sections["messages"] = ("db", "Ryzom-Chat-LastID", "Ryzom-Chat-{}", "")
 		self.stats = {"filesize": 0, "seek": 0, "lines": 0}
