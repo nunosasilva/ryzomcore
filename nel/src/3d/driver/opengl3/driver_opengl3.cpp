@@ -1701,9 +1701,26 @@ bool CDriverGL3::applyToneMapPass()
 	NLMISC::CRefPtr<CVertexProgram> savedVP = m_UserVertexProgram;
 	NLMISC::CRefPtr<CPixelProgram> savedPP = m_UserPixelProgram;
 	NLMISC::CRefPtr<CUniformBuffer> savedUB = _BoundUserUB[UBBindingPixelProgram];
+	// Raw state the pass must be immune to (the game may leave any of it
+	// enabled): stencil test, clip distances and the color mask. Mirrors the
+	// GL2 pass in driver_opengl_tonemap.cpp. The states object keeps its own
+	// mirror in sync, so the next draw re-enables whatever it re-disables.
+	const GLboolean stencilWasEnabled = glIsEnabled(GL_STENCIL_TEST);
+	bool clipDistEnabled[MaxClipPlanes] = { false };
+	for (uint i = 0; i < MaxClipPlanes; ++i)
+		clipDistEnabled[i] = glIsEnabled(GL_CLIP_DISTANCE0 + i) == GL_TRUE;
+	GLboolean savedColorMask[4] = { GL_TRUE, GL_TRUE, GL_TRUE, GL_TRUE };
+	glGetBooleanv(GL_COLOR_WRITEMASK, savedColorMask);
 
 	setupViewport(CViewport());
 	setupScissor(CScissor());
+	if (stencilWasEnabled)
+		_DriverGLStates.enableStencilTest(false);
+	for (uint i = 0; i < MaxClipPlanes; ++i)
+		if (clipDistEnabled[i])
+			_DriverGLStates.enableClipDistance(i, false);
+	if (!savedColorMask[0] || !savedColorMask[1] || !savedColorMask[2] || !savedColorMask[3])
+		setColorMask(true, true, true, true);
 
 	bool ok = false;
 	// Draw with the default viewport/scissor over the full screen.
@@ -1721,6 +1738,13 @@ bool CDriverGL3::applyToneMapPass()
 
 	// Restore state.
 	bindUniformBuffer(UBBindingPixelProgram, savedUB);
+	if (stencilWasEnabled)
+		_DriverGLStates.enableStencilTest(true);
+	for (uint i = 0; i < MaxClipPlanes; ++i)
+		if (clipDistEnabled[i])
+			_DriverGLStates.enableClipDistance(i, true);
+	if (!savedColorMask[0] || !savedColorMask[1] || !savedColorMask[2] || !savedColorMask[3])
+		setColorMask(savedColorMask[0] == GL_TRUE, savedColorMask[1] == GL_TRUE, savedColorMask[2] == GL_TRUE, savedColorMask[3] == GL_TRUE);
 	activeVertexProgram(savedVP);
 	activePixelProgram(savedPP);
 	setupViewport(savedViewport);
@@ -1774,7 +1798,16 @@ void CDriverGL3::releaseToneMapPass()
 		delete _ToneMapVP;
 		_ToneMapVP = nullptr;
 	}
-	_ToneMapUB = nullptr;
+	// Break the UBO <-> DrvInfos cycle before the member is nulled: the
+	// IUBDrvInfos holds a ref back to the UBO, so nulling the member alone
+	// would leak both (plus the GL buffer ID). Deleting the programs above
+	// already released the format refs held by their sources.
+	if (_ToneMapUB)
+	{
+		if (_ToneMapUB->DrvInfos)
+			_ToneMapUB->DrvInfos->UniformBufferPtr = nullptr;
+		_ToneMapUB = nullptr;
+	}
 	_ToneMapUBFormat = nullptr;
 
 	_ToneMapContrastOffset = -1;

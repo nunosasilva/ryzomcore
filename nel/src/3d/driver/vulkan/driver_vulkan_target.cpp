@@ -362,7 +362,12 @@ void CDriverVulkan::beginMainPass(VkCommandBuffer cmd, bool first)
 		&& beginScenePass(cmd, first))
 		return;
 	// Plain swapchain pass (no scene pass begun this frame): the final pass
-	// must not run at the end of the frame.
+	// must not run at the end of the frame. On the resume path (first == false)
+	// this fallback loads the previous frame's swapchain image (_ResumeRenderPass
+	// LOAD) and presents it — the same stale content the tripping frame shows.
+	// It is not reached in practice: a resumed frame with a valid same-size
+	// scene target returns before this block. Only the first-frame fallback
+	// renders the frame into the swapchain.
 	_ScenePassBeganThisFrame = false;
 	forgetDrawState();
 
@@ -439,6 +444,11 @@ void CDriverVulkan::ensureSceneTarget(CSceneTargetVulkan &scene)
 
 	// Colour image: RGBA8, sampled by the final pass and rendered by the scene
 	// pass (same format and offscreen render pass as every other target).
+	// On failure the scene retains partial handles (colour image/memory/view);
+	// beginScenePass() calls destroySceneTarget() before latching, and the next
+	// frame's ensureSceneTarget() early-returns on recreation or re-creates
+	// from the cleared state — do not leave a half-created scene beyond one
+	// frame.
 	const VkImageUsageFlags usage = VK_IMAGE_USAGE_SAMPLED_BIT | VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT;
 	if (!createTextureImage(width, height, 1, usage, NL_VK_TEXTURE_FORMAT, scene.Texture, 1, false))
 		return;

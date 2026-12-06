@@ -347,6 +347,7 @@ bool CDriverGL::applyToneMapPass()
 	// setupMaterial() does not manage the stencil test), so restore exactly
 	// the raw state found at entry.
 	const GLboolean stencilWasEnabled = glIsEnabled(GL_STENCIL_TEST);
+	const GLboolean colorSumWasEnabled = glIsEnabled(GL_COLOR_SUM_ARB);
 	const uint savedClipPlaneMask = _UserClipPlaneEnableMask;
 
 	setupViewport(CViewport());
@@ -367,8 +368,13 @@ bool CDriverGL::applyToneMapPass()
 	{
 		const float texScaleX = (float)width / (float)texWidth;
 		const float texScaleY = (float)height / (float)texHeight;
-		setUniform4f(VertexProgram, 0, texScaleX * 0.5f, texScaleY * 0.5f, 0.f, 0.f);
-		setUniform4f(VertexProgram, 1, texScaleX * 0.5f, texScaleY * 0.5f, 0.f, 0.f);
+		// Env params go to the ARB path: the arbvp1 tone-map VP is always
+		// activated through activeARBVertexProgram (see activeVertexProgram),
+		// which bypasses the extension-priority dispatch in setUniform4f() —
+		// on an NVIDIA card that would set the parameters on a path the
+		// program is not bound to.
+		nglProgramEnvParameter4fARB(GL_VERTEX_PROGRAM_ARB, 0, texScaleX * 0.5f, texScaleY * 0.5f, 0.f, 0.f);
+		nglProgramEnvParameter4fARB(GL_VERTEX_PROGRAM_ARB, 1, texScaleX * 0.5f, texScaleY * 0.5f, 0.f, 0.f);
 		setUniform4f(PixelProgram, 0, _ContrastScale[0], _ContrastScale[1], _ContrastScale[2], 0.f);
 		setUniform4f(PixelProgram, 1, _Luminosity[0] * 0.5f, _Luminosity[1] * 0.5f, _Luminosity[2] * 0.5f, 0.f);
 		setUniform4f(PixelProgram, 2, _GammaExp[0], _GammaExp[1], _GammaExp[2], 0.f);
@@ -398,6 +404,8 @@ bool CDriverGL::applyToneMapPass()
 	setPolygonMode(savedPolygonMode);
 	if (stencilWasEnabled)
 		glEnable(GL_STENCIL_TEST);
+	if (colorSumWasEnabled)
+		glEnable(GL_COLOR_SUM_ARB);
 	for (uint i = 0; i < CDriverGLStates::MaxClipPlanes; ++i)
 	{
 		if (savedClipPlaneMask & (1u << i))

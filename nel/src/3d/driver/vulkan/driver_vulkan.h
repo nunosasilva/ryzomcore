@@ -1119,7 +1119,6 @@ private:
 	VkDeviceMemory			_ScreenshotMemory;
 	void					*_ScreenshotMapped;
 	VkDeviceSize			_ScreenshotSize;
-	bool					_ScreenshotPending;
 	/// Debug switches on the frame path, read once at construction so a frame
 	/// never walks environ: NLVK_TESTTRI, NLVK_TEXTEST, NLVK_FORCECLEAR and
 	/// the NLVK_SCREENSHOT* group (_ScreenshotEvery is 0 for a single dump at
@@ -1162,7 +1161,6 @@ private:
 	bool					windowHasSize() const { return _WindowWidth > 0 && _WindowHeight > 0; }
 	void					recordFrameCommands(VkCommandBuffer cmd);
 	bool					beginFrame();
-	void					dumpScreenshot(const char *path);
 	bool					recordScreenshotCopy(VkCommandBuffer cmd);
 	void					writeScreenshot(const char *path);
 
@@ -1490,7 +1488,9 @@ private:
 	/// target pass begins, still true while an offscreen target is bound and
 	/// after the scene pass is ended, consumed by recordFinalPass(). A frame that
 	/// started on the swapchain never switches to the scene target on a resume,
-	/// and vice versa.
+	/// and vice versa. beginMainPass() clears it when the plain swapchain pass
+	/// is taken — including the resume-path fallback, which presents the
+	/// previous frame's image.
 	bool			_ScenePassBeganThisFrame;
 	/// Set when the scene target cannot be created: stop retrying (and stop
 	/// logging) until the ramp goes all-zero or the swapchain is recreated.
