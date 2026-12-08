@@ -83,7 +83,7 @@ namespace LS
 
 		static const std::string &getInitStringHelp()
 		{
-			static std::string help(CModuleBase::getInitStringHelp()+"db(host=<hostname> [port=<port>] user=<user> password=<password> base=<baseName>) web(port=<listenPort>) ");
+			static std::string help(CModuleBase::getInitStringHelp()+"db(host=<hostname> [port=<port>] user=<user> password=<password> base=<baseName>) web(port=<listenPort>) [keep_status] ");
 			return help;
 		}
 
@@ -116,6 +116,23 @@ namespace LS
 			{
 				nlwarning("Failed to connect to database using %s", initNelDb->toString().c_str());
 				return false;
+			}
+
+			// The status of a user is only updated by events (connection, disconnection, logout, timeout).
+			// If the services were stopped or crashed, those events were lost and users stay 'cs_online' or
+			// 'cs_logged' forever. At start, nobody can be in game or waiting for a connection through this
+			// service, so put everybody back to offline (and erase the cookies, which cannot be used any more).
+			// Use the "keep_status" parameter to disable it (e.g. when only this service is restarted while
+			// the shards stay up with players inside).
+			if (pcl.getParam("keep_status") == NULL)
+			{
+				string resetQuery = "UPDATE ring_users SET current_status = 'cs_offline', cookie = '', current_domain_id = -1 WHERE current_status != 'cs_offline'";
+				if (!_RingDb.query(resetQuery))
+				{
+					nlwarning("LS : failed to reset the status of the users at start: %s", resetQuery.c_str());
+					return false;
+				}
+				nlinfo("LS : status of the users reset to offline (%u rows)", _RingDb.getAffectedRows());
 			}
 
 			const TParsedCommandLine *initWeb = pcl.getParam("web");
