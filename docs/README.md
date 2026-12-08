@@ -13,3 +13,4 @@
 - [gpms-player-speed-check.md](gpms-player-speed-check.md): speed budget of `CWorldPositionManager::movePlayer`, its variables, server-stall detection and known limits.
 - [hairstyle_hat_clip.md](hairstyle_hat_clip.md): per-character clipping of a hairstyle mesh against an equipped hat's volume.
 - [rytranszulip-players.md](rytranszulip-players.md): how RyTransZulip writes in Zulip in the name of the players (account creation, group, permissions of the bot, instance ids in `rtz.ini`).
+- [shard-admin-tools.md](shard-admin-tools.md): `ryzom/server/tools/shard_admin.py`, the Python replacement of the PHP shard admin tools (kick all players, stop the EGS, shutdown broadcast, connected players, get/send any EGS command) through the admin service.

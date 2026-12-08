@@ -2715,6 +2715,67 @@ REGISTER_ACTION_HANDLER (CAHOnBackToLogin, "on_back_to_login");
 
 
 // ***************************************************************************
+// Login protocol, set by "StartupLoginProtocol" in the client config:
+//  2 (default) legacy: the server gives a salt (cmd=ask) and the client sends crypt(password, salt) in the URL of a GET.
+//    The stored hash is then enough to log in, and the URL (with the hash) can end up in logs.
+//  3 secure: no salt request, the password is sent in the BODY of a POST, only over HTTPS with the certificate verified
+//    (StartupVerify = 1). The server keeps only slow salted hashes (argon2id) and never accepts a hash as a credential.
+// Returns 2 or 3. When 3 is asked but the connection is not secure enough, "error" is filled and 0 is returned.
+static uint32 getLoginProtocol(string &error)
+{
+	error.clear();
+	if (!ClientCfg.ConfigFile.exists("StartupLoginProtocol"))
+		return 2;
+
+	sint32 protocol = ClientCfg.ConfigFile.getVar("StartupLoginProtocol").asInt(0);
+	if (protocol != 3)
+		return 2;
+
+	const string host = ClientCfg.ConfigFile.getVar("StartupHost").asString(0);
+	const bool verify = ClientCfg.ConfigFile.exists("StartupVerify") && ClientCfg.ConfigFile.getVar("StartupVerify").asBool(0);
+	if (host.compare(0, 8, "https://") != 0 || !verify)
+	{
+		// never send a password in clear over an unverified connection
+		error = "Secure login needs StartupHost in https:// and StartupVerify = 1 (error code 70)";
+		return 0;
+	}
+	return 3;
+}
+
+// Re-encodes the custom parameters ("&name=value&name2=value2", e.g. "&steam_auth_session_ticket=..&dbg=1") for the body of a POST:
+// every value goes through encodeURIComponent, names are kept as is
+static string encodeCustomParameters(const string &extra)
+{
+	string result;
+	vector<string> items;
+	explode(extra, string("&"), items);
+	for (uint i = 0; i < items.size(); ++i)
+	{
+		if (items[i].empty())
+			continue;
+		string::size_type eq = items[i].find('=');
+		if (eq == string::npos)
+			result += "&" + items[i];
+		else
+			result += "&" + items[i].substr(0, eq + 1) + encodeURIComponent(items[i].substr(eq + 1));
+	}
+	return result;
+}
+
+// Body of the POST of the secure protocol (values are URL encoded: a password can contain any character).
+// An empty login and password are sent as is: the Steam login has no login, the server identifies the player with the Steam ticket in "extra"
+static string getSecureLoginParams(const string &login, const string &password, const string &clientApp, const string &extra, uint32 shardId = 0xFFFFFFFF)
+{
+	string params = "cmd=login";
+	if (shardId != 0xFFFFFFFF)
+		params += "&shardid=" + toString(shardId);
+	params += "&login=" + encodeURIComponent(login);
+	params += "&password=" + encodeURIComponent(password);
+	params += "&clientApplication=" + encodeURIComponent(clientApp) + "&cp=3&lg=" + ClientCfg.LanguageCode;
+	return params + encodeCustomParameters(extra);
+}
+
+// ***************************************************************************
 string checkLogin(const string &login, const string &password, const string &clientApp, const std::string &customParameters)
 {
 	CPatchManager *pPM = CPatchManager::getInstance();
@@ -2735,8 +2796,14 @@ string checkLogin(const string &login, const string &password, const string &cli
 
 	std::string url = ClientCfg.ConfigFile.getVar("StartupHost").asString() + ClientCfg.ConfigFile.getVar("StartupPage").asString();
 
-	// don't use login with alt method
-	if (!login.empty())
+	string protocolError;
+	const uint32 loginProtocol = getLoginProtocol(protocolError);
+	if (loginProtocol == 0)
+		return protocolError;
+	const bool secureLogin = loginProtocol == 3;
+
+	// don't use login with alt method (the secure protocol has no salt request)
+	if (!login.empty() && !secureLogin)
 	{
 		// ask server for salt
 		if(!HttpClient.sendGet(url + "?cmd=ask&cp=2&login=" + login + "&lg=" + ClientCfg.LanguageCode, "", pPM->isVerboseLog()))
@@ -2809,7 +2876,13 @@ string checkLogin(const string &login, const string &password, const string &cli
 	{
 		// R2 login sequence
 
-		if (!login.empty())
+		if (secureLogin)
+		{
+			// login, password (both can be empty for a Steam login) and Steam ticket in the body of a POST over a verified HTTPS connection
+			if(!HttpClient.sendPost(url, getSecureLoginParams(login, password, clientApp, customParameters)))
+				return std::string("Can't send (error code 2) ") + HttpClient.lastError();
+		}
+		else if (!login.empty())
 		{
 			std::string	cryptedPassword = CCrypt::crypt(password, Salt);
 
@@ -2926,7 +2999,10 @@ string checkLogin(const string &login, const string &password, const string &cli
 	}
 	else
 	{
-		// standard ryzom login sequence
+		// standard ryzom login sequence (legacy only)
+		if (secureLogin)
+			return "Secure login is only available in R2 mode (error code 71)";
+
 		std::string	cryptedPassword = CCrypt::crypt(password, Salt);
 
 		if(!HttpClient.sendGet(url + "?login=" + login + "&password=" + cryptedPassword + "&clientApplication=" + clientApp + "&cp=2"))
@@ -3062,13 +3138,27 @@ string selectShard(uint32 shardId, string &cookie, string &addr)
 	if(LoginPassword.empty()) return "Empty Password (error code 9)";
 	if(ClientApp.empty()) return "Empty Client Application (error code 10)";
 
-	// send login + crypted password + client app and cp=2 (as crypted password)
-	std::string	cryptedPassword = CCrypt::crypt(LoginPassword, Salt);
-
 	std::string url = ClientCfg.ConfigFile.getVar("StartupHost").asString() + ClientCfg.ConfigFile.getVar("StartupPage").asString();
 
-	if(!HttpClient.sendGet(url + "?cmd=login&shardid=" + toString(shardId) + "&login=" + LoginLogin + "&password=" + cryptedPassword + "&clientApplication=" + ClientApp + "&cp=2"))
-		return "Can't send (error code 11)";
+	string protocolError;
+	const uint32 loginProtocol = getLoginProtocol(protocolError);
+	if (loginProtocol == 0)
+		return protocolError;
+
+	if (loginProtocol == 3)
+	{
+		// secure protocol: the password goes again in the body of a POST over HTTPS
+		if(!HttpClient.sendPost(url, getSecureLoginParams(LoginLogin, LoginPassword, ClientApp, string(), shardId)))
+			return "Can't send (error code 11)";
+	}
+	else
+	{
+		// send login + crypted password + client app and cp=2 (as crypted password)
+		std::string	cryptedPassword = CCrypt::crypt(LoginPassword, Salt);
+
+		if(!HttpClient.sendGet(url + "?cmd=login&shardid=" + toString(shardId) + "&login=" + LoginLogin + "&password=" + cryptedPassword + "&clientApplication=" + ClientApp + "&cp=2"))
+			return "Can't send (error code 11)";
+	}
 
 	string res;
 
