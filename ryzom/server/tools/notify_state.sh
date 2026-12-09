@@ -26,7 +26,17 @@ SHARD_PATH=$(get_ini_var shard path /etc/ryzom/shard.ini)
 SHARD_WEB=$(get_ini_var shard web /etc/ryzom/shard.ini)
 NOTIFY_URL_SERVICE_RESTARTED=$(get_ini_var notify url_services /etc/ryzom/shard.ini)
 NOTIFY_URL_KEY=$(get_ini_var notify token /etc/ryzom/shard.ini)
-STATUS=$(cat $SHARD_WEB/login/server_open_status)
+# The open status of the shard comes from the status API of me (GET <[status] url>?shard_id=<[status] shard_id>, Bearer [status] api_key);
+# the key goes to curl through its standard input, never on a command line. Empty when it cannot be read.
+STATUS_URL=$(get_ini_var status url /etc/ryzom/shard.ini)
+STATUS_SHARD_ID=$(get_ini_var status shard_id /etc/ryzom/shard.ini)
+STATUS_KEY=$(get_ini_var status api_key /etc/ryzom/shard.ini)
+STATUS=""
+if [[ -n "$STATUS_URL" && -n "$STATUS_SHARD_ID" && -n "$STATUS_KEY" ]]
+then
+	STATUS=$(printf 'url = "%s?shard_id=%s"\nheader = "Authorization: Bearer %s"\n' "$STATUS_URL" "$STATUS_SHARD_ID" "$STATUS_KEY" \
+		| curl -q --config - --silent --max-time 5 | sed -n 's/.*"status":"\([a-z_]*\)".*/\1/p')
+fi
 
 if [[ "$COMMAND" == "ServiceStarted" ]]
 then

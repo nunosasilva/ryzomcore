@@ -42,7 +42,8 @@ class RyzomService():
 		self.quitting = False
 
 	def spawnService(self):
-		os.chdir("/home/nevrax/shard/run")
+		# The services start in <shard root>/run, the shard root being the parent of this tools folder (/srv/shard/tools -> /srv/shard/run)
+		os.chdir(os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "run"))
 		lock_file = "/tmp/updating_primitives.lock"
 		if self.shard == "Gingo" and (self.service_name == "egs" or self.service_name[:4] == "ais_"):
 			# Atomic lock creation — only the first service in wins the update,
