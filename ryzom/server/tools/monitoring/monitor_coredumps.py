@@ -7,14 +7,13 @@ import configparser
 from subprocess import Popen, PIPE
 from datetime import datetime
 
-import os
-# Root of the shard (/srv/shard): the parent of the tools folder, which holds this monitoring folder
-SHARD_ROOT = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
 config = configparser.ConfigParser()
 config.read("/etc/ryzom/rtz.ini")
 zulip_client = zulip.Client(email=config["zulip"]["email"], api_key=config["zulip"]["key"], site=config["zulip"]["site"])
 config.read("/etc/ryzom/shard.ini")
+# Root of the shard (/srv/shard), from shard.ini: this script runs through the symbolic link tools -> the clone, so its own path is not the shard root
+SHARD_ROOT = config["shard"]["path"]
 
 def sendNotif(message):
 	global config, zulip_client
@@ -23,7 +22,7 @@ def sendNotif(message):
 	request = {
 		"type": message_type,
 		"to": "📈 MONITORING",
-		"topic": config["shard"]["emoji"]+" "+config["shard"]["name"].title()+" - 💔 Crashs",
+		"topic": config["shard"].get("emoji", "")+" "+config["shard"]["name"].title()+" - 💔 Crashs",
 		"content": user[0].upper()+user[1:]+":"+message,
 	}
 	result = zulip_client.send_message(request)
