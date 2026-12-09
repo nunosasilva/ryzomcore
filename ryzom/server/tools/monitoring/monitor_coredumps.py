@@ -7,6 +7,10 @@ import configparser
 from subprocess import Popen, PIPE
 from datetime import datetime
 
+import os
+# Root of the shard (/srv/shard): the parent of the tools folder, which holds this monitoring folder
+SHARD_ROOT = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+
 config = configparser.ConfigParser()
 config.read("/etc/ryzom/rtz.ini")
 zulip_client = zulip.Client(email=config["zulip"]["email"], api_key=config["zulip"]["key"], site=config["zulip"]["site"])
@@ -53,13 +57,13 @@ def export_gdb(pid):
 		print("Invalid core")
 		return
 	print("Getting backtrace with gdb of", sbin, "...")
-	p = Popen(["schroot", "-c", "atys", "--", "gdb", "/home/nevrax/shard/sbin/"+sbin, "/tmp/"+pid+".core"], stdout=PIPE, stdin=PIPE, stderr=PIPE, text=True)
+	p = Popen(["gdb", SHARD_ROOT+"/sbin/"+sbin, "/tmp/"+pid+".core"], stdout=PIPE, stdin=PIPE, stderr=PIPE, text=True)
 	stdout_data = p.communicate(input="bt\n")[0]
 	if sbin == "ryzom_ai_service":
 		logname = sbin+"_"+line.split(" -N")[1].split(" ")[0]
 	else:
 		logname = sbin
-	with open("/home/nevrax/shard/crashs/"+date+"_"+logname+".log", "w") as f:
+	with open(SHARD_ROOT+"/crashs/"+date+"_"+logname+".log", "w") as f:
 		f.write(stdout_data)
 	sendNotif("Crash of **"+sbin+"**\n```\n"+stdout_data+"\n```\n")
 	sys.stdout.flush()
