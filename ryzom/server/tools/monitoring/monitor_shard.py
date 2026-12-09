@@ -70,7 +70,8 @@ class MonitorServices():
 				self.open_status_value = json.loads(response.read().decode("utf-8")).get("status", "?")
 		except Exception as e:
 			print(f"Open status not readable ({type(e).__name__}): {e}")
-			self.open_status_value = "?"
+			if not hasattr(self, "open_status_value"):
+				self.open_status_value = "?"
 		return self.open_status_value
 
 	def parseState(self, state):

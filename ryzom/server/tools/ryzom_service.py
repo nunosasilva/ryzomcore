@@ -19,6 +19,7 @@ import socket
 import psutil
 import pexpect
 import subprocess
+import configparser
 
 from time import time, sleep
 
@@ -42,8 +43,10 @@ class RyzomService():
 		self.quitting = False
 
 	def spawnService(self):
-		# The services start in <shard root>/run, the shard root being the parent of this tools folder (/srv/shard/tools -> /srv/shard/run)
-		os.chdir(os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "run"))
+		# The services start in <shard root>/run, the shard root being [shard] path of /etc/ryzom/shard.ini (/srv/shard)
+		shard_ini = configparser.ConfigParser()
+		shard_ini.read("/etc/ryzom/shard.ini")
+		os.chdir(os.path.join(shard_ini.get("shard", "path", fallback="/srv/shard"), "run"))
 		lock_file = "/tmp/updating_primitives.lock"
 		if self.shard == "Gingo" and (self.service_name == "egs" or self.service_name[:4] == "ais_"):
 			# Atomic lock creation — only the first service in wins the update,

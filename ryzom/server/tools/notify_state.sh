@@ -32,7 +32,7 @@ STATUS_URL=$(get_ini_var status url /etc/ryzom/shard.ini)
 STATUS_SHARD_ID=$(get_ini_var status shard_id /etc/ryzom/shard.ini)
 STATUS_KEY=$(get_ini_var status api_key /etc/ryzom/shard.ini)
 STATUS=""
-if [[ -n "$STATUS_URL" && -n "$STATUS_SHARD_ID" && -n "$STATUS_KEY" ]]
+if [[ -n "$NOTIFY_URL_SERVICE_RESTARTED" && -n "$STATUS_URL" && -n "$STATUS_SHARD_ID" && -n "$STATUS_KEY" ]]
 then
 	STATUS=$(printf 'url = "%s?shard_id=%s"\nheader = "Authorization: Bearer %s"\n' "$STATUS_URL" "$STATUS_SHARD_ID" "$STATUS_KEY" \
 		| curl -q --config - --silent --max-time 5 | sed -n 's/.*"status":"\([a-z_]*\)".*/\1/p')
