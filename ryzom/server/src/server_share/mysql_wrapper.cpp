@@ -104,6 +104,27 @@ namespace MSW
 			port = 0; // or use default
 		}
 
+		// optional TLS: "ca=<file>" requires TLS and checks the certificate of
+		// the server (signed by that CA, and issued for the host name or address)
+		const TParsedCommandLine *dbCa = dbInfo.getParam("ca");
+		if (dbCa != NULL && !dbCa->ParamValue.empty())
+		{
+#if defined(MARIADB_PACKAGE_VERSION_ID)
+			_SslCa = dbCa->ParamValue;
+			addOption(MYSQL_OPT_SSL_CA, _SslCa.c_str());
+			addOption(MYSQL_OPT_SSL_VERIFY_SERVER_CERT, (const char *)&_SslOn);
+			addOption(MYSQL_OPT_SSL_ENFORCE, (const char *)&_SslOn);
+#else
+			// never fall back to a connection in clear when TLS is asked
+			nlwarning("Database option ca=%s needs a server built with MariaDB Connector/C: no connection", dbCa->ParamValue.c_str());
+			if (MSWStrictMode)
+			{
+				nlstopex(("SQL Strict mode, the above error is fatal"));
+			}
+			return false;
+#endif
+		}
+
 		// connect to the database
 		return connect(dbHost->ParamValue, dbUser->ParamValue, dbPassword->ParamValue, dbBase->ParamValue, port);
 	}

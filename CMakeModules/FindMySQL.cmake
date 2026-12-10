@@ -38,7 +38,9 @@ ELSE()
       $ENV{ProgramFiles}/MySQL/*/lib/opt
       $ENV{SystemDrive}/MySQL/*/lib/opt)
   ELSE()
-    FIND_LIBRARY(MYSQL_LIBRARY_RELEASE NAMES mysqlclient mariadbclient
+    # "mariadb" is the shared library of MariaDB Connector/C (libmariadb.so),
+    # tried before its static "mariadbclient" (which needs its own link deps)
+    FIND_LIBRARY(MYSQL_LIBRARY_RELEASE NAMES mysqlclient mariadb mariadbclient
       PATHS
       /usr/lib
       /usr/local/lib
