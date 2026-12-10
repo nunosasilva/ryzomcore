@@ -1,5 +1,27 @@
 # ryzom-core
 
+## 2026-12-10 — 🔐 Shard database connections in TLS with a verified CA (option `ca`)
+
+A MariaDB server that requires TLS 1.2 refused the shard: the libmysqlclient
+5.5 it was linked with only speaks TLS 1.0 (yaSSL). The server build now links
+MariaDB Connector/C (`libmariadb.so.3`, built in the ryzom-docker server image):
+`CMakeModules/FindMySQL.cmake` also looks for the name `mariadb`, before the
+static `mariadbclient`.
+
+`CConnection::connect(const TParsedCommandLine &)` (`server_share/mysql_wrapper`)
+reads a new optional parameter `ca=<CA file>` next to `host`, `user`, `password`,
+`base`, `port`. Set, the connection requires TLS (`MYSQL_OPT_SSL_ENFORCE`) and
+checks the certificate of the server against that CA (`MYSQL_OPT_SSL_CA`,
+`MYSQL_OPT_SSL_VERIFY_SERVER_CERT`); a failed check fails the connection, it
+never falls back to clear text. A server built against another client library
+than MariaDB Connector/C does not connect at all when `ca` is set (warning,
+fatal in SQL strict mode). Absent or empty: nothing changes.
+
+`cfg_creator`: `create_cfgs.py` reads `[db_ring] ca` of `shard.ini` and gives
+`sql.cfg` a `DBCaOpt` (` ca=<file>` or empty), added at the end of every
+`ring_db(...)` and `nel_db(...)` of `shard_unifier_service_default.cfg` and
+`session_browser_server.cfg`. Not compiled nor run yet.
+
 ## 2026-11-11 — 🐛 Player speed budget in GPMS, speed forced to 0 while afk
 
 Moving while sit or afk was possible with a modified client: the server only forced the speed to 0 when sitting. `CCharacter::applyCurrentSpeed()` (extracted from `applyRegenAndClipCurrentValue`) now also does it while afk, `setAfkState()` recomputes it at once, and refuses afk on a mount. The client leaves afk when a move input is pressed, and no longer shows the "speed factor is zero" message while afk.

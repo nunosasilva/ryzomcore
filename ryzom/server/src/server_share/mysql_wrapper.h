@@ -75,14 +75,23 @@ namespace MSW
 		/// A list of pair name/value of connection option
 		TOptions	_Options;
 
+		/// TLS: path of the CA file that signs the certificate of the server
+		/// (parameter "ca" of the connection line), empty when TLS is not asked.
+		/// Kept here because _Options only keeps a pointer to it.
+		std::string		_SslCa;
+		/// TLS: the "true" given by pointer to the boolean TLS options
+		/// (my_bool of MariaDB Connector/C is a char)
+		char			_SslOn;
+
 		/// Internale connect method (this one do the job)
 		bool _connect();
 
 	public:
-		
+
 		CConnection()
 			:	_MysqlContext(NULL),
-				_Connected(false)
+				_Connected(false),
+				_SslOn(1)
 		{
 		}
 
