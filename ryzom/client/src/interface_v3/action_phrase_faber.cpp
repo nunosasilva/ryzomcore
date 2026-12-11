@@ -82,11 +82,12 @@ const std::string	FaberPhraseItemResultGroup= FaberPhraseWindow + ":header_opene
 // ***************************************************************************
 CActionPhraseFaber::CActionPhraseFaber()
 {
-	uint size = MAX_PLAYER_INV_ENTRIES + (MAX_ANIMALINV_ENTRIES * MAX_INVENTORY_ANIMAL) +
-		MAX_GUILDINV_ENTRIES + MAX_ROOMINV_ENTRIES;
+	// the bag, the pack animals and the apartment: the inventories the server takes craft materials from
+	// (CCharacter::fillFaberMaterialArray). The guild inventory is not one of them.
+	uint size = MAX_PLAYER_INV_ENTRIES + (MAX_ANIMALINV_ENTRIES * MAX_INVENTORY_ANIMAL) + MAX_ROOMINV_ENTRIES;
 	_InventoryMirror.resize(size);
 	_InventoryObsSetup= false;
-	_ExecuteFromItemPlanBrick= NULL;
+	_ExecuteFromItemPlanBrick = nullptr;
 }
 
 
@@ -113,7 +114,7 @@ void		CActionPhraseFaber::launchFaberCastWindow(sint32 memoryLine, uint memoryIn
 	_ExecuteFromMemoryLine= memoryLine;
 	_ExecuteFromMemoryIndex= memoryIndex;
 	// no item plan setuped for now
-	_ExecuteFromItemPlanBrick= NULL;
+	_ExecuteFromItemPlanBrick = nullptr;
 
 
 	// get the family of item plan (for selection) from the rootBrick. It is stored in the Property0.
@@ -222,6 +223,12 @@ void		CActionPhraseFaber::launchFaberCastWindow(sint32 memoryLine, uint memoryIn
 		if(branch) NLGUI::CDBManager::getInstance()->addBranchObserver( toString("LOCAL:INVENTORY:PACK_ANIMAL%d", i).c_str(), &_DBInventoryObs);
 	}
 
+	// and for the apartment, whose slots are read from the server database (getInvMirrorItemImage). A craft puts its
+	// result in the temporary inventory, so without this nothing reports the room stack it used up.
+	branch = NLGUI::CDBManager::getInstance()->getDbBranch(SERVER_INVENTORY ":ROOM");
+	if (branch) NLGUI::CDBManager::getInstance()->removeBranchObserver(SERVER_INVENTORY ":ROOM", &_DBInventoryObs);
+	if (branch) NLGUI::CDBManager::getInstance()->addBranchObserver(SERVER_INVENTORY ":ROOM", &_DBInventoryObs);
+
 	// Add observers on animal status, cause inventory may become unavailabe during the process
 	for(i=0;i<MAX_INVENTORY_ANIMAL;i++)
 	{
@@ -266,6 +273,9 @@ void			CActionPhraseFaber::onCloseFaberCastWindow()
 		branch= NLGUI::CDBManager::getInstance()->getDbBranch(toString("LOCAL:INVENTORY:PACK_ANIMAL%d", i));
 		if(branch) branch->removeBranchObserver(&_DBInventoryObs);
 	}
+	// and for the apartment
+	branch = NLGUI::CDBManager::getInstance()->getDbBranch(SERVER_INVENTORY ":ROOM");
+	if (branch) branch->removeBranchObserver(&_DBInventoryObs);
 
 	// remove observers on animal status, cause inventory may become unavailabe during the process
 	for(uint i=0;i<MAX_INVENTORY_ANIMAL;i++)
@@ -357,22 +367,6 @@ CItemImage		*CActionPhraseFaber::getInvMirrorItemImage(uint slotIndex, uint& inv
 	}
 	slotIndex -= (MAX_ANIMALINV_ENTRIES * MAX_INVENTORY_ANIMAL);
 
-	if (slotIndex < MAX_GUILDINV_ENTRIES)
-	{
-		if (getInventory().isInventoryAvailable(INVENTORIES::guild))
-		{
-			CInterfaceManager *im = CInterfaceManager::getInstance();
-			CCDBNodeBranch *itemBranch = NLGUI::CDBManager::getInstance()->getDbBranch(SERVER_INVENTORY ":GUILD:" + toString(slotIndex));
-			static CItemImage image;
-			image.build(itemBranch);
-			invId = INVENTORIES::guild;
-			indexInInv = slotIndex;
-			return &image;
-		}
-		return NULL;
-	}
-	slotIndex -= MAX_GUILDINV_ENTRIES;
-
 	if (slotIndex < MAX_ROOMINV_ENTRIES)
 	{
 		if (getInventory().isInventoryAvailable(INVENTORIES::player_room))
@@ -385,10 +379,10 @@ CItemImage		*CActionPhraseFaber::getInvMirrorItemImage(uint slotIndex, uint& inv
 			indexInInv = slotIndex;
 			return &image;
 		}
-		return NULL;
+		return nullptr;
 	}
 
-	return NULL;
+	return nullptr;
 }
 
 
@@ -665,7 +659,7 @@ void			CActionPhraseFaber::fillSelection(const std::vector<uint> &mps)
 
 
 // ***************************************************************************
-void			CActionPhraseFaber::filterSelectionItemPart(std::vector<uint> &mps, RM_FABER_TYPE::TRMFType itemPartFilter, ITEM_ORIGIN::EItemOrigin originFilter)
+void			CActionPhraseFaber::filterSelectionItemPart(std::vector<uint> &mps, RM_FABER_TYPE::TRMFType itemPartFilter, ITEM_ORIGIN::EItemOrigin itemOrigin, EGSPD::CPeople::TPeople planCiv)
 {
 	// Unknown => no fitler
 	if(itemPartFilter==RM_FABER_TYPE::Unknown)
@@ -681,7 +675,7 @@ void			CActionPhraseFaber::filterSelectionItemPart(std::vector<uint> &mps, RM_FA
 		// test itemPartFilter match.
 		if(itemSheet)
 		{
-			if(itemSheet->canBuildItemPart(itemPartFilter, originFilter))
+			if(itemSheet->canBuildItemPart(itemPartFilter, itemOrigin, planCiv))
 			{
 				res.push_back(mps[i]);
 			}
@@ -786,7 +780,7 @@ void		CActionPhraseFaber::startMpSelection(uint itemReqLine, uint mpSlot)
 	CInterfaceManager	*pIM= CInterfaceManager::getInstance();
 
 	// get the ctrlSlot
-	CDBCtrlSheet		*ctrlSlot= NULL;
+	CDBCtrlSheet		*ctrlSlot = nullptr;
 	CInterfaceGroup		*itemReqLineGroup= dynamic_cast<CInterfaceGroup*>(CWidgetManager::getInstance()->getElementFromId( toString(FaberPhraseItemReqLine.c_str(), itemReqLine) ));
 	if(itemReqLineGroup)
 	{
@@ -855,9 +849,10 @@ void		CActionPhraseFaber::startMpSelection(uint itemReqLine, uint mpSlot)
 		// Filter the selection whether it is an itemPart or specificItem reqiurement
 		if(mpBuild.RequirementType==CMPBuild::ItemPartReq)
 		{
+			// the origin of the item built decides, or with RYZOM_FORGE the civilisation of the plan: as on the server
 			CItemSheet	*itemBuilt= dynamic_cast<CItemSheet*>(SheetMngr.get(_ExecuteFromItemPlanBrick->FaberPlan.ItemBuilt));
 			ITEM_ORIGIN::EItemOrigin	itemOrigin= itemBuilt? itemBuilt->ItemOrigin : ITEM_ORIGIN::UNKNOWN;
-			filterSelectionItemPart(selectMps, mpBuild.FaberTypeRequired, itemOrigin);
+			filterSelectionItemPart(selectMps, mpBuild.FaberTypeRequired, itemOrigin, _ExecuteFromItemPlanBrick->CivRestriction);
 		}
 		else if(mpBuild.RequirementType==CMPBuild::SpecificItemReq)
 		{
@@ -1261,7 +1256,7 @@ void			CActionPhraseFaber::deleteMpSlot(uint itemReqLine, uint mpSlot)
 // ***************************************************************************
 
 
-static	CActionPhraseFaber	*ActionPhraseFaber = NULL;
+static	CActionPhraseFaber	*ActionPhraseFaber = nullptr;
 
 
 // ***************************************************************************
@@ -1273,7 +1268,7 @@ DECLARE_INTERFACE_CONSTANT(getPhraseMPSelectionMax, MAX_MP_SELECTION_ENTRIES)
 class	CHandlerPhraseFaberSelectMP : public IActionHandler
 {
 public:
-	virtual void execute (CCtrlBase *pCaller, const string &Params)
+	virtual void execute (CCtrlBase *pCaller, const string &Params) NL_OVERRIDE
 	{
 		CDBCtrlSheet	*ctrl= dynamic_cast<CDBCtrlSheet*>(pCaller);
 		if(!ctrl)
@@ -1285,7 +1280,7 @@ public:
 		// get mpSlot edited
 		uint	mpSlot= ctrl->getIndexInDB();
 
-		if (ActionPhraseFaber == NULL) ActionPhraseFaber = new CActionPhraseFaber;
+		if (ActionPhraseFaber == nullptr) ActionPhraseFaber = new CActionPhraseFaber;
 		ActionPhraseFaber->startMpSelection(itemReqLine, mpSlot);
 	}
 };
@@ -1296,7 +1291,7 @@ REGISTER_ACTION_HANDLER( CHandlerPhraseFaberSelectMP, "phrase_faber_select_mp");
 class	CHandlerPhraseFaberValidateMP : public IActionHandler
 {
 public:
-	virtual void execute (CCtrlBase *pCaller, const string &/* Params */)
+	virtual void execute (CCtrlBase *pCaller, const string &/* Params */) NL_OVERRIDE
 	{
 		CDBCtrlSheet	*ctrl= dynamic_cast<CDBCtrlSheet*>(pCaller);
 		if(!ctrl)
@@ -1309,7 +1304,7 @@ public:
 		// get the selected MP.
 		uint	selectMP= ctrl->getIndexInDB();
 
-		if (ActionPhraseFaber == NULL) ActionPhraseFaber = new CActionPhraseFaber;
+		if (ActionPhraseFaber == nullptr) ActionPhraseFaber = new CActionPhraseFaber;
 		ActionPhraseFaber->validateMpSelection(selectMP);
 	}
 };
@@ -1320,9 +1315,9 @@ REGISTER_ACTION_HANDLER( CHandlerPhraseFaberValidateMP, "phrase_faber_validate_m
 class	CHandlerPhraseFaberValidate : public IActionHandler
 {
 public:
-	virtual void execute (CCtrlBase * /* pCaller */, const string &/* Params */)
+	virtual void execute (CCtrlBase * /* pCaller */, const string &/* Params */) NL_OVERRIDE
 	{
-		if (ActionPhraseFaber == NULL) ActionPhraseFaber = new CActionPhraseFaber;
+		if (ActionPhraseFaber == nullptr) ActionPhraseFaber = new CActionPhraseFaber;
 		ActionPhraseFaber->validateExecution();
 	}
 };
@@ -1333,7 +1328,7 @@ REGISTER_ACTION_HANDLER( CHandlerPhraseFaberValidate, "phrase_faber_validate");
 class	CHandlerPhraseFaberValidateOnEnter : public IActionHandler
 {
 public:
-	virtual void execute (CCtrlBase * /* pCaller */, const string &/* Params */)
+	virtual void execute (CCtrlBase * /* pCaller */, const string &/* Params */) NL_OVERRIDE
 	{
 		// get the button
 		CInterfaceManager		*pIM= CInterfaceManager::getInstance();
@@ -1354,9 +1349,9 @@ REGISTER_ACTION_HANDLER( CHandlerPhraseFaberValidateOnEnter, "phrase_faber_valid
 class	CHandlerPhraseFaberSelectMpQuantity : public IActionHandler
 {
 public:
-	virtual void execute (CCtrlBase * /* pCaller */, const string &/* Params */)
+	virtual void execute (CCtrlBase * /* pCaller */, const string &/* Params */) NL_OVERRIDE
 	{
-		if (ActionPhraseFaber == NULL) ActionPhraseFaber = new CActionPhraseFaber;
+		if (ActionPhraseFaber == nullptr) ActionPhraseFaber = new CActionPhraseFaber;
 		ActionPhraseFaber->validateMpSelectQuantity();
 	}
 };
@@ -1367,7 +1362,7 @@ REGISTER_ACTION_HANDLER( CHandlerPhraseFaberSelectMpQuantity, "phrase_faber_sele
 // ***************************************************************************
 void		launchFaberCastWindow(sint32 memoryLine, uint memoryIndex, CSBrickSheet *rootBrick)
 {
-	if (ActionPhraseFaber == NULL) ActionPhraseFaber = new CActionPhraseFaber;
+	if (ActionPhraseFaber == nullptr) ActionPhraseFaber = new CActionPhraseFaber;
 	ActionPhraseFaber->launchFaberCastWindow(memoryLine, memoryIndex, rootBrick);
 }
 
@@ -1381,14 +1376,14 @@ void		fillFaberPlanSelection(const std::string &brickDB, uint maxSelection, TOOL
 // ***************************************************************************
 void		validateFaberPlanSelection(CSBrickSheet *itemPlanBrick)
 {
-	if (ActionPhraseFaber == NULL) ActionPhraseFaber = new CActionPhraseFaber;
+	if (ActionPhraseFaber == nullptr) ActionPhraseFaber = new CActionPhraseFaber;
 	ActionPhraseFaber->validateFaberPlanSelection(itemPlanBrick);
 }
 
 // ***************************************************************************
 void		closeFaberCastWindow()
 {
-	if (ActionPhraseFaber == NULL) return;
+	if (ActionPhraseFaber == nullptr) return;
 	CGroupContainer	*window= dynamic_cast<CGroupContainer*>(CWidgetManager::getInstance()->getElementFromId(FaberPhraseWindow));
 	if(window && window->getActive())
 		window->setActive(false);
@@ -1399,9 +1394,9 @@ void		closeFaberCastWindow()
 class	CHandlerPhraseFaberOnClose : public IActionHandler
 {
 public:
-	virtual void execute (CCtrlBase * /* pCaller */, const string &/* Params */)
+	virtual void execute (CCtrlBase * /* pCaller */, const string &/* Params */) NL_OVERRIDE
 	{
-		if (ActionPhraseFaber == NULL) ActionPhraseFaber = new CActionPhraseFaber;
+		if (ActionPhraseFaber == nullptr) ActionPhraseFaber = new CActionPhraseFaber;
 		ActionPhraseFaber->onCloseFaberCastWindow();
 	}
 };
@@ -1473,7 +1468,7 @@ void		CActionPhraseFaber::onInventoryChange()
 	bool	displayChange= false;
 
 	// If the Faber Plan has not yet been selected, then must not check _InventoryMirror, since not initialized
-	if(_ExecuteFromItemPlanBrick==NULL)
+	if(_ExecuteFromItemPlanBrick == nullptr)
 		return;
 
 	// Run all the Bag
@@ -1623,14 +1618,14 @@ void		CActionPhraseFaber::onInventoryChange()
 // ***************************************************************************
 void	CActionPhraseFaber::CDBInventoryObs::update(ICDBNode * /* node */)
 {
-	if (ActionPhraseFaber == NULL) ActionPhraseFaber = new CActionPhraseFaber;
+	if (ActionPhraseFaber == nullptr) ActionPhraseFaber = new CActionPhraseFaber;
 	ActionPhraseFaber->onInventoryChange();
 }
 
 // ***************************************************************************
 void	CActionPhraseFaber::CDBAnimalObs::update(ICDBNode * /* node */)
 {
-	if (ActionPhraseFaber == NULL) ActionPhraseFaber = new CActionPhraseFaber;
+	if (ActionPhraseFaber == nullptr) ActionPhraseFaber = new CActionPhraseFaber;
 	ActionPhraseFaber->onInventoryChange();
 }
 
@@ -1650,19 +1645,25 @@ void	CActionPhraseFaber::updateItemResult()
 	// Stat is computed like server
 	float	statArray[RM_FABER_STAT_TYPE::NumRMStatType];
 	float	statCount[RM_FABER_STAT_TYPE::NumRMStatType];
+	// the stats are summed in whole points: a float sum depends on the order the MPs were put in, and a stat landing
+	// exactly on a percent could show one point less
+	uint32 statPoints[RM_FABER_STAT_TYPE::NumRMStatType];
 	uint64	itemStatBF= 0;
 	for(i=0;i<RM_FABER_STAT_TYPE::NumRMStatType;i++)
 	{
 		statArray[i]= 0;
 		statCount[i]= 0;
+		statPoints[i] = 0;
 	}
 	// Color stat (for armour)
 	uint32		bestItemColor[RM_COLOR::NumColors];
 	for(i=0;i<RM_COLOR::NumColors;i++)
 		bestItemColor[i]= 0;
-	// Stat energy is computed like server
+	// Stat energy is computed like server (CFaberActionMakeGeneric::specializedApply): every MP counts once per stat its
+	// item part is relevant for, so a blade MP (9 stats) weighs more than a grip MP (8 stats)
 	float	statEnergy= 0;
-
+	uint32 statEnergyPoints = 0;
+	uint32 statEnergyWeightReq = 0;
 
 	// **** Parse all Bricks of the phrase executed, to get min level
 	// take The brick with the lowest CR_RECOMMENDED
@@ -1725,6 +1726,14 @@ void	CActionPhraseFaber::updateItemResult()
 		// --- ItemPart requirement?
 		if(mpBuild.RequirementType==CMPBuild::ItemPartReq)
 		{
+			// number of stats this item part is relevant for: the weight of each of its MPs in the energy mean
+			uint32 numRelevantStats = 0;
+			for (uint k = 0; k < RM_FABER_STAT_TYPE::NumRMStatType; k++)
+			{
+				if (RM_FABER_STAT_TYPE::isStatRelevant(mpBuild.FaberTypeRequired, (RM_FABER_STAT_TYPE::TRMStatType)k))
+					numRelevantStats++;
+			}
+
 			// For all slots setuped
 			uint	nSlot= min((uint)MAX_MP_SLOT, mpBuild.NumMpSlot);
 			for(uint j=0;j<nSlot;j++)
@@ -1745,13 +1754,12 @@ void	CActionPhraseFaber::updateItemResult()
 					{
 						if(RM_FABER_STAT_TYPE::isStatRelevant(mpBuild.FaberTypeRequired, (RM_FABER_STAT_TYPE::TRMStatType)k))
 						{
-							// %age to 0-1.
-							statArray[k]+= numMps * (mpIP.Stats[k]/100.f);
+							statPoints[k] += numMps * mpIP.Stats[k];
 						}
 					}
 
-					// Same for total energy
-					statEnergy+= numMps * (mp->Mp.StatEnergy/100.f);
+					// Same for total energy, once per relevant stat
+					statEnergyPoints += numMps * numRelevantStats * mp->Mp.StatEnergy;
 
 					// Increment color stat
 					if(mp->Mp.MpColor>=0 && mp->Mp.MpColor<RM_COLOR::NumColors)
@@ -1779,6 +1787,7 @@ void	CActionPhraseFaber::updateItemResult()
 
 			// Total MP Req
 			totalItemPartMPReq+= mpBuild.QuantityReq;
+			statEnergyWeightReq += mpBuild.QuantityReq * numRelevantStats;
 		}
 
 		// --- Specific Item requirement?
@@ -1801,18 +1810,18 @@ void	CActionPhraseFaber::updateItemResult()
 		}
 	}
 
-	// Mean stat
+	// Mean stat, %age to 0-1.
 	for(i=0;i<RM_FABER_STAT_TYPE::NumRMStatType;i++)
 	{
 		if(statCount[i])
-			statArray[i]/= statCount[i];
+			statArray[i] = statPoints[i] / (100.f * statCount[i]);
 		clamp(statArray[i], 0.f, 1.f);
 	}
 
-	// Mean stat energy
-	if(totalItemPartMPReq)
+	// Mean stat energy, over the weights of all the MPs the plan requires
+	if (statEnergyWeightReq)
 	{
-		statEnergy/= totalItemPartMPReq;
+		statEnergy = statEnergyPoints / (100.f * statEnergyWeightReq);
 		clamp(statEnergy, 0.f, 1.f);
 	}
 
@@ -1934,7 +1943,8 @@ void	CActionPhraseFaber::updateItemResult()
 				CDBViewBar	*statValueBar= dynamic_cast<CDBViewBar*>(groupStat->getElement(groupStat->getId()+":bar" ));
 				CViewText	*statValueText= dynamic_cast<CViewText*>(groupStat->getElement(groupStat->getId()+":textstat" ));
 				CCtrlBase	*statToolTip= dynamic_cast<CCtrlBase*>(groupStat->getElement(groupStat->getId()+":tt" ));
-				uint	sv= uint(statArray[i]*100);
+				// the stretch can leave a whole percent a float error below it
+				uint sv = uint(statArray[i] * 100 + 0.001f);
 				if(statTitle)
 				{
 					statTitle->setText(RM_FABER_STAT_TYPE::toLocalString(statType));
@@ -2007,16 +2017,16 @@ void	CActionPhraseFaber::updateItemResult()
 /* Handle change of skill -> recompute success rate */
 void CActionPhraseFaber::CSkillObserver::onSkillChange()
 {
-	if (ActionPhraseFaber == NULL) ActionPhraseFaber = new CActionPhraseFaber;
+	if (ActionPhraseFaber == nullptr) ActionPhraseFaber = new CActionPhraseFaber;
 	// Dont update if the plan has not yet been selected
-	if(ActionPhraseFaber->_ExecuteFromItemPlanBrick==NULL)
+	if(ActionPhraseFaber->_ExecuteFromItemPlanBrick == nullptr)
 		return;
 	ActionPhraseFaber->updateItemResult();
 }
 
 void CActionPhraseFaber::CDBModCraftObs::update(ICDBNode * /* node */)
 {
-	if (ActionPhraseFaber == NULL || ActionPhraseFaber->_ExecuteFromItemPlanBrick == NULL)
+	if (ActionPhraseFaber == nullptr || ActionPhraseFaber->_ExecuteFromItemPlanBrick == nullptr)
 		return;
 
 	ActionPhraseFaber->updateItemResult();

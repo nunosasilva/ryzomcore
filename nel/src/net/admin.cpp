@@ -1,6 +1,9 @@
 // NeL - MMORPG Framework <http://dev.ryzom.com/projects/nel/>
 // Copyright (C) 2010  Winch Gate Property Limited
 //
+// This source file has been modified by the following contributors:
+// Copyright (C) 2023  Jan BOON (Kaetemi) <jan.boon@kaetemi.be>
+//
 // This program is free software: you can redistribute it and/or modify
 // it under the terms of the GNU Affero General Public License as
 // published by the Free Software Foundation, either version 3 of the
@@ -64,7 +67,7 @@ struct CRequest
 // Variables
 //
 
-TRemoteClientCallback RemoteClientCallback = 0;
+TRemoteClientCallback RemoteClientCallback = nullptr;
 
 vector<CAlarm> Alarms;
 
@@ -122,7 +125,7 @@ static void cbExecCommand (CMessage &msgin, const std::string &/* serviceName */
 		}
 
 	protected:
-		virtual void doDisplay( const CLog::TDisplayInfo& /* args */, const char *message)
+		virtual void doDisplay( const CLog::TDisplayInfo& /* args */, const char *message) NL_OVERRIDE
 		{
 			_Data += message;
 		}
@@ -458,8 +461,8 @@ void serviceGetView (uint32 rid, const string &rawvarpath, TAdminViewResult &ans
 	{
 		// there s an entity in the varpath, manage this case
 
-		TAdminViewVarNames *varNames=0;
-		TAdminViewValues *values=0;
+		TAdminViewVarNames *varNames=nullptr;
+		TAdminViewValues *values=nullptr;
 
 		// varpath.Destination		contains the entity number
 		// subvarpath.Destination	contains the command name
@@ -475,7 +478,7 @@ void serviceGetView (uint32 rid, const string &rawvarpath, TAdminViewResult &ans
 
 				if (isRemoteCommand(cmd))
 				{
-					if (async && RemoteClientCallback != 0)
+					if (async && RemoteClientCallback != nullptr)
 					{
 						// ok we have to send the request to another side, just send and wait
 						addRequestWaitingNb (rid);
@@ -612,7 +615,7 @@ void initAdmin (bool dontUseAES)
 	{
 		CUnifiedNetwork::getInstance()->setServiceUpCallback ("AES", cbAESConnection, NULL);
 		CUnifiedNetwork::getInstance()->setServiceDownCallback ("AES", cbAESDisconnection, NULL);
-		CUnifiedNetwork::getInstance()->addService ("AES", CInetAddress("localhost:49997"));
+		CUnifiedNetwork::getInstance()->addService ("AES", CInetHost("localhost:49997"));
 	}
 	CUnifiedNetwork::getInstance()->addCallbackArray (CallbackArray, sizeof(CallbackArray)/sizeof(CallbackArray[0]));
 }

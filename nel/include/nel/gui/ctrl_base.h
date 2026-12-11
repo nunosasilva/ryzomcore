@@ -60,21 +60,21 @@ namespace NLGUI
 		}
 
 		/// Destructor
-		virtual ~CCtrlBase();
+		virtual ~CCtrlBase() NL_OVERRIDE;
 
 		static std::string tooltipParentToString( TToolTipParentType type );
 		static TToolTipParentType stringToToolTipParent( const std::string &str );
 
-		std::string getProperty( const std::string &name ) const;
+		std::string getProperty( const std::string &name ) const NL_OVERRIDE;
 
-		void setProperty( const std::string &name, const std::string &value );
+		void setProperty( const std::string &name, const std::string &value ) NL_OVERRIDE;
 
-		xmlNodePtr serialize( xmlNodePtr parentNode, const char *type ) const;
+		xmlNodePtr serialize( xmlNodePtr parentNode, const char *type ) const NL_OVERRIDE;
 
 		// special parse
-		virtual bool parse(xmlNodePtr cur, CInterfaceGroup *parentGroup);
+		virtual bool parse(xmlNodePtr cur, CInterfaceGroup *parentGroup) NL_OVERRIDE;
 
-		bool handleEvent (const NLGUI::CEventDescriptor &event);
+		bool handleEvent (const NLGUI::CEventDescriptor &event) NL_OVERRIDE;
 
 		sint32 getEventX() { return _EventX; }
 		sint32 getEventY() { return _EventY; }
@@ -82,14 +82,11 @@ namespace NLGUI
 		virtual CCtrlBase	*getSubCtrl (sint32 /* x */, sint32 /* y */) { return this; }
 
 		/// Debug
-		virtual uint32		getMemory() { return (uint32)(sizeof(*this)+_Id.size()); }
+		virtual uint32		getMemory() NL_OVERRIDE { return (uint32)(sizeof(*this)+_Id.size()); }
 
 
 		/// Get the ContextHelp for this control. Default is to return _ContextHelp
 		virtual void		getContextHelp(std::string &help) const {help= _ContextHelp;}
-#ifdef RYZOM_LUA_UCSTRING
-		virtual void		getContextHelpAsUtf16(ucstring &help) const {help.fromUtf8(_ContextHelp);} // Compatibility
-#endif
 		/// Get the ContextHelp for this control, with tooltip specific code. Default behaviour is identical to getContextHelp.
 		virtual void		getContextHelpToolTip(std::string &help) const { getContextHelp(help); }
 		// Get the name of the context help window. Default to "context_help"
@@ -129,10 +126,6 @@ namespace NLGUI
 		/// replace the default contextHelp
 		std::string			getDefaultContextHelp() const {return _ContextHelp;}
 		void				setDefaultContextHelp(const std::string &help) {_ContextHelp= help;}
-#ifdef RYZOM_LUA_UCSTRING
-		ucstring			getDefaultContextHelpAsUtf16() const {return ucstring::makeFromUtf8(_ContextHelp);} // Compatibility
-		void				setDefaultContextHelpAsUtf16(const ucstring &help) {_ContextHelp= help.toUtf8();} // Compatibility
-#endif
 		void				setOnContextHelp(const std::string &help) {_OnContextHelp= help;}
 		void				setOnContextHelpAHParams(const std::string &p) {_OnContextHelpParams= p;}
 
@@ -141,7 +134,7 @@ namespace NLGUI
 		// called when this element or a son has been captured
 		virtual	void		elementCaptured(CCtrlBase * /* capturedElement */) {}
 
-		virtual bool isCtrl() const { return true; }
+		virtual bool isCtrl() const NL_OVERRIDE { return true; }
 
 		// Made for CtrlResizer to take the precedence over son controls.
 		virtual uint		getDeltaDepth() const { return 0; }
@@ -152,7 +145,7 @@ namespace NLGUI
 		bool isResizer() const{ return resizer; }
 
 		// from CInterfaceElement
-		virtual void		visit(CInterfaceElementVisitor *visitor);
+		virtual void		visit(CInterfaceElementVisitor *visitor) NL_OVERRIDE;
 
 		/** test if virtual desktop change is possible while this element is captured by the mouse
 		  * Useful for resizers
@@ -163,13 +156,13 @@ namespace NLGUI
 		virtual void		onKeyboardCaptureLost() {}
 
 #ifdef RYZOM_LUA_UCSTRING
-		// 'tooltip' property expects string to be ucstring or latin1 which is not possible from html page
+		// html pages set the tooltip with this, from when the 'tooltip' property did not take UTF-8 strings
 		int luaSetTooltipUtf8(CLuaState &ls); // Compatibility
 #endif
 
 		REFLECT_EXPORT_START(CCtrlBase, CViewBase)
 #ifdef RYZOM_LUA_UCSTRING
-			REFLECT_UCSTRING("tooltip", getDefaultContextHelpAsUtf16, setDefaultContextHelpAsUtf16); // Compatibility
+			REFLECT_UCSTRING("tooltip", getDefaultContextHelp, setDefaultContextHelp); // Compatibility
 			REFLECT_LUA_METHOD("setTooltipUtf8", luaSetTooltipUtf8); // Compatibility
 #else
 			REFLECT_STRING("tooltip", getDefaultContextHelp, setDefaultContextHelp);
@@ -177,9 +170,9 @@ namespace NLGUI
 		REFLECT_EXPORT_END
 
 		// special for mouse over : return true and fill the name of the cursor to display
-		virtual bool getMouseOverShape(std::string &/* texName */, uint8 &/* rot */, NLMISC::CRGBA &/* col */) { return false; }
+		virtual bool getMouseOverShape(std::string &/* texName */, uint8 &/* rot */, NLMISC::CRGBA &/* col */) NL_OVERRIDE { return false; }
 
-		virtual void serial(NLMISC::IStream &f);
+		virtual void serial(NLMISC::IStream &f) NL_OVERRIDE;
 
 		uint32 getDepth( CInterfaceGroup *group );
 

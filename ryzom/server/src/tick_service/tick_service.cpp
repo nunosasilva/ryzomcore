@@ -2,7 +2,7 @@
 // Copyright (C) 2010  Winch Gate Property Limited
 //
 // This source file has been modified by the following contributors:
-// Copyright (C) 2014  Jan BOON (Kaetemi) <jan.boon@kaetemi.be>
+// Copyright (C) 2014-2021  Jan BOON (Kaetemi) <jan.boon@kaetemi.be>
 //
 // This program is free software: you can redistribute it and/or modify
 // it under the terms of the GNU Affero General Public License as
@@ -767,7 +767,7 @@ struct TTickFileCallback : public IBackupFileReceiveCallback
 	{
 	}
 
-	virtual void callback(const CFileDescription& fileDescription, NLMISC::IStream& dataStream)
+	virtual void callback(const CFileDescription& fileDescription, NLMISC::IStream& dataStream) NL_OVERRIDE
 	{
 		TickService->tickFileCallback(fileDescription, dataStream);
 	}
@@ -1221,7 +1221,7 @@ class CFileClassReceiveCb: public IBackupFileClassReceiveCallback
 {
 public:
 	
-	virtual void callback(const CFileDescriptionContainer& list)
+	virtual void callback(const CFileDescriptionContainer& list) NL_OVERRIDE
 	{
 		nlinfo("received fileclass");
 		uint	i;

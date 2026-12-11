@@ -97,7 +97,6 @@ FILE(GLOB NLMISC_GENERIC
 	../../include/nel/misc/singleton.h
 	speaker_listener.cpp ../../include/nel/misc/speaker_listener.h
 	../../include/nel/misc/static_map.h
-	../../include/nel/misc/stl_block_list.h
 )
 
 FILE(GLOB NLMISC_UTILITY
@@ -174,97 +173,184 @@ SOURCE_GROUP("crypt" FILES ${NLMISC_CRYPT})
 SOURCE_GROUP("string" FILES ${NLMISC_STRING})
 
 NL_TARGET_LIB(nelmisc ${HEADERS} ${SRC})
+add_library(NeL::misc ALIAS nelmisc)
+set_target_properties(nelmisc PROPERTIES EXPORT_NAME misc)
+
+target_sources(nelmisc
+		PUBLIC
+		FILE_SET HEADERS
+		BASE_DIRS ../../include
+		FILES
+		${HEADERS}
+)
+
+IF(WITH_SSE2)
+	TARGET_COMPILE_DEFINITIONS(nelmisc PUBLIC NL_HAS_SSE2)
+	IF(WITH_SSE3)
+		TARGET_COMPILE_DEFINITIONS(nelmisc PUBLIC NL_HAS_SSE3)
+	ENDIF()
+ENDIF()
+
+# the definitions of the whole build the public headers test, for the programs built against an installed NeL
+# (this build has them in its global flags)
+target_compile_definitions(nelmisc INTERFACE "$<INSTALL_INTERFACE:${NL_PUBLIC_DEFINITIONS}>")
 
 IF(WITH_GTK)
   IF(GTK2_FOUND)
-    INCLUDE_DIRECTORIES(${GTK2_INCLUDE_DIRS})
-    ADD_DEFINITIONS(-DNL_USE_GTK)
-    TARGET_LINK_LIBRARIES(nelmisc ${GTK2_LIBRARIES})
+    TARGET_INCLUDE_DIRECTORIES(nelmisc PRIVATE ${GTK2_INCLUDE_DIRS})
+    TARGET_COMPILE_DEFINITIONS(nelmisc PRIVATE NL_USE_GTK)
+    TARGET_LINK_LIBRARIES(nelmisc PUBLIC ${GTK2_LIBRARIES})
   ENDIF()
 ENDIF()
 
 IF(HUNTER_ENABLED)
   HUNTER_ADD_PACKAGE(Jpeg)
   FIND_PACKAGE(JPEG CONFIG REQUIRED)
-  SET(JPEG_LIBRARY JPEG::jpeg)
+
+  # add compatibility with cmake findJPEG
+  if(JPEG_FOUND AND NOT TARGET JPEG::JPEG)
+      add_library(JPEG::JPEG ALIAS JPEG::jpeg)
+  endif()
 
   HUNTER_ADD_PACKAGE(giflib)
   FIND_PACKAGE(giflib CONFIG REQUIRED)
-  SET(GIF_LIBRARY giflib::giflib)
+  # add compatibility with cmake findGIF
+  if(GIF_FOUND AND NOT TARGET GIF::GIF)
+      add_library(GIF::GIF ALIAS giflib::giflib)
+  endif()
 
   HUNTER_ADD_PACKAGE(PNG)
   FIND_PACKAGE(PNG CONFIG REQUIRED)
-  SET(PNG_LIBRARY   PNG::png)
-  SET(PNG_LIBRARIES PNG::png)
-
-  HUNTER_ADD_PACKAGE(breakpad)
-  FIND_PACKAGE(breakpad CONFIG REQUIRED)
-  TARGET_LINK_LIBRARIES(nelmisc breakpad::libbreakpad_client)
-ELSE()
-  IF(UNIX)
-    IF(APPLE)
-    ELSE()
-      FIND_PATH(BREAKPAD_INCLUDE_DIR client/linux/handler/exception_handler.h
-        PATHS /usr/local/include/breakpad
-        NO_DEFAULT_PATH
-      )
-      FIND_LIBRARY(BREAKPAD_CLIENT_LIB breakpad_client
-        PATHS /usr/local/lib
-        NO_DEFAULT_PATH
-      )
-    ENDIF()
-  ENDIF()
-  TARGET_INCLUDE_DIRECTORIES(nelmisc PRIVATE ${BREAKPAD_INCLUDE_DIR})
-  TARGET_LINK_LIBRARIES(nelmisc ${BREAKPAD_CLIENT_LIB})
+  # add compatibility with cmake FindPNG
+  if(PNG_FOUND AND NOT TARGET PNG::PNG)
+      add_library(PNG::PNG ALIAS PNG::png)
+  endif()
 ENDIF()
 
 IF(JPEG_FOUND)
-  INCLUDE_DIRECTORIES(${JPEG_INCLUDE_DIR})
-  ADD_DEFINITIONS(-DUSE_JPEG)
-  TARGET_LINK_LIBRARIES(nelmisc ${JPEG_LIBRARY})
+  TARGET_COMPILE_DEFINITIONS(nelmisc PRIVATE USE_JPEG)
+  TARGET_LINK_LIBRARIES(nelmisc PRIVATE JPEG::JPEG)
 ENDIF()
 
 IF(GIF_FOUND)
-  INCLUDE_DIRECTORIES(${GIF_INCLUDE_DIR})
-  ADD_DEFINITIONS(-DUSE_GIF)
-  TARGET_LINK_LIBRARIES(nelmisc ${GIF_LIBRARY})
+  TARGET_COMPILE_DEFINITIONS(nelmisc PRIVATE USE_GIF)
+  TARGET_LINK_LIBRARIES(nelmisc PRIVATE GIF::GIF)
 ENDIF()
 
-IF(WITH_STATIC OR WIN32)
-  TARGET_LINK_LIBRARIES(nelmisc ${PNG_LIBRARIES})
-ELSE()
-  # Link only with libpng shared library
-  TARGET_LINK_LIBRARIES(nelmisc ${PNG_LIBRARY})
+IF(TARGET PNG::PNG)
+  TARGET_LINK_LIBRARIES(nelmisc PRIVATE PNG::PNG)
+  TARGET_COMPILE_DEFINITIONS(nelmisc PRIVATE HAVE_PNG)
+ENDIF()
+
+IF(WIN32)
+  TARGET_LINK_LIBRARIES(nelmisc PUBLIC winmm.lib dbghelp)
 ENDIF()
 
 #TODO: needed for hunter aswell?
 IF(UNIX)
-  TARGET_LINK_LIBRARIES(nelmisc -lc -ldl)
+  TARGET_LINK_LIBRARIES(nelmisc PUBLIC -lc -ldl)
   IF(APPLE)
-    TARGET_LINK_LIBRARIES(nelmisc ${CARBON_FRAMEWORK})
+    TARGET_LINK_LIBRARIES(nelmisc PUBLIC ${CARBON_FRAMEWORK})
   ELSE()
-    TARGET_LINK_LIBRARIES(nelmisc -lrt)
+    TARGET_LINK_LIBRARIES(nelmisc PUBLIC -lrt)
   ENDIF()
 ENDIF()
 
-INCLUDE_DIRECTORIES(../../3rdparty)
-INCLUDE_DIRECTORIES(${LIBXML2_INCLUDE_DIR} ${PNG_INCLUDE_DIR} config_file)
+TARGET_INCLUDE_DIRECTORIES(nelmisc PRIVATE ../../3rdparty)
+TARGET_INCLUDE_DIRECTORIES(nelmisc PRIVATE config_file)
 
-TARGET_LINK_LIBRARIES(nelmisc ${CMAKE_THREAD_LIBS_INIT} ${LIBXML2_LIBRARIES} ${ZLIB_LIBRARY} nel_sevenzip)
+TARGET_LINK_LIBRARIES(nelmisc
+        PUBLIC
+        ${CMAKE_THREAD_LIBS_INIT}
+        PRIVATE
+		NeL::sevenzip
+        ZLIB::ZLIB
+)
+
+IF(TARGET LibXml2::LibXml2)
+  TARGET_LINK_LIBRARIES(nelmisc PUBLIC LibXml2::LibXml2)
+ELSEIF(LIBXML2_FOUND)
+  TARGET_LINK_LIBRARIES(nelmisc PUBLIC ${LIBXML2_LIBRARIES})
+  TARGET_INCLUDE_DIRECTORIES(nelmisc PUBLIC ${LIBXML2_INCLUDE_DIR})
+ELSE()
+  TARGET_COMPILE_DEFINITIONS(nelmisc PUBLIC NL_NO_LIBXML2)
+ENDIF()
+
+target_compile_definitions(nelmisc PUBLIC $<$<CONFIG:Debug>:NL_DEBUG> $<$<CONFIG:Release>:NL_RELEASE>)
+
+# without the default displayers, createDebug() attaches no standard output, memory or log.log displayer to the
+# logs, and the program adds its own; failed asserts and fatal errors still go to the standard error output and to
+# the message box displayer, which writes their report file (nel_report_<time>.log), may copy them to the clipboard
+# and may start the report tool, and acts on the report as with the default displayers
+IF(NOT WITH_LOGGING)
+  TARGET_COMPILE_DEFINITIONS(nelmisc PRIVATE NEL_DEFAULT_DISPLAYER=0 NEL_LOG_IN_FILE=0)
+ENDIF()
 
 NL_DEFAULT_PROPS(nelmisc "NeL, Library: NeL Misc")
 NL_ADD_RUNTIME_FLAGS(nelmisc)
 
 NL_ADD_LIB_SUFFIX(nelmisc)
 
-ADD_DEFINITIONS(${LIBXML2_DEFINITIONS})
-
 IF(WITH_PCH)
-  ADD_NATIVE_PRECOMPILED_HEADER(nelmisc ${CMAKE_CURRENT_SOURCE_DIR}/stdmisc.h ${CMAKE_CURRENT_SOURCE_DIR}/stdmisc.cpp)
+  target_precompile_headers(nelmisc PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/stdmisc.h)
 ENDIF()
 
+IF(WITH_BREAKPAD)
+  IF(HUNTER_ENABLED)
+    HUNTER_ADD_PACKAGE(breakpad)
+    FIND_PACKAGE(breakpad CONFIG REQUIRED)
+    TARGET_LINK_LIBRARIES(nelmisc PRIVATE breakpad::libbreakpad_client)
+  ELSEIF(UNIX AND NOT APPLE)
+    FIND_PATH(BREAKPAD_INCLUDE_DIR client/linux/handler/exception_handler.h
+      PATHS /usr/local/include/breakpad
+      NO_DEFAULT_PATH
+    )
+    FIND_LIBRARY(BREAKPAD_CLIENT_LIB breakpad_client
+      PATHS /usr/local/lib
+      NO_DEFAULT_PATH
+    )
+    TARGET_INCLUDE_DIRECTORIES(nelmisc PRIVATE ${BREAKPAD_INCLUDE_DIR})
+    TARGET_LINK_LIBRARIES(nelmisc PRIVATE ${BREAKPAD_CLIENT_LIB})
+  ENDIF()
+  TARGET_COMPILE_DEFINITIONS(nelmisc PRIVATE NL_HAVE_BREAKPAD)
+ENDIF()
+
+# what a static nelmisc needs, for nel-misc.pc; nel_sevenzip, a library of its own, goes to Libs when it is shared:
+# the linker looks for the libraries a shared library needs in its own directories only, not in the -L ones
+SET(PC_REQUIRES_PRIVATE "zlib")
+IF(WITH_STATIC)
+  SET(PC_LIBS "")
+  SET(PC_LIBS_PRIVATE "-lnel_sevenzip")
+ELSE()
+  SET(PC_LIBS "-lnel_sevenzip")
+  SET(PC_LIBS_PRIVATE "")
+ENDIF()
+IF(TARGET LibXml2::LibXml2 OR LIBXML2_FOUND)
+  STRING(APPEND PC_REQUIRES_PRIVATE " libxml-2.0")
+ENDIF()
+IF(TARGET PNG::PNG)
+  STRING(APPEND PC_REQUIRES_PRIVATE " libpng")
+ENDIF()
+IF(JPEG_FOUND)
+  STRING(APPEND PC_REQUIRES_PRIVATE " libjpeg")
+ENDIF()
+IF(GIF_FOUND)
+  STRING(APPEND PC_LIBS_PRIVATE " -lgif")
+ENDIF()
+IF(APPLE)
+  STRING(APPEND PC_LIBS_PRIVATE " -framework Carbon")
+ELSE()
+  STRING(APPEND PC_LIBS_PRIVATE " -lrt")
+ENDIF()
+STRING(APPEND PC_LIBS_PRIVATE " -ldl ${CMAKE_THREAD_LIBS_INIT}")
 NL_GEN_PC(nel-misc.pc)
 
-IF((WITH_INSTALL_LIBRARIES AND WITH_STATIC) OR NOT WITH_STATIC)
-  INSTALL(TARGETS nelmisc LIBRARY DESTINATION ${NL_LIB_PREFIX} ARCHIVE DESTINATION ${NL_LIB_PREFIX} COMPONENT libraries)
+IF(WITH_INSTALL_LIBRARIES OR NOT WITH_STATIC)
+  INSTALL(TARGETS nelmisc
+		  EXPORT "${project_export_name}"
+		  COMPONENT libraries
+		  LIBRARY DESTINATION ${NL_LIB_PREFIX}
+		  ARCHIVE DESTINATION ${NL_LIB_PREFIX}
+		  FILE_SET HEADERS
+  )
 ENDIF()

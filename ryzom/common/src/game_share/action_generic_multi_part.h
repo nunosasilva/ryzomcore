@@ -37,23 +37,32 @@ class CActionGenericMultiPart: public CActionImpulsion
 {
 public:
 
-	virtual ~CActionGenericMultiPart() {}
+	virtual ~CActionGenericMultiPart() NL_OVERRIDE {}
 
 	/** This function creates initializes its fields using the buffer.
 	 * \param buffer pointer to the buffer where the data are
 	 * \size size of the buffer
 	 */
-	virtual void unpack (NLMISC::CBitMemStream &message)
+	virtual void unpack (NLMISC::CBitMemStream &message) NL_OVERRIDE
 	{
 		message.serial (Number);
 		message.serial (Part);
 		message.serial (NbBlock);
 
-		// the length test of CBitMemStream::serialMemStream(), keeping the buffer this reused action already has
 		uint32	size;
 		message.serial(size);
-		if (size > message.length()-message.getPos())
-			throw NLMISC::EInvalidDataStream( "BMS: Trying to read a multipart action of %u bytes, past stream size", size );
+// The following test removed by Sadge because it appears to be pointless and prevents ^2 testing to continue as required
+//		if ( size > 512 )
+//		{
+//			throw NLMISC::EInvalidDataStream();
+//		}
+
+		// The size comes from the sender: a part never holds more than what is left of the message carrying it,
+		// so a larger size is refused before the buffer is allocated
+		if (size > ((uint32)message.length() * 8 - (uint32)message.getPosInBit()) / 8)
+		{
+			throw NLMISC::EStreamOverflow("multi-part size %u exceeds the message", size);
+		}
 
 		PartCont.resize(size);
 		if (size > 0)
@@ -63,7 +72,7 @@ public:
 	/** Returns the size of this action when it will be send to the UDP connection:
 	 * the size is IN BITS, not in bytes (the actual size is this one plus the header size)
 	 */
-	virtual uint32	size ()
+	virtual uint32	size () NL_OVERRIDE
 	{
 		uint32	bytesize = 1 + 2 + 2 + 4;	// header
 		bytesize += (uint32)PartCont.size();
@@ -120,7 +129,7 @@ protected:
 	 * \param buffer pointer to the buffer where the data will be written
 	 * \size size of the buffer
 	 */
-	virtual void pack (NLMISC::CBitMemStream &message)
+	virtual void pack (NLMISC::CBitMemStream &message) NL_OVERRIDE
 	{
 		message.serial (Number);
 		message.serial (Part);
@@ -128,7 +137,7 @@ protected:
 		message.serialCont (PartCont);
 	}
 
-	virtual void	reset()
+	virtual void	reset() NL_OVERRIDE
 	{
 		PartCont.clear ();
 		AllowExceedingMaxSize = false;

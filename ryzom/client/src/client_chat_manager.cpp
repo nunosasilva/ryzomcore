@@ -52,6 +52,8 @@
 
 #include "misc.h"
 #include "client_cfg.h"
+#include "client_ctrl.h"
+#include "commands.h"
 
 using namespace std;
 using namespace NLMISC;
@@ -255,8 +257,8 @@ CClientChatManager::CClientChatManager()
 	// default to NULL
 	for(uint i=0;i<CChatGroup::MaxDynChanPerPlayer;i++)
 	{
-		_DynamicChannelNameLeaf[i]= NULL;
-		_DynamicChannelIdLeaf[i]= NULL;
+		_DynamicChannelNameLeaf[i] = nullptr;
+		_DynamicChannelIdLeaf[i] = nullptr;
 		_DynamicChannelIdCache[i]= DynamicChannelEmptyId;
 	}
 }
@@ -264,7 +266,7 @@ CClientChatManager::CClientChatManager()
 //-------------------------------------------------------
 const string *CClientChatManager::cycleLastTell()
 {
-	if (_TellPeople.empty()) return NULL;
+	if (_TellPeople.empty()) return nullptr;
 	_TellPeople.push_front(_TellPeople.back());
 	_TellPeople.pop_back();
 	return &(_TellPeople.front());
@@ -305,8 +307,8 @@ void CClientChatManager::init( const string& /* staticDBFileName */ )
 //-----------------------------------------------
 void CClientChatManager::chat( const string& strIn, bool isChatTeam )
 {
-	// Truncate to 255 chars max (because of server restriction)
-	ucstring	str= ucstring(strIn).substr(0,255);  // FIXME: UTF-8 (serial)
+	// Truncate to what the server accepts
+	ucstring str = NLMISC::truncateUtf16(ucstring(strIn), CChatGroup::MaxClientTextLength); // FIXME: UTF-8 (serial)
 
 	// send str to IOS
 	CBitMemStream bms;
@@ -333,7 +335,7 @@ void CClientChatManager::chat( const string& strIn, bool isChatTeam )
 		nlwarning("<CClientChatManager::chat> unknown message name : %s", msgType);
 	}
 
-	if (UserEntity != NULL) UserEntity->setAFK(false);
+	if (UserEntity != nullptr) UserEntity->setAFK(false);
 
 } // chat //
 
@@ -370,7 +372,7 @@ bool CClientChatManager::chat(const CChatMessageRequest &request,
 	if (!sendChatShare(group, dynamicChannelId, receiver, request))
 		return false;
 
-	if (UserEntity != NULL) UserEntity->setAFK(false);
+	if (UserEntity != nullptr) UserEntity->setAFK(false);
 	return true;
 }
 
@@ -406,9 +408,9 @@ bool CClientChatManager::sendChatShare(CChatGroup::TGroupType group, TChanID dyn
 //-----------------------------------------------
 void CClientChatManager::tell( const string& receiverIn, const string& strIn )
 {
-	// Truncate to 255 chars max (because of server restriction)
+	// Truncate the receiver to 255 chars max, and the text to what the server accepts
 	string		receiver= receiverIn.substr(0,255); // FIXME: UTF-8 (serial)
-	ucstring	str= ucstring(strIn).substr(0,255); // FIXME: UTF-8 (serial)
+	ucstring str = NLMISC::truncateUtf16(ucstring(strIn), CChatGroup::MaxClientTextLength); // FIXME: UTF-8 (serial)
 
 	// *** send str
 	CBitMemStream bms;
@@ -429,7 +431,7 @@ void CClientChatManager::tell( const string& receiverIn, const string& strIn )
 	updateTellList(receiver);
 
 	// tell => the user is no more AFK.
-	if (UserEntity != NULL) UserEntity->setAFK(false);
+	if (UserEntity != nullptr) UserEntity->setAFK(false);
 
 } // tell //
 
@@ -450,7 +452,7 @@ bool CClientChatManager::tell(const string &receiverIn, const CChatMessageReques
 		return false;
 
 	updateTellList(receiver);
-	if (UserEntity != NULL) UserEntity->setAFK(false);
+	if (UserEntity != nullptr) UserEntity->setAFK(false);
 	return true;
 }
 
@@ -531,7 +533,7 @@ void CClientChatManager::filter( uint8 filter )
 		nlwarning("<CClientChatManager::filter> unknown message name : STRING:FILTER");
 	}
 
-	if (UserEntity != NULL) UserEntity->setAFK(false);
+	if (UserEntity != nullptr) UserEntity->setAFK(false);
 
 } // filter //
 
@@ -569,7 +571,7 @@ void CClientChatManager::setChatMode(CChatGroup::TGroupType group, TChanID dynam
 	_ChatMode = mode;
 	_ChatDynamicChannelId = dynamicChannelId;
 
-	if (UserEntity != NULL) UserEntity->setAFK(false);
+	if (UserEntity != nullptr) UserEntity->setAFK(false);
 
 } // filter //
 
@@ -589,6 +591,7 @@ void CClientChatManager::processTellString(NLMISC::CBitMemStream& bms, IChatDisp
 	bms.serial (chatMsg.CompressedIndex);
 	bms.serial (chatMsg.SenderNameId);
 	bms.serial (chatMsg.Content); // FIXME: UTF-8 (serial)
+
 	if (PermanentlyBanned) return;
 	CChatMessageTrailer trailer;
 	if (readChatMessageTrailer(bms, trailer) &&
@@ -616,7 +619,7 @@ void CClientChatManager::processTellString(NLMISC::CBitMemStream& bms, IChatDisp
 	// display
 	string	ucstr;
 	buildTellSentence(senderStr, chatMsg.Content.toUtf8(), ucstr);
-	chatDisplayer.displayTell(/*chatMsg.CompressedIndex, */ucstr, senderStr);
+	chatDisplayer.displayTell(/*chatMsg.CompressedIndex, */ucstr, senderStr, chatMsg.Content.toUtf8());
 }
 
 // ***************************************************************************
@@ -626,6 +629,7 @@ void CClientChatManager::processFarTellString(NLMISC::CBitMemStream& bms, IChatD
 
 	// Serial. For far tell message, there is no chat mode nor sender index, and the sender is a string literal!
 	farTellMsg.serial(bms);
+
 	if (PermanentlyBanned) return;
 	CChatMessageTrailer trailer;
 	if (readChatMessageTrailer(bms, trailer) && !trailer.OwnTell && trailer.TellTarget.empty())
@@ -638,7 +642,7 @@ void CClientChatManager::processFarTellString(NLMISC::CBitMemStream& bms, IChatD
 	// display
 	string	ucstr;
 	buildTellSentence(farTellMsg.SenderName.toUtf8(), farTellMsg.Text.toUtf8(), ucstr);
-	chatDisplayer.displayTell(/*chatMsg.CompressedIndex, */ucstr, farTellMsg.SenderName.toUtf8());
+	chatDisplayer.displayTell(/*chatMsg.CompressedIndex, */ucstr, farTellMsg.SenderName.toUtf8(), farTellMsg.Text.toUtf8());
 }
 
 
@@ -799,7 +803,7 @@ void CClientChatManager::processTellString2(NLMISC::CBitMemStream& bms, IChatDis
 	// display
 	string	ucstr;
 	buildTellSentence(senderStr, rawMessage, ucstr);
-	chatDisplayer.displayTell(/*chatMsg.CompressedIndex, */ucstr, senderStr);
+	chatDisplayer.displayTell(/*chatMsg.CompressedIndex, */ucstr, senderStr, rawMessage);
 }
 
 
@@ -933,7 +937,7 @@ void CClientChatManager::flushBuffer(IChatDisplayer &chatDisplayer)
 
 				// display
 				if(itMsg->DisplayAsTell)
-					chatDisplayer.displayTell(/*itMsg->CompressedIndex, */ucstr, sender);
+					chatDisplayer.displayTell(/*itMsg->CompressedIndex, */ucstr, sender, content);
 				else
 					chatDisplayer.displayChat(itMsg->CompressedIndex, ucstr, content, type, itMsg->DynChatChanID, sender);
 
@@ -1329,8 +1333,8 @@ void	CClientChatManager::initInGame()
 	for(uint i=0;i<CChatGroup::MaxDynChanPerPlayer;i++)
 	{
 		// default
-		_DynamicChannelNameLeaf[i]= NULL;
-		_DynamicChannelIdLeaf[i]= NULL;
+		_DynamicChannelNameLeaf[i] = nullptr;
+		_DynamicChannelIdLeaf[i] = nullptr;
 		_DynamicChannelIdCache[i]= DynamicChannelEmptyId;
 		// get
 		CCDBNodeLeaf	*name= NLGUI::CDBManager::getInstance()->getDbProp(toString("SERVER:DYN_CHAT:CHANNEL%d:NAME", i), false);
@@ -1348,8 +1352,8 @@ void	CClientChatManager::releaseInGame()
 {
 	for(uint i=0;i<CChatGroup::MaxDynChanPerPlayer;i++)
 	{
-		_DynamicChannelNameLeaf[i]= NULL;
-		_DynamicChannelIdLeaf[i]= NULL;
+		_DynamicChannelNameLeaf[i] = nullptr;
+		_DynamicChannelIdLeaf[i] = nullptr;
 		_DynamicChannelIdCache[i]= DynamicChannelEmptyId;
 	}
 }
@@ -1357,7 +1361,7 @@ void	CClientChatManager::releaseInGame()
 // ***************************************************************************
 TChanID	CClientChatManager::getDynamicChannelIdFromDbIndex(uint32 dbIndex)
 {
-	if(dbIndex>=CChatGroup::MaxDynChanPerPlayer || _DynamicChannelIdLeaf[dbIndex]==NULL)
+	if(dbIndex>=CChatGroup::MaxDynChanPerPlayer || _DynamicChannelIdLeaf[dbIndex] == nullptr)
 		return CEntityId::Unknown;
 	else
 		return TChanID(uint64(_DynamicChannelIdLeaf[dbIndex]->getValue64()));
@@ -1368,7 +1372,7 @@ sint32	CClientChatManager::getDynamicChannelDbIndexFromId(TChanID channelId)
 {
 	for(uint i=0;i<CChatGroup::MaxDynChanPerPlayer;i++)
 	{
-		if(_DynamicChannelIdLeaf[i]!= NULL)
+		if(_DynamicChannelIdLeaf[i] != nullptr)
 		{
 			if(uint64(_DynamicChannelIdLeaf[i]->getValue64()) == channelId.getRawId())
 				return i;
@@ -1388,7 +1392,7 @@ bool	CClientChatManager::isDynamicChannelExist(TChanID channelId)
 // ***************************************************************************
 uint32	CClientChatManager::getDynamicChannelNameFromDbIndex(uint32 dbIndex)
 {
-	if(dbIndex>=CChatGroup::MaxDynChanPerPlayer || _DynamicChannelNameLeaf[dbIndex]==NULL)
+	if(dbIndex>=CChatGroup::MaxDynChanPerPlayer || _DynamicChannelNameLeaf[dbIndex] == nullptr)
 		return 0;
 	else
 		return _DynamicChannelNameLeaf[dbIndex]->getValue32();
@@ -1425,7 +1429,7 @@ void	CClientChatManager::updateDynamicChatChannels(IChatDisplayer &chatDisplayer
 
 class CHandlerTell : public IActionHandler
 {
-	void execute (CCtrlBase *pCaller, const string &sParams)
+	void execute (CCtrlBase *pCaller, const string &sParams) NL_OVERRIDE
 	{
 		string receiver = getParam (sParams, "player");
 		string message;
@@ -1441,8 +1445,8 @@ class CHandlerTell : public IActionHandler
 			return;
 
 		// Get the chat window (if any)
-		CChatWindow *cw = NULL;
-		CGroupEditBox *eb = pCaller?dynamic_cast<CGroupEditBox *>(pCaller):NULL;
+		CChatWindow *cw = nullptr;
+		CGroupEditBox *eb = pCaller?dynamic_cast<CGroupEditBox *>(pCaller) : nullptr;
 		if (eb)
 			cw = getChatWndMgr().getChatWindowFromCaller(eb);
 
@@ -1476,7 +1480,7 @@ REGISTER_ACTION_HANDLER( CHandlerTell, "tell");
 
 class CHandlerEnterTell : public IActionHandler
 {
-	void execute (CCtrlBase *pCaller, const string &sParams)
+	void execute (CCtrlBase *pCaller, const string &sParams) NL_OVERRIDE
 	{
 		CInterfaceManager *im = CInterfaceManager::getInstance();
 		const bool fromChatMessage = sParams == "from_chat_message";
@@ -1491,10 +1495,10 @@ class CHandlerEnterTell : public IActionHandler
 			return;
 
 		CChatGroupWindow *pCGW = PeopleInterraction.getChatGroupWindow();
-		if (pCGW != NULL)
+		if (pCGW != nullptr)
 		{
 			CGroupContainer *pGC = pCGW->createFreeTeller(receiver);
-			if (pGC != NULL)
+			if (pGC != nullptr)
 			{
 				pGC->setActive(true);
 				if (fromChatMessage)
@@ -1606,7 +1610,7 @@ void CClientChatManager::updateChatModeAndButton(uint mode, uint32 dynamicChanne
 
 class CHandlerTalk : public IActionHandler
 {
-	void execute (CCtrlBase * /* pCaller */, const string &sParams)
+	void execute (CCtrlBase * /* pCaller */, const string &sParams) NL_OVERRIDE
 	{
 		// Param
 		uint mode;
@@ -1623,8 +1627,12 @@ class CHandlerTalk : public IActionHandler
 				return;
 		}
 
-		// Parse any tokens in the text
-		if ( ! CInterfaceManager::parseTokens(text))
+		// The text of a macro or of a key may be a command. The text an interface command (/say and the
+		// others) gives is what it was told to say, put together from its arguments: it is never a command.
+		const bool isCommand = !text.empty() && text[0] == '/' && !CUserCommand::isRunningAction();
+
+		// Parse any tokens in the text; those of a command go into its split commands, below
+		if (!isCommand && !CInterfaceManager::parseTokens(text))
 		{
 			return;
 		}
@@ -1632,30 +1640,37 @@ class CHandlerTalk : public IActionHandler
 		// Find the base group
 		if ((mode<CChatGroup::nbChatMode) && !text.empty())
 		{
-			if(text[0] == '/')
+			if (isCommand)
 			{
-				string str = text;
-				string cmdWithArgs = str.substr(1);
+				string cmdWithArgs = text.substr(1);
 
-				// Get the command name from the string, can contain spaces
-				string cmd = cmdWithArgs.substr(0, cmdWithArgs.find(' '));
-				if (cmdWithArgs.find('"') == 0)
+				// as in the chat box (CHandlerChatBoxEntry): no command while a control tool drives a client whose content is
+				// not trusted; a macro's talk action brings typed text here
+				if (ClientCtrl::refuseTypedCommand(cmdWithArgs))
 				{
-					string::size_type pos = cmdWithArgs.find('"', 1);
-					if (string::npos != pos)
-					{
-						cmd = cmdWithArgs.substr(1, pos - 1);
-					}
+					// the warning and the system message say why
 				}
-
-				if ( NLMISC::ICommand::exists( cmd ) )
-				{
-					NLMISC::ICommand::execute( cmdWithArgs, g_log );
-				} 
 				else
 				{
-					CInterfaceManager *im = CInterfaceManager::getInstance();
-					im->displaySystemInfo (cmd + ": " + CI18N::get ("uiCommandNotExists"));
+					// The line is split into its commands first; the values of the tokens go into the split commands
+					std::vector<NLMISC::CParsedCommand> commands;
+					if (!CInterfaceManager::parseCommandLineWithTokens(cmdWithArgs, commands, g_log))
+					{
+						return;
+					}
+
+					// The command name is the name of the first command of the line
+					string cmd = commands.empty() ? string() : commands[0].CommandName;
+					if (NLMISC::ICommand::exists(cmd))
+					{
+						for (uint i = 0; i < commands.size(); ++i)
+							NLMISC::ICommand::executeParsed(commands[i], g_log);
+					}
+					else
+					{
+						CInterfaceManager *im = CInterfaceManager::getInstance();
+						im->displaySystemInfo(cmd + ": " + CI18N::get("uiCommandNotExists"));
+					}
 				}
 			}
 			else
@@ -1688,7 +1703,7 @@ REGISTER_ACTION_HANDLER( CHandlerTalk, "talk");
 
 class CHandlerEnterTalk : public IActionHandler
 {
-	void execute (CCtrlBase * /* pCaller */, const string &sParams)
+	void execute (CCtrlBase * /* pCaller */, const string &sParams) NL_OVERRIDE
 	{
 		// Param
 		uint mode;
@@ -1715,7 +1730,7 @@ REGISTER_ACTION_HANDLER( CHandlerEnterTalk, "enter_talk");
 
 class CHandlerTalkMessage : public IActionHandler
 {
-	void execute (CCtrlBase * /* pCaller */, const string &sParams)
+	void execute (CCtrlBase * /* pCaller */, const string &sParams) NL_OVERRIDE
 	{
 		// Param
 		string text = CI18N::get ("uiTalkMemMsg"+sParams);
@@ -1734,7 +1749,7 @@ REGISTER_ACTION_HANDLER( CHandlerTalkMessage, "talk_message");
 
 class CHandlerSwapChatMode : public IActionHandler
 {
-	void execute (CCtrlBase * /* pCaller */, const string &sParams)
+	void execute (CCtrlBase * /* pCaller */, const string &sParams) NL_OVERRIDE
 	{
 		CInterfaceManager	*pIM= CInterfaceManager::getInstance();
 		bool	updateCapture= getParam(sParams, "update_capture")=="1";
@@ -1749,7 +1764,7 @@ class CHandlerSwapChatMode : public IActionHandler
 				node->setValue32(0);
 				// also leave Chat Focus (important if comes from command)
 				if (updateCapture)
-					CWidgetManager::getInstance()->setCaptureKeyboard(NULL);
+					CWidgetManager::getInstance()->setCaptureKeyboard(nullptr);
 			}
 			else
 			{

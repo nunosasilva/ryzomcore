@@ -4,7 +4,7 @@
 // This source file has been modified by the following contributors:
 // Copyright (C) 2010  Matt RAYKOWSKI (sfb) <matt.raykowski@gmail.com>
 // Copyright (C) 2010  Robert TIMM (rti) <mail@rtti.de>
-// Copyright (C) 2015-2020  Jan BOON (Kaetemi) <jan.boon@kaetemi.be>
+// Copyright (C) 2015-2023  Jan BOON (Kaetemi) <jan.boon@kaetemi.be>
 //
 // This program is free software: you can redistribute it and/or modify
 // it under the terms of the GNU Affero General Public License as
@@ -34,6 +34,11 @@
 #include <cstdarg>
 #include <cstdlib>
 #include <algorithm>
+
+#ifdef NL_CPP11
+#include <random>
+#include <atomic>
+#endif
 
 #ifdef NL_OS_WINDOWS
 #	include <process.h>
@@ -284,6 +289,12 @@ void toLowerAscii(char *str);
 std::string toUpperAscii(const std::string &str);
 void toUpperAscii(char *str);
 
+/** A text from a client or a web page, made fit for one line of a log: control characters show as '?', and a text
+ * longer than maxBytes is cut at a UTF-8 character boundary and followed by its length in bytes, so that it neither
+ * breaks the line nor floods the log.
+ */
+std::string textForLog(const std::string &text, size_t maxBytes = 64);
+
 /**
  *  Convert to an hexadecimal std::string
  */
@@ -391,7 +402,7 @@ inline float nlroundf(float x)
 #endif
 
 // Wrapper for fopen to be able to open files with an UTF-8 filename
-FILE *nlfopen(const std::string &filename, const std::string &mode);
+FILE *nlfopen(const std::string &filename, const char *mode);
 
 /** Signed 64 bit fseek. Same interface as fseek
   */
@@ -473,6 +484,8 @@ std::string formatThousands(const std::string& s);
 
 /// This function executes a program in the background and returns instantly (used for example to launch services in AES).
 /// The program will be launched in the current directory
+/// A program name without a directory is searched for in PATH (on Windows: after the application directory,
+/// the current directory and the system directories)
 bool launchProgram (const std::string &programName, const std::string &arguments, bool log = true);
 
 /// Same but with an array of strings for arguments
@@ -555,6 +568,7 @@ inline std::string toString (const sint8 &t)
 
 /** Explode a string (or ucstring) into a vector of string with *sep* as separator. If sep can be more than 1 char, in this case,
  * we find the entire sep to separator (it s not a set of possible separator)
+ * An empty sep separates nothing: res is src as a whole.
  *
  * \param skipEmpty if true, we don't put in the res vector empty string
  */
@@ -563,6 +577,14 @@ template <class T> void explode (const T &src, const T &sep, std::vector<T> &res
 	std::string::size_type oldpos = 0, pos;
 
 	res.clear ();
+
+	// an empty separator separates nothing, and find() would never advance
+	if (sep.empty())
+	{
+		if (!skipEmpty || !src.empty())
+			res.push_back(src);
+		return;
+	}
 
 	do
 	{

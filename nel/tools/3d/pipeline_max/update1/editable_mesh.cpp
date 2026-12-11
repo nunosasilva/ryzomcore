@@ -29,6 +29,7 @@
 #include "editable_mesh.h"
 
 // STL includes
+#include <cstring>
 #include <iomanip>
 
 // NeL includes
@@ -62,7 +63,7 @@ CEditableMesh::~CEditableMesh()
 const ucstring CEditableMesh::DisplayName = ucstring("EditableMesh");
 const char *CEditableMesh::InternalName = "EditableMesh";
 const NLMISC::CClassId CEditableMesh::ClassId = NLMISC::CClassId(0xe44f10b3, 0x00000000);
-const TSClassId CEditableMesh::SuperClassId = CTriObject::SuperClassId;
+const TSClassId CEditableMesh::SuperClassId = 0x00000010; // GeomObject (== CTriObject::SuperClassId); literal to avoid cross-TU static-init-order dependency
 const CEditableMeshClassDesc EditableMeshClassDesc(&DllPluginDescUpdate1);
 
 void CEditableMesh::parse(uint16 version, uint filter)
@@ -182,6 +183,22 @@ void CEditableMesh::toStringLocal(std::ostream &ostream, const std::string &pad,
 	}
 
 	CTriObject::toStringLocal(ostream, pad, PMB_TRI_OBJECT_PARSE_FILTER);
+}
+
+bool CEditableMesh::softSelection() const
+{
+	for (TStorageObjectContainer::const_iterator it = m_EditableMeshUnknown.begin(), end = m_EditableMeshUnknown.end(); it != end; ++it)
+	{
+		if (it->first != 0x4020)
+			continue;
+		const CStorageRaw *raw = dynamic_cast<const CStorageRaw *>(it->second);
+		if (!raw || raw->Value.size() < 4)
+			return false;
+		uint32 on;
+		memcpy(&on, &raw->Value[0], 4);
+		return on != 0;
+	}
+	return false;
 }
 
 IStorageObject *CEditableMesh::createChunkById(uint16 id, bool container)

@@ -3,6 +3,7 @@
  * \brief CClassDirectory3
  * \date 2012-08-18 18:01GMT
  * \author Jan Boon (Kaetemi)
+ * \author Claude Opus 5.5
  * CClassDirectory3
  */
 
@@ -145,12 +146,12 @@ void CClassDirectory3::parse(uint16 version, uint filter)
 					throw EStorageParse(); // There were chunks inbetween
 				if (!parsedDllEntry)
 				{
-					m_ChunkCache.push_back(TStorageObjectWithId(id, NULL)); // Dummy entry to know the location
+					m_ChunkCache.push_back(TStorageObjectWithId(id, nullptr)); // Dummy entry to know the location
 					lastCached = id;
 					parsedDllEntry = true;
 				}
 				CClassEntry *classEntry = static_cast<CClassEntry *>(it->second);
-				m_ClassIdToIndex[classEntry->classId()] = m_Entries.size();
+				m_ClassIdToIndex[TClassKey(classEntry->superClassId(), classEntry->classId())] = m_Entries.size();
 				m_Entries.push_back(classEntry);
 				break;
 			}
@@ -177,7 +178,7 @@ void CClassDirectory3::clean()
 	// Clean chunks
 	for (TStorageObjectContainer::iterator it = m_ChunkCache.begin(), end = m_ChunkCache.end(); it != end; ++it)
 	{
-		if (it->second != NULL && it->second->isContainer())
+		if (it->second != nullptr && it->second->isContainer())
 		{
 			static_cast<CStorageContainer *>(it->second)->clean();
 		}
@@ -237,8 +238,13 @@ void CClassDirectory3::disown()
 const CClassEntry *CClassDirectory3::get(uint16 index) const
 {
 	nlassert(!m_ChunksOwnsPointers);
-	if (index >= m_Entries.size()) { nlerror("Index 0x%x is above the number of entries %i", (uint32)index, (uint32)m_Entries.size()); return NULL; }
+	if (index >= m_Entries.size()) { nlerror("Index 0x%x is above the number of entries %i", (uint32)index, (uint32)m_Entries.size()); return nullptr; }
 	return m_Entries[index];
+}
+
+bool CClassDirectory3::hasIndex(uint16 index) const
+{
+	return !m_ChunksOwnsPointers && index < m_Entries.size();
 }
 
 // Parallel to CDllDirectory
@@ -257,7 +263,9 @@ void CClassDirectory3::reset()
 uint16 CClassDirectory3::getOrCreateIndex(const ISceneClassDesc *sceneClassDesc)
 {
 	nlassert(!m_ChunksOwnsPointers);
-	std::map<NLMISC::CClassId, uint16>::iterator it = m_ClassIdToIndex.find(sceneClassDesc->classId());
+	// Keyed on (superclass, class id): class ids are only unique within a superclass ("Placement"
+	// and "Output" are both (0x100, 0), under 0xc20 and 0xc40).
+	std::map<TClassKey, uint16>::iterator it = m_ClassIdToIndex.find(TClassKey(sceneClassDesc->superClassId(), sceneClassDesc->classId()));
 
 	// Return existing index
 	if (it != m_ClassIdToIndex.end())
@@ -266,9 +274,18 @@ uint16 CClassDirectory3::getOrCreateIndex(const ISceneClassDesc *sceneClassDesc)
 	// Create new entry
 	CClassEntry *classEntry = new CClassEntry(m_DllDirectory, sceneClassDesc);
 	uint16 index = m_Entries.size();
-	m_ClassIdToIndex[classEntry->classId()] = index;
+	m_ClassIdToIndex[TClassKey(classEntry->superClassId(), classEntry->classId())] = index;
 	m_Entries.push_back(classEntry);
 	return index;
+}
+
+bool CClassDirectory3::findIndex(TSClassId superClassId, const NLMISC::CClassId &classId, uint16 &index) const
+{
+	nlassert(!m_ChunksOwnsPointers);
+	std::map<TClassKey, uint16>::const_iterator it = m_ClassIdToIndex.find(TClassKey(superClassId, classId));
+	if (it == m_ClassIdToIndex.end()) return false;
+	index = it->second;
+	return true;
 }
 
 IStorageObject *CClassDirectory3::createChunkById(uint16 id, bool container)
@@ -294,7 +311,8 @@ IStorageObject *CClassDirectory3::createChunkById(uint16 id, bool container)
 //		SuperClassID: 3072 }
 //	1 0x2042: (CStorageValue) { NeL Material } }
 
-CClassEntry::CClassEntry() : m_Header(NULL), m_Name(NULL)
+CClassEntry::CClassEntry() : m_Header(nullptr)
+    , m_Name(nullptr)
 {
 
 }
@@ -365,8 +383,8 @@ void CClassEntry::build(uint16 version, uint filter)
 void CClassEntry::disown()
 {
 	// CStorageContainer::disown();
-	m_Header = NULL;
-	m_Name = NULL;
+	m_Header = nullptr;
+	m_Name = nullptr;
 	nlassert(m_ChunksOwnsPointers);
 }
 

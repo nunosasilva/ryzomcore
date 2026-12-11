@@ -1,5 +1,9 @@
 # Crash fixes
 
+## 2026-12-11 — 🔀 XAudio2 crash group 6524326: code replaced by the core4 merge
+
+The merge of `feature/core4-rendor` (see `logs/ryzom-core.md`, 2026-12-11) takes core4's `CSourceXAudio2`: the 2026-10-26 guard of `updateState()` (source without voice) and the `nlcrashdbg(6524326)` lines "updateState: playing without voice" and "waitQueuedBuffers: destroy voice (flush timeout)" of 2026-11-11 are no longer in the code. Core4 sets `_IsPlaying = false` on every voice destruction instead [read in the code, not run]. The other 6524326 lines stay. Not compiled.
+
 ## 2026-11-21 — 🐛 CItemGroup::CItem::equip: the item may have no item sheet
 
 Crash report 6628472 (`ACCESS_VIOLATION_READ` at `0x84`, `item_group_manager.cpp:136`, from

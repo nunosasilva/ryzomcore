@@ -3,11 +3,26 @@ IF(WITH_RYZOM_CLIENT)
   IF(NOT WITH_RYZOM_STEAM)
     ADD_SUBDIRECTORY(client_patcher)
   ENDIF()
+ENDIF()
 
-  IF(WITH_QT OR WITH_QT5)
-    ADD_SUBDIRECTORY(client_config_qt)
-  ENDIF()
-
+# The configuration tools: the Qt one is built with the client, the MFC one wherever MFC is (with the client, and
+# with the tools on Windows). What they do apart from their windows is a library the two share.
+SET(RYZOM_CONFIGURATION_QT OFF)
+IF(WITH_RYZOM_CLIENT AND (WITH_QT5 OR WITH_QT6))
+  SET(RYZOM_CONFIGURATION_QT ON)
+ENDIF()
+SET(RYZOM_CONFIGURATION_MFC OFF)
+IF(WIN32 AND WITH_MFC AND (WITH_RYZOM_CLIENT OR WITH_RYZOM_TOOLS))
+  SET(RYZOM_CONFIGURATION_MFC ON)
+ENDIF()
+IF(RYZOM_CONFIGURATION_QT OR RYZOM_CONFIGURATION_MFC)
+  ADD_SUBDIRECTORY(client_config_common)
+ENDIF()
+IF(RYZOM_CONFIGURATION_QT)
+  ADD_SUBDIRECTORY(client_config_qt)
+ENDIF()
+IF(RYZOM_CONFIGURATION_MFC)
+  ADD_SUBDIRECTORY(client_config)
 ENDIF()
 
 IF(WITH_QT5 AND WITH_RYZOM_INSTALLER)
@@ -15,6 +30,5 @@ IF(WITH_QT5 AND WITH_RYZOM_INSTALLER)
 ENDIF()
 
 IF(WITH_RYZOM_TOOLS AND MYSQL_FOUND)
-  # requires <ai_share/world_map.h> which is missing from yubo/atys branch
-  #ADD_SUBDIRECTORY(r2_islands_textures)
+  ADD_SUBDIRECTORY(r2_islands_textures)
 ENDIF()

@@ -76,6 +76,7 @@ extern NLMISC::CVariable<uint32>				StoreSavePeriod;
 extern NLMISC::CVariable<float>					MaxDistanceForXpGain;
 extern NLMISC::CVariable<float>					XPTeamMemberDivisorValue;
 extern NLMISC::CVariable<float>					MaxXPGainPerPlayer;
+extern NLMISC::CVariable<uint32>				KillCreditNonPlayerDamage;
 extern NLMISC::CVariable<sint32>				SkillFightValueLimiter;
 extern NLMISC::CVariable<sint32>				SkillMagicValueLimiter;
 extern NLMISC::CVariable<sint32>				SkillCraftValueLimiter;
@@ -363,7 +364,7 @@ extern NLMISC::CVariable<bool>					PDRSave;
 extern NLMISC::CVariable<bool>					PDRLoad;
 extern NLMISC::CVariable<bool>					SerialSave;
 
-/// TRADE
+/// TRADE 
 extern NLMISC::CVariable<float>					ItemPriceCoeff0;
 extern NLMISC::CVariable<float>					ItemPriceCoeff1;
 extern NLMISC::CVariable<float>					ItemPriceCoeff2;
@@ -479,7 +480,7 @@ extern NLMISC::CVariable<bool>					UseFemaleTitles;
 // - NPC Icons
 extern NLMISC::CVariable<uint32>				ClientNPCIconRefreshTimerDelay;
 
-// - Ring
+// - Ring 
 extern NLMISC::CVariable<uint32>				TickFrequencyNpcControlUpdate;
 
 // scores

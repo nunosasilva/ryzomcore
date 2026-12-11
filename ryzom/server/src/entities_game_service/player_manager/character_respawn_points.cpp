@@ -85,10 +85,13 @@ void CCharacterRespawnPoints::addRespawnPoint(TRespawnPoint respawnPoint)
 		}
 	}
 
-	// update the ring database
+	// update the ring database, when this shard found every point
 	if (IShardUnifierEvent::getInstance() != NULL)
 	{
-		IShardUnifierEvent::getInstance()->onUpdateCharRespawnPoints(_Char.getId(), buildRingPoints());
+		bool allKnown;
+		CONTINENT::TRespawnPointCounters ringPoints = buildRingPoints(allKnown);
+		if (allKnown)
+			IShardUnifierEvent::getInstance()->onUpdateCharRespawnPoints(_Char.getId(), ringPoints);
 	}
 }
 
@@ -245,11 +248,11 @@ void CCharacterRespawnPoints::clearRingRespawnpoint()
 //-----------------------------------------------------------------------------
 bool CCharacterRespawnPoints::inR2Island() const
 {
-
+	
 	CContinent * cont = CZoneManager::getInstance().getContinent( _Char.getX(), _Char.getY() );
 	if( cont == 0 )
 		return false;
-
+	
 	CONTINENT::TContinent continent = (CONTINENT::TContinent)cont->getId();
 	return (continent == CONTINENT::R2_ROOTS ||
 			continent == CONTINENT::R2_FOREST ||
@@ -315,17 +318,22 @@ void CCharacterRespawnPoints::getUsableRespawnPoints(CONTINENT::TContinent conti
 }
 
 //-----------------------------------------------------------------------------
-CONTINENT::TRespawnPointCounters CCharacterRespawnPoints::buildRingPoints() const
+CONTINENT::TRespawnPointCounters CCharacterRespawnPoints::buildRingPoints(bool &allKnown) const
 {
 	CONTINENT::TRespawnPointCounters ret;
 
 	CONTINENT::TRespawnPointCounters capital;
 
+	allKnown = m_RespawnPointsNotLoaded.empty();
 	for (uint i=0; i<_RegularRespawnPoints.size(); ++i)
 	{
 		const TRespawnPoint &rp = _RegularRespawnPoints[i];
 
 		const CTpSpawnZone *tsz = CZoneManager::getInstance().getTpSpawnZone(rp);
+		if (tsz == NULL)
+		{
+			allKnown = false;
+		}
 		if (tsz != NULL
 			/*&& (tsz->getType() == RESPAWN_POINT::KAMI || tsz->getType() == RESPAWN_POINT::KARAVAN)*/)
 		{
@@ -351,6 +359,7 @@ CONTINENT::TRespawnPointCounters CCharacterRespawnPoints::buildRingPoints() cons
 void CCharacterRespawnPoints::clearRespawnPoints()
 {
 	_RegularRespawnPoints.clear();
+	m_RespawnPointsNotLoaded.clear();
 	_MissionRespawnPointsByContinent.clear();
 	resetUserDb();
 }
@@ -411,7 +420,7 @@ bool CCharacterRespawnPoints::isUsableRegularRespawnPoint(CONTINENT::TContinent 
 	{
 		return false;
 	}
-
+	
 	return CPVPManager2::getInstance()->isRespawnValid( &_Char, respawnPoint );
 }
 
@@ -587,6 +596,6 @@ void CCharacterRespawnPoints::dumpRespawnPoints(NLMISC::CLog & log) const
 //	{
 //		// ensure we won't try to save in old format anymore
 //		nlassertex(false, ("<RESPAWN_POINT> you should not save in old format anymore!!!") );
-//	}
+//	}	
 //}
 

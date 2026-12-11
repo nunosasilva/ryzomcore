@@ -1,9 +1,9 @@
 // NeL - MMORPG Framework <http://dev.ryzom.com/projects/nel/>
-// Copyright (C) 2010-2018  Winch Gate Property Limited
+// Copyright (C) 2010-2021  Winch Gate Property Limited
 //
 // This source file has been modified by the following contributors:
 // Copyright (C) 2010  Matt RAYKOWSKI (sfb) <matt.raykowski@gmail.com>
-// Copyright (C) 2012-2020  Jan BOON (Kaetemi) <jan.boon@kaetemi.be>
+// Copyright (C) 2012-2023  Jan BOON (Kaetemi) <jan.boon@kaetemi.be>
 //
 // This program is free software: you can redistribute it and/or modify
 // it under the terms of the GNU Affero General Public License as
@@ -101,14 +101,20 @@ UAudioMixer	*UAudioMixer::createAudioMixer()
 
 CAudioMixerUser::CAudioMixerUser() : _AutoLoadSample(false),
 									 _UseADPCM(true),
-									 _SoundDriver(NULL),
-									 _SoundBank(NULL),
-									 _SampleBankManager(NULL),
-									 _BackgroundSoundManager(NULL),
-									 _ClusteredSound(0),
-									 _ReverbEffect(NULL),
+									 _SoundDriver(nullptr)
+    ,
+									 _SoundBank(nullptr)
+    ,
+									 _SampleBankManager(nullptr)
+    ,
+									 _BackgroundSoundManager(nullptr)
+    ,
+									 _ClusteredSound(nullptr),
+									 _ReverbEffect(nullptr)
+    ,
 									 _ListenPosition(CVector::Null),
-									 _BackgroundMusicManager(NULL),
+									 _BackgroundMusicManager(nullptr)
+    ,
 									 _PlayingSources(0),
 									 _PlayingSourcesMuted(0),
 									 _Leaving(false)
@@ -131,6 +137,39 @@ CAudioMixerUser::CAudioMixerUser() : _AutoLoadSample(false),
 	}
 }
 
+// ******************************************************************
+std::vector<UAudioMixer::TDriverInfo> UAudioMixer::getDrivers()
+{
+	std::vector<TDriverInfo> drivers;
+	std::vector<ISoundDriver::TDriver> drv = ISoundDriver::getAvailableDrivers();
+	for(uint i = 0; i < drv.size(); ++i)
+	{
+		switch(drv[i])
+		{
+			case ISoundDriver::DriverAuto:
+				drivers.push_back(TDriverInfo(DriverAuto, ISoundDriver::getDriverName(drv[i])));
+				break;
+			case ISoundDriver::DriverFMod:
+				drivers.push_back(TDriverInfo(DriverFMod, ISoundDriver::getDriverName(drv[i])));
+				break;
+			case ISoundDriver::DriverDSound:
+				drivers.push_back(TDriverInfo(DriverDSound, ISoundDriver::getDriverName(drv[i])));
+				break;
+			case ISoundDriver::DriverOpenAl:
+				drivers.push_back(TDriverInfo(DriverOpenAl, ISoundDriver::getDriverName(drv[i])));
+				break;
+			case ISoundDriver::DriverXAudio2:
+				drivers.push_back(TDriverInfo(DriverXAudio2, ISoundDriver::getDriverName(drv[i])));
+				break;
+			default:
+				nlwarning("Unknown driver id %d, name '%s'", drv[i], ISoundDriver::getDriverName(drv[i]));
+				break;
+		}
+	}
+
+	return drivers;
+}
+
 
 // ******************************************************************
 
@@ -138,18 +177,18 @@ CAudioMixerUser::~CAudioMixerUser()
 {
 	//nldebug( "AM: Releasing..." );
 
-	delete _ClusteredSound; _ClusteredSound = NULL;
-	delete _BackgroundSoundManager; _BackgroundSoundManager = NULL;
-	delete _BackgroundMusicManager; _BackgroundMusicManager = NULL;
+	delete _ClusteredSound; _ClusteredSound = nullptr;
+	delete _BackgroundSoundManager; _BackgroundSoundManager = nullptr;
+	delete _BackgroundMusicManager; _BackgroundMusicManager = nullptr;
 
 	reset();
 
 	_Leaving = true;
 
 	// Release all the SampleBanks
-	delete _SampleBankManager; _SampleBankManager = NULL;
+	delete _SampleBankManager; _SampleBankManager = nullptr;
 	// Release the sound bank
-	delete _SoundBank; _SoundBank = NULL;
+	delete _SoundBank; _SoundBank = nullptr;
 
 	// Release music channels
 	for (uint i = 0; i < _NbMusicChannelFaders; ++i)
@@ -159,14 +198,14 @@ CAudioMixerUser::~CAudioMixerUser()
 	for (uint i = 0; i < _Tracks.size(); ++i)
 	{
 		delete _Tracks[i];
-		_Tracks[i] = NULL;
+		_Tracks[i] = nullptr;
 	}
 
 	// Reverb effect
-	delete _ReverbEffect; _ReverbEffect = NULL;
+	delete _ReverbEffect; _ReverbEffect = nullptr;
 
 	// Sound driver
-	delete _SoundDriver; _SoundDriver = NULL;
+	delete _SoundDriver; _SoundDriver = nullptr;
 
 	//nldebug( "AM: Released" );
 }
@@ -174,7 +213,7 @@ CAudioMixerUser::~CAudioMixerUser()
 
 void CAudioMixerUser::initClusteredSound(NL3D::UScene *uscene, float minGain, float maxDistance, float portalInterpolate)
 {
-	NL3D::CScene *scene = 0;
+	NL3D::CScene *scene = nullptr;
 	if (uscene) scene = &(static_cast<NL3D::CSceneUser*>(uscene)->getScene());
 
 	initClusteredSound(scene, minGain, maxDistance, portalInterpolate);
@@ -184,7 +223,7 @@ void CAudioMixerUser::initClusteredSound(NL3D::CScene *scene, float minGain, flo
 {
 	if (!_ClusteredSound) _ClusteredSound = new CClusteredSound();
 
-	_ClusteredSound->init(scene, portalInterpolate, maxDistance, minGain);
+	_ClusteredSound->init(scene, portalInterpolate, maxDistance, minGain, m_EnableOcclusionObstruction, m_EnableReverb);
 }
 
 
@@ -360,7 +399,7 @@ void CAudioMixerUser::init(uint maxTrack, bool useEax, bool useADPCM, IProgressC
 	CInitInfo initInfo;
 	initInfo.MaxTrack = maxTrack;
 	initInfo.EnableReverb = useEax; // :)
-	initInfo.EnableOccludeObstruct = useEax; // :)
+	initInfo.EnableOcclusionObstruction = useEax; // :)
 	initInfo.UseADPCM = useADPCM;
 	initInfo.ForceSoftware = forceSoftwareBuffer;
 	initInfo.ManualRolloff = manualRolloff;
@@ -374,16 +413,42 @@ void CAudioMixerUser::initDriver(const std::string &driverName)
 	std::string dn = NLMISC::toLowerAscii(driverName);
 	nldebug("AM: Init Driver '%s' ('%s')...", driverName.c_str(), dn.c_str());
 
-	ISoundDriver::TDriver driverType;
-	if (dn == "auto") driverType = ISoundDriver::DriverAuto;
-	else if (dn == "fmod") driverType = ISoundDriver::DriverFMod;
-	else if (dn == "dsound") driverType = ISoundDriver::DriverDSound;
-	else if (dn == "openal") driverType = ISoundDriver::DriverOpenAl;
-	else if (dn == "xaudio2") driverType = ISoundDriver::DriverXAudio2;
-	else
+	TDriver driverId = dn == "auto" ? DriverAuto : NumDrivers;
+	if (driverId == NumDrivers)
 	{
-		driverType = ISoundDriver::DriverAuto;
-		nlwarning("AM: driverName value '%s' ('%s') is invalid.", driverName.c_str(), dn.c_str());
+		std::vector<TDriverInfo> drivers = UAudioMixer::getDrivers();
+		for(uint i = 0; i < drivers.size(); ++i)
+		{
+			if (nlstricmp(drivers[i].Name, dn.c_str()) == 0)
+			{
+				driverId = drivers[i].ID;
+				break;
+			}
+		}
+	}
+
+	ISoundDriver::TDriver driverType;
+	switch(driverId)
+	{
+		case DriverAuto:
+			driverType = ISoundDriver::DriverAuto;
+			break;
+		case DriverFMod:
+			driverType = ISoundDriver::DriverFMod;
+			break;
+		case DriverDSound:
+			driverType = ISoundDriver::DriverDSound;
+			break;
+		case DriverOpenAl:
+			driverType = ISoundDriver::DriverOpenAl;
+			break;
+		case DriverXAudio2:
+			driverType = ISoundDriver::DriverXAudio2;
+			break;
+		case NumDrivers:
+			driverType = ISoundDriver::DriverAuto;
+			nlwarning("AM: driverName value '%s' ('%s') is not available.", driverName.c_str(), dn.c_str());
+			break;
 	}
 
 	try
@@ -392,16 +457,19 @@ void CAudioMixerUser::initDriver(const std::string &driverName)
 		nlctassert(NumDrivers == UAudioMixer::TDriver(ISoundDriver::NumDrivers));
 		_SoundDriver = ISoundDriver::createDriver(this, driverType);
 		nlassert(_SoundDriver);
+		m_SoundDriverName = _SoundDriver->getDllName();
+		if (m_SoundDriverName.empty())
+			m_SoundDriverName = ISoundDriver::getDriverName(_SoundDriver->getDriverType());
 	}
 	catch (const ESoundDriver &e)
 	{
-		nlwarning(e.what());
-		delete _SoundDriver; _SoundDriver = NULL;
+		nlwarning("%s", e.what());
+		delete _SoundDriver; _SoundDriver = nullptr;
 		throw;
 	}
 	catch (...)
 	{
-		delete _SoundDriver; _SoundDriver = NULL;
+		delete _SoundDriver; _SoundDriver = nullptr;
 		throw;
 	}
 }
@@ -418,6 +486,38 @@ void CAudioMixerUser::getDevices(std::vector<std::string> &devices)
 	_SoundDriver->getDevices(devices);
 }
 
+/// The driver that initDriver made, NumDrivers without one.
+UAudioMixer::TDriver CAudioMixerUser::getCurrentDriver() const
+{
+	if (!_SoundDriver)
+		return NumDrivers;
+
+	switch (_SoundDriver->getDriverType())
+	{
+	case ISoundDriver::DriverFMod:
+		return DriverFMod;
+	case ISoundDriver::DriverOpenAl:
+		return DriverOpenAl;
+	case ISoundDriver::DriverDSound:
+		return DriverDSound;
+	case ISoundDriver::DriverXAudio2:
+		return DriverXAudio2;
+	default:
+		// ISoundDriver::createDriver makes no other
+		nlstop;
+		return NumDrivers;
+	}
+}
+
+/// The device that initDevice opened, by its name of getDevices(), if the driver tells.
+std::string CAudioMixerUser::getCurrentDeviceName() const
+{
+	if (!_SoundDriver)
+		return std::string();
+
+	return _SoundDriver->getDeviceName();
+}
+
 /// Initialize the selected device on the currently initialized driver. Leave deviceName empty to select the default device.
 void CAudioMixerUser::initDevice(const std::string &deviceName, const CInitInfo &initInfo, NLMISC::IProgressCallback *progressCallback)
 {
@@ -431,7 +531,8 @@ void CAudioMixerUser::initDevice(const std::string &deviceName, const CInitInfo 
 
 	_profile(( "AM: ---------------------------------------------------------------" ));
 
-	_UseEax = initInfo.EnableReverb || initInfo.EnableOccludeObstruct; // [TODO KAETEMI: Fixme.]
+	m_EnableReverb = initInfo.EnableReverb;
+	m_EnableOcclusionObstruction = initInfo.EnableOcclusionObstruction;
 	_UseADPCM = initInfo.UseADPCM;
 	_AutoLoadSample = initInfo.AutoLoadSample;
 	bool manualRolloff = initInfo.ManualRolloff;
@@ -445,20 +546,52 @@ void CAudioMixerUser::initDevice(const std::string &deviceName, const CInitInfo 
 
 		// the options to init the driver
 		sint driverOptions = ISoundDriver::OptionHasBufferStreaming;
-		if (_UseEax) driverOptions |= ISoundDriver::OptionEnvironmentEffects;
+		if (m_EnableReverb) driverOptions |= ISoundDriver::OptionReverbEffect;
+		if (m_EnableOcclusionObstruction) driverOptions |= ISoundDriver::OptionFilterEffect;
 		if (_UseADPCM) driverOptions |= ISoundDriver::OptionAllowADPCM;
 		if (forceSoftware) driverOptions |= ISoundDriver::OptionSoftwareBuffer;
 		if (manualRolloff) driverOptions |= ISoundDriver::OptionManualRolloff;
 		if (_AutoLoadSample) driverOptions |= ISoundDriver::OptionLocalBufferCopy;
 
+		// A device asked by name must be one the driver lists. The drivers open the default device for a
+		// name they do not know: that is refused here, the caller asked for another device.
+		if (!deviceName.empty())
+		{
+			std::vector<std::string> devices;
+			_SoundDriver->getDevices(devices);
+			if (std::find(devices.begin(), devices.end(), deviceName) == devices.end())
+			{
+				std::string available;
+				for (uint i = 0; i < devices.size(); ++i)
+				{
+					if (devices[i].empty())
+						continue;
+					if (!available.empty())
+						available += ", ";
+					available += "'" + devices[i] + "'";
+				}
+				std::string reason = "AM: The sound driver '" + m_SoundDriverName + "' has no device named '" + deviceName + "'. ";
+				if (available.empty())
+					reason += "It lists no device by name: it only opens its default device, with an empty device name";
+				else
+					reason += "Its devices are: " + available;
+				throw ESoundDriverDeviceNotFound(reason);
+			}
+		}
+
 		// init the driver with selected device and needed options
 		_SoundDriver->initDevice(deviceName, (ISoundDriver::TSoundOptions)driverOptions);
 
 		// verify the options, OptionHasBufferStreaming not checked
-		if (_UseEax && !_SoundDriver->getOption(ISoundDriver::OptionEnvironmentEffects))
+		if (m_EnableReverb && !_SoundDriver->getOption(ISoundDriver::OptionReverbEffect))
 		{
-			nlwarning("AM: OptionEnvironmentEffects not available, _UseEax = false");
-			_UseEax = false;
+			nlwarning("AM: OptionReverbEffect not available, m_EnableReverb = false");
+			m_EnableReverb = false;
+		}
+		if (m_EnableOcclusionObstruction && !_SoundDriver->getOption(ISoundDriver::OptionFilterEffect))
+		{
+			nlwarning("AM: OptionFilterEffect not available, m_EnableOcclusionObstruction = false");
+			m_EnableOcclusionObstruction = false;
 		}
 		if (_UseADPCM && !_SoundDriver->getOption(ISoundDriver::OptionAllowADPCM))
 		{
@@ -483,13 +616,13 @@ void CAudioMixerUser::initDevice(const std::string &deviceName, const CInitInfo 
 	}
 	catch (const ESoundDriver &e)
 	{
-		nlwarning(e.what());
-		delete _SoundDriver; _SoundDriver = NULL;
+		nlwarning("%s", e.what());
+		delete _SoundDriver; _SoundDriver = nullptr;
 		throw;
 	}
 	catch (...)
 	{
-		delete _SoundDriver; _SoundDriver = NULL;
+		delete _SoundDriver; _SoundDriver = nullptr;
 		throw;
 	}
 
@@ -506,50 +639,54 @@ void CAudioMixerUser::initDevice(const std::string &deviceName, const CInitInfo 
 	_Listener.init(_SoundDriver);
 
 	// Init environment reverb effects
-	if (_UseEax)
+	if (m_EnableReverb)
 	{
 		_ReverbEffect = _SoundDriver->createReverbEffect();
 
 		if (!_ReverbEffect)
-			{ _UseEax = false; }
+			{ m_EnableReverb = false; }
 		else // createEffect succeeded, add environments
 		{ 
 			nldebug("AM: Reverb OK");
-			// todo: loading this data from a file or something would be neat
+			// todo: loading this data from a file or something would be neat (check https://wiki.thedarkmod.com/index.php?title=Setting_Reverb_Data_of_Rooms_(EAX) for reference)
 			// also: check if this should go into clustered_sound (background_sound_manager also uses this stuff at one point, though)
-			// effect presets (based on I3DL2 specification/guidelines, see 3dl2help.h)
-			addEnvironment("GENERIC",         IReverbEffect::CEnvironment( -10.00f, -1.00f, 1.49f,0.83f, -26.02f,0.007f,   2.00f,0.011f,100.0f,100.0f));
-			addEnvironment("PADDEDCELL",      IReverbEffect::CEnvironment( -10.00f,-60.00f, 0.17f,0.10f, -12.04f,0.001f,   2.07f,0.002f,100.0f,100.0f));
-			addEnvironment("ROOM",            IReverbEffect::CEnvironment( -10.00f, -4.54f, 0.40f,0.83f, -16.46f,0.002f,   0.53f,0.003f,100.0f,100.0f));
-			addEnvironment("BATHROOM",        IReverbEffect::CEnvironment( -10.00f,-12.00f, 1.49f,0.54f,  -3.70f,0.007f,  10.30f,0.011f,100.0f, 60.0f));
-			addEnvironment("LIVINGROOM",      IReverbEffect::CEnvironment( -10.00f,-60.00f, 0.50f,0.10f, -13.76f,0.003f, -11.04f,0.004f,100.0f,100.0f));
-			addEnvironment("STONEROOM",       IReverbEffect::CEnvironment( -10.00f, -3.00f, 2.31f,0.64f,  -7.11f,0.012f,   0.83f,0.017f,100.0f,100.0f));
-			addEnvironment("AUDITORIUM",      IReverbEffect::CEnvironment( -10.00f, -4.76f, 4.32f,0.59f,  -7.89f,0.020f,  -2.89f,0.030f,100.0f,100.0f));
-			addEnvironment("CONCERTHALL",     IReverbEffect::CEnvironment( -10.00f, -5.00f, 3.92f,0.70f, -12.30f,0.020f,  -0.02f,0.029f,100.0f,100.0f));
-			addEnvironment("CAVE",            IReverbEffect::CEnvironment( -10.00f,  0.00f, 2.91f,1.30f,  -6.02f,0.015f,  -3.02f,0.022f,100.0f,100.0f));
-			addEnvironment("ARENA",           IReverbEffect::CEnvironment( -10.00f, -6.98f, 7.24f,0.33f, -11.66f,0.020f,   0.16f,0.030f,100.0f,100.0f));
-			addEnvironment("HANGAR",          IReverbEffect::CEnvironment( -10.00f,-10.00f,10.05f,0.23f,  -6.02f,0.020f,   1.98f,0.030f,100.0f,100.0f));
-			addEnvironment("CARPETEDHALLWAY", IReverbEffect::CEnvironment( -10.00f,-40.00f, 0.30f,0.10f, -18.31f,0.002f, -16.30f,0.030f,100.0f,100.0f));
-			addEnvironment("HALLWAY",         IReverbEffect::CEnvironment( -10.00f, -3.00f, 1.49f,0.59f, -12.19f,0.007f,   4.41f,0.011f,100.0f,100.0f));
-			addEnvironment("STONECORRIDOR",   IReverbEffect::CEnvironment( -10.00f, -2.37f, 2.70f,0.79f, -12.14f,0.013f,   3.95f,0.020f,100.0f,100.0f));
-			addEnvironment("ALLEY",           IReverbEffect::CEnvironment( -10.00f, -2.70f, 1.49f,0.86f, -12.04f,0.007f,  -0.04f,0.011f,100.0f,100.0f));
-			addEnvironment("FOREST",          IReverbEffect::CEnvironment( -10.00f,-33.00f, 1.49f,0.54f, -25.60f,0.162f,  -6.13f,0.088f, 79.0f,100.0f));
-			addEnvironment("CITY",            IReverbEffect::CEnvironment( -10.00f, -8.00f, 1.49f,0.67f, -22.73f,0.007f, -22.17f,0.011f, 50.0f,100.0f));
-			addEnvironment("MOUNTAINS",       IReverbEffect::CEnvironment( -10.00f,-25.00f, 1.49f,0.21f, -27.80f,0.300f, -20.14f,0.100f, 27.0f,100.0f));
-			addEnvironment("QUARRY",          IReverbEffect::CEnvironment( -10.00f,-10.00f, 1.49f,0.83f,-100.00f,0.061f,   5.00f,0.025f,100.0f,100.0f));
-			addEnvironment("PLAIN",           IReverbEffect::CEnvironment( -10.00f,-20.00f, 1.49f,0.50f, -24.66f,0.179f, -25.14f,0.100f, 21.0f,100.0f));
-			addEnvironment("PARKINGLOT",      IReverbEffect::CEnvironment( -10.00f,  0.00f, 1.65f,1.50f, -13.63f,0.008f, -11.53f,0.012f,100.0f,100.0f));
-			addEnvironment("SEWERPIPE",       IReverbEffect::CEnvironment( -10.00f,-10.00f, 2.81f,0.14f,   4.29f,0.014f,   6.48f,0.021f, 80.0f, 60.0f));
-			addEnvironment("UNDERWATER",      IReverbEffect::CEnvironment( -10.00f,-40.00f, 1.49f,0.10f,  -4.49f,0.007f,  17.00f,0.011f,100.0f,100.0f));
-			addEnvironment("SMALLROOM",       IReverbEffect::CEnvironment( -10.00f, -6.00f, 1.10f,0.83f,  -4.00f,0.005f,   5.00f,0.010f,100.0f,100.0f));
-			addEnvironment("MEDIUMROOM",      IReverbEffect::CEnvironment( -10.00f, -6.00f, 1.30f,0.83f, -10.00f,0.010f,  -2.00f,0.020f,100.0f,100.0f));
-			addEnvironment("LARGEROOM",       IReverbEffect::CEnvironment( -10.00f, -6.00f, 1.50f,0.83f, -16.00f,0.020f, -10.00f,0.040f,100.0f,100.0f));
-			addEnvironment("MEDIUMHALL",      IReverbEffect::CEnvironment( -10.00f, -6.00f, 1.80f,0.70f, -13.00f,0.015f,  -8.00f,0.030f,100.0f,100.0f));
-			addEnvironment("LARGEHALL",       IReverbEffect::CEnvironment( -10.00f, -6.00f, 1.80f,0.70f, -20.00f,0.030f, -14.00f,0.060f,100.0f,100.0f));
-			addEnvironment("PLATE",           IReverbEffect::CEnvironment( -10.00f, -2.00f, 1.30f,0.90f,   0.00f,0.002f,   0.00f,0.010f,100.0f, 75.0f));
+			// effect presets (based on I3DL2 specification/guidelines, see 3dl2help.h and efx-presets.h) // TODO: Consolidate differences in density and diffusion parameter
+			addEnvironment("GENERIC",         IReverbEffect::CEnvironment( 0,   7.5f, -10.00f,  -1.00f,  1.49f, 0.83f,  -26.02f, 0.007f,   2.00f, 0.011f, 100.0f, 100.00f, 0x3f));
+			addEnvironment("PADDEDCELL",      IReverbEffect::CEnvironment( 1,   1.4f, -10.00f, -60.00f,  0.17f, 0.10f,  -12.04f, 0.001f,   2.07f, 0.002f, 100.0f, 100.00f, 0x3f)); // TODO: Density
+			addEnvironment("ROOM",            IReverbEffect::CEnvironment( 2,   1.9f, -10.00f,  -4.54f,  0.40f, 0.83f,  -16.46f, 0.002f,   0.53f, 0.003f, 100.0f, 100.00f, 0x3f)); // TODO: Density
+			addEnvironment("BATHROOM",        IReverbEffect::CEnvironment( 3,   1.4f, -10.00f, -12.00f,  1.49f, 0.54f,   -3.70f, 0.007f,  10.30f, 0.011f, 100.0f,  60.00f, 0x3f)); // TODO: Density
+			addEnvironment("LIVINGROOM",      IReverbEffect::CEnvironment( 4,   2.5f, -10.00f, -60.00f,  0.50f, 0.10f,  -13.76f, 0.003f, -11.04f, 0.004f, 100.0f, 100.00f, 0x3f)); // TODO: Density
+			addEnvironment("STONEROOM",       IReverbEffect::CEnvironment( 5,  11.6f, -10.00f,  -3.00f,  2.31f, 0.64f,   -7.11f, 0.012f,   0.83f, 0.017f, 100.0f, 100.00f, 0x3f));
+			addEnvironment("AUDITORIUM",      IReverbEffect::CEnvironment( 6,  21.6f, -10.00f,  -4.76f,  4.32f, 0.59f,   -7.89f, 0.020f,  -2.89f, 0.030f, 100.0f, 100.00f, 0x3f));
+			addEnvironment("CONCERTHALL",     IReverbEffect::CEnvironment( 7,  19.6f, -10.00f,  -5.00f,  3.92f, 0.70f,  -12.30f, 0.020f,  -0.02f, 0.029f, 100.0f, 100.00f, 0x3f));
+			addEnvironment("CAVE",            IReverbEffect::CEnvironment( 8,  14.6f, -10.00f,   0.00f,  2.91f, 1.30f,   -6.02f, 0.015f,  -3.02f, 0.022f, 100.0f, 100.00f, 0x1f));
+			addEnvironment("ARENA",           IReverbEffect::CEnvironment( 9,  36.2f, -10.00f,  -6.98f,  7.24f, 0.33f,  -11.66f, 0.020f,   0.16f, 0.030f, 100.0f, 100.00f, 0x3f));
+			addEnvironment("HANGAR",          IReverbEffect::CEnvironment(10,  50.3f, -10.00f, -10.00f, 10.05f, 0.23f,   -6.02f, 0.020f,   1.98f, 0.030f, 100.0f, 100.00f, 0x3f));
+			addEnvironment("CARPETEDHALLWAY", IReverbEffect::CEnvironment(11,   1.9f, -10.00f, -40.00f,  0.30f, 0.10f,  -18.31f, 0.002f, -16.30f, 0.030f, 100.0f, 100.00f, 0x3f)); // TODO: Density
+			addEnvironment("HALLWAY",         IReverbEffect::CEnvironment(12,   1.8f, -10.00f,  -3.00f,  1.49f, 0.59f,  -12.19f, 0.007f,   4.41f, 0.011f, 100.0f, 100.00f, 0x3f)); // TODO: Density
+			addEnvironment("STONECORRIDOR",   IReverbEffect::CEnvironment(13,  13.5f, -10.00f,  -2.37f,  2.70f, 0.79f,  -12.14f, 0.013f,   3.95f, 0.020f, 100.0f, 100.00f, 0x3f));
+			addEnvironment("ALLEY",           IReverbEffect::CEnvironment(14,   7.5f, -10.00f,  -2.70f,  1.49f, 0.86f,  -12.04f, 0.007f,  -0.04f, 0.011f, 100.0f, 100.00f, 0x3f));
+			addEnvironment("FOREST",          IReverbEffect::CEnvironment(15,  38.0f, -10.00f, -33.00f,  1.49f, 0.54f,  -25.60f, 0.162f,  -6.13f, 0.088f,  79.0f, 100.00f, 0x3f));
+			addEnvironment("CITY",            IReverbEffect::CEnvironment(16,   7.5f, -10.00f,  -8.00f,  1.49f, 0.67f,  -22.73f, 0.007f, -22.17f, 0.011f,  50.0f, 100.00f, 0x3f));
+			addEnvironment("MOUNTAINS",       IReverbEffect::CEnvironment(17, 100.0f, -10.00f, -25.00f,  1.49f, 0.21f,  -27.80f, 0.300f, -20.14f, 0.100f,  27.0f, 100.00f, 0x1f));
+			addEnvironment("QUARRY",          IReverbEffect::CEnvironment(18,  17.5f, -10.00f, -10.00f,  1.49f, 0.83f, -100.00f, 0.061f,   5.00f, 0.025f, 100.0f, 100.00f, 0x3f));
+			addEnvironment("PLAIN",           IReverbEffect::CEnvironment(19,  42.5f, -10.00f, -20.00f,  1.49f, 0.50f,  -24.66f, 0.179f, -25.14f, 0.100f,  21.0f, 100.00f, 0x3f));
+			addEnvironment("PARKINGLOT",      IReverbEffect::CEnvironment(20,   8.3f, -10.00f,   0.00f,  1.65f, 1.50f,  -13.63f, 0.008f, -11.53f, 0.012f, 100.0f, 100.00f, 0x1f));
+			addEnvironment("SEWERPIPE",       IReverbEffect::CEnvironment(21,   1.7f, -10.00f, -10.00f,  2.81f, 0.14f,    4.29f, 0.014f,   6.48f, 0.021f,  80.0f,  60.00f, 0x3f)); // TODO: Density
+			addEnvironment("UNDERWATER",      IReverbEffect::CEnvironment(22,   1.8f, -10.00f, -40.00f,  1.49f, 0.10f,   -4.49f, 0.007f,  17.00f, 0.011f, 100.0f, 100.00f, 0x3f)); // TODO: Density
+			addEnvironment("DRUGGED",         IReverbEffect::CEnvironment(23,   1.9f, -10.00f,   0.00f,  8.39f, 1.39f,   -1.15f, 0.002f,   9.85f, 0.030f,  50.0f,  42.87f, 0x1f)); // TODO: Density
+			addEnvironment("DIZZY",           IReverbEffect::CEnvironment(24,   1.8f, -10.00f,  -4.00f, 17.23f, 0.56f,  -17.13f, 0.020f,  -6.13f, 0.030f,  60.0f,  36.45f, 0x1f)); // TODO: Density
+			addEnvironment("PSYCHOTIC",       IReverbEffect::CEnvironment(25,   1.0f, -10.00f,  -1.51f,  7.56f, 0.91f,   -6.26f, 0.020f,   7.74f, 0.030f,  50.0f,   6.25f, 0x1f)); // TODO: Density
+			// FIXME: Don't have accurate room size of the following environments, are we using these?
+			addEnvironment("SMALLROOM",       IReverbEffect::CEnvironment(26,   7.5f, -10.00f,  -6.00f,  1.10f, 0.83f,   -4.00f, 0.005f,   5.00f, 0.010f, 100.0f, 100.00f, 0x20));
+			addEnvironment("MEDIUMROOM",      IReverbEffect::CEnvironment(26,   7.5f, -10.00f,  -6.00f,  1.30f, 0.83f,  -10.00f, 0.010f,  -2.00f, 0.020f, 100.0f, 100.00f, 0x20));
+			addEnvironment("LARGEROOM",       IReverbEffect::CEnvironment(26,   7.5f, -10.00f,  -6.00f,  1.50f, 0.83f,  -16.00f, 0.020f, -10.00f, 0.040f, 100.0f, 100.00f, 0x20));
+			addEnvironment("MEDIUMHALL",      IReverbEffect::CEnvironment(26,   7.5f, -10.00f,  -6.00f,  1.80f, 0.70f,  -13.00f, 0.015f,  -8.00f, 0.030f, 100.0f, 100.00f, 0x20));
+			addEnvironment("LARGEHALL",       IReverbEffect::CEnvironment(26,   7.5f, -10.00f,  -6.00f,  1.80f, 0.70f,  -20.00f, 0.030f, -14.00f, 0.060f, 100.0f, 100.00f, 0x20));
+			addEnvironment("PLATE",           IReverbEffect::CEnvironment(26,   7.5f, -10.00f,  -2.00f,  1.30f, 0.90f,    0.00f, 0.002f,   0.00f, 0.010f, 100.0f,  75.00f, 0x20));
 			// these are the default environment settings in case no environment data is available (you'll hear this one)
 			_DefaultEnvironment = getEnvironment("PLAIN");
-			_DefaultRoomSize = 7.5f;
+			_DefaultRoomSize = _DefaultEnvironment.RoomSize; // changed from 7.5f, since 42.5f is the real default for PLAIN
 			// note: 'no fx' generally does not use the default room size
 			_Environments[CStringMapper::map("no fx")] = _DefaultEnvironment;
 			// set the default environment now
@@ -590,9 +727,10 @@ void CAudioMixerUser::initDevice(const std::string &deviceName, const CInitInfo 
 	CSoundBank *soundBank = new CSoundBank();
 	_SoundBank = soundBank;
 	soundBank->load(getPackedSheetPath(), getPackedSheetUpdate());
-	nlinfo("AM: Initialized audio mixer with %u voices, %s and %s.",
+	nlinfo("AM: Initialized audio mixer with %u voices, %s, %s, and %s.",
 		(uint32)_Tracks.size(),
-		_UseEax ? "with EAX support" : "WITHOUT EAX",
+		m_EnableReverb ? "with reverb support" : "WITHOUT reverb",
+		m_EnableOcclusionObstruction ? "with occlusion and obstruction support" : "WITHOUT occlusion and obstruction",
 		_UseADPCM ? "with ADPCM sample source" : "with 16 bits PCM sample source");
 
 	// Init the sample bank manager
@@ -601,24 +739,26 @@ void CAudioMixerUser::initDevice(const std::string &deviceName, const CInitInfo 
 
 	// try to load default configuration from george sheet
 
-	NLGEORGES::UFormLoader *formLoader = NULL;
+	NLGEORGES::UFormLoader *formLoader = nullptr;
 
 	try
 	{
 		std::string mixerConfigFile = NLMISC::CPath::lookup("default.mixer_config", false);
-		if (!mixerConfigFile.empty())
+		if (mixerConfigFile.empty())
+		{
+			nlwarning("AM: No default.mixer_config, the default mixer configuration is used and no sample bank is preloaded");
+		}
+		else
 		{
 			formLoader = NLGEORGES::UFormLoader::createLoader();
 
 			NLMISC::CSmartPtr<NLGEORGES::UForm> form;
 			form = formLoader->loadForm(mixerConfigFile.c_str());
 
-			// loadForm returns NULL when the file cannot be loaded, the catch below releases the loader
-			if (form == NULL)
-			{
-				nlwarning("Cannot load the mixer config %s", mixerConfigFile.c_str());
-				throw NLMISC::Exception("Cannot load the mixer config");
-			}
+			// loadForm has logged why (a damaged sound data file, a missing dfn): the sample banks it lists cannot be
+			// loaded, so the mixer initialization fails
+			if (!form)
+				throw NLMISC::Exception(NLMISC::toString("AM: Cannot load the mixer config '%s', the sound data is broken", mixerConfigFile.c_str()));
 
 			NLGEORGES::UFormElm &root = form->getRootNode();
 
@@ -642,7 +782,7 @@ void CAudioMixerUser::initDevice(const std::string &deviceName, const CInitInfo 
 			NLGEORGES::UFormElm *sampleBanks;
 			root.getNodeByName(&sampleBanks, ".SampleBanks");
 
-			if (sampleBanks != NULL)
+			if (sampleBanks != nullptr)
 			{
 				uint size;
 				sampleBanks->getArraySize(size);
@@ -654,7 +794,7 @@ void CAudioMixerUser::initDevice(const std::string &deviceName, const CInitInfo 
 					if (!name.empty())
 						loadSampleBank(false, name);
 
-					if (progressCallback != 0)
+					if (progressCallback != nullptr)
 						progressCallback->progress(float(i) / size);
 				}
 			}
@@ -662,7 +802,7 @@ void CAudioMixerUser::initDevice(const std::string &deviceName, const CInitInfo 
 			// configure background flags names, fades and state
 			NLGEORGES::UFormElm *bgFlags;
 			root.getNodeByName(&bgFlags, ".BackgroundFlags");
-			if (bgFlags != NULL)
+			if (bgFlags != nullptr)
 			{
 				TBackgroundFlags		flags;
 				TBackgroundFilterFades	fades;
@@ -702,13 +842,14 @@ void CAudioMixerUser::initDevice(const std::string &deviceName, const CInitInfo 
 				setBackgroundFlags(flags);
 			}
 
-			form = NULL;
+			form = nullptr;
 			NLGEORGES::UFormLoader::releaseLoader(formLoader);
 		}
 	}
 	catch(...)
 	{
 		NLGEORGES::UFormLoader::releaseLoader(formLoader);
+		throw;
 	}
 
 	// init the user var bindings
@@ -1114,7 +1255,7 @@ void CAudioMixerUser::initUserVar()
 			for (; first2 != last2; ++first2)
 			{
 				CSound *sound = getSoundId(*first2);
-				if (sound != 0)
+				if (sound != nullptr)
 				{
 					// ok, the sound exist !
 					sound->_UserVarControler = first->second.Name;
@@ -1128,7 +1269,7 @@ void CAudioMixerUser::initUserVar()
 /// Build the sound bank packed sheets file from georges sound sheet files with .sound extension in the search path, and return the path to the written file.
 std::string UAudioMixer::buildSoundBank(const std::string &packedSheetDir)
 {
-	CGroupControllerRoot *tempRoot = NULL;
+	CGroupControllerRoot *tempRoot = nullptr;
 	if (!CGroupControllerRoot::isInitialized())
 		tempRoot = new CGroupControllerRoot();
 	std::string dir = CPath::standardizePath(packedSheetDir, true);
@@ -1484,7 +1625,7 @@ CTrack *CAudioMixerUser::getFreeTrack(CSourceCommon *source)
 		}
 	}
 
-	return 0;
+	return nullptr;
 }
 
 // ******************************************************************
@@ -1500,13 +1641,13 @@ CTrack *CAudioMixerUser::getFreeTrack(CSourceCommon *source)
 
 void CAudioMixerUser::freeTrack(CTrack *track)
 {
-	nlassert(track != 0);
-	nlassert(track->getLogicalSource() != 0);
+	nlassert(track != nullptr);
+	nlassert(track->getLogicalSource() != nullptr);
 
 //	nldebug("Track %p free by source %p", track, track->getSource());
 
 	_ReserveUsage[track->getLogicalSource()->getPriority()]--;
-	track->setLogicalSource(0);
+	track->setLogicalSource(nullptr);
 	_FreeTracks.push_back(track);
 }
 
@@ -1530,14 +1671,14 @@ void CAudioMixerUser::getPlayingSoundsPos(bool virtualPos, std::vector<std::pair
 			if (source->isPlaying())
 			{
 				if (virtualPos)
-					pos.push_back(make_pair(source->getTrack() == 0, source->getVirtualPos()));
+					pos.push_back(make_pair(source->getTrack() == nullptr, source->getVirtualPos()));
 				else
-					pos.push_back(make_pair(source->getTrack() == 0,
+					pos.push_back(make_pair(source->getTrack() == nullptr,
 						source->getSourceRelativeMode()
 						? source->getPos() + _ListenPosition
 						: source->getPos()));
 
-				if (source->getTrack() == 0)
+				if (source->getTrack() == nullptr)
 					nbmute++;
 				else
 				{
@@ -1554,14 +1695,14 @@ void CAudioMixerUser::getPlayingSoundsPos(bool virtualPos, std::vector<std::pair
 			if (source->isPlaying())
 			{
 				if (virtualPos)
-					pos.push_back(make_pair(source->getTrack() == 0, source->getVirtualPos()));
+					pos.push_back(make_pair(source->getTrack() == nullptr, source->getVirtualPos()));
 				else
-					pos.push_back(make_pair(source->getTrack() == 0,
+					pos.push_back(make_pair(source->getTrack() == nullptr,
 						source->getSourceRelativeMode()
 						? source->getPos() + _ListenPosition
 						: source->getPos()));
 				
-				if (source->getTrack() == 0)
+				if (source->getTrack() == nullptr)
 					nbmute++;
 				else
 				{
@@ -1616,7 +1757,7 @@ void				CAudioMixerUser::update()
 			TMixerUpdateContainer::iterator first(_UpdateList.begin()), last(_UpdateList.end());
 			for (; first != last; ++first)
 			{
-				if( *first == 0)
+				if( *first == nullptr)
 				{
 					nlwarning("NULL pointeur in update list !");
 				}
@@ -1675,7 +1816,7 @@ void				CAudioMixerUser::update()
 			currentEvent->onEvent();
 
 #ifdef NL_DEBUG
-			currentEvent = 0;
+			currentEvent = nullptr;
 #endif
 		}
 
@@ -1698,9 +1839,9 @@ void				CAudioMixerUser::update()
 	{
 		// a streaming track plays until stop(), an ended file stream only tells its logical source
 		CSourceCommon *source = _Tracks[i]->getLogicalSource();
-		if (!_Tracks[i]->isPlaying() || (source != 0 && !source->isPlaying()))
+		if (!_Tracks[i]->isPlaying() || (source != nullptr && !source->isPlaying()))
 		{
-			if (source != 0)
+			if (source != nullptr)
 				source->stop();
 
 			// try to play any waiting source.
@@ -1730,39 +1871,71 @@ void				CAudioMixerUser::update()
 		{
 			if (_Tracks[i]->isPlaying())
 			{
-				if (_Tracks[i]->getLogicalSource() != 0)
+				if (_Tracks[i]->getLogicalSource() != nullptr)
 				{
 					CSourceCommon *source = _Tracks[i]->getLogicalSource();
-					if (source->getCluster() != 0)
+					ISource *isource = _Tracks[i]->getPhysicalSource();
+					if (source->getCluster() != nullptr)
 					{
 						// need to check the cluster status
 						const CClusteredSound::CClusterSoundStatus *css = _ClusteredSound->getClusterSoundStatus(source->getCluster());
-						if (css != 0)
+						if (css != nullptr)
 						{
 							// there is some data here, update the virtual position of the sound.
 							float dist = (css->Position - source->getPos()).norm();
 							CVector vpos(_ListenPosition + css->Direction * (css->Dist + dist));
 //							_Tracks[i]->DrvSource->setPos(source->getPos() * (1-css->PosAlpha) + css->Position*(css->PosAlpha));
-							_Tracks[i]->getPhysicalSource()->setPos(source->getPos() * (1-css->PosAlpha) + vpos*(css->PosAlpha));
+							isource->setPos(source->getPos() * (1-css->PosAlpha) + vpos*(css->PosAlpha));
 							// update the relative gain
-							_Tracks[i]->getPhysicalSource()->setGain(source->getFinalGain() * css->Gain);
-#if EAX_AVAILABLE == 1
+							isource->setGain(source->getFinalGain() * css->Gain);
+#if 0
 							if (_UseEax)
 							{
 								H_AUTO(NLSOUND_SetEaxProperties)
-								// update the occlusion parameters
-								_Tracks[i]->DrvSource->setEAXProperty(DSPROPERTY_EAXBUFFER_OCCLUSION, (void*)&css->Occlusion, sizeof(css->Occlusion));
-								_Tracks[i]->DrvSource->setEAXProperty(DSPROPERTY_EAXBUFFER_OCCLUSIONLFRATIO, (void*)&css->OcclusionLFFactor, sizeof(css->OcclusionLFFactor));
-	//							if (lastRatio[i] != css->OcclusionRoomRatio)
-	//							{
-									_Tracks[i]->DrvSource->setEAXProperty(DSPROPERTY_EAXBUFFER_OCCLUSIONROOMRATIO, (void*)&css->OcclusionRoomRatio, sizeof(css->OcclusionRoomRatio));
-	//								lastRatio[i] = css->OcclusionRoomRatio;
-	//								nldebug("Setting room ration.");
-	//							}
-								_Tracks[i]->DrvSource->setEAXProperty(DSPROPERTY_EAXBUFFER_OBSTRUCTION, (void*)&css->Obstruction, sizeof(css->Obstruction));
+									// update the occlusion parameters
+									_Tracks[i]->getPhysicalSource()->setEAXProperty(DSPROPERTY_EAXBUFFER_OCCLUSION, (void*)&css->Occlusion, sizeof(css->Occlusion));
+								_Tracks[i]->getPhysicalSource()->setEAXProperty(DSPROPERTY_EAXBUFFER_OCCLUSIONLFRATIO, (void*)&css->OcclusionLFFactor, sizeof(css->OcclusionLFFactor));
+								_Tracks[i]->getPhysicalSource()->setEAXProperty(DSPROPERTY_EAXBUFFER_OCCLUSIONROOMRATIO, (void*)&css->OcclusionRoomRatio, sizeof(css->OcclusionRoomRatio));
+								_Tracks[i]->getPhysicalSource()->setEAXProperty(DSPROPERTY_EAXBUFFER_OBSTRUCTION, (void*)&css->Obstruction, sizeof(css->Obstruction));
 							}
 #endif
+							if (m_EnableOcclusionObstruction)
+							{
+								H_AUTO(NLSOUND_SetEaxProperties)
+
+								CFilterParameters params(css->Occlusion, css->OcclusionLFFactor, css->OcclusionRoomRatio, css->Obstruction);
+
+								isource->setDirectGain(params.DirectGain);
+								isource->setDirectFilter(ISource::TFilter::FilterLowPass, css->DirectCutoffFrequency, css->DirectCutoffFrequency, params.DirectGainPass);
+								isource->enableDirectFilter(true);
+
+								if (m_EnableReverb)
+								{
+									isource->setEffectGain(params.EffectGain);
+									isource->setEffectFilter(ISource::TFilter::FilterLowPass, css->EffectCutoffFrequency, css->EffectCutoffFrequency, params.EffectGainPass);
+									isource->enableEffectFilter(true);
+								}
+								else
+								{
+									isource->enableEffectFilter(false);
+								}
+							}
+							else
+							{
+								isource->enableDirectFilter(false);
+								isource->enableEffectFilter(false);
+							}
 						}
+						else
+						{
+							isource->enableDirectFilter(false);
+							isource->enableEffectFilter(false);
+						}
+					}
+					else
+					{
+						isource->enableDirectFilter(false);
+						isource->enableEffectFilter(false);
 					}
 				}
 			}
@@ -1804,7 +1977,7 @@ void				CAudioMixerUser::update()
 			sprintf(tmp, "[%2u]%8p ", i, _Tracks[i]->getSource());
 			str += tmp;
 		}
-		nldebug((string("Status1: ")+str).c_str());
+		nldebug("%s", (string("Status1: ")+str).c_str());
 		str.clear();
 		for (i=_NbTracks/2; i<_NbTracks; ++i)
 		{
@@ -1846,9 +2019,9 @@ static bool checkSound(CSound *sound, const vector<pair<string, CSound*> > &subs
 		if (first->second == sound)
 			return false;
 
-		if (first->second == 0 && !first->first.empty())
+		if (first->second == nullptr && !first->first.empty())
 			missingFiles.push_back(first->first);
-		else if (first->second != 0)
+		else if (first->second != nullptr)
 		{
 			vector<pair<string, CSound*> > v2;
 			first->second->getSubSoundList(v2);
@@ -1899,21 +2072,21 @@ USource				*CAudioMixerUser::createSource( TSoundId id, bool spawn, TSpawnEndCal
 	_profile(( "AM: CREATESOURCE: SOUND=%p, NAME=%s, TIME=%d", id, id->getName().c_str(), curTime() ));
 	_profile(( "AM: SOURCES: %d, PLAYING: %d, TRACKS: %d", getSourcesNumber(), getPlayingSourcesNumber(), getNumberAvailableTracks() ));
 
-	if ( id == NULL )
+	if ( id == nullptr)
 	{
 		_profile(("AM: FAILED CREATESOURCE"));
 //		nldebug( "AM: Sound not created: invalid sound id" );
-		return NULL;
+		return nullptr;
 	}
 
-	USource *ret = NULL;
+	USource *ret = nullptr;
 
 	if (_AutoLoadSample)
 	{
 		if (id->getSoundType() == CSound::SOUND_SIMPLE)
 		{
 			CSimpleSound *ss = (CSimpleSound*)id;
-			if (ss->getBuffer() == NULL)
+			if (ss->getBuffer() == nullptr)
 			{
 				const string sampleName = CStringMapper::unmap(ss->getBuffername()) + ".wav";
 
@@ -1934,7 +2107,7 @@ retrySound:
 			if (invalid)
 			{
 				nlwarning("The sound %s contain an infinite recursion !", CStringMapper::unmap(id->getName()).c_str());
-				return NULL;
+				return nullptr;
 			}
 
 			if (!missingFiles.empty()/* && count <= missingFiles.size()*/)
@@ -1961,7 +2134,7 @@ retrySound:
 		{
 			CSimpleSound *simpleSound = static_cast<CSimpleSound *>(id);
 			// This is a simple sound
-			if (simpleSound->getBuffer() == NULL)
+			if (simpleSound->getBuffer() == nullptr)
 			{
 				static std::set<std::string> warned;
 
@@ -1971,7 +2144,7 @@ retrySound:
 					nlwarning ("Can't create the sound '%s'", name.c_str());
 					warned.insert(name);
 				}
-				return NULL;
+				return nullptr;
 			}
 
 			// Create source
@@ -2034,16 +2207,16 @@ retrySound:
 		{
 			static CSoundContext	defaultContext;
 			// This is a context sound.
-			if (context == 0)
+			if (context == nullptr)
 				context = &defaultContext;
 
 			CContextSound *ctxSound = static_cast<CContextSound *>(id);
 			CSound *sound = ctxSound->getContextSound(*context);
-			if (sound != 0)
+			if (sound != nullptr)
 			{
-				ret = createSource(sound, spawn, cb, userParam, cluster, NULL, static_cast<CGroupController *>(groupController));
+				ret = createSource(sound, spawn, cb, userParam, cluster, nullptr, static_cast<CGroupController *>(groupController));
 				// Set the volume of the source according to the context volume
-				if (ret != 0)
+				if (ret != nullptr)
 				{
 					ret->setGain(ret->getGain() * ctxSound->getGain());
 					float pitch = ret->getPitch() * ctxSound->getPitch();
@@ -2051,7 +2224,7 @@ retrySound:
 				}
 			}
 			else
-				ret = 0;
+				ret = nullptr;
 		}
 		break;
 	default:
@@ -2157,7 +2330,7 @@ uint32			CAudioMixerUser::loadSampleBank(bool async, const std::string &name, st
 	//nldebug( "Loading samples bank %s...", name.c_str() );
 	TStringId nameId = CStringMapper::map(name);
 	CSampleBank* bank = _SampleBankManager->findSampleBank(nameId);
-	if (bank == NULL)
+	if (bank == nullptr)
 	{
 		// create a new sample bank
 		bank = new CSampleBank(nameId, _SampleBankManager);
@@ -2189,7 +2362,7 @@ bool CAudioMixerUser::unloadSampleBank(const std::string &name)
 	//nldebug( "Unloading samples bank %s...", name.c_str() );
 	CSampleBank *pbank = _SampleBankManager->findSampleBank(CStringMapper::map(name));
 
-	if (pbank != NULL)
+	if (pbank != nullptr)
 	{
 		// ok, the bank exist.
 		return pbank->unload();
@@ -2309,7 +2482,10 @@ void			CAudioMixerUser::loadEnvSounds( const char *filename, UEnvSound **treeRoo
 
 // ******************************************************************
 
-struct CompareSources : public binary_function<const CSimpleSource*, const CSimpleSource*, bool>
+struct CompareSources 
+#ifndef NL_CPP17
+	: public binary_function<const CSimpleSource*, const CSimpleSource*, bool>
+#endif
 {
 	// Constructor
 	CompareSources( const CVector &pos ) : _Pos(pos) {}
@@ -2366,7 +2542,7 @@ NLMISC_CATEGORISED_COMMAND(nel, displaySoundInfo, "Display information about the
 
 	if(args.size() != 0) return false;
 
-	if (CAudioMixerUser::instance() == NULL)
+	if (CAudioMixerUser::instance() == nullptr)
 	{
 		log.displayNL ("No audio mixer available");
 		return true;
@@ -2376,14 +2552,14 @@ NLMISC_CATEGORISED_COMMAND(nel, displaySoundInfo, "Display information about the
 
 	for (uint i = 0; i < CAudioMixerUser::instance()->_Tracks.size(); i++)
 	{
-		if (CAudioMixerUser::instance()->_Tracks[i] == NULL)
+		if (CAudioMixerUser::instance()->_Tracks[i] == nullptr)
 		{
 			log.displayNL ("Track %d is NULL", i);
 		}
 		else
 		{
 			log.displayNL ("Track %d %s available and %s playing.", i, (CAudioMixerUser::instance()->_Tracks[i]->isAvailable()?"is":"is not"), (CAudioMixerUser::instance()->_Tracks[i]->isPlaying()?"is":"is not"));
-			if (CAudioMixerUser::instance()->_Tracks[i]->getLogicalSource() == NULL)
+			if (CAudioMixerUser::instance()->_Tracks[i]->getLogicalSource() == nullptr)
 			{
 				log.displayNL ("    CSourceCommon is NULL");
 			}
@@ -2441,21 +2617,21 @@ void CAudioMixerUser::unregisterBufferAssoc(CSound *sound, IBuffer *buffer)
 void CAudioMixerUser::registerUpdate(CAudioMixerUser::IMixerUpdate *pmixerUpdate)
 {
 //	nldebug("Registering update %p", pmixerUpdate);
-	nlassert(pmixerUpdate != 0);
+	nlassert(pmixerUpdate != nullptr);
 	_UpdateEventList.push_back(make_pair(pmixerUpdate, true));
 }
 /// Unregister an object from the update list.
 void CAudioMixerUser::unregisterUpdate(CAudioMixerUser::IMixerUpdate *pmixerUpdate)
 {
 //	nldebug("Unregistering update %p", pmixerUpdate);
-	nlassert(pmixerUpdate != 0);
+	nlassert(pmixerUpdate != nullptr);
 	_UpdateEventList.push_back(make_pair(pmixerUpdate, false));
 }
 
 /// Add an event in the future.
 void CAudioMixerUser::addEvent( CAudioMixerUser::IMixerEvent *pmixerEvent, const NLMISC::TTime &date)
 {
-	nlassert(pmixerEvent != 0);
+	nlassert(pmixerEvent != nullptr);
 	//	nldebug("Adding event %p", pmixerEvent);
 	_EventListUpdate.push_back(make_pair(date, pmixerEvent));
 }
@@ -2463,7 +2639,7 @@ void CAudioMixerUser::addEvent( CAudioMixerUser::IMixerEvent *pmixerEvent, const
 /// Remove any event programmed for this object.
 void CAudioMixerUser::removeEvents( CAudioMixerUser::IMixerEvent *pmixerEvent)
 {
-	nlassert(pmixerEvent != 0);
+	nlassert(pmixerEvent != nullptr);
 	//	nldebug("Removing event %p", pmixerEvent);
 
 	// we have to remove from the _EventListUpdate, in the case a IMixerEvent is
@@ -2568,7 +2744,7 @@ void CAudioMixerUser::changeMaxTrack(uint maxTrack)
 	if (maxTrack > prev_track_nb)
 	{
 		uint i = 0;
-		_Tracks.resize(maxTrack, NULL);
+		_Tracks.resize(maxTrack, nullptr);
 		try
 		{
 			for (i = prev_track_nb; i < maxTrack; ++i)
@@ -2577,7 +2753,7 @@ void CAudioMixerUser::changeMaxTrack(uint maxTrack)
 
 				_Tracks[i] = new CTrack();
 				_Tracks[i]->init(_SoundDriver);
-				if (_UseEax) _Tracks[i]->getPhysicalSource()->setEffect(_ReverbEffect);
+				if (m_EnableReverb) _Tracks[i]->getPhysicalSource()->setEffect(_ReverbEffect);
 				// insert in front because the last inserted wan be sofware buffer...
 				_FreeTracks.insert(_FreeTracks.begin(), _Tracks[i]);
 			}
@@ -2857,7 +3033,7 @@ NLMISC_CATEGORISED_COMMAND(nel, displaySoundProfile, "Display information on sou
 	vector<string> pv;
 	explode<string>(performance, "\n", pv, true);
 	vector<string>::iterator it(pv.begin()), end(pv.end());
-	for (; it != end; ++it) log.displayNL((*it).c_str());
+	for (; it != end; ++it) log.displayNL("%s", (*it).c_str());
 	return true;
 }
 

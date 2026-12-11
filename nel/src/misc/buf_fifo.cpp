@@ -2,7 +2,7 @@
 // Copyright (C) 2010  Winch Gate Property Limited
 //
 // This source file has been modified by the following contributors:
-// Copyright (C) 2016  Jan BOON (Kaetemi) <jan.boon@kaetemi.be>
+// Copyright (C) 2016-2023  Jan BOON (Kaetemi) <jan.boon@kaetemi.be>
 //
 // This program is free software: you can redistribute it and/or modify
 // it under the terms of the GNU Affero General Public License as
@@ -40,7 +40,10 @@ CBufFIFO::TAllBuffers		CBufFIFO::_AllBuffers;
 #endif
 
 
-CBufFIFO::CBufFIFO() : _Buffer(NULL), _BufferSize(0), _Empty(true), _Head(NULL), _Tail(NULL), _Rewinder(NULL)
+CBufFIFO::CBufFIFO() : _Buffer(nullptr)
+    , _BufferSize(0), _Empty(true), _Head(nullptr)
+    , _Tail(nullptr)
+    , _Rewinder(nullptr)
 {
 #ifdef BUFFIFO_TRACK_ALL_BUFFERS
 	_AllBuffers.insert(this);
@@ -65,7 +68,7 @@ CBufFIFO::~CBufFIFO()
 	_AllBuffers.erase(this);
 #endif
 
-	if (_Buffer != NULL)
+	if (_Buffer != nullptr)
 	{
 		delete []_Buffer;
 #if DEBUG_FIFO
@@ -121,17 +124,22 @@ void	 CBufFIFO::push (const uint8 *buffer, uint32 s)
 
 void CBufFIFO::push(const std::vector<uint8> &buffer1, const std::vector<uint8> &buffer2)
 {
+	push(&buffer1[0], buffer1.size(), &buffer2[0], buffer2.size());
+}
+
+void CBufFIFO::push(const uint8 *buffer1, uint32 size1, const uint8 *buffer2, uint32 size2)
+{
 #if STAT_FIFO
 	TTicks before = CTime::getPerformanceTime();
 #endif
 
-	TFifoSize s = (TFifoSize)(buffer1.size() + buffer2.size());
+	TFifoSize s = (TFifoSize)(size1 + size2);
 
 #if DEBUG_FIFO
 	nldebug("%p push2(%d)", this, s);
 #endif
 
-	nlassert((buffer1.size() + buffer2.size ()) > 0 && (buffer1.size() + buffer2.size ()) < pow(2.0, static_cast<double>(sizeof(TFifoSize)*8)));
+	nlassert((size1 + size2) > 0 && (size1 + size2) < pow(2.0, static_cast<double>(sizeof(TFifoSize)*8)));
 
 	// avoid too big fifo
 	if (this->size() > 10000000)
@@ -157,8 +165,8 @@ void CBufFIFO::push(const std::vector<uint8> &buffer1, const std::vector<uint8> 
 	_Head += sizeof(TFifoSize);
 
 	// store the block itself
-	CFastMem::memcpy(_Head, &(buffer1[0]), buffer1.size());
-	CFastMem::memcpy(_Head + buffer1.size(), &(buffer2[0]), buffer2.size());
+	CFastMem::memcpy(_Head, &(buffer1[0]), size1);
+	CFastMem::memcpy(_Head + size1, &(buffer2[0]), size2);
 	_Head += s;
 
 	_Empty = false;
@@ -182,7 +190,7 @@ void CBufFIFO::pop ()
 		return;
 	}
 
-	if (_Rewinder != NULL && _Tail == _Rewinder)
+	if (_Rewinder != nullptr && _Tail == _Rewinder)
 	{
 #if DEBUG_FIFO
 		nldebug("%p pop rewind!", this);
@@ -190,7 +198,7 @@ void CBufFIFO::pop ()
 
 		// need to rewind
 		_Tail = _Buffer;
-		_Rewinder = NULL;
+		_Rewinder = nullptr;
 	}
 
 	TFifoSize s = *(TFifoSize *)_Tail;
@@ -223,7 +231,7 @@ uint8 CBufFIFO::frontLast ()
 		return 0;
 	}
 
-	if (_Rewinder != NULL && tail == _Rewinder)
+	if (_Rewinder != nullptr && tail == _Rewinder)
 	{
 #if DEBUG_FIFO
 		nldebug("%p front rewind!", this);
@@ -376,7 +384,7 @@ void CBufFIFO::front (uint8 *&buffer, uint32 &s)
 
 	_Fronted++;
 
-	if (_Rewinder != NULL && tail == _Rewinder)
+	if (_Rewinder != nullptr && tail == _Rewinder)
 	{
 #if DEBUG_FIFO
 		nldebug("%p front rewind!", this);
@@ -412,7 +420,7 @@ void CBufFIFO::front (uint8 *&buffer, uint32 &s)
 void CBufFIFO::clear ()
 {
 	_Tail = _Head = _Buffer;
-	_Rewinder = NULL;
+	_Rewinder = nullptr;
 	_Empty = true;
 }
 
@@ -425,7 +433,7 @@ uint32 CBufFIFO::size ()
 	else if (_Head == _Tail)
 	{
 		// buffer is full
-		if (_Rewinder == NULL)
+		if (_Rewinder == nullptr)
 			return _BufferSize;
 		else
 			return (uint32)(_Rewinder - _Buffer);
@@ -471,7 +479,7 @@ void CBufFIFO::resize (uint32 s)
 	}
 
 	uint8 *NewBuffer = new uint8[s];
-	if (NewBuffer == NULL)
+	if (NewBuffer == nullptr)
 	{
 		nlerror("Not enough memory to resize the FIFO to %u bytes", s);
 	}
@@ -509,10 +517,10 @@ void CBufFIFO::resize (uint32 s)
 	// Warning: don't invert these 2 lines position or it ll not work
 	_Tail = NewBuffer;
 	_Head = NewBuffer + UsedSize;
-	_Rewinder = NULL;
+	_Rewinder = nullptr;
 
 	// delete old buffer if needed
-	if (_Buffer != NULL)
+	if (_Buffer != nullptr)
 	{
 		delete []_Buffer;
 #if DEBUG_FIFO
@@ -563,7 +571,7 @@ void CBufFIFO::display ()
 		{
 			if (_Head >= pos && _Head < pos + gran)
 			{
-				if (_Rewinder != NULL && _Rewinder >= pos && _Rewinder < pos + gran)
+				if (_Rewinder != nullptr && _Rewinder >= pos && _Rewinder < pos + gran)
 				{
 					strncat (str, "*", 1);
 				}
@@ -581,7 +589,7 @@ void CBufFIFO::display ()
 		{
 			strncat (str, "H", 1);
 		}
-		else if (_Rewinder != NULL && _Rewinder >= pos && _Rewinder < pos + gran)
+		else if (_Rewinder != nullptr && _Rewinder >= pos && _Rewinder < pos + gran)
 		{
 			strncat (str, "R", 1);
 		}
@@ -609,7 +617,7 @@ void CBufFIFO::display ()
 #else
 	strncat (str, "\r", 1);
 #endif
-	DebugLog->display (str);
+	DebugLog->display ("%s", str);
 }
 
 bool CBufFIFO::canFit (uint32 s)

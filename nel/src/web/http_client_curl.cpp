@@ -2,7 +2,7 @@
 // Copyright (C) 2010-2021  Winch Gate Property Limited
 //
 // This source file has been modified by the following contributors:
-// Copyright (C) 2019  Jan BOON (Kaetemi) <jan.boon@kaetemi.be>
+// Copyright (C) 2019-2023  Jan BOON (Kaetemi) <jan.boon@kaetemi.be>
 //
 // This program is free software: you can redistribute it and/or modify
 // it under the terms of the GNU Affero General Public License as
@@ -31,15 +31,46 @@ using namespace NLWEB;
 #define new DEBUG_NEW
 #endif
 
-#define _Curl (CURL *)_CurlStruct
+namespace NLWEB {
 
-namespace NLWEB
+namespace /* anonymous */ {
+
+// Mutex protected global curl init counter
+CMutex s_CurlInitMutex;
+uint32 s_CurlInitCount = 0;
+
+void initCurl()
 {
+	CAutoMutex<CMutex> mutex(s_CurlInitMutex);
+	if (s_CurlInitCount == 0)
+	{
+		curl_global_init(CURL_GLOBAL_ALL);
+	}
+	s_CurlInitCount++;
+}
+
+void releaseCurl()
+{
+	CAutoMutex<CMutex> mutex(s_CurlInitMutex);
+	if (s_CurlInitCount == 1)
+	{
+		curl_global_cleanup();
+	}
+	s_CurlInitCount--;
+}
+
+} /* anonymous namespace */
 
 // Ugly CURL callback
 size_t CCurlHttpClient::writeDataFromCurl(void *buffer, size_t size, size_t nmemb, void *pHttpClient)
 {
 	CCurlHttpClient * httpClient = static_cast<CCurlHttpClient*>(pHttpClient);
+	if (httpClient->m_MaxReceiveSize != 0 && (uint64)httpClient->_ReceiveBuffer.size() + size * nmemb > httpClient->m_MaxReceiveSize)
+	{
+		// a short count ends the transfer, curl_easy_perform() fails
+		nlwarning("HTTP: The answer is larger than %u bytes, the request is ended", httpClient->m_MaxReceiveSize);
+		return 0;
+	}
 	httpClient->pushReceivedData((uint8*)buffer, (uint)(size*nmemb));
 	return size*nmemb;
 }
@@ -52,11 +83,11 @@ bool CCurlHttpClient::connect(const std::string &/* server */)
 	if ((vdata->features & CURL_VERSION_SSL) == 0)
 		nlwarning("SSL not supported");
 
-	curl_global_init(CURL_GLOBAL_ALL);
-	_CurlStruct = curl_easy_init();
-	if(_Curl == NULL)
+	initCurl();
+	_Curl = curl_easy_init();
+	if(_Curl == nullptr)
 	{
-		curl_global_cleanup();
+		releaseCurl();
 		return false;
 	}
 
@@ -142,7 +173,7 @@ bool CCurlHttpClient::sendRequest(const std::string& methodWB, const std::string
 	if (res != 0)
 	{
 		if (verbose)
-			nlwarning(&m_ErrorBuf[0]);
+			nlwarning("%s", &m_ErrorBuf[0]);
 		return false;
 	}
 
@@ -163,15 +194,27 @@ void CCurlHttpClient::pushReceivedData(uint8 *buffer, uint size)
 }
 
 // ***************************************************************************
+// The url of a GET request with params added to its query string: after '?',
+// or after '&' when the url carries a query string already.
+static string urlWithParams(const string &url, const string &params)
+{
+	if (params.empty())
+		return url;
+	if (url.find('?') == string::npos)
+		return url + "?" + params;
+	return url + "&" + params;
+}
+
+// ***************************************************************************
 bool CCurlHttpClient::sendGet(const string &url, const string& params, bool verbose)
 {
-	return sendRequest("GET", url + (params.empty() ? "" : ("?" + params)), string(), string(), string(), verbose);
+	return sendRequest("GET", urlWithParams(url, params), string(), string(), string(), verbose);
 }
 
 // ***************************************************************************
 bool CCurlHttpClient::sendGetWithCookie(const string &url, const string &name, const string &value, const string& params, bool verbose)
 {
-	return sendRequest("GET", url + (params.empty() ? "" : ("?" + params)), name, value, string(), verbose);
+	return sendRequest("GET", urlWithParams(url, params), name, value, string(), verbose);
 }
 
 // ***************************************************************************
@@ -202,13 +245,25 @@ bool CCurlHttpClient::receive(string &res, bool verbose)
 }
 
 // ***************************************************************************
+void CCurlHttpClient::setTimeout(uint connectSeconds, uint requestSeconds)
+{
+	if (!_Curl)
+		return;
+
+	// the client may run on a worker thread: libcurl must not time out name lookups with a signal
+	curl_easy_setopt(_Curl, CURLOPT_NOSIGNAL, 1L);
+	curl_easy_setopt(_Curl, CURLOPT_CONNECTTIMEOUT, (long)connectSeconds);
+	curl_easy_setopt(_Curl, CURLOPT_TIMEOUT, (long)requestSeconds);
+}
+
+// ***************************************************************************
 void CCurlHttpClient::disconnect()
 {
-	if (_CurlStruct)
+	if (_Curl)
 	{
 		curl_easy_cleanup(_Curl);
-		_CurlStruct = NULL;
-		curl_global_cleanup();
+		_Curl = nullptr;
+		releaseCurl();
 	}
 }
 

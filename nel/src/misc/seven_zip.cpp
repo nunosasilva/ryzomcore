@@ -17,6 +17,7 @@
 // You should have received a copy of the GNU Affero General Public License
 // along with this program.  If not, see <http://www.gnu.org/licenses/>.
 
+#include "stdmisc.h"
 #include <nel/misc/seven_zip.h>
 
 #include <nel/misc/types_nl.h>
@@ -156,7 +157,7 @@ bool unpack7Zip(const std::string &sevenZipFile, const std::string &destFileName
 	}
 
 	UInt32 blockIndex = 0xFFFFFFFF; /* it can have any value before first call (if outBuffer = 0) */
-	Byte *outBuffer = 0; /* it must be 0 before first call for each new archive. */
+	Byte *outBuffer = nullptr; /* it must be 0 before first call for each new archive. */
 	size_t outBufferSize = 0; /* it can have any value before first call (if outBuffer = 0) */
 
 	size_t offset;
@@ -166,7 +167,7 @@ bool unpack7Zip(const std::string &sevenZipFile, const std::string &destFileName
 	res = SzArEx_Extract(&db, &lookStream.vt, 0, &blockIndex, &outBuffer, &outBufferSize, &offset, &outSizeProcessed, &allocImp, &allocTempImp);
 
 	// get the length of first file
-	size_t nameLen = SzArEx_GetFileNameUtf16(&db, 0, NULL);
+	size_t nameLen = SzArEx_GetFileNameUtf16(&db, 0, nullptr);
 
 	ucstring filename;
 	filename.resize(nameLen);
@@ -177,7 +178,7 @@ bool unpack7Zip(const std::string &sevenZipFile, const std::string &destFileName
 	// write the extracted file
 	FILE *outputHandle = nlfopen(destFileName, "wb+");
 
-	if (outputHandle == 0)
+	if (outputHandle == nullptr)
 	{
 		nlerror("Can not open output file '%s'", destFileName.c_str());
 		return false;
@@ -278,7 +279,7 @@ bool unpackLZMA(const std::string &lzmaFile, const std::string &destFileName)
 	return true;
 }
 
-bool unpackLZMA(const std::string &lzmaFile, const std::string &destFileName, CHashKey &sha1)
+bool unpackLZMA(const std::string &lzmaFile, const std::string &destFileName, CHashKey &sha1, uint64 expectedSize)
 {
 	nldebug("unpackLZMA: decompress LZMA file '%s' to '%s", lzmaFile.c_str(), destFileName.c_str());
 
@@ -298,9 +299,6 @@ bool unpackLZMA(const std::string &lzmaFile, const std::string &destFileName, CH
 	// size of LZMA content
 	inSize -= LZMA_PROPS_SIZE + 8;
 
-	// allocate input buffer for lzma data
-	std::vector<uint8> inBuffer(inSize);
-
 	uint64 fileSize = 0;
 
 	try
@@ -310,7 +308,33 @@ bool unpackLZMA(const std::string &lzmaFile, const std::string &destFileName, CH
 
 		// read uncompressed size
 		inStream.serial(fileSize);
+	}
+	catch (const EReadError &e)
+	{
+		nlwarning("unpackLZMA: Error while reading '%s': %s", lzmaFile.c_str(), e.what());
+		return false;
+	}
 
+	// the output buffer is allocated with the size of the header, which comes with the file
+	if (fileSize != expectedSize)
+	{
+		nlwarning("unpackLZMA: '%s' holds a file of %" NL_I64 "u bytes by its header, where one of %" NL_I64 "u bytes is expected: it is not unpacked", lzmaFile.c_str(), fileSize, expectedSize);
+		return false;
+	}
+
+	// the input buffer is allocated with the size of the packed file, which packLZMA never makes larger
+	const uint64 packedSize = (uint64)inSize + LZMA_PROPS_SIZE + 8;
+	if (packedSize > getMaxPackedLZMASize(expectedSize))
+	{
+		nlwarning("unpackLZMA: '%s' has %" NL_I64 "u bytes, more than a packed file of %" NL_I64 "u bytes can have: it is not unpacked", lzmaFile.c_str(), packedSize, expectedSize);
+		return false;
+	}
+
+	// allocate input buffer for lzma data
+	std::vector<uint8> inBuffer(inSize);
+
+	try
+	{
 		// read lzma content
 		inStream.serialBuffer(&inBuffer[0], inSize);
 	}
@@ -357,6 +381,12 @@ bool unpackLZMA(const std::string &lzmaFile, const std::string &destFileName, CH
 	return true;
 }
 
+uint64 getMaxPackedLZMASize(uint64 fileSize)
+{
+	// the props and the size of the file, then at most the output buffer of packLZMA
+	return LZMA_PROPS_SIZE + 8 + (11 * fileSize / 10) + 65536;
+}
+
 bool packLZMA(const std::string &srcFileName, const std::string &lzmaFileName)
 {
 	nldebug("packLZMA: compress '%s' to LZMA file '%s", srcFileName.c_str(), lzmaFileName.c_str());
@@ -387,7 +417,7 @@ bool packLZMA(const std::string &srcFileName, const std::string &lzmaFileName)
 	}
 
 	// allocate output buffer
-	size_t outSize = (11 * inSize / 10) + 65536; // worst case = 1.1 * size + 64K
+	size_t outSize = (11 * inSize / 10) + 65536; // worst case = 1.1 * size + 64K, which getMaxPackedLZMASize() counts on
 	std::vector<uint8> outBuffer(outSize);
 
 	// allocate buffer for props

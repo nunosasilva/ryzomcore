@@ -1,6 +1,9 @@
 // Ryzom - MMORPG Framework <http://dev.ryzom.com/projects/ryzom/>
 // Copyright (C) 2010  Winch Gate Property Limited
 //
+// This source file has been modified by the following contributors:
+// Copyright (C) 2023  Jan BOON (Kaetemi) <jan.boon@kaetemi.be>
+//
 // This program is free software: you can redistribute it and/or modify
 // it under the terms of the GNU Affero General Public License as
 // published by the Free Software Foundation, either version 3 of the
@@ -82,7 +85,7 @@ class	CAIInstance;
 class CWarnBadInstanceMsgImp : public CWarnBadInstanceMsg
 {
 public:
-	void callback(const std::string &name, NLNET::TServiceId id);
+	void callback(const std::string &name, NLNET::TServiceId id) NL_OVERRIDE;
 };
 
 
@@ -92,6 +95,10 @@ public:
 
 	// singleton access
 	static CAIS &instance();
+
+#ifdef NL_CPP11
+	std::mt19937 RandomGenerator = std::mt19937(std::random_device()());
+#endif
 
 	static bool instanceCreated()	{ return _Instance != NULL; }
 	
@@ -124,7 +131,7 @@ public:
 	// release the singleton before program exit
 	void release();
 
-	void	serviceEvent	(const	CServiceEvent	&info);
+	void	serviceEvent	(const	CServiceEvent	&info) NL_OVERRIDE;
 
 	// Management of deleted root alias
 	bool markTagForDelete(const std::string &filename);

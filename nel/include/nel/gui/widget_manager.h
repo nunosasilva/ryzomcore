@@ -115,12 +115,21 @@ namespace NLGUI
 		{
 			SMasterGroup()
 			{
-				Group = NULL;
+				Group = nullptr;
 				LastTopWindowPriority = WIN_PRIORITY_NORMAL;
+				WindowListChanges = 0;
 			}
 
 			CInterfaceGroup *Group;
 			std::list< CInterfaceGroup* > PrioritizedWindows[ WIN_PRIORITY_MAX ];
+			// Counts the windows added to and removed from PrioritizedWindows, and those put on top or back, which leave
+			// their place in the list and enter it again (the sort of the world space list keeps every place and is not
+			// counted). A loop that calls code of the windows while it walks these lists compares it to know that a
+			// window may have left the list under it.
+			uint32 WindowListChanges;
+			// true if the window is in this list. For a loop that walks a copy of the list: changes is the value of
+			// WindowListChanges when the copy was made, the list is searched only if it changed since.
+			bool isWindowStillListed( const std::list< CInterfaceGroup* > &rList, uint32 changes, CInterfaceGroup *pIG ) const;
 
 			void addWindow( CInterfaceGroup *pIG, uint8 nPrio = WIN_PRIORITY_NORMAL );
 			void delWindow( CInterfaceGroup *pIG );
@@ -151,17 +160,20 @@ namespace NLGUI
 			bool ModalExitClickL;
 			bool ModalExitClickR;
 			bool ModalExitKeyPushed;
+			// The modal is closed when the control that launched it is hidden or deleted, see setModalExitLauncherHidden()
+			bool ModalExitLauncherHidden;
 			std::string ModalHandlerClickOut;
 			std::string ModalClickOutParams;
 
 			SModalWndInfo()
 			{
-				ModalWindow = NULL;
-				CtrlLaunchingModal = NULL;
+				ModalWindow = nullptr;
+				CtrlLaunchingModal = nullptr;
 				ModalExitClickOut = false;
 				ModalExitClickL = false;
 				ModalExitClickR = false;
 				ModalExitKeyPushed = false;
+				ModalExitLauncherHidden = false;
 			}
 		};
 
@@ -242,19 +254,25 @@ namespace NLGUI
 		void popModalWindow();
 		// pop all top modal windows with the given category (a string stored in the modal)
 		void popModalWindowCategory(const std::string &category);
-		
+		/** Make the current modal window follow the control that launched it: the modal is closed once that
+		  * control is hidden (itself or one of its parents) or deleted. For a modal that has no meaning without
+		  * its control, the list of a combo box for instance. To call right after the modal was launched;
+		  * does nothing if pIG is not the current modal window.
+		  */
+		void setModalExitLauncherHidden(CInterfaceGroup *pIG);
+
 		void hideAllWindows();
 		void hideAllNonSavableWindows();
 
 		CCtrlBase *getCtrlLaunchingModal ()
 		{
-			if (_ModalStack.empty()) return NULL;
+			if (_ModalStack.empty()) return nullptr;
 			return _ModalStack.back().CtrlLaunchingModal;
 		}
 		/// get the currently active modal window, or NULL if none
 		CInterfaceGroup *getModalWindow() const
 		{
-			if (_ModalStack.empty()) return NULL;
+			if (_ModalStack.empty()) return nullptr;
 			return _ModalStack.back().ModalWindow;
 		}
 
@@ -359,7 +377,7 @@ namespace NLGUI
 
 		void drawViews( NL3D::UCamera camera );
 
-		bool handleEvent( const CEventDescriptor &evnt );
+		bool handleEvent( const CEventDescriptor &evnt ) NL_OVERRIDE;
 
 		bool handleSystemEvent( const CEventDescriptor &evnt );
 
@@ -398,7 +416,7 @@ namespace NLGUI
 		void resetCaptureKeyboard();
 
 		// True if the keyboard is captured
-		bool isKeyboardCaptured() const {return _CaptureKeyboard!=NULL;}
+		bool isKeyboardCaptured() const {return _CaptureKeyboard != nullptr; }
 
 		// register a view that wants to be notified at each frame (receive the msg 'clocktick')
 		void registerClockMsgTarget(CCtrlBase *vb);
@@ -557,7 +575,10 @@ namespace NLGUI
 				
 	private:
 		CWidgetManager();
-		~CWidgetManager();
+		~CWidgetManager() NL_OVERRIDE;
+
+		// Close the top modal windows that follow their launching control (see setModalExitLauncherHidden()) once that control is hidden or deleted
+		void closeModalsOfHiddenLaunchers();
 
 		IParser *_Parser;
 
@@ -661,6 +682,8 @@ namespace NLGUI
 		bool _GroupSelection;
 		bool multiSelection;
 		uint32 _WidgetCount;
+
+		std::set<std::string> m_LoggedMissingElement;
 	};
 
 }

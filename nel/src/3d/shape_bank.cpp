@@ -94,7 +94,7 @@ void CShapeBank::release(IShape* pShp)
 	// Do we have the last smartPtr on the shape ?
 	const string* str = getShapeNameFromShapePtr( pShp );
 
-	if (str == NULL)
+	if (str == nullptr)
 	{
 		nlwarning ("Trying to release a mesh that have not be added to the shape bank");
 	}
@@ -142,10 +142,14 @@ void CShapeBank::processWaitingShapes ()
 		CWaitingShape &rWS = wsmmIt->second;
 		IShape *pShp = rWS.ShapePtr; // Take care this value is shared between thread so copy it in a local variable first
 
+		// A file the loading thread found and refused is not read again
+		if (rWS.State == AsyncLoad_Shape && pShp == (IShape *)-1 && rWS.Refused)
+			refuseShapeFile(shapeName, CPath::lookup(shapeName, false, false));
+
 		switch (rWS.State)
 		{
 			case AsyncLoad_Shape: // Check if we can pass to the AsyncLoad_Texture state
-				if (pShp != NULL)
+				if (pShp != nullptr)
 				{
 					if (pShp == (IShape*)-1)
 						rWS.State = AsyncLoad_Error;
@@ -161,7 +165,7 @@ void CShapeBank::processWaitingShapes ()
 					break;
 
 				CMeshBase *pMesh = dynamic_cast<CMeshBase*>(pShp);
-				if( pMesh != NULL )
+				if( pMesh != nullptr)
 				{
 					uint8 j;
 					uint32 i, CurrentProgress = 0;
@@ -223,7 +227,7 @@ void CShapeBank::processWaitingShapes ()
 						if (rMat.getShader() == CMaterial::LightMap)
 						{
 							uint j = 0; ITexture *pText = rMat.getLightMap (j);
-							while (pText != NULL)
+							while (pText != nullptr)
 							{
 								if (CurrentProgress >= rWS.UpTextProgress)
 								{
@@ -281,7 +285,7 @@ void CShapeBank::processWaitingShapes ()
 					while (ite != rWS.Signal.end())
 					{
 						bool *bSignal = *ite;
-						if (bSignal != NULL)
+						if (bSignal != nullptr)
 						{
 							bool bFound = false;
 							TWaitingShapesMap::iterator wsmmIt2 = WaitingShapes.begin();
@@ -457,7 +461,7 @@ IShape	*CShapeBank::getShape (const std::string &shapeNameNotLwr)
 	if( smIt != ShapeMap.end() )
 		return smIt->second;
 
-	return NULL;
+	return nullptr;
 }
 
 // ***************************************************************************
@@ -474,11 +478,38 @@ void CShapeBank::load (const string &shapeNameNotLwr)
 		if (wsmmIt != WaitingShapes.end())
 			return;
 
+		// A file refused before, still the same file: left out at once, as one that cannot be opened
+		if (isRefusedShapeFile(shapeName))
+			return;
+
 		CShapeStream mesh;
 		CIFile meshfile;
-		if (meshfile.open(CPath::lookup(shapeName, false)))
+		const string path = CPath::lookup(shapeName, false);
+		if (meshfile.open(path))
 		{
-			meshfile.serial( mesh );
+			// A file its shape refuses (damaged, or not written by the build of NeL), or of a class this build does not
+			// have, is not loaded, as one that cannot be opened, rather than ending the program, and is not read again
+			bool refused = false;
+			std::string reason;
+			try
+			{
+				meshfile.serial(mesh);
+			}
+			catch (const EStream &e)
+			{
+				refused = true;
+				reason = e.what();
+			}
+			catch (const ERegistry &e)
+			{
+				refused = true;
+				reason = e.what();
+			}
+			if (refused)
+			{
+				nlwarning("ASSET ERROR: the shape file '%s' does not read and is not loaded: %s", path.c_str(), reason.c_str());
+				refuseShapeFile(shapeName, path);
+			}
 			meshfile.close();
 		}
 		else
@@ -486,7 +517,7 @@ void CShapeBank::load (const string &shapeNameNotLwr)
 			nlwarning ("CShapeBank::load() : Can't open file %s", shapeName.c_str());
 		}
 
-		if (mesh.getShapePointer() != NULL)
+		if (mesh.getShapePointer() != nullptr)
 		{
 			// Add the shape to the map.
 			add( shapeName, mesh.getShapePointer() );
@@ -521,9 +552,43 @@ void CShapeBank::loadAsync (const std::string &shapeNameNotLwr, IDriver *pDriver
 	// Add a signal
 	rWS.RefCnt += 1;
 
-	// Launch an async mesh loader the first time
+	// Launch an async mesh loader the first time; a file refused before, still the same file, gives no shape at once,
+	// as one the loading thread does not find
 	if (firstTime)
-		CAsyncFileManager3D::getInstance().loadMesh (shapeName, &(wsmmIt->second.ShapePtr), pDriver, position, selectedTexture);
+	{
+		if (isRefusedShapeFile(shapeName))
+			rWS.ShapePtr = (IShape *)-1;
+		else
+			CAsyncFileManager3D::getInstance().loadMesh(shapeName, &(rWS.ShapePtr), pDriver, position, selectedTexture, &(rWS.Refused));
+	}
+}
+
+// ***************************************************************************
+
+void CShapeBank::refuseShapeFile(const std::string &shapeName, const std::string &path)
+{
+	// a file that is gone by now is looked up again at the next request
+	if (path.empty())
+		return;
+	CRefusedShape &refused = m_RefusedShapes[shapeName];
+	refused.Path = path;
+	refused.Date = CFile::getFileModificationDate(path);
+	refused.Size = CFile::getFileSize(path);
+}
+
+// ***************************************************************************
+
+bool CShapeBank::isRefusedShapeFile(const std::string &shapeName)
+{
+	TRefusedShapeMap::iterator it = m_RefusedShapes.find(shapeName);
+	if (it == m_RefusedShapes.end())
+		return false;
+	// the name looked up to another file (a new search path), or the file changed since: it is read again
+	const string path = CPath::lookup(shapeName, false, false);
+	if (!path.empty() && path == it->second.Path && CFile::getFileModificationDate(path) == it->second.Date && CFile::getFileSize(path) == it->second.Size)
+		return true;
+	m_RefusedShapes.erase(it);
+	return false;
 }
 
 // ***************************************************************************
@@ -552,7 +617,7 @@ void CShapeBank::cancelLoadAsync (const std::string &shapeNameNotLwr)
 				   NB: don't forget that the load can still be a fail too....
 				*/
 				IShape	*shape= wsmmIt->second.ShapePtr;
-				if(shape!=NULL && shape!=(IShape*)-1)
+				if(shape != nullptr && shape!=(IShape*)-1)
 				{
 					// this ptr should not be added to the map
 					nlassert(ShapePtrToShapeInfo.find(shape)==ShapePtrToShapeInfo.end());
@@ -578,7 +643,7 @@ void CShapeBank::cancelLoadAsync (const std::string &shapeNameNotLwr)
 
 					// then delete this shape
 					delete shape;
-					wsmmIt->second.ShapePtr= NULL;
+					wsmmIt->second.ShapePtr = nullptr;
 				}
 			}
 
@@ -616,13 +681,15 @@ void CShapeBank::add (const string &shapeNameNotLwr, IShape* pShp)
 		// No ok so lets add the smart pointer
 		CSmartPtr<IShape> spShape = pShp;
 		ShapeMap[shapeName] = spShape;
+		// the program gives the shape of this name: a file of the name refused before is read again when asked for
+		m_RefusedShapes.erase(shapeName);
 
 		// create the shape info
 		CShapeInfo siTemp;
 		siTemp.sShpName = shapeName;
 		siTemp.pShpCache = getShapeCachePtrFromShapeName( shapeName );
 		// Is the shape has a valid shape cache ?
-		if( siTemp.pShpCache == NULL )
+		if( siTemp.pShpCache == nullptr)
 		{
 			// No -> link to default (which do the UpdateShapeInfo)
 			siTemp.pShpCache = getShapeCachePtrFromShapeCacheName( "default" );
@@ -659,7 +726,7 @@ void CShapeBank::removeShapeCache(const std::string &shapeCacheName)
 
 	// Free the shape cache
 	CShapeCache *pShpCache = getShapeCachePtrFromShapeCacheName( shapeCacheName );
-	if( pShpCache == NULL )
+	if( pShpCache == nullptr)
 		return;
 	pShpCache->MaxSize = 0;
 	checkShapeCache( pShpCache );
@@ -695,6 +762,8 @@ void CShapeBank::reset()
 	ShapeNameToShapeCacheName.clear();
 	ShapeCacheNameToShapeCache.clear();
 	addShapeCache( "default" );
+	// the shape files refused before are read again when asked for
+	m_RefusedShapes.clear();
 }
 
 // ***************************************************************************
@@ -730,12 +799,12 @@ void CShapeBank::linkShapeToShapeCache(const string &shapeNameNotLwr, const stri
 	{
 		// Shape exist?
 		IShape	*shapePtr= getShapePtrFromShapeName(shapeName);
-		if(shapePtr == NULL)
+		if(shapePtr == nullptr)
 			// No, but still link the shape name to the shapeCache name.
 			break;
 		// Is the shape cache exist ?
 		CShapeCache *shapeCachePtr = getShapeCachePtrFromShapeCacheName( shapeCacheName );
-		if( shapeCachePtr == NULL )
+		if( shapeCachePtr == nullptr)
 			// abort, since cannot correctly link to a valid shapeCache
 			return;
 
@@ -770,7 +839,7 @@ CShapeBank::CShapeCache* CShapeBank::getShapeCachePtrFromShapePtr(IShape* pShp)
 	{
 		return scfpmIt->second.pShpCache;
 	}
-	return NULL;
+	return nullptr;
 }
 
 // ***************************************************************************
@@ -784,7 +853,7 @@ IShape* CShapeBank::getShapePtrFromShapeName(const std::string &pShpName)
 		IShape *ptr = (IShape*)(smIt->second);
 		return ptr;
 	}
-	return NULL;
+	return nullptr;
 }
 
 // ***************************************************************************
@@ -796,7 +865,7 @@ CShapeBank::CShapeCache* CShapeBank::getShapeCachePtrFromShapeCacheName(const st
 	{
 		return &(scmIt->second);
 	}
-	return NULL;
+	return nullptr;
 }
 
 // ***************************************************************************
@@ -808,7 +877,7 @@ const string* CShapeBank::getShapeNameFromShapePtr(IShape* pShp) const
 	{
 		return &(scfpmIt->second.sShpName);
 	}
-	return NULL;
+	return nullptr;
 }
 
 // ***************************************************************************
@@ -820,14 +889,14 @@ CShapeBank::CShapeCache* CShapeBank::getShapeCachePtrFromShapeName(const std::st
 	{
 		return getShapeCachePtrFromShapeCacheName(scnIt->second);
 	}
-	return NULL;
+	return nullptr;
 }
 
 // ***************************************************************************
 
 void CShapeBank::checkShapeCache(CShapeCache* pShpCache)
 {
-	if( pShpCache != NULL )
+	if( pShpCache != nullptr)
 	while( (sint)pShpCache->Elements.size() > pShpCache->MaxSize )
 	{
 		// Suppress the last shape of the cache

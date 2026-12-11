@@ -2,7 +2,7 @@
 // Copyright (C) 2010  Winch Gate Property Limited
 //
 // This source file has been modified by the following contributors:
-// Copyright (C) 2019  Jan BOON (Kaetemi) <jan.boon@kaetemi.be>
+// Copyright (C) 2019-2022  Jan BOON (Kaetemi) <jan.boon@kaetemi.be>
 //
 // This program is free software: you can redistribute it and/or modify
 // it under the terms of the GNU Affero General Public License as
@@ -36,20 +36,11 @@
 #	include <eax.h>
 #endif
 #if EFX_CREATIVE_AVAILABLE
-#	include <AL/efx-creative.h>
-#	include <AL/EFX-Util.h>
+#	include <efx-creative.h>
+#	include <EFX-Util.h>
 #endif
-#ifdef AL_LIBTYPE_STATIC
-// the static library exports the EFX functions
-#	ifndef AL_ALEXT_PROTOTYPES
-#		define AL_ALEXT_PROTOTYPES
-#	endif
-#	ifdef NL_OS_MAC
-#		include <efx.h>
-#	else
-#		include <AL/efx.h>
-#	endif
-#endif
+
+#include <efx.h>
 
 extern "C"
 {
@@ -79,36 +70,37 @@ extern bool AlEnumerateAllExt;
 // ALC_EXT_disconnect
 extern bool AlExtDisconnect;
 #ifndef ALC_CONNECTED
-#	define ALC_CONNECTED 0x313
+#define ALC_CONNECTED 0x313
 #endif
 
-// ALC_SOFT_reopen_device and ALC_SOFT_system_events, looked up at runtime so older libraries still link
+// ALC_SOFT_reopen_device
+// The entry points of this extension and of the next one are always looked up when the device is opened, under
+// names of their own: a library that does not have them still loads, and one that is linked in does not collide.
 extern bool AlSoftReopenDevice;
-typedef ALCboolean (ALC_APIENTRY *TAlcReopenDevice)(ALCdevice *device, const ALCchar *deviceName, const ALCint *attribs);
-extern TAlcReopenDevice alcReopenDevice;
+typedef ALCboolean(ALC_APIENTRY *TAlcReopenDeviceSoft)(ALCdevice *device, const ALCchar *deviceName, const ALCint *attribs);
+extern TAlcReopenDeviceSoft AlcReopenDeviceSoft;
+
+// ALC_SOFT_system_events
 extern bool AlSoftSystemEvents;
 #ifndef ALC_PLAYBACK_DEVICE_SOFT
-#	define ALC_PLAYBACK_DEVICE_SOFT 0x19D4
+#define ALC_PLAYBACK_DEVICE_SOFT 0x19D4
 #endif
 #ifndef ALC_EVENT_TYPE_DEFAULT_DEVICE_CHANGED_SOFT
-#	define ALC_EVENT_TYPE_DEFAULT_DEVICE_CHANGED_SOFT 0x19D6
+#define ALC_EVENT_TYPE_DEFAULT_DEVICE_CHANGED_SOFT 0x19D6
 #endif
-typedef void (ALC_APIENTRY *TAlcEventProc)(ALCenum eventType, ALCenum deviceType, ALCdevice *device, ALCsizei length, const ALCchar *message, void *userParam);
-typedef ALCboolean (ALC_APIENTRY *TAlcEventControl)(ALCsizei count, const ALCenum *events, ALCboolean enable);
-extern TAlcEventControl alcEventControl;
-typedef void (ALC_APIENTRY *TAlcEventCallback)(TAlcEventProc callback, void *userParam);
-extern TAlcEventCallback alcEventCallback;
-
-// AL_SOFTX_hold_on_disconnect
-extern bool AlSoftHoldOnDisconnect;
-#ifndef AL_STOP_SOURCES_ON_DISCONNECT_SOFT
-#	define AL_STOP_SOURCES_ON_DISCONNECT_SOFT 0x19AB
+#ifndef ALC_EVENT_TYPE_DEVICE_ADDED_SOFT
+#define ALC_EVENT_TYPE_DEVICE_ADDED_SOFT 0x19D7
 #endif
-
-// ALC_SOFT_HRTF
-#ifndef ALC_HRTF_SOFT
-#	define ALC_HRTF_SOFT 0x1992
+#ifndef ALC_EVENT_SUPPORTED_SOFT
+#define ALC_EVENT_SUPPORTED_SOFT 0x19D9
 #endif
+typedef void(ALC_APIENTRY *TAlcEventProcSoft)(ALCenum eventType, ALCenum deviceType, ALCdevice *device, ALCsizei length, const ALCchar *message, void *userParam);
+typedef ALCenum(ALC_APIENTRY *TAlcEventIsSupportedSoft)(ALCenum eventType, ALCenum deviceType);
+extern TAlcEventIsSupportedSoft AlcEventIsSupportedSoft;
+typedef ALCboolean(ALC_APIENTRY *TAlcEventControlSoft)(ALCsizei count, const ALCenum *events, ALCboolean enable);
+extern TAlcEventControlSoft AlcEventControlSoft;
+typedef void(ALC_APIENTRY *TAlcEventCallbackSoft)(TAlcEventProcSoft callback, void *userParam);
+extern TAlcEventCallbackSoft AlcEventCallbackSoft;
 
 // EAX-RAM (see OpenAL Programmer's Guide.pdf and http://icculus.org/alextreg/)
 extern bool AlExtXRam;
@@ -119,105 +111,47 @@ extern EAXGetBufferMode eaxGetBufferMode;
 
 // ALC_EXT_EFX (see Effects Extension Guide.pdf and http://icculus.org/alextreg/)
 extern bool AlExtEfx;
-#define ALC_MAX_AUXILIARY_SENDS 0x20003
-typedef void (AL_APIENTRY *LPALGENEFXOBJECTS)(ALsizei n, ALuint* objects);
-typedef void (AL_APIENTRY *LPALDELETEEFXOBJECTS)(ALsizei n, ALuint* objects);
-typedef ALboolean (AL_APIENTRY *LPALISEFXOBJECT)(ALuint id);
-typedef void (AL_APIENTRY *LPALEFXOBJECTI)(ALuint id, ALenum param, ALint value);
-typedef void (AL_APIENTRY *LPALEFXOBJECTIV)(ALuint id, ALenum param, ALint* values);
-typedef void (AL_APIENTRY *LPALEFXOBJECTF)(ALuint id, ALenum param, ALfloat value);
-typedef void (AL_APIENTRY *LPALEFXOBJECTFV)(ALuint id, ALenum param, ALfloat* values);
-typedef void (AL_APIENTRY *LPALGETEFXOBJECTI)(ALuint id, ALenum pname, ALint* value);
-typedef void (AL_APIENTRY *LPALGETEFXOBJECTIV)(ALuint id, ALenum pname, ALint* values);
-typedef void (AL_APIENTRY *LPALGETEFXOBJECTF)(ALuint id, ALenum pname, ALfloat* value);
-typedef void (AL_APIENTRY *LPALGETEFXOBJECTFV)(ALuint id, ALenum pname, ALfloat* values);
-// source objects
-#define AL_DIRECT_FILTER 0x20005
-#define AL_AUXILIARY_SEND_FILTER 0x20006
-#define AL_AIR_ABSORPTION_FACTOR 0x20007
-#define AL_ROOM_ROLLOFF_FACTOR 0x20008
-#define AL_CONE_OUTER_GAINHF 0x20009
-#define AL_DIRECT_FILTER_GAINHF_AUTO 0x2000A
-#define AL_AUXILIARY_SEND_FILTER_GAIN_AUTO 0x2000B
-#define AL_AUXILIARY_SEND_FILTER_GAINHF_AUTO 0x2000C
+
+#if !defined(AL_ALEXT_PROTOTYPES)
 // effect objects
-#ifndef AL_LIBTYPE_STATIC
-extern LPALGENEFXOBJECTS alGenEffects;
-extern LPALDELETEEFXOBJECTS alDeleteEffects;
-extern LPALISEFXOBJECT alIsEffect;
-extern LPALEFXOBJECTI alEffecti;
-extern LPALEFXOBJECTIV alEffectiv;
-extern LPALEFXOBJECTF alEffectf;
-extern LPALEFXOBJECTFV alEffectfv;
-extern LPALGETEFXOBJECTI alGetEffecti;
-extern LPALGETEFXOBJECTIV alGetEffectiv;
-extern LPALGETEFXOBJECTF alGetEffectf;
-extern LPALGETEFXOBJECTFV alGetEffectfv;
-#endif
-#define AL_EFFECT_FIRST_PARAMETER 0x0000
-#define AL_EFFECT_LAST_PARAMETER 0x8000
-#define AL_EFFECT_TYPE 0x8001
-#define AL_EFFECT_NULL 0x0000
-#define AL_EFFECT_REVERB 0x0001
-#define AL_REVERB_DENSITY 0x0001
-#define AL_REVERB_DIFFUSION 0x0002
-#define AL_REVERB_GAIN 0x0003
-#define AL_REVERB_GAINHF 0x0004
-#define AL_REVERB_DECAY_TIME 0x0005
-#define AL_REVERB_DECAY_HFRATIO 0x0006
-#define AL_REVERB_REFLECTIONS_GAIN 0x0007
-#define AL_REVERB_REFLECTIONS_DELAY 0x0008
-#define AL_REVERB_LATE_REVERB_GAIN 0x0009
-#define AL_REVERB_LATE_REVERB_DELAY 0x000A
-#define AL_REVERB_AIR_ABSORPTION_GAINHF 0x000B 
-#define AL_REVERB_ROOM_ROLLOFF_FACTOR 0x000C
-#define AL_REVERB_DECAY_HFLIMIT 0x000D
+extern LPALGENEFFECTS alGenEffects;
+extern LPALDELETEEFFECTS alDeleteEffects;
+extern LPALISEFFECT alIsEffect;
+extern LPALEFFECTI alEffecti;
+extern LPALEFFECTIV alEffectiv;
+extern LPALEFFECTF alEffectf;
+extern LPALEFFECTFV alEffectfv;
+extern LPALGETEFFECTI alGetEffecti;
+extern LPALGETEFFECTIV alGetEffectiv;
+extern LPALGETEFFECTF alGetEffectf;
+extern LPALGETEFFECTFV alGetEffectfv;
+
 // filter objects
-#ifndef AL_LIBTYPE_STATIC
-extern LPALGENEFXOBJECTS alGenFilters;
-extern LPALDELETEEFXOBJECTS alDeleteFilters;
-extern LPALISEFXOBJECT alIsFilter;
-extern LPALEFXOBJECTI alFilteri;
-extern LPALEFXOBJECTIV alFilteriv;
-extern LPALEFXOBJECTF alFilterf;
-extern LPALEFXOBJECTFV alFilterfv;
-extern LPALGETEFXOBJECTI alGetFilteri;
-extern LPALGETEFXOBJECTIV alGetFilteriv;
-extern LPALGETEFXOBJECTF alGetFilterf;
-extern LPALGETEFXOBJECTFV alGetFilterfv;
-#endif
-#define AL_LOWPASS_GAIN 0x0001
-#define AL_LOWPASS_GAINHF 0x0002
-#define AL_HIGHPASS_GAIN 0x0001
-#define AL_HIGHPASS_GAINLF 0x0002
-#define AL_BANDPASS_GAIN 0x0001
-#define AL_BANDPASS_GAINLF 0x0002
-#define AL_BANDPASS_GAINHF 0x0003
-#define AL_FILTER_FIRST_PARAMETER 0x0000
-#define AL_FILTER_LAST_PARAMETER 0x8000
-#define AL_FILTER_TYPE 0x8001
-#define AL_FILTER_NULL 0x0000
-#define	AL_FILTER_LOWPASS 0x0001
-#define AL_FILTER_HIGHPASS 0x0002
-#define AL_FILTER_BANDPASS 0x0003
+extern LPALGENFILTERS alGenFilters;
+extern LPALDELETEFILTERS alDeleteFilters;
+extern LPALISFILTER alIsFilter;
+extern LPALFILTERI alFilteri;
+extern LPALFILTERIV alFilteriv;
+extern LPALFILTERF alFilterf;
+extern LPALFILTERFV alFilterfv;
+extern LPALGETFILTERI alGetFilteri;
+extern LPALGETFILTERIV alGetFilteriv;
+extern LPALGETFILTERF alGetFilterf;
+extern LPALGETFILTERFV alGetFilterfv;
+
 // submix objects
-#ifndef AL_LIBTYPE_STATIC
-extern LPALGENEFXOBJECTS alGenAuxiliaryEffectSlots;
-extern LPALDELETEEFXOBJECTS alDeleteAuxiliaryEffectSlots;
-extern LPALISEFXOBJECT alIsAuxiliaryEffectSlot;
-extern LPALEFXOBJECTI alAuxiliaryEffectSloti;
-extern LPALEFXOBJECTIV alAuxiliaryEffectSlotiv;
-extern LPALEFXOBJECTF alAuxiliaryEffectSlotf;
-extern LPALEFXOBJECTFV alAuxiliaryEffectSlotfv;
-extern LPALGETEFXOBJECTI alGetAuxiliaryEffectSloti;
-extern LPALGETEFXOBJECTIV alGetAuxiliaryEffectSlotiv;
-extern LPALGETEFXOBJECTF alGetAuxiliaryEffectSlotf;
-extern LPALGETEFXOBJECTFV alGetAuxiliaryEffectSlotfv;
+extern LPALGENAUXILIARYEFFECTSLOTS alGenAuxiliaryEffectSlots;
+extern LPALDELETEAUXILIARYEFFECTSLOTS alDeleteAuxiliaryEffectSlots;
+extern LPALISAUXILIARYEFFECTSLOT alIsAuxiliaryEffectSlot;
+extern LPALAUXILIARYEFFECTSLOTI alAuxiliaryEffectSloti;
+extern LPALAUXILIARYEFFECTSLOTIV alAuxiliaryEffectSlotiv;
+extern LPALAUXILIARYEFFECTSLOTF alAuxiliaryEffectSlotf;
+extern LPALAUXILIARYEFFECTSLOTFV alAuxiliaryEffectSlotfv;
+extern LPALGETAUXILIARYEFFECTSLOTI alGetAuxiliaryEffectSloti;
+extern LPALGETAUXILIARYEFFECTSLOTIV alGetAuxiliaryEffectSlotiv;
+extern LPALGETAUXILIARYEFFECTSLOTF alGetAuxiliaryEffectSlotf;
+extern LPALGETAUXILIARYEFFECTSLOTFV alGetAuxiliaryEffectSlotfv;
 #endif
-#define AL_EFFECTSLOT_EFFECT 0x0001
-#define AL_EFFECTSLOT_GAIN  0x0002
-#define AL_EFFECTSLOT_AUXILIARY_SEND_AUTO 0x0003
-#define AL_EFFECTSLOT_NULL 0x0000
 
 }
 

@@ -3,7 +3,7 @@
 //
 // This source file has been modified by the following contributors:
 // Copyright (C) 2013-2014  Laszlo KIS-ADAM (dfighter) <dfighter1985@gmail.com>
-// Copyright (C) 2019  Jan BOON (Kaetemi) <jan.boon@kaetemi.be>
+// Copyright (C) 2019-2020  Jan BOON (Kaetemi) <jan.boon@kaetemi.be>
 //
 // This program is free software: you can redistribute it and/or modify
 // it under the terms of the GNU Affero General Public License as
@@ -103,7 +103,7 @@ namespace NLGUI
 		/// Constructor
 		CInterfaceElement()
 		{
-			_Parent = NULL;
+			_Parent = nullptr;
 
 			_XReal = _YReal = _WReal = _HReal = 0;
 			_X = _Y = _W = _H = 0;
@@ -112,14 +112,14 @@ namespace NLGUI
 
 			_PosRef = Hotspot_BL;
 			_ParentPosRef = Hotspot_BL;
-			_ParentPos = NULL;
+			_ParentPos = nullptr;
 
 			_SizeRef = 0;
 			_SizeDivW = 10;
 			_SizeDivH = 10;
-			_ParentSize = NULL;
+			_ParentSize = nullptr;
 
-			_Links = NULL;
+			_Links = nullptr;
 			_Active= true;
 			// default to 3 pass
 			_InvalidCoords= 3;
@@ -136,7 +136,7 @@ namespace NLGUI
 		}
 
 		// dtor
-		virtual ~CInterfaceElement();
+		virtual ~CInterfaceElement() NL_OVERRIDE;
 
 		/** Cloning
 		  * Cloning is actually performed using a serial / unserial in a memory stream
@@ -162,7 +162,7 @@ namespace NLGUI
 		virtual uint32 getMemory () { return (uint32)(sizeof(*this)+_Id.size()); }
 
 		/// helper: display a parse error with the id of the lement
-		void parseError (CInterfaceGroup *parentGroup, const char *reason = NULL);
+		void parseError (CInterfaceGroup *parentGroup, const char *reason = nullptr);
 
 		/// Accessors : GET
 		const std::string& getId() const { return _Id; }
@@ -383,7 +383,6 @@ namespace NLGUI
 		void dummySet(const std::string &value);
 
 	public:
-
 		// export some properties
 		REFLECT_EXPORT_START(CInterfaceElement, CReflectable)
 			REFLECT_BOOL ("active", getActive, setActive);
@@ -398,6 +397,7 @@ namespace NLGUI
 			REFLECT_SINT32 ("h_real", getHReal, dummySet);
 			REFLECT_STRING ("id", getIdByValue, dummySet);
 			REFLECT_STRING ("sizeref", getSizeRefAsString, setSizeRef);
+			REFLECT_STRING ("posparent", getPosParent, setPosParent);
 			REFLECT_LUA_METHOD("updateCoords", luaUpdateCoords);
 			REFLECT_LUA_METHOD("invalidateCoords", luaInvalidateCoords);
 			REFLECT_LUA_METHOD("invalidateContent", luaInvalidateContent);
@@ -426,7 +426,7 @@ namespace NLGUI
 
 		/* Element UI scale change event callback
 		 */
-		virtual void	onInterfaceScaleChanged() {}
+		virtual void	onInterfaceScaleChanged() NL_OVERRIDE {}
 
 		// called by interfaceManager for master window only
 		void			resetInvalidCoords();
@@ -504,7 +504,7 @@ namespace NLGUI
 		bool	avoidResizeParent() const {return _AvoidResizeParent;}
 		void	setAvoidResizeParent(bool state) {_AvoidResizeParent= state;}
 
-		virtual std::string	getClassName()
+		virtual std::string	getClassName() NL_OVERRIDE
 		{
 			nlassert(0); // forgot to implement serial & to register the class ?
 			return "";
@@ -524,6 +524,8 @@ namespace NLGUI
 		void parseSizeParent( const std::string &id );
 		void setSizeParent( const std::string &id );
 		void getSizeParent( std::string &id ) const;
+
+		std::string getPosParent() const;
 		
 		void setSerializable( bool b ){ serializable = b; }
 		bool IsSerializable() const{ return serializable; }
@@ -621,7 +623,7 @@ namespace NLGUI
 		bool		_AvoidResizeParent;
 
 
-		virtual void serial(NLMISC::IStream &f);
+		virtual void serial(NLMISC::IStream &f) NL_OVERRIDE;
 
 		void parseSizeRef(const char *sizeRef);
 		void parseSizeRef(const char *sizeRefStr, sint32 &sizeref, sint32 &sizeDivW, sint32 &sizeDivH);

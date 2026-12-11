@@ -59,6 +59,7 @@ class	CTileVegetableDesc;
 class	CScene;
 class	CTextureFar;
 class	CTextureDLM;
+class	CWaterReflectionManager;
 class	CPatchDLMContextList;
 class	CShadowMap;
 
@@ -220,6 +221,10 @@ public:
 	 *	call setDriver() before any clip().
 	 */
 	void			setDriver(IDriver *drv);
+	/** Set by CLandscapeModel during water reflection renders (NULL
+	  * otherwise): the far passes then select the deeper water clip bias,
+	  * filling the void bleed at water horizons with distant terrain. */
+	void			setWaterReflectionClip(CWaterReflectionManager *manager) { _WaterReflectionClip = manager; }
 	/** Clip the landscape according to frustum.
 	 *	Planes must be normalized.
 	 */
@@ -233,7 +238,7 @@ public:
 	 *	\param refineCenter should be the position of the camera
 	 *	\param frontVector should be the J vector of the camera
 	 */
-	void			render(const CVector &refineCenter, const CVector &frontVector, const CPlane pyramid[NL3D_TESSBLOCK_NUM_CLIP_PLANE], bool doTileAddPass=false);
+	void			render(const CVector &refineCenter, const CVector &frontVector, const CPlane pyramid[NL3D_TESSBLOCK_NUM_CLIP_PLANE], bool doTileAddPass=false, bool doVegetables=true);
 
 	/// Refine/Geomorph ALL the tesselation of the landscape, from the view point refineCenter. Even if !RefineMode.
 	void			refineAll(const CVector &refineCenter);
@@ -371,6 +376,24 @@ public:
 	  *  \param multiply is the multiply factor. Final color is (diffuse*multiply*shading+ambiant*(1.0-shading))
 	  */
 	void setupStaticLight (const CRGBA &diffuse, const CRGBA &ambiant, float multiply);
+	/**
+	 *  Scale the light on the ground when the landscape is drawn. The default is 1, which costs nothing: the
+	 *  landscape is then drawn exactly as without a scale.
+	 *
+	 *  Unlike setupStaticLight(), which reaches the patches only as their lighting is updated (updateLighting(),
+	 *  updateLightingAll()), the scale applies to the whole landscape from the next render, and a change of it
+	 *  costs nothing: for a light that changes fast (the weather).
+	 *
+	 *  Scaled: the tile and far textures, hence all the light they receive: the light of setupStaticLight(), the
+	 *  static point lights and, on the near tiles, the dynamic lights.
+	 *  Not scaled: the dynamic lights on the far tiles (they are added after the scale), the additive tiles, the
+	 *  vegetation and the water.
+	 *
+	 *  \param scale from 0 (black) to 1.
+	 */
+	void setLightScale(float scale);
+	/// \see setLightScale
+	float getLightScale() const { return m_LightScale; }
 	/**
 	  *  Get the light color by shading table.
 	  *
@@ -722,6 +745,9 @@ private:
 	// For VertexProgram. true if change has occurred in threshold since the last render().
 	float			_VPThresholdChange;
 
+	// during water reflection renders: far passes select the deeper clip bias
+	CWaterReflectionManager		*_WaterReflectionClip;
+
 	/// \name VertexBuffer mgt.
 	// @{
 	CRefPtr<IDriver>			_Driver;
@@ -803,6 +829,8 @@ private:
 
 	// *** Lighting
 	CRGBA			_LightValue[256];
+	/// The scale of the light on the ground applied at render, see setLightScale()
+	float m_LightScale;
 
 	bool			_AutomaticLighting;
 	CVector			_AutomaticLightDir;

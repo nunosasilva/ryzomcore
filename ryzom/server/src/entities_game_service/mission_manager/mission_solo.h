@@ -35,21 +35,24 @@ public:
 	/// set the mission taker
 	inline void setTaker( const TDataSetRow & userRow );
 	/// override
-	void updateUsersJournalEntry();
+	void updateUsersJournalEntry() NL_OVERRIDE;
 	/// override
-	void clearUsersJournalEntry();
+	void clearUsersJournalEntry() NL_OVERRIDE;
+	/// clear one entry of the solo missions of a journal (MISSIONS): of the user of a mission, or of the CSR that
+	/// monitors the missions of that user
+	static void clearJournalEntry( CCharacter & user, uint8 clientIndex );
 	/// override
-	void setupEscort(const std::vector<TAIAlias> & aliases);
+	void setupEscort(const std::vector<TAIAlias> & aliases) NL_OVERRIDE;
 	/// override
-	void getEntities(std::vector<TDataSetRow>& entities);
+	void getEntities(std::vector<TDataSetRow>& entities) NL_OVERRIDE;
 	/// override
-	void stopChildren();
+	void stopChildren() NL_OVERRIDE;
 	/// override
-	void onFailure(bool ignoreJumps,bool sendMessage = true);
+	void onFailure(bool ignoreJumps,bool sendMessage = true) NL_OVERRIDE;
 	/// force mission success
-	void forceSuccess();
+	void forceSuccess() NL_OVERRIDE;
 	/// return the mission main character ( user, group leader,...)
-	CCharacter* getMainEntity();
+	CCharacter* getMainEntity() NL_OVERRIDE;
 	/// during the execution of the mission does the compiler encounter a 'chain_mission' ?
 	bool isChained() { return _Chained; }
 	/// when executing a 'chain_mission' set this flag to let know that we have chained

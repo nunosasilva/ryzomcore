@@ -40,7 +40,7 @@ public:
 	CExchangeView();
 
 	/// dtor
-	virtual ~CExchangeView();
+	virtual ~CExchangeView() NL_OVERRIDE;
 
 	/// clear exchange view
 	void clearExchangeView();
@@ -52,10 +52,10 @@ public:
 	CExchangeView * getInterlocutorView() { return _InterlocutorView; }
 
 	/// the following events are ignored
-	virtual void onItemChanged(uint32 slot, INVENTORIES::TItemChangeFlags changeFlags) {}
-	virtual void onInventoryChanged(INVENTORIES::TInventoryChangeFlags changeFlags) {}
-	virtual void onItemStackSizeChanged(uint32 slot, uint32 previousStackSize) {}
-	virtual void forceSlotUpdate(uint32 slot) {}
+	virtual void onItemChanged(uint32 slot, INVENTORIES::TItemChangeFlags changeFlags) NL_OVERRIDE {}
+	virtual void onInventoryChanged(INVENTORIES::TInventoryChangeFlags changeFlags) NL_OVERRIDE {}
+	virtual void onItemStackSizeChanged(uint32 slot, uint32 previousStackSize) NL_OVERRIDE {}
+	virtual void forceSlotUpdate(uint32 slot) NL_OVERRIDE {}
 
 	/// put an item in exchange
 	bool putItemInExchange(uint32 invSrc, uint32 invSlot, uint32 exchangeSlot, uint32 quantity);
@@ -87,8 +87,15 @@ public:
 	/// return true if there is no item in the exchange view
 	bool isEmpty() const;
 
-	/// return nb ticket exchanged for an ticket type
-	uint32 getPetTicketExchanged(ITEM_TYPE::TItemType itemType) { return * getPetTicketCount(itemType); }
+	/// return true if item is offered in the exchange view
+	bool containsItem(const CGameItemPtr &item) const;
+
+	/// return nb ticket exchanged for an ticket type, counted from the exchange slots
+	uint32 getPetTicketExchanged(ITEM_TYPE::TItemType itemType) const;
+
+	/// check again that the pet animals of the tickets offered to a player can still be given,
+	/// return false and tell the owner when one cannot
+	bool checkPetTickets();
 
 private:
 	/// helper: used to update client when an exchange slot changes
@@ -100,15 +107,14 @@ private:
 	/// return true if item is a pet animal ticket
 	bool isPetTicket(ITEM_TYPE::TItemType itemType) const;
 
-	/// return a pointer of _PackerTicketCount or _MountTicketCount depending on the type
-	uint32 * getPetTicketCount(ITEM_TYPE::TItemType itemType);
+	/// return true if the pet animal of a ticket can be given (empty inventory, not mounted), tell the owner otherwise
+	bool canGivePetTicket(const CGameItemPtr &item);
 
 private:
 	struct CExchangeSlot
 	{
 		CExchangeSlot();
 		void reset();
-
 		INVENTORIES::TInventory InvSrc;
 		uint32 InvSlot;
 		uint32 Quantity;
@@ -119,15 +125,6 @@ private:
 
 	/// exchange slots
 	std::vector<CExchangeSlot> _ExchangeSlots;
-
-	/// nb of packer tickets in the exchange view
-	uint32 _PackerTicketCount;
-
-	/// nb of mount tickets in the exchange view
-	uint32 _MountTicketCount;
-
-	/// nb of zig tickets in the exchange view
-	uint32 _ZigTicketCount;
 };
 
 

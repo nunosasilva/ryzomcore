@@ -50,7 +50,7 @@ public:
 	{
 	}
 
-	void run()
+	void run() NL_OVERRIDE
 	{
 		Disp->open (WindowNameEx, Iconified, X, Y, W, H, HS, FS, FN, WW, Log);
 		Disp->display_main ();
@@ -81,6 +81,8 @@ bool CWindowDisplayer::update ()
 		nlassert (Log != NULL);
 		ICommand::execute (copy[i], *Log);
 	}
+
+	updateExtra();
 
 	return _Continue;
 }
@@ -143,7 +145,7 @@ std::string CWindowDisplayer::stringifyMessage(const NLMISC::CLog::TDisplayInfo 
 		needSpace = true;
 	}
 
-	if (args.FileName != NULL)
+	if (args.FileName != nullptr)
 	{
 		if (needSpace) { str += " "; needSpace = false; }
 		str += NLMISC::toString("%20s", CFile::getFilename(args.FileName).c_str());
@@ -158,7 +160,7 @@ std::string CWindowDisplayer::stringifyMessage(const NLMISC::CLog::TDisplayInfo 
 		needSpace = true;
 	}
 
-	if (args.FuncName != NULL)
+	if (args.FuncName != nullptr)
 	{
 		if (needSpace) { str += " "; needSpace = false; }
 		str += NLMISC::toString("%20s", args.FuncName);
@@ -207,8 +209,8 @@ void CWindowDisplayer::doDisplay (const NLMISC::CLog::TDisplayInfo &args, const 
 	if (args.LogType != CLog::LOG_NO)
 	{
 		if (args.LogType == CLog::LOG_ERROR || args.LogType == CLog::LOG_ASSERT) color = 0x00FF0000;
-		else if (args.LogType == CLog::LOG_WARNING) color = 0x00800000;
-		else if (args.LogType == CLog::LOG_DEBUG) color = 0x00808080;
+		else if (args.LogType == CLog::NL_LOG_WARNING) color = 0x00800000;
+		else if (args.LogType == CLog::NL_LOG_DEBUG) color = 0x00808080;
 		else color = 0;
 	}
 

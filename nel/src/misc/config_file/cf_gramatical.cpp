@@ -45,6 +45,7 @@
 
 #include <cstdio>
 #include <vector>
+#include <deque>
 #include <string>
 
 using namespace std;
@@ -81,7 +82,7 @@ struct cf_value
 	NLMISC::CConfigFile::CVar::TVarType	Type;
 	int						Int;
 	double					Real;
-	char					String[1024];
+	const char				*String;	// in cf_Strings, see cf_newString()
 };
 
 /* Externals */
@@ -101,11 +102,18 @@ char	*cf_CurrentFile;
 
 bool	cf_OverwriteExistingVariable;	// setup in the config_file.cpp reparse()
 
+// the strings of the values of the file being parsed, a cf_value points into them
+deque<string>	cf_Strings;
+
 
 
 /* Prototypes */
 
 int yylex (void);
+
+const char *cf_newString (const string &str);
+
+void cf_clearStrings ();
 
 cf_value cf_op (cf_value a, cf_value b, cf_operation op);
 
@@ -435,7 +443,8 @@ int yydebug;			/*  nonzero means print parse trace	*/
 #ifndef YYMAXDEPTH
 #define YYMAXDEPTH 10000
 #endif
-
+
+
 /* Define __yy_memcpy.  Note that the size argument
    should be passed with type unsigned int, because that is what the non-GCC
    definitions require.  With GCC, __builtin_memcpy takes an arg
@@ -454,9 +463,9 @@ __yy_memcpy (to, from, count)
      char *from;
      unsigned int count;
 {
-  register char *f = from;
-  register char *t = to;
-  register int i = count;
+  NL_REGISTER char *f = from;
+  NL_REGISTER char *t = to;
+  NL_REGISTER int i = count;
 
   while (i-- > 0)
     *t++ = *f++;
@@ -469,9 +478,9 @@ __yy_memcpy (to, from, count)
 static void
 __yy_memcpy (char *to, char *from, unsigned int count)
 {
-  register char *t = to;
-  register char *f = from;
-  register int i = count;
+  NL_REGISTER char *t = to;
+  NL_REGISTER char *f = from;
+  NL_REGISTER int i = count;
 
   while (i-- > 0)
     *t++ = *f++;
@@ -479,7 +488,8 @@ __yy_memcpy (char *to, char *from, unsigned int count)
 
 #endif
 #endif
-
+
+
 #line 217 "cfbison.simple"
 
 /* The user can define YYPARSE_PARAM as the name of an argument to be passed
@@ -514,10 +524,10 @@ int
 yyparse(YYPARSE_PARAM_ARG)
      YYPARSE_PARAM_DECL
 {
-  register int yystate;
-  register int yyn;
-  register short *yyssp;
-  register YYSTYPE *yyvsp;
+  NL_REGISTER int yystate;
+  NL_REGISTER int yyn;
+  NL_REGISTER short *yyssp;
+  NL_REGISTER YYSTYPE *yyvsp;
   int yyerrstatus;	/*  number of tokens to shift before error messages enabled */
   int yychar1 = 0;		/*  lookahead token as an internal (translated) token number */
 
@@ -826,7 +836,7 @@ case 5:
 {
 				DEBUG_PRINTF("Forcing current file %s and line %u\n", yyvsp[-1].Val.String, yyvsp[0].Val.Int-1);
 
-				if (cf_CurrentFile != NULL)
+				if (cf_CurrentFile != nullptr)
 					free(cf_CurrentFile);
 				// store the filename
 				cf_CurrentFile = strdup(yyvsp[-1].Val.String);
@@ -857,7 +867,7 @@ case 6:
 				}
 				NLMISC::CConfigFile::CVar Var;
 				Var.Comp = false;
-				Var.Callback = NULL;
+				Var.Callback = nullptr;
 				if (cf_CurrentVar.Comp)
 				{
 					DEBUG_PRINTF ("yacc: new assign complex variable '%s'\n", yyvsp[-3].Val.String);
@@ -880,7 +890,7 @@ case 6:
 					// reaffectation d'une variable
 					Var.Callback = (*((vector<NLMISC::CConfigFile::CVar>*)(YYPARSE_PARAM)))[i].Callback;
 					DEBUG_PRINTF ("yacc: reassign var name '%s' type %d\n", Var.Name.c_str(), Var.Type);
-					if (Var != (*((vector<NLMISC::CConfigFile::CVar>*)(YYPARSE_PARAM)))[i] && Var.Callback != NULL)
+					if (Var != (*((vector<NLMISC::CConfigFile::CVar>*)(YYPARSE_PARAM)))[i] && Var.Callback != nullptr)
 						(Var.Callback)(Var);
 					(*((vector<NLMISC::CConfigFile::CVar>*)(YYPARSE_PARAM)))[i] = Var;
 				}
@@ -916,7 +926,7 @@ case 7:
 				}
 				NLMISC::CConfigFile::CVar Var;
 				Var.Comp = false;
-				Var.Callback = NULL;
+				Var.Callback = nullptr;
 				if (cf_CurrentVar.Comp) Var = cf_CurrentVar;
 				else cf_setVar (Var, yyvsp[-1].Val);
 				Var.Name = yyvsp[-3].Val.String;
@@ -936,14 +946,14 @@ case 7:
 						// this var was created in the current cfg, append the new value at the end
 						(*((vector<NLMISC::CConfigFile::CVar>*)(YYPARSE_PARAM)))[i].add(Var);
 
-						if (Var.size() > 0 && Var.Callback != NULL)
+						if (Var.size() > 0 && Var.Callback != nullptr)
 							(Var.Callback)((*((vector<NLMISC::CConfigFile::CVar>*)(YYPARSE_PARAM)))[i]);
 					}
 					else
 					{
 						// this var has been created in a parent Cfg, append at the beginning of the array
 						Var.add ((*((vector<NLMISC::CConfigFile::CVar>*)(YYPARSE_PARAM)))[i]);
-						if (Var != (*((vector<NLMISC::CConfigFile::CVar>*)(YYPARSE_PARAM)))[i] && Var.Callback != NULL)
+						if (Var != (*((vector<NLMISC::CConfigFile::CVar>*)(YYPARSE_PARAM)))[i] && Var.Callback != nullptr)
 							(Var.Callback)(Var);
 						(*((vector<NLMISC::CConfigFile::CVar>*)(YYPARSE_PARAM)))[i] = Var;
 					}
@@ -1055,7 +1065,7 @@ case 27:
 					{
 					case NLMISC::CConfigFile::CVar::T_INT: Var.Int = (*((vector<NLMISC::CConfigFile::CVar>*)(YYPARSE_PARAM)))[i].IntValues[0]; break;
 					case NLMISC::CConfigFile::CVar::T_REAL: Var.Real = (*((vector<NLMISC::CConfigFile::CVar>*)(YYPARSE_PARAM)))[i].RealValues[0]; break;
-					case NLMISC::CConfigFile::CVar::T_STRING: strcpy (Var.String, (*((vector<NLMISC::CConfigFile::CVar>*)(YYPARSE_PARAM)))[i].StrValues[0].c_str()); break;
+					case NLMISC::CConfigFile::CVar::T_STRING: Var.String = cf_newString ((*((vector<NLMISC::CConfigFile::CVar>*)(YYPARSE_PARAM)))[i].StrValues[0]); break;
 					default: DEBUG_PRINT("*** CAN T DO THAT!!!\n"); break;
 					}
 					yyval.Val = Var;
@@ -1069,7 +1079,8 @@ case 27:
 }
    /* the action file gets copied in in place of this dollarsign */
 #line 543 "cfbison.simple"
-
+
+
   yyvsp -= yylen;
   yyssp -= yylen;
 #ifdef YYLSP_NEEDED
@@ -1291,6 +1302,22 @@ yyerrhandle:
 #line 307 "cf_gramatical.yxx"
 
 
+/* keep a string for a value, the pointer is valid until cf_clearStrings() */
+const char *cf_newString (const string &str)
+{
+	cf_Strings.push_back (str);
+	return cf_Strings.back ().c_str ();
+}
+
+/* free the strings of the values, called by CConfigFile::reparse() around cfparse() */
+void cf_clearStrings ()
+{
+	cf_Strings.clear ();
+	// the last value of the lexer points into the freed strings
+	yylval.Val.Type = NLMISC::CConfigFile::CVar::T_UNKNOWN;
+	yylval.Val.String = "";
+}
+
 /* compute the good operation with a, b and op */
 cf_value cf_op (cf_value a, cf_value b, cf_operation op)
 {
@@ -1392,9 +1419,9 @@ cf_value cf_op (cf_value a, cf_value b, cf_operation op)
 		case NLMISC::CConfigFile::CVar::T_STRING:
 			switch (b.Type)
 			{
-			case NLMISC::CConfigFile::CVar::T_INT:	{ char str2[60]; NLMISC::smprintf(str2, 60, "%d", b.Int); strcat(a.String, str2); break; }
-			case NLMISC::CConfigFile::CVar::T_REAL:	{ char str2[60]; NLMISC::smprintf(str2, 60, "%f", b.Real); strcat(a.String, str2); break; }
-			case NLMISC::CConfigFile::CVar::T_STRING:	strcat (a.String, b.String); break;
+			case NLMISC::CConfigFile::CVar::T_INT:	{ char str2[60]; NLMISC::smprintf(str2, 60, "%d", b.Int); a.String = cf_newString (string (a.String) + str2); break; }
+			case NLMISC::CConfigFile::CVar::T_REAL:	{ char str2[60]; NLMISC::smprintf(str2, 60, "%f", b.Real); a.String = cf_newString (string (a.String) + str2); break; }
+			case NLMISC::CConfigFile::CVar::T_STRING:	a.String = cf_newString (string (a.String) + b.String); break;
 			default: break;
 			}
 			break;

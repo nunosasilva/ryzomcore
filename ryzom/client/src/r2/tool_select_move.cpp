@@ -142,7 +142,7 @@ CInstance *CToolSelectMove::createGhost(CInstance &instance)
 			}
 		}
 	}
-	return NULL;
+	return nullptr;
 }
 
 // ***************************************************************
@@ -259,13 +259,13 @@ void CToolSelectMove::beginAction(CInstance &instance)
 		if (!checkAdditionnalRoomLeftFor(instance))
 		{
 			_State = Idle;
-			getEditor().setCurrentTool(NULL);
+			getEditor().setCurrentTool(nullptr);
 			return;
 		}
 		_Duplicating = true;
 		_ValidPos = true; // valid pos for first frame
 		_FinalPos = _StartPos;
-		_GhostInstance = NULL;
+		_GhostInstance = nullptr;
 	}
 	_LastValidPos = _StartPos;
 	dv->setMoveInProgress(true);
@@ -383,8 +383,8 @@ void CToolSelectMove::commitAction(CInstance &instance)
 						if (_AutoGroup.getGroupingCandidate())
 						{
 							newCopy.push();
-							CUniquePtr<CObject> desc(CComLuaModule::getObjectFromLua(ls.getStatePointer()));
-							_AutoGroup.group(desc.get(), _FinalPos);
+							CObject::TSmartPtr desc = CComLuaModule::getObjectFromLua(ls.getStatePointer());
+							_AutoGroup.group(desc, _FinalPos);
 						}
 						else
 						{
@@ -497,7 +497,7 @@ void CToolSelectMove::updateAction(CInstance &instance)
 			if (!_GhostInstance)
 			{
 				_State = Idle;
-				getEditor().setCurrentTool(NULL);
+				getEditor().setCurrentTool(nullptr);
 				return;
 			}
 			vd = _GhostInstance->getDisplayerVisual();
@@ -659,9 +659,8 @@ void CToolSelectMove::setInstancePos(const NLMISC::CVectorD &pos, CInstance &ins
 	//H_AUTO(R2_CToolSelectMove_setInstancePos)
 	std::string posInstanceId = instance.getPosInstanceId();
 	if (posInstanceId.empty()) return;
-	CObject *newPos = buildVector(pos, posInstanceId);
+	CObject::TSmartPtr newPos = buildVector(pos, posInstanceId);
 	getEditor().requestSetLocalNode(_GhostInstance ? _GhostInstance->getId() : instance.getId(), "Position", newPos);
-	delete newPos;
 }
 
 // ***************************************************************
@@ -701,7 +700,7 @@ void CToolSelectMove::updateBeforeRender()
 	if (_Duplicating && _GhostInstance)
 	{
 		_AutoGroup.update(_FinalPos, _GhostInstance->getPaletteId(), _ValidPos && !isCtrlDown());
-		_GhostInstance->getDisplayerVisual()->setDisplayFlag(CDisplayerVisual::FlagHideActivities, _AutoGroup.getGroupingCandidate() != NULL);
+		_GhostInstance->getDisplayerVisual()->setDisplayFlag(CDisplayerVisual::FlagHideActivities, _AutoGroup.getGroupingCandidate() != nullptr);
 	}
 	else
 	{
@@ -719,7 +718,7 @@ void CToolSelectMove::updateBeforeRender()
   */
 class CAHSelectMove : public IActionHandler
 {
-	virtual void execute(CCtrlBase * /* pCaller */, const std::string &/* sParams */)
+	virtual void execute(CCtrlBase * /* pCaller */, const std::string &/* sParams */) NL_OVERRIDE
 	{
 		getEditor().setCurrentTool(new CToolSelectMove);
 	}

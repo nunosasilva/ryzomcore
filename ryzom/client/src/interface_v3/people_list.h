@@ -74,7 +74,7 @@ public:
 	  * \param chat optional chat box in the list
 	  * \return true if the list could be
 	  */
-	bool create(const CPeopleListDesc &desc, const CChatWindowDesc *chat = NULL);
+	bool create(const CPeopleListDesc &desc, const CChatWindowDesc *chat = nullptr);
 	// Get index from the name of a people, or -1 if not found
 	sint getIndexFromName(const std::string &name) const;
 	// Get index from the id of the container that represent the people
@@ -187,8 +187,12 @@ private:
 	bool                            _Savable;
 private:
 	void			  updatePeopleMenu(uint index);
+	// Tell if the entry has a chat and this chat is the tell window of the name the entry has now
+	bool isChatOfPeople(uint index) const;
+	// The chat of the entry, forgotten when it is the tell window of a name the entry had before. NULL if none.
+	CGroupContainer *getValidChat(uint index);
 	// from CGroupContainer::IChildrenObs
-	virtual void childrenMoved(uint srcIndex, uint destIndex, CGroupContainer *children);
+	virtual void childrenMoved(uint srcIndex, uint destIndex, CGroupContainer *children) NL_OVERRIDE;
 
 	static bool sortExByContactId(const CPeople& a, const CPeople& b);
 	static bool sortExByName(const CPeople& a, const CPeople& b);

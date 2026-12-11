@@ -1,6 +1,9 @@
 // Ryzom - MMORPG Framework <http://dev.ryzom.com/projects/ryzom/>
 // Copyright (C) 2010  Winch Gate Property Limited
 //
+// This source file has been modified by the following contributors:
+// Copyright (C) 2023  Jan BOON (Kaetemi) <jan.boon@kaetemi.be>
+//
 // This program is free software: you can redistribute it and/or modify
 // it under the terms of the GNU Affero General Public License as
 // published by the Free Software Foundation, either version 3 of the
@@ -240,10 +243,9 @@ namespace LS
 		//////////////////////////////////////////////////
 		virtual void pendingUserLost(NLNET::IModuleProxy *sender, const NLNET::CLoginCookie &cookie)
 		{
-			nldebug("LS:pendingUserLost : WS '%s' report that user %u with cookie %s did not connect in the allowed time",
+			nldebug("LS:pendingUserLost : WS '%s' report that user %u did not connect in the allowed time",
 				sender->getModuleName().c_str(),
-				cookie.getUserId(),
-				cookie.toString().c_str());
+				cookie.getUserId());
 
 			uint32 userId = cookie.getUserId();
 
@@ -375,7 +377,7 @@ namespace LS
 			/* commented by Ulukyn
 			// Now prevent from logging-in at the same time with a free GM's player account and a GM CS account
 			CNelUserPtr nelUser = CNelUser::load(_NelDb, userId, __FILE__, __LINE__);
-			BOMB_IF(nelUser == NULL, "on_login : invalid nel user %u" << userId, loginResult(from, userId, "", 5, "Invalid user"); return);
+			BOMB_IF(nelUser == NULL, "on_login : invalid nel user " << userId, loginResult(from, userId, "", 5, "Invalid user"); return);
 			if (nelUser->getGMId() != 0)
 			{
 				uint32 otherUserId = nelUser->getGMId();
@@ -429,7 +431,8 @@ namespace LS
 
 			NLNET::CInetAddress addr(ipAddress);
 			//2 generate a cookie and set the player status and cookie in database
-			NLNET::CLoginCookie cookie(addr.internalIPAddress(), userId);
+			NLNET::CLoginCookie cookie(addr.hash32(), userId);
+			BOMB_IF(!cookie.isValid(), "on_login : no login cookie for user " << userId << ": the random source of the system fails", loginResult(from, userId, "", 6, "Failed request"); return);
 			ru->setCookie(cookie.setToString());
 			ru->setCurrentStatus(TCurrentStatus::cs_logged);
 			ru->setCurrentActivity(TCurrentActivity::ca_none);

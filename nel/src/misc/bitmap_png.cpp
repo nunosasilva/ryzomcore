@@ -19,6 +19,8 @@
 
 #include "stdmisc.h"
 
+#ifdef HAVE_PNG
+
 #include "nel/misc/bitmap.h"
 
 #include "nel/misc/stream.h"
@@ -41,6 +43,9 @@ static void readPNGData(png_structp png_ptr, png_bytep data, png_size_t length)
 {
 	IStream *stream = static_cast<IStream*>(png_get_io_ptr(png_ptr));
 
+	// png_error longjmps, so it is called once the exception is handled: a longjmp out of a catch handler leaks the
+	// exception with GCC and Clang
+	bool failed = false;
 	try
 	{
 		if (stream)
@@ -48,8 +53,10 @@ static void readPNGData(png_structp png_ptr, png_bytep data, png_size_t length)
 	}
 	catch (...)
 	{
-		png_error(png_ptr, "Read error while decoding PNG file");
+		failed = true;
 	}
+	if (failed)
+		png_error(png_ptr, "Read error while decoding PNG file");
 }
 
 static void writePNGData(png_structp png_ptr, png_bytep data, png_size_t length)
@@ -61,7 +68,7 @@ static void writePNGData(png_structp png_ptr, png_bytep data, png_size_t length)
 
 static void setPNGWarning(png_struct * /* png_ptr */, const char* message)
 {
-	nlwarning(message);
+	nlwarning("%s", message);
 }
 
 static void setPNGError(png_struct *png_ptr, const char* message)
@@ -74,14 +81,14 @@ static void setPNGError(png_struct *png_ptr, const char* message)
 /*-------------------------------------------------------------------*\
 							readPNG
 \*-------------------------------------------------------------------*/
-uint8 CBitmap::readPNG( NLMISC::IStream &f )
+uint8 CBitmap::readPNG(NLMISC::IStream &f, uint32 maxSize)
 {
 	if(!f.isReading()) return false;
 
 	// initialize the info header
-	png_struct *png_ptr = png_create_read_struct(PNG_LIBPNG_VER_STRING, NULL, setPNGError, setPNGWarning);
+	png_struct *png_ptr = png_create_read_struct(PNG_LIBPNG_VER_STRING, nullptr, setPNGError, setPNGWarning);
 
-	if (png_ptr == NULL)
+	if (png_ptr == nullptr)
 	{
 		nlwarning("failed to create the png read struct");
 		return 0;
@@ -90,19 +97,26 @@ uint8 CBitmap::readPNG( NLMISC::IStream &f )
 	// allocate/initialize the memory for image information.
 	png_info *info_ptr = png_create_info_struct(png_ptr);
 
-	if (info_ptr == NULL)
+	if (info_ptr == nullptr)
 	{
-		png_destroy_read_struct(&png_ptr, NULL, NULL);
+		png_destroy_read_struct(&png_ptr, nullptr, nullptr);
 		nlwarning("failed to create the png info struct");
 		return 0;
 	}
 
+	// the decoded image, freed by the setjmp handler too when libpng fails while reading it (a truncated file): they
+	// leaked. Volatile, so that they keep their value through the longjmp.
+	png_bytep volatile imageData = nullptr;
+	png_bytepp volatile row_pointers = nullptr;
+
 	if (setjmp(png_jmpbuf(png_ptr)))
 	{
+		png_free(png_ptr, row_pointers);
+		png_free(png_ptr, imageData);
 		// free all of the memory associated with the png_ptr and info_ptr
-		png_destroy_read_struct(&png_ptr, &info_ptr, NULL);
+		png_destroy_read_struct(&png_ptr, &info_ptr, nullptr);
 		// if we get here, we had a problem reading the file
-		nlwarning("Error while reading PNG");
+		nlwarning("Error while reading PNG '%s'", f.getStreamName().c_str());
 		return 0;
 	}
 
@@ -112,13 +126,16 @@ uint8 CBitmap::readPNG( NLMISC::IStream &f )
 	// set number of bit already read (in order to step back)
 	png_set_sig_bytes(png_ptr, 4);
 
+	// png_read_info refuses a larger image, before anything is allocated from its size
+	png_set_user_limits(png_ptr, maxSize, maxSize);
+
 	// read header info and use it
 	png_read_info(png_ptr, info_ptr);
 
 	// get header infos
 	png_uint_32 width, height;
 	int iBitDepth, iColorType;
-	png_get_IHDR(png_ptr, info_ptr, &width, &height, &iBitDepth, &iColorType, NULL, NULL, NULL);
+	png_get_IHDR(png_ptr, info_ptr, &width, &height, &iBitDepth, &iColorType, nullptr, nullptr, nullptr);
 
 	// expand images of all color-type and bit-depth to 3x8 bit RGB images
 	// let the library process things like alpha, transparency, background
@@ -145,7 +162,7 @@ uint8 CBitmap::readPNG( NLMISC::IStream &f )
 	png_read_update_info(png_ptr, info_ptr);
 
 	// get again width, height and the new bit-depth and color-type
-	png_get_IHDR(png_ptr, info_ptr, &width, &height, &iBitDepth, &iColorType, NULL, NULL, NULL);
+	png_get_IHDR(png_ptr, info_ptr, &width, &height, &iBitDepth, &iColorType, nullptr, nullptr, nullptr);
 
 	uint8 imageDepth;
 
@@ -184,10 +201,11 @@ uint8 CBitmap::readPNG( NLMISC::IStream &f )
 	uint32 srcChannels = png_get_channels(png_ptr, info_ptr);
 
 	// allocates buffer to copy image data
-	png_bytepp row_pointers = (png_bytepp)png_malloc(png_ptr, height * sizeof(png_bytep));
+	imageData = (png_bytep)png_malloc(png_ptr, (png_alloc_size_t)rowbytes * height);
+	row_pointers = (png_bytepp)png_malloc(png_ptr, height * sizeof(png_bytep));
 
 	for (uint row = 0; row < height; row++)
-		row_pointers[row] = (png_bytep)png_malloc(png_ptr, rowbytes);
+		row_pointers[row] = imageData + (size_t)row * rowbytes;
 
 	// effective read of the image
 	png_read_image(png_ptr, row_pointers);
@@ -238,15 +256,12 @@ uint8 CBitmap::readPNG( NLMISC::IStream &f )
 		}
 	}
 
-	// free allocated memory to copy each rows
-	for (uint row = 0; row < height; row++)
-		png_free(png_ptr, row_pointers[row]);
-
 	// free allocated memory to copy the image
 	png_free(png_ptr, row_pointers);
+	png_free(png_ptr, imageData);
 
 	// clean up after the read, and free any memory allocated
-	png_destroy_read_struct(&png_ptr, &info_ptr, NULL);
+	png_destroy_read_struct(&png_ptr, &info_ptr, nullptr);
 
 	//return the size of a pixel, either 8,24,32 bit
 	return imageDepth;
@@ -258,7 +273,7 @@ static bool writePNGSetJmp(png_struct *png_ptr)
 	if (setjmp(png_jmpbuf(png_ptr)))
 	{
 		// free all of the memory associated with the png_ptr
-		png_destroy_write_struct(&png_ptr, (png_info**)NULL);
+		png_destroy_write_struct(&png_ptr, (png_info**)nullptr);
 		// if we get here, we had a problem writing the file
 		nlwarning("Error while writing PNG");
 		return false;
@@ -282,7 +297,7 @@ bool CBitmap::writePNG( NLMISC::IStream &f, uint32 d)
 	if (d!=32 && d!=24 && d!=16 && d!=8) return false;
 
 	// create image write structure
-	png_struct *png_ptr = png_create_write_struct(PNG_LIBPNG_VER_STRING, NULL, setPNGError, setPNGWarning);
+	png_struct *png_ptr = png_create_write_struct(PNG_LIBPNG_VER_STRING, nullptr, setPNGError, setPNGWarning);
 
 	if (!png_ptr)
 	{
@@ -293,9 +308,9 @@ bool CBitmap::writePNG( NLMISC::IStream &f, uint32 d)
 	// create info structure
 	png_info *info_ptr = png_create_info_struct(png_ptr);
 
-	if (info_ptr == NULL)
+	if (info_ptr == nullptr)
 	{
-		png_destroy_write_struct( &png_ptr, (png_info**)NULL );
+		png_destroy_write_struct( &png_ptr, (png_info**)nullptr);
 		nlwarning("couldn't save PNG image.");
 		return false;
 	}
@@ -303,7 +318,7 @@ bool CBitmap::writePNG( NLMISC::IStream &f, uint32 d)
 	if (!writePNGSetJmp(png_ptr)) return false;
 
 	// set the write function
-	png_set_write_fn(png_ptr, (void*)&f, writePNGData, NULL);
+	png_set_write_fn(png_ptr, (void*)&f, writePNGData, nullptr);
 
 	int iColorType;
 	
@@ -421,6 +436,18 @@ bool CBitmap::writePNG( NLMISC::IStream &f, uint32 d)
 					row_pointers[y][dstOffset+1] = _Data[0][srcOffset+3];
 				}
 			}
+			else if (srcChannels == 1 && sig_bit.alpha)
+			{
+				// a source of one channel has no second byte per pixel to take the other channel from (it was read
+				// from the next pixel, and past the bitmap for the last one): luminance is opaque, and alpha is white
+				// as in alphaToRGBA
+				const uint8 gray = PixelFormat == Alpha ? 255 : _Data[0][srcOffset];
+				for (i = 0; i < (sint)dstChannels - 1; ++i)
+				{
+					row_pointers[y][dstOffset + i] = gray;
+				}
+				row_pointers[y][dstOffset + dstChannels - 1] = PixelFormat == Alpha ? _Data[0][srcOffset] : 255;
+			}
 			else if (dstChannels >= 3 && srcChannels <= 2)
 			{
 				// convert gray to colors
@@ -432,8 +459,7 @@ bool CBitmap::writePNG( NLMISC::IStream &f, uint32 d)
 				if (sig_bit.alpha)
 				{
 					// copy alpha value
-					row_pointers[y][dstOffset+3] = PixelFormat ==
-						Luminance ? 255:_Data[0][srcOffset+1];
+					row_pointers[y][dstOffset + 3] = _Data[0][srcOffset + 1];
 				}
 			}
 			else
@@ -467,3 +493,5 @@ bool CBitmap::writePNG( NLMISC::IStream &f, uint32 d)
 }
 
 }//namespace
+
+#endif // HAVE_PNG

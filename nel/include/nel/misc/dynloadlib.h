@@ -140,6 +140,14 @@ public:
 	*/
 	bool loadLibrary(const std::string &libName, bool addNelDecoration, bool tryLibPath, bool ownership = true);
 
+	/** Finds the file loadLibrary would load, without loading it: nothing of the library runs.
+	 *	The name is made and looked for as loadLibrary does (addNelDecoration, tryLibPath), then in the directories
+	 *	the system loads the libraries of this program from.
+	 *	Return the file, or an empty string when there is none. That a file is there does not tell that it loads:
+	 *	a file that is damaged is found too, and what a library needs of the system is only known by loading it.
+	 */
+	static std::string findLibraryFile(const std::string &libName, bool addNelDecoration, bool tryLibPath);
+
 	/** Unload (free) the assigned/loaded library.
 	*	The object must have ownership over the library or the call will assert.
 	*	After this call, you can recall loadLibrary.
@@ -174,9 +182,8 @@ public:
 
 	/** Build a NeL standard library name according to platform and compilation mode setting.
 	 *	aka : adding decoration one base lib name.
-	 *	e.g : 'mylib' become	'mylib_rd.dll' on Windows ReleaseDebug mode,
-	 *							'libmylib.dylib' under OS X or
-	 *							'libmylib.so' on unix system.
+	 *	e.g : 'mylib' become	'mylib_rd.dll' on Windows ReleaseDebug mode or
+	 *							'libmylib.so' on unix system, macOS included (the name CMake gives a MODULE library).
 	 */
 	static std::string makeLibName(const std::string &baseName);
 	/** Remove NeL standard library name decoration according to platform and compilation mode setting.
@@ -191,6 +198,9 @@ public:
 	 *	@see loadLibrary for a discusion about lib path
 	 */
 	static void addLibPath(const std::string &path);
+	/** Remove a library path that was added
+	 */
+	static void removeLibPath(const std::string &path);
 
 };
 
@@ -225,7 +235,7 @@ public:
 
 	INelLibrary()
 		: _LoadingCounter(0),
-		_LibContext(NULL)
+		_LibContext(nullptr)
 	{}
 
 	virtual ~INelLibrary();

@@ -1,5 +1,17 @@
 # ryzom-core
 
+## 2026-12-11 — 🔀 Merge of feature/core4-rendor into main/rendor-staging
+
+`origin/feature/core4-rendor` (fec7809342) merged into `main/rendor-staging`. 19 files were in conflict (56 blocks), resolved after a review block by block:
+
+- Sound (NeL OpenAL and XAudio2 drivers, vorbis decoder, mixer): core4's rework is kept (OpenAL device reopen without hold-on-disconnect, ring of submitted XAudio2 buffers, reverb HF limit from the environment flag, end of stream after 32 vorbis holes). Our lines of the #178 commits that git had merged outside the conflict blocks (OpenAL device-lost members, XAudio2 buffer wait functions) are removed with them: they no longer matched core4's headers. Core4's `CSourceXAudio2` replaces our 2026-10-26 guard of `updateState()` (a playing source without voice was marked stopped and returned): in core4 every path that destroys the voice (`release()` -> `stop()`, a format change in `preparePlay()`, a failed `restartVoice()`) sets `_IsPlaying = false` [read in the code, not run]. The `nlcrashdbg(6524326, ...)` lines "updateState: playing without voice" and "waitQueuedBuffers: destroy voice (flush timeout)" go away with our code; the lines of `release()`, of the format change, of the driver creation and of the refused sample rate in `preparePlay()` (added back by hand) stay.
+- OpenAL Soft stays at 1.24.3 (core4's `HunterConfig.cmake`, `vcpkg.json`): 1.25 needs C++20, the Linux client builds in Steam Runtime scout with GCC 9.
+- Sound driver `Auto`: OpenAL on every platform; on Windows `createDriver()` falls back to XAudio2 when the OpenAL driver cannot be made. The message of `ESoundDriverCantCreateDriver` for a driver not available on the platform is fixed (it used the comma operator and kept only the name). See `docs/sound-driver-selection.md`.
+- `ryzom/client/src/login.cpp` (`selectShard`): our secure login (protocol 3, POST) is kept; core4's `HttpClient.lastError()` is added to both "error code 11" messages.
+- `frontend_service.cpp`, `guild.cpp`, `p_thread.cpp`: core4's side (include order of `windows.h`, blank line, `nullptr`).
+
+Not compiled nor tested at the time of the commit (decision of User).
+
 ## 2026-12-10 — 🔐 Shard database connections in TLS with a verified CA (option `ca`)
 
 A MariaDB server that requires TLS 1.2 refused the shard: the libmysqlclient

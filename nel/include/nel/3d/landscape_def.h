@@ -19,6 +19,7 @@
 
 #include "nel/misc/types_nl.h"
 #include "nel/misc/bsphere.h"
+#include "nel/misc/rgba.h"
 #include "nel/3d/landscapevb_info.h"
 #include "nel/3d/index_buffer.h"
 
@@ -96,6 +97,9 @@ public:
 	// The center of the landscape (near CameraCenter), for better ZBuffer precision.
 	static	CVector PZBModelPosition;
 
+	// The light scale of the landscape as a diffuse color (alpha 255), see CLandscape::setLightScale()
+	static NLMISC::CRGBA LightScaleColor;
+
 
 	// Tile Global Info.
 	// What are the limit distances for Tile tesselation transition.
@@ -151,7 +155,7 @@ public:
 	// Globals for speed render.
 	static IDriver				*PatchCurrentDriver;
 	// The triangles array for the current pass rendered.
-	static CIndexBuffer			PassTriArray;
+	static CIndexBuffer			PassTriArray; // STATIC GPU RESOURCE: Blocks multiple driver instances
 	static CIndexBufferReadWrite	PassTriArrayIBA;
 
 };

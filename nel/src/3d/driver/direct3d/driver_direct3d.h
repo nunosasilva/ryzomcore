@@ -35,6 +35,7 @@
 #include "nel/misc/time_nl.h"
 #include "nel/misc/hierarchical_timer.h"
 #include "nel/misc/win_event_emitter.h"
+#include "nel/misc/win_minimized_picture.h"
 #include "nel/3d/viewport.h"
 #include "nel/3d/scissor.h"
 #include "nel/3d/driver.h"
@@ -85,9 +86,6 @@ typedef HCURSOR nlCursor;
 // Define this to force the use of pixel shader in the normal shaders (default is undefined)
 //#define NL_FORCE_PIXEL_SHADER_USE_FOR_NORMAL_SHADERS
 
-// Define this to enable profiling by the NV Perf HUD tool (default is undefined)
-//#define NL_D3D_USE_NV_PERF_HUD
-
 // Define this to enable profiling of driver functions (default is undefined).
 //#define NL_PROFILE_DRIVER_D3D
 
@@ -120,7 +118,7 @@ public:
 		unsigned int newFP = _controlfp(0, 0);
 		if ((newFP & (_MCW_DN | _MCW_IC | _MCW_RC | _MCW_PC)) != (_FPControlWord &  (_MCW_DN | _MCW_IC | _MCW_RC | _MCW_PC)))
 		{
-			nlwarning(_Label);
+			nlwarning("%s", _Label);
 			nlassert(0);
 		}
 	}
@@ -375,6 +373,7 @@ public:
 	bool							Hardware:1;
 	bool							Volatile:1; 		// Volatile vertex buffer
 	bool							VolatileRAM:1;
+	bool							UnsynchronizedWrite:1;	// Use D3DLOCK_NOOVERWRITE
 	uint8							Stride:8;
 	uint							VolatileLockTime;	// Volatile vertex buffer
 	DWORD							Usage;
@@ -489,7 +488,9 @@ public:
 		// TODO: add memory leaks detector
 		return CStateRecord::Allocator.allocate(size);
 	}
-	void operator delete(void *block) { CStateRecord::Allocator.deallocate((uint8 *) block, 1); }
+	// freed with the size it was allocated with, which the allocator is given back (the size of the record, by its
+	// virtual destructor)
+	void operator delete(void *block, size_t size) { CStateRecord::Allocator.deallocate((uint8 *)block, size); }
 	void operator delete(void *block, int /* blockUse */, char const* /* fileName */, int /* lineNumber */)
 	{
 		// TODO: add memory leaks detector
@@ -608,9 +609,19 @@ public:
 	std::vector<CFXPassRecord> Passes;
 	uint					   Steadyness;
 	uint					   NumPasses;
+	// The effect that the parameters are steady for and the passes are recorded from: the effect of a material changes
+	// with how it is drawn (the lightmaps that its factors leave, for one), and nothing else need change with it
+	const CShaderDrvInfosD3D *m_Shader;
+
 public:
-	CFXCache() : Steadyness(0) {}
-	void begin(CShaderDrvInfosD3D *si, class CDriverD3D *driver);
+	CFXCache()
+	    : Steadyness(0)
+	    , NumPasses(0)
+	    , m_Shader(nullptr)
+	{
+	}
+	/// Returns the number of passes of the technique of the effect, which the draw applies
+	uint begin(CShaderDrvInfosD3D *si, class CDriverD3D *driver);
 	void applyPass(class CDriverD3D &drv, CShaderDrvInfosD3D *si, uint passIndex);
 	void end(CShaderDrvInfosD3D *si);
 	void reset();
@@ -703,6 +714,8 @@ public:
 		H_AUTO_D3D(CMaterialDrvInfosD3D_CMaterialDrvInfosD3D);
 		PixelShader = NULL;
 		PixelShaderUnlightedNoVertexColor = NULL;
+		SpecularEnabled = FALSE;
+		memset(&Material, 0, sizeof(Material));
 		std::fill(RGBPipe, RGBPipe + IDRV_MAT_MAXTEXTURES, true);
 		std::fill(AlphaPipe, AlphaPipe + IDRV_MAT_MAXTEXTURES, true);
 		FXCache = NULL;
@@ -862,6 +875,10 @@ public:
 	virtual void			endDialogMode();
 	virtual bool			activate();
 	virtual bool			isActive ();
+	virtual bool			isWindowMinimized() const;
+	virtual void			restoreWindow();
+	virtual void			setMinimizedWindowPictureSupplied(bool supplied);
+	virtual bool			isMinimizedWindowPictureWanted() const;
 	virtual	bool			initVertexBufferHard(uint agpMem, uint vramMem);
 
 	// Windows interface
@@ -932,7 +949,7 @@ public:
 	// Buffer
 	virtual bool			clear2D(CRGBA rgba);
 	virtual bool			clearZBuffer(float zval=1);
-	virtual bool			clearStencilBuffer(float stencilval=0);
+	virtual bool			clearStencilBuffer(sint stencilval=0);
 	virtual void			setColorMask (bool bRed, bool bGreen, bool bBlue, bool bAlpha);
 	virtual bool			swapBuffers();
 	virtual void			getBuffer (CBitmap &bitmap);	// Only 32 bits back buffer supported
@@ -979,6 +996,8 @@ public:
 	virtual float			getClipSpaceZMin() const { return 0.f; }
 	virtual void			setupViewMatrix(const CMatrix& mtx);
 	virtual void			setupViewMatrixEx(const CMatrix& mtx, const CVector &cameraPos);
+	// Sets _D3DSpecularWorldTex for the view mtx (the parameter of setupViewMatrix and setupViewMatrixEx)
+	void setupSpecularWorldTex(const CMatrix &mtx);
 	virtual void			setupModelMatrix(const CMatrix& mtx);
 	virtual CMatrix			getViewMatrix() const;
 	virtual	void			forceNormalize(bool normalize);
@@ -1015,10 +1034,12 @@ public:
 	virtual	void			flush();
 
 	// Profile
+	// clang-format off
 	virtual	void			profileRenderedPrimitives(CPrimitiveProfile &pIn, CPrimitiveProfile &pOut);
 	virtual	uint32			profileAllocatedTextureMemory();
 	virtual	uint32			profileSetupedMaterials() const;
 	virtual	uint32			profileSetupedModelMatrix() const;
+	virtual	uint32			profileSetupedLights() const;
 	virtual void			enableUsedTextureMemorySum (bool enable);
 	virtual uint32			getUsedTextureMemory() const;
 	virtual	void			startProfileVBHardLock();
@@ -1027,11 +1048,14 @@ public:
 	virtual	void			startProfileIBLock();
 	virtual	void			endProfileIBLock(std::vector<std::string> &result);
 	virtual	void			profileIBAllocation(std::vector<std::string> &result);
+	// clang-format on
 	//virtual	void			profileIBAllocation(std::vector<std::string> &result);
 
 	// Misc
 	virtual TMessageBoxId	systemMessageBox (const char* message, const char* title, TMessageBoxType type=okType, TMessageBoxIcon icon=noIcon);
 	virtual uint64			getSwapBufferCounter() const { return _SwapBufferCounter; }
+	virtual bool			isTripleBufferPipelined() const { return true; }
+	virtual uint64			getSwapBufferInFlight() const { return (_SwapBufferCounter > _MaxFrameLatency) ? _SwapBufferCounter - _MaxFrameLatency : 0; }
 
 	// Inputs
 	virtual void			showCursor (bool b);
@@ -1050,22 +1074,42 @@ public:
 	// Change default scale for all cursors
 	virtual void			setCursorScale(float scale);
 
+	// clang-format off
 	// Lights
+	/// IDriver::DiagnosticFewerLights
+	virtual uint32			setDiagnostics(uint32 options);
+	/// The lights the device lights at a time, as far as the driver has slots for them (MaxLight)
 	virtual uint			getMaxLight () const;
 	virtual void			setLight (uint8 num, const CLight& light);
 	virtual void			enableLight (uint8 num, bool enable=true);
 	virtual void			setLightMapDynamicLight (bool enable, const CLight& light);
 	// todo hulud d3d light
 	virtual void			setPerPixelLightingLight(CRGBA /* diffuse */, CRGBA /* specular */, float /* shininess */) {}
+
+	virtual void			enableLightTableMode(bool enable);
+	virtual void			setLightTableSize(uint count);
+	virtual void			setLightTableEntry(uint index, const CLight &light);
+	virtual void			setLights(
+		const sint16 *tableIndices,
+		const uint8 *factors,
+		uint numLights,
+		uint numPerPixelLights,
+		NLMISC::CRGBA ambient,
+		bool attenuationInFactors);
+	// clang-format on
+
 	virtual void			setAmbientColor (CRGBA color);
 
 	// Fog
 	virtual	bool			fogEnabled();
 	virtual	void			enableFog(bool enable);
 	virtual	void			setupFog(float start, float end, CRGBA color);
+	virtual	void			setupFogMode(TFogMode mode = FogLinear, float density = 1.f);
 	virtual	float			getFogStart() const;
 	virtual	float			getFogEnd() const;
 	virtual	CRGBA			getFogColor() const;
+	virtual	TFogMode		getFogMode() const;
+	virtual	float			getFogDensity() const;
 
 	// Texture addressing modes
 	// todo hulud d3d adressing mode
@@ -1073,6 +1117,9 @@ public:
 	virtual	bool			supportMADOperator() const;
 	// todo hulud d3d adressing mode
 	virtual bool			supportWaterShader() const;
+
+	virtual bool			cubemapZPositiveForward() const { return true; }
+
 	// todo hulud d3d adressing mode
 	virtual bool			supportTextureAddrMode(CMaterial::TTexAddressingMode /* mode */) const {return false;};
 	// todo hulud d3d adressing mode
@@ -1083,6 +1130,7 @@ public:
 	virtual bool			isEMBMSupportedAtStage(uint stage) const;
 	virtual void			setEMBMMatrix(const uint stage, const float mat[4]);
 	virtual bool			supportPerPixelLighting(bool /* specular */) const {return false;};
+	virtual bool			supportWorldSpacePPL() const { return false; }
 
 	// index offset support
 	virtual bool			supportIndexOffset() const { return true; /* always supported with D3D driver */ }
@@ -1093,6 +1141,7 @@ public:
 	virtual	NLMISC::CRGBA	getBlendConstantColor() const;
 
 	// Monitor properties
+	virtual bool			supportMonitorColorProperties () const;
 	virtual bool			setMonitorColorProperties (const CMonitorColorProperties &properties);
 
 	// Polygon smoothing
@@ -1265,6 +1314,9 @@ public:
 	virtual void			stencilFunc(TStencilFunc stencilFunc, int ref, uint mask);
 	virtual void			stencilOp(TStencilOp fail, TStencilOp zfail, TStencilOp zpass);
 	virtual void			stencilMask(uint mask);
+
+	virtual void			enableClipPlane(uint index, bool enable);
+	virtual void			setClipPlane(uint index, const NLMISC::CPlane &plane);
 
 	uint32					getMaxVertexIndex() const { return _MaxVertexIndex; }
 
@@ -1464,7 +1516,7 @@ public:
 		IDirect3DVertexBuffer9			*VertexBuffer;
 		UINT							Offset;
 		UINT							Stride;
-		CVertexBuffer::TPreferredMemory	PrefferedMemory;
+		CVertexBuffer::TBufferUsage		PrefferedMemory;
 		DWORD							Usage; // d3d vb usage
 		uint							ColorOffset; // Fix for Radeon 7xxx series (see remark in CDriverD3D::createVertexDeclaration)
 		virtual void apply(CDriverD3D *driver);
@@ -1513,6 +1565,7 @@ public:
 			Enabled = false;
 			SettingsTouched = false;
 			EnabledTouched = true;
+			FollowsCamera = false;
 			Light.Type = D3DLIGHT_POINT;
 			Light.Range = 1;
 			Light.Falloff = 1;
@@ -1528,11 +1581,16 @@ public:
 			Light.Theta = 0;
 			Light.Phi = 0;
 		}
+		// clang-format off
 		uint8				LightIndex;
 		bool				SettingsTouched;
 		bool				EnabledTouched;
 		bool				Enabled;
+		// The light is a light of the driver, with its position in the world: the device has it relative to
+		// the camera position (_PZBCameraPos), and is given it again when that changes
+		bool				FollowsCamera;
 		D3DLIGHT9			Light;
+		// clang-format on
 		virtual void apply(CDriverD3D *driver);
 	};
 
@@ -1582,7 +1640,8 @@ public:
 	friend class CVolatileIndexBuffer;
 
 	// Init render states
-	void initRenderVariables();
+	// false when the internal shaders could not be created
+	bool initRenderVariables();
 
 	// Reset render states
 	void resetRenderVariables();
@@ -1606,6 +1665,11 @@ public:
 
 	// Update all modified render states, assume current material is still alive
 	void updateRenderVariablesInternal();
+
+	// Upload user clip plane equations in the convention required by the
+	// pipeline about to draw (world space for fixed function, clip space
+	// when a vertex shader is bound). Called from updateRenderVariablesInternal().
+	void updateClipPlanes();
 
 	// Reset the driver, release the lost resources
 	bool reset (const GfxMode& mode);
@@ -1687,7 +1751,7 @@ public:
 
 		CTextureIndexState &_textureState = _TextureIndexStateCache[stage];
 		#ifdef NL_D3D_USE_RENDER_STATE_CACHE
-			NL_D3D_CACHE_TEST(CacheTest_TextureIndexMode, _textureState.TexGen = (texGenEnabled || _textureState.TexGenMode != value))
+			NL_D3D_CACHE_TEST(CacheTest_TextureIndexMode, _textureState.TexGen != texGenEnabled || _textureState.TexGenMode != value)
 		#endif // NL_D3D_USE_RENDER_STATE_CACHE
 		{
 			// Ref on the state
@@ -1921,7 +1985,7 @@ public:
 	}
 
 	// Set the vertex buffer
-	inline void setVertexBuffer (IDirect3DVertexBuffer9 *vertexBuffer, UINT offset, UINT stride, bool useVertexColor, uint size, CVertexBuffer::TPreferredMemory pm, DWORD usage, uint colorOffset)
+	inline void setVertexBuffer (IDirect3DVertexBuffer9 *vertexBuffer, UINT offset, UINT stride, bool useVertexColor, uint size, CVertexBuffer::TBufferUsage pm, DWORD usage, uint colorOffset)
 	{
 		H_AUTO_D3D(CDriverD3D_setVertexBuffer);
 		nlassert (_DeviceInterface);
@@ -2064,6 +2128,9 @@ public:
 		{
 			theMatrix.Matrix = matrix;
 			touchRenderVariable (&theMatrix);
+			// Clip plane equations uploaded in clip space (shader mode) depend on view/projection
+			if (type == D3DTS_VIEW || type == D3DTS_PROJECTION)
+				++_ViewProjId;
 		}
 	}
 
@@ -2149,6 +2216,12 @@ public:
 
 	bool isDepthFormatOk(UINT adapter, D3DDEVTYPE rasterizer, D3DFORMAT DepthFormat, D3DFORMAT AdapterFormat, D3DFORMAT BackBufferFormat);
 	bool isTextureFormatOk(UINT adapter, D3DDEVTYPE rasterizer, D3DFORMAT TextureFormat, D3DFORMAT AdapterFormat);
+
+protected:
+	// What only this driver knows of its display, for the report of the driver (IDriver::getDriverReport)
+	virtual void fillDriverReport(CDriverReport &report) const;
+
+public:
 	bool fillPresentParameter (D3DPRESENT_PARAMETERS &parameters, D3DFORMAT &adapterFormat, const GfxMode& mode, const D3DDISPLAYMODE &adapterMode);
 
 	// *** Texture helper
@@ -2183,10 +2256,41 @@ public:
 
 	// *** Multipass helpers
 
-	void initInternalShaders();
+	/** Creates the internal effects that this device draws with: the ones of the lightmaps, and those of the
+	 * clouds and the water where the scene uses them (supportCloudRenderSinglePass, supportWaterShader). False
+	 * when one cannot be created or has no technique this device can run: m_InternalEffectError says which and
+	 * why, for the one message of the refused display. */
+	bool initInternalShaders();
+	// The first internal effect that failed, and why, in the words of the refusal of the display
+	std::string m_InternalEffectError;
+	bool m_InternalEffectNotCreated;
+	// The first internal effect that failed has techniques with pixel shaders only, and the driver has them disabled
+	bool m_InternalEffectNoTechniqueWithoutPixelShader;
+	// What made the last effect fail in activeShader (its creation or its techniques), and whether it was its creation
+	std::string m_LastEffectError;
+	bool m_LastEffectNotCreated;
+	bool m_LastEffectNoTechniqueWithoutPixelShader;
+	// The materials whose effect the device has not that were said to fail (bits of TAbsentEffect), for the display
+	uint32 m_AbsentEffectWarned;
+	enum TAbsentEffect
+	{
+		AbsentCloudEffect = 1,
+		AbsentWaterEffect = 2
+	};
+	/// Says once for the display that a material of the cloud or water shader is drawn without its effect, and fails
+	void warnAbsentEffect(TAbsentEffect effect, const char *what);
+	// While the internal effects are created: a failure is said once, by the refusal of the display
+	bool m_QuietEffectErrors;
 	void releaseInternalShaders();
 	bool setShaderTexture (uint textureHandle, ITexture *texture, CFXCache *cache);
+	/// The texture of stage 0 of a LightMap material, or a white one when it has none
+	ITexture *lightMapBaseTexture(const CMaterial &mat);
+	/// The white texture of lightMapBaseTexture
+	NLMISC::CSmartPtr<ITexture> m_WhiteTexture;
 
+	/** Chooses the technique of an effect that activeShader has just created, and makes the driver the state
+	 * manager of the effect. False when no technique of the effect is valid on this device (the log names it).
+	 */
 	bool validateShader(CD3DShaderFX *shader);
 
 	void activePass (uint pass)
@@ -2220,9 +2324,6 @@ public:
 		H_AUTO_D3D(CDriverD3D_beginMultiPass);
 		if (_CurrentShader)
 		{
-			// Does the shader validated ?
-			validateShader(_CurrentShader);
-
 			// Init default state value
 			uint i;
 			for (i=0; i<MaxTexture; i++)
@@ -2238,7 +2339,8 @@ public:
 			if (_CurrentMaterialInfo->FXCache)
 			{
 				nlassert(_CurrentMaterialInfo);
-				_CurrentMaterialInfo->FXCache->begin(drvInfo, this);
+				// the draw applies the passes of this effect, not those of the effect before
+				_CurrentShaderPassCount = _CurrentMaterialInfo->FXCache->begin(drvInfo, this);
 			}
 			else
 			{
@@ -2335,6 +2437,15 @@ private:
 	bool					_Maximized;
 	bool					_WindowFocus;
 	bool					_HandlePossibleSizeChangeNextSize;
+	// The pictures of the minimized window that the driver supplies to the desktop compositor, out of the
+	// frames in the back buffer
+	NLMISC::CWinMinimizedPicture	m_MinimizedPicture;
+	// The desktop compositor shows a picture of the minimized window (see isMinimizedWindowPictureWanted)
+	bool					m_MinimizedPictureMode;
+	// It was said in the log that the back buffer cannot be read
+	bool					m_MinimizedPictureUnreadableReported;
+	// At the swap: the frame in the back buffer is handed over as a picture, when one is due
+	void					takeMinimizedPicture();
 	GfxMode					_CurrentMode;
 	uint					_Interval;
 	bool					_FullScreen;
@@ -2433,6 +2544,8 @@ private:
 	float					_FrustumZFar;
 	float					_FogStart;
 	float					_FogEnd;
+	TFogMode				_FogMode;
+	float					_FogDensity;
 
 	// Vertex memory available
 	uint32					_AGPMemoryAllocated;
@@ -2445,6 +2558,7 @@ private:
 	bool					_TextureCubeSupported;
 	bool					_VertexProgram;
 	bool					_PixelProgram;
+	uint16					_VertexProgramVersion;
 	uint16					_PixelProgramVersion;
 	bool					_DisableHardwareVertexProgram;
 	bool					_DisableHardwarePixelProgram;
@@ -2471,13 +2585,16 @@ private:
 	uint					_MaxNumPerStageConstantUnlighted;
 
 	// Profiling
+	// clang-format off
 	CPrimitiveProfile									_PrimitiveProfileIn;
 	CPrimitiveProfile									_PrimitiveProfileOut;
 	uint32												_AllocatedTextureMemory;
 	uint32												_NbSetupMaterialCall;
 	uint32												_NbSetupModelMatrixCall;
+	uint32												m_NbSetupLightCall;
 	bool												_SumTextureMemoryUsed;
 	std::set<CTextureDrvInfosD3D*>						_TextureUsed;
+	// clang-format on
 
 	// VBHard Lock Profiling
 	struct	CVBHardProfile
@@ -2644,10 +2761,18 @@ private:
 	CD3DShaderFX					_ShaderCloud;
 	CD3DShaderFX					_ShaderWaterNoDiffuse;
 	CD3DShaderFX					_ShaderWaterDiffuse;
+	// Calculated reflectivity variants (ps_2_0 derives the blend alpha
+	// from the per-vertex reflectivity base + reflection luma; the ps_1_x
+	// techniques keep the flat reflection alpha)
+	CD3DShaderFX					_ShaderWaterCalcNoDiffuse;
+	CD3DShaderFX					_ShaderWaterCalcDiffuse;
 
 
 	// Backup frame buffer
 	IDirect3DSurface9		*_BackBuffer;
+
+	// A render target without area was refused and reported (setRenderTarget reports it once)
+	bool					m_ZeroAreaRenderTargetReported;
 
 	// Static bitmap buffer to convert rgba to bgra
 	static std::vector<uint8>	_TempBuffer;
@@ -2656,6 +2781,7 @@ private:
 	static const uint32		ReleaseVersion;
 
 	uint64 _SwapBufferCounter;
+	uint64 _MaxFrameLatency;
 
 	// occlusion query
 	bool						_OcclusionQuerySupported;
@@ -2681,6 +2807,21 @@ private:
 	DWORD			_CurStencilOpZFail;
 	DWORD			_CurStencilOpZPass;
 	DWORD			_CurStencilWriteMask;
+	DWORD			_CurClipPlaneEnable;
+
+	// User clip planes, stored in (PZB-adjusted) NeL world space. D3D9
+	// interprets SetClipPlane equations in WORLD space with the fixed
+	// function pipeline but in CLIP space when a vertex shader is bound,
+	// so updateClipPlanes() (re)uploads the equations in the convention of
+	// the pipeline about to draw — refreshed when the equations, the
+	// pipeline type, or (in shader mode) the view/projection change.
+	enum { MaxClipPlane = 6 };
+	float			_ClipPlaneWorld[MaxClipPlane][4];
+	uint			_ClipPlaneSetMask;		// planes with a valid equation
+	bool			_ClipPlaneDirty;		// equations changed since last upload
+	bool			_ClipPlaneShaderMode;	// convention currently uploaded
+	uint			_ClipPlaneViewProjId;	// _ViewProjId at last shader-mode upload
+	uint			_ViewProjId;			// bumped when view/projection matrices change
 
 public:
 
@@ -2696,11 +2837,39 @@ public:
 	// this is the backup of standard lighting (cause GL states may be modified by Lightmap Dynamic Lighting)
 	CLight						_UserLight0;
 	bool						_UserLightEnable[MaxLight];
+	// Light table
+	bool						_LightTableMode;
+	std::vector<CLight>			_LightTable;
+	// clang-format off
+	/// What a light slot holds since setLights() set it up from an entry of the table, for setLights() to
+	/// leave a slot that it would set up the same. A setup of the slot by anything else (setLightInternal,
+	/// the effects) and a change of the entry (forgetLightTableEntries) clear Valid.
+	struct CLightTableSlot
+	{
+		bool			Valid;
+		sint16			TableIndex;
+		uint8			Factor;
+		bool			AttenuationInFactors;
+		NLMISC::CRGBA	Ambient;	// the ambient of the object, for slot 0
+		CLightTableSlot() : Valid(false), TableIndex(-1), Factor(0), AttenuationInFactors(false), Ambient(0, 0, 0, 0) { }
+	};
+	CLightTableSlot				m_LightTableSlot[MaxLight];
+	// IDriver::TDiagnostic bits (setDiagnostics), taken when the device is created
+	uint32						m_Diagnostics;
+	/// The slot that _UserLight0 is, when setLights() set it up: slot 0 holds it again at the end of a lightmap
+	CLightTableSlot				m_UserLight0Slot;
+	/// The slots that hold an entry of the table from first to end (excluded) no longer hold what they did
+	void						forgetLightTableEntries(uint first, uint end);
+	/// No slot holds what setLights() set it up with
+	void						forgetLightTableSlots();
 	// methods to enable / disable DX light, without affecting _LightMapDynamicLight*, or _UserLight0*
 	void			setLightInternal(uint8 num, const CLight& light);
 	void			enableLightInternal(uint8 num, bool enable);
+	// The device is given again the lights that follow the camera, relative to the camera position that is set next
+	void			lightsFollowCamera();
 	// on/off Lights for LightMap mode: only the first light is enabled in lightmap mode
 	void			setupLightMapDynamicLighting(bool enable);
+	// clang-format on
 
 	TCullMode		_CullMode;
 
@@ -2723,6 +2892,10 @@ public:
 	// Test if cursor is in the client area. always true when software cursor is used and window visible
 	// (displayed in software when DirectInput is used)
 	bool isSystemCursorInClientArea();
+
+	// Whether the driver may move the system cursor, which is the user's: only for a window that is activated
+	// (setWindowActivation) and in the foreground
+	bool mayMoveSystemCursor();
 
 	// Check if RGBA cursors are supported
 	bool isAlphaBlendedCursorSupported();

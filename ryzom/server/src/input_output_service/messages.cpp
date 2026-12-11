@@ -1,6 +1,9 @@
 // Ryzom - MMORPG Framework <http://dev.ryzom.com/projects/ryzom/>
 // Copyright (C) 2010  Winch Gate Property Limited
 //
+// This source file has been modified by the following contributors:
+// Copyright (C) 2021  Jan BOON (Kaetemi) <jan.boon@kaetemi.be>
+//
 // This program is free software: you can redistribute it and/or modify
 // it under the terms of the GNU Affero General Public License as
 // published by the Free Software Foundation, either version 3 of the
@@ -26,6 +29,8 @@
 #include "server_share/memc_wrapper.h"
 
 #include "input_output_service.h"
+#include "server_share/client_refusal.h"
+#include "server_share/client_text.h"
 /*#include "game_share/tick_event_handler.h"
 #include "game_share/msg_client_server.h"
 #include "game_share/mode_and_behaviour.h" //TEMP!!!
@@ -131,6 +136,11 @@ void cbImpulsionChat( CMessage& msgin, const string &serviceName, TServiceId ser
 		return;
 	}
 
+	if (refuseClientTextTooLong(sender, "STRING:CHAT", ucstr, serviceId))
+		return;
+	if (!IOS->getChatManager().acceptChatLine(TheDataset.getDataSetRow(sender)))
+		return;
+
 	// Do a general filtering on client input
 	ucstr = IOS->getChatManager().filterClientInput(ucstr);
 
@@ -171,6 +181,11 @@ void cbImpulsionChatTeam( CMessage& msgin, const string &serviceName, TServiceId
 		nlwarning("<impulsionChatTeam> %s",e.what());
 		return;
 	}
+
+	if (refuseClientTextTooLong(sender, "STRING:CHAT_TEAM", ucstr, serviceId))
+		return;
+	if (!IOS->getChatManager().acceptChatLine(TheDataset.getDataSetRow(sender)))
+		return;
 
 	// Do a general filtering on client input
 	ucstr = IOS->getChatManager().filterClientInput(ucstr);
@@ -256,6 +271,13 @@ void cbChatShare(CMessage &msgin, const string &serviceName, TServiceId serviceI
 	}
 	const CChatGroup::TGroupType group = (CChatGroup::TGroupType)chatMode;
 
+	// a shared message is a chat line like STRING:CHAT and STRING:TELL, held to the same rate (ChatLineBurst)
+	if (!cm.acceptChatLine(TheDataset.getDataSetRow(sender)))
+	{
+		cm.sendQuoteResult(sender, requestId, false);
+		return;
+	}
+
 	for (std::vector<CChatMessagePart>::iterator it = message.Parts.begin(); it != message.Parts.end(); ++it)
 	{
 		if (it->Type == CChatMessagePart::Text)
@@ -330,6 +352,11 @@ void cbImpulsionTell( CMessage& msgin, const string &serviceName, TServiceId ser
 		nlwarning("<impulsionTell> %s",e.what());
 		return;
 	}
+
+	if (refuseClientTextTooLong(sender, "STRING:TELL", str, serviceId))
+		return;
+	if (!IOS->getChatManager().acceptChatLine(TheDataset.getDataSetRow(sender)))
+		return;
 
 	// Do a general filtering on client input
 	str = IOS->getChatManager().filterClientInput(str);
@@ -544,8 +571,12 @@ void cbImpulsionAfkTxt( CMessage& msgin, const string &serviceName, TServiceId s
 		return;
 	}
 
-	// Do a general filtering on client input
-	afkTxt = IOS->getChatManager().filterClientInputColorCode(afkTxt);
+	if (refuseClientTextTooLong(sender, "STRING:AFK_TXT", afkTxt, serviceId))
+		return;
+
+	// Do a general filtering on client input, as for chat: the text is sent to whoever tells the player, and a
+	// leading '&' would let it pass for a system message ('&SYS&')
+	afkTxt = IOS->getChatManager().filterClientInput(afkTxt);
 
 	CCharacterInfos * charInfos = IOS->getCharInfos( sender );
 	if( charInfos != NULL )
@@ -1666,15 +1697,46 @@ void cbCustomEmote( CMessage& msgin, const string &serviceName, TServiceId servi
 		msgin.serial(sender);
 		msgin.serial(emoteCustomText);
 
-		// filter emote text
-		emoteCustomText = IOS->getChatManager().filterClientInputColorCode(emoteCustomText);
-
 		// get the player
 		if ( sender == TDataSetRow::createFromRawIndex(INVALID_DATASET_ROW) )
 		{
 			nlwarning("<cbCustomEmote> ignoring emote because PC %x Invalid", sender.getIndex());
 			return;
 		}
+
+		// The stock client sends "&EMT&", its display name (the name without title and home shard), a space and the
+		// text. The receivers show a line that starts with a category as it is, without a sender name, so the category
+		// and the name are made here: a line can pass neither for a system message nor for another character's emote.
+		const CEntityId senderId = TheDataset.getEntityId(sender);
+		static const ucstring s_EmotePrefix("&EMT&");
+		if (emoteCustomText.compare(0, s_EmotePrefix.size(), s_EmotePrefix) != 0)
+		{
+			nlwarning("HACK: %s sent a custom emote that does not start with &EMT&, refused", senderId.toString().c_str());
+			reportRefusedClientMessage(senderId);
+			return;
+		}
+		CCharacterInfos *senderInfos = IOS->getCharInfos(senderId);
+		if (senderInfos == NULL)
+		{
+			nlwarning("<cbCustomEmote> ignoring emote because %s has no character infos", senderId.toString().c_str());
+			return;
+		}
+		ucstring senderName = senderInfos->ShortName;
+		ucstring::size_type shardPos = senderName.find('(');
+		if (shardPos != ucstring::npos)
+			senderName = senderName.substr(0, shardPos);
+		// the client's name is the sender's (a name set by a command can contain spaces), or ends at the first space; a
+		// general filtering on the text, as for chat
+		ucstring::size_type textPos;
+		if (emoteCustomText.compare(s_EmotePrefix.size(), senderName.size() + 1, senderName + ucstring(" ")) == 0)
+			textPos = s_EmotePrefix.size() + senderName.size();
+		else
+			textPos = emoteCustomText.find(' ', s_EmotePrefix.size());
+		ucstring text = (textPos == ucstring::npos) ? ucstring() : emoteCustomText.substr(textPos + 1);
+		text = IOS->getChatManager().filterClientInput(text);
+		emoteCustomText = s_EmotePrefix + senderName + ucstring(" ") + text;
+		if (!cm.acceptChatLine(sender))
+			return;
 		// send the phrase
 		cm.sendEmoteCustomTextToAll(sender, emoteCustomText);
 	}
@@ -1729,7 +1791,7 @@ void cbDynChatAddChan(CMessage& msgin, const string &serviceName, TServiceId ser
 			_ChanNames.removeWithB(name);
 		if (_ChanNames.getB(chanID) != NULL)
 			_ChanNames.removeWithA(chanID);
-		_ChanNames.add(chanID, name);
+			_ChanNames.add(chanID, name);
 		nlinfo("cbDynChatAddChan: add channel %s",chanID.toString().c_str());
 	}
 }
@@ -1821,6 +1883,11 @@ void cbDynChatAddSessionWithName(CMessage& msgin, const string &serviceName, TSe
 		return;
 	}
 	CCharacterInfos* cInfo = IOS->getCharInfos(clientName);
+	if (cInfo == NULL)
+	{
+		nlwarning("<cbDynChatAddSessionWithName> unknown character '%s', session not changed", clientName.toUtf8().c_str());
+		return;
+	}
 	client = cInfo->DataSetIndex;
 	if(client.isValid())
 	{
@@ -1872,6 +1939,11 @@ void cbDynChatRemoveSessionWithName(CMessage& msgin, const string &serviceName, 
 	msgin.serial(chan);
 	msgin.serial(clientName);
 	CCharacterInfos* cInfo = IOS->getCharInfos(clientName);
+	if (cInfo == NULL)
+	{
+		nlwarning("<cbDynChatRemoveSessionWithName> unknown character '%s', session not changed", clientName.toUtf8().c_str());
+		return;
+	}
 	client = cInfo->DataSetIndex;
 	if(client.isValid())
 	{
@@ -1988,7 +2060,7 @@ void cbDynChatServiceChat(CMessage& msgin, const string &serviceName, TServiceId
 
 	// send the message to all the player in this chat
 	CDynChatSession *dcc = chan->getFirstSession();
-	if(!dcc) nlwarning(("nobody hears on channel "+chanID.toString()).c_str());
+	if(!dcc) nlwarning("%s", ("nobody hears on channel "+chanID.toString()).c_str());
 
 	while (dcc)
 	{

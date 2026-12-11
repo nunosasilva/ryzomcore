@@ -1,5 +1,5 @@
 // Ryzom - MMORPG Framework <http://dev.ryzom.com/projects/ryzom/>
-// Copyright (C) 2010-2018  Winch Gate Property Limited
+// Copyright (C) 2010-2021  Winch Gate Property Limited
 //
 // This source file has been modified by the following contributors:
 // Copyright (C) 2013-2014  Laszlo KIS-ADAM (dfighter) <dfighter1985@gmail.com>
@@ -33,6 +33,7 @@
 #include "nel/gui/view_renderer.h"
 #include "nel/gui/db_manager.h"
 #include "nel/gui/interface_factory.h"
+#include "nel/gui/action_handler.h"
 
 using namespace std;
 using namespace NLMISC;
@@ -51,8 +52,8 @@ namespace NLGUI
 	/////////////
 
 	sint32         CGroupEditBox::_SelectCursorPos = 0;
-	CGroupEditBox *CGroupEditBox::_MenuFather = NULL;
-	CGroupEditBox::IComboKeyHandler* CGroupEditBox::comboKeyHandler = NULL;
+	CGroupEditBox *CGroupEditBox::_MenuFather = nullptr;
+	CGroupEditBox::IComboKeyHandler* CGroupEditBox::comboKeyHandler = nullptr;
 
 	// The OS clipboard contains only text; keep its tags locally.
 	struct CTextClipboard
@@ -140,7 +141,8 @@ namespace NLGUI
 									_FirstVisibleChar(0),
 									_LastVisibleChar(0),
 									_SelectingText(false),
-									_ViewText(NULL),
+									_ViewText(nullptr)
+        ,
 									_HadTextTags(false),
 									_InputRevision(0),
 									_MaxHistoric(0),
@@ -178,7 +180,7 @@ namespace NLGUI
 	// ----------------------------------------------------------------------------
 	CGroupEditBox::~CGroupEditBox()
 	{
-		if (this == _CurrSelection) _CurrSelection = NULL;
+		if (this == _CurrSelection) _CurrSelection = nullptr;
 		if (CWidgetManager::getInstance()->getCaptureKeyboard() == this || CWidgetManager::getInstance()->getOldCaptureKeyboard() == this)
 		{
 			CWidgetManager::getInstance()->resetCaptureKeyboard();
@@ -549,8 +551,8 @@ namespace NLGUI
 	xmlNodePtr CGroupEditBox::serialize( xmlNodePtr parentNode, const char *type ) const
 	{
 		xmlNodePtr node = CInterfaceGroup::serialize( parentNode, type );
-		if( node == NULL )
-			return NULL;
+		if( node == nullptr)
+			return nullptr;
 
 		xmlSetProp( node, BAD_CAST "type", BAD_CAST "edit_box" );
 		xmlSetProp( node, BAD_CAST "onchange", BAD_CAST _AHOnChange.c_str() );
@@ -646,7 +648,7 @@ namespace NLGUI
 		if (! CInterfaceGroup::parse(cur,parentGroup) )
 		{
 			string tmp = "cannot parse view:"+getId()+", parent:"+parentGroup->getId();
-			nlinfo(tmp.c_str());
+			nlinfo("%s", tmp.c_str());
 			return false;
 		}
 
@@ -792,6 +794,9 @@ namespace NLGUI
 		// Display the selection if needed
 		if (_CurrSelection == this && _SelectCursorPos!=_CursorPos)
 		{
+			// flush so that selection quad is covering text
+			rVR.flush();
+
 			sint32	blankTextId= rVR.getBlankTextureId();
 			CRGBA	col= _BackSelectColor;
 			col.A= CWidgetManager::getInstance()->getGlobalColorForContent().A;
@@ -927,7 +932,7 @@ namespace NLGUI
 		if (CViewRenderer::getInstance()->getDriver()->pasteTextFromClipboard(sString))
 		{
 			const ::u32string text = CUtfStringView(sString).toUtf32();
-			const std::vector<CTextTag> *textTags = NULL;
+			const std::vector<CTextTag> *textTags = nullptr;
 			// Keep tags only when the pasted text exactly matches the copied text.
 			if (text == TextClipboard.Text)
 				textTags = &TextClipboard.TextTags;
@@ -948,7 +953,7 @@ namespace NLGUI
 		stopParentBlink();
 		makeTopWindow();
 
-		if (_CurrSelection != NULL && _CurrSelection != this)
+		if (_CurrSelection != nullptr && _CurrSelection != this)
 			nlwarning("Selection can only be on focus");
 		const sint32 insertionStart = _CurrSelection == this ?
 			min(_CursorPos, _SelectCursorPos) : _CursorPos;
@@ -968,7 +973,7 @@ namespace NLGUI
 		}
 		if (!writeString(str, true, false, !tagged))
 			return false;
-		_CurrSelection = NULL;
+		_CurrSelection = nullptr;
 		_SelectCursorPos = _CursorPos;
 
 		if (tagged)
@@ -1030,7 +1035,7 @@ namespace NLGUI
 			{
 				for (sint k = 0; k < length; ++k)
 				{
-					if (isdigit(str[k]) || str[k]== ' ' ||
+					if ((str[k] < 0x80 && isdigit((int)str[k])) || str[k]== ' ' ||
 						(_EntryType==PositiveFloat && str[k]=='.') )
 					{
 						if (!isFiltered(str[k]))
@@ -1046,7 +1051,7 @@ namespace NLGUI
 			{
 				for (sint k = 0; k < length; ++k)
 				{
-					if (isdigit(str[k]) || str[k]== ' ' || str[k]== '-' ||
+					if ((str[k] < 0x80 && isdigit((int)str[k])) || str[k]== ' ' || str[k]== '-' ||
 						(_EntryType==Float && str[k]=='.') )
 					{
 						if (!isFiltered(str[k]))
@@ -1128,8 +1133,8 @@ namespace NLGUI
 			}
 		}
 		length = (sint)toAppend.size();
-		sint32 minPos;
-		sint32 maxPos;
+		sint32	minPos;
+		sint32	maxPos;
 		if (_CurrSelection == this)
 		{
 			minPos = min(_CursorPos, _SelectCursorPos);
@@ -1169,6 +1174,12 @@ namespace NLGUI
 		if (toAdd.empty() && (!replace || minPos == maxPos))
 			return true;
 
+		// a pasted number is refused when out of bounds, like a typed digit
+		const ::u32string previousInput = _InputString;
+		const std::vector<CTextTag> previousTextTags = _TextTags;
+		const sint32 previousCursorPos = _CursorPos;
+		const sint32 previousSelectCursorPos = _SelectCursorPos;
+
 		if (replace)
 		{
 			updateTextTags(minPos, maxPos - minPos, (uint32)toAdd.length());
@@ -1193,8 +1204,41 @@ namespace NLGUI
 				_SelectCursorPos = maxPos+(sint32)toAdd.length();
 			}
 		}
+
+		if (!isWithinBounds(_InputString))
+		{
+			_InputString = previousInput;
+			_TextTags = previousTextTags;
+			_CursorPos = previousCursorPos;
+			_SelectCursorPos = previousSelectCursorPos;
+			return false;
+		}
 		++_InputRevision;
 		return true;
+	}
+
+	// ----------------------------------------------------------------------------
+	bool CGroupEditBox::isWithinBounds(const ::u32string &str) const
+	{
+		bool bounded = (_EntryType == Integer && (_IntegerMinValue != INT_MIN || _IntegerMaxValue != INT_MAX))
+			|| (_EntryType == PositiveInteger && (_PositiveIntegerMinValue != 0 || _PositiveIntegerMaxValue != UINT_MAX));
+		if (!bounded)
+			return true;
+
+		// a string without digits counts as 0, digits that do not parse are a number too large for the type
+		std::string utf8 = CUtfStringView(str).toUtf8();
+		bool hasDigits = utf8.find_first_of("0123456789") != std::string::npos;
+		if (_EntryType == Integer)
+		{
+			sint32 value;
+			if (!fromString(utf8, value) && hasDigits)
+				return false;
+			return value >= _IntegerMinValue && value <= _IntegerMaxValue;
+		}
+		uint32 value;
+		if (!fromString(utf8, value) && hasDigits)
+			return false;
+		return value >= _PositiveIntegerMinValue && value <= _PositiveIntegerMaxValue;
 	}
 
 	// ----------------------------------------------------------------------------
@@ -1206,14 +1250,14 @@ namespace NLGUI
 			case KeyESCAPE:
 				_CurrentHistoricIndex= -1;
 				// stop selection
-				_CurrSelection = NULL;
+				_CurrSelection = nullptr;
 				_CursorAtPreviousLineEnd = false;
 				if (_ClearOnEscape)
 				{
 					setInputStringRef(::u32string());
 					triggerOnChangeAH();
 				}
-				CWidgetManager::getInstance()->setCaptureKeyboard(NULL);
+				CWidgetManager::getInstance()->setCaptureKeyboard(nullptr);
 			break;
 			case KeyTAB:
 				makeTopWindow();
@@ -1240,10 +1284,10 @@ namespace NLGUI
 					if (NLGUI::CDBManager::getInstance()->getDbProp("UI:SAVE:CHAT:ENTER_DONT_QUIT_CB")->getValue32() == 0)
 					{
 						if(_LooseFocusOnEnter)
-							CWidgetManager::getInstance()->setCaptureKeyboard(NULL);
+							CWidgetManager::getInstance()->setCaptureKeyboard(nullptr);
 					}
 					// stop selection
-					_CurrSelection = NULL;
+					_CurrSelection = nullptr;
 					_CursorAtPreviousLineEnd = false;
 					CAHManager::getInstance()->runActionHandler(_AHOnEnter, this, _AHOnEnterParams);
 				}
@@ -1263,7 +1307,7 @@ namespace NLGUI
 						}
 
 						// if selection is activated, then cut the selection
-						if(_CurrSelection != NULL)
+						if(_CurrSelection != nullptr)
 						{
 							if (_CurrSelection != this)
 							{
@@ -1318,30 +1362,13 @@ namespace NLGUI
 								break;
 						}
 						// verify integer bounds
-						if(_EntryType==Integer && (_IntegerMinValue!=INT_MIN || _IntegerMaxValue!=INT_MAX))
+						if (_EntryType == Integer || _EntryType == PositiveInteger)
 						{
 							// estimate new string
-							::u32string	copyStr= _InputString;
-							::u32string::iterator it = copyStr.begin() + _CursorPos;
-							copyStr.insert(it, c);
-							sint32	value;
-							fromString(CUtfStringView(copyStr).toUtf8(), value);
+							::u32string copyStr = _InputString;
+							copyStr.insert(copyStr.begin() + _CursorPos, c);
 							// if out of bounds, abort char
-							if(value<_IntegerMinValue || value>_IntegerMaxValue)
-								return;
-						}
-						// verify integer bounds
-						if(_EntryType==PositiveInteger && (_PositiveIntegerMinValue!=0 || _PositiveIntegerMaxValue!=UINT_MAX))
-						{
-							// estimate new string
-							::u32string	copyStr= _InputString;
-							::u32string::iterator it = copyStr.begin() + _CursorPos;
-							copyStr.insert(it, c);
-							// \todo yoyo: this doesn't really work i think....
-							uint32	value;
-							fromString(CUtfStringView(copyStr).toUtf8(), value);
-							// if out of bounds, abort char
-							if(value<_PositiveIntegerMinValue || value>_PositiveIntegerMaxValue)
+							if (!isWithinBounds(copyStr))
 								return;
 						}
 						// verify max num char
@@ -1372,7 +1399,38 @@ namespace NLGUI
 	// ----------------------------------------------------------------------------
 	void CGroupEditBox::handleEventString(const NLGUI::CEventDescriptorKey &rEDK)
 	{
-		appendStringFromClipboard(rEDK.getString(), NULL, 0);
+		appendStringFromClipboard(rEDK.getString(), nullptr, 0);
+	}
+
+	// ----------------------------------------------------------------------------
+	bool CGroupEditBox::handleEventKeyDown(const NLGUI::CEventDescriptorKey &rEDK)
+	{
+		// Standard clipboard / selection shortcuts. Fired at the widget level so
+		// every embedder gets them without an external key-binding layer.
+		if (!rEDK.getKeyCtrl() || rEDK.getKeyAlt())
+			return false;
+		bool hasSel = (_CurrSelection == this) && (_SelectCursorPos != _CursorPos);
+		switch (rEDK.getKey())
+		{
+			case NLMISC::KeyA:
+				setSelectionAll();
+				return true;
+			case NLMISC::KeyC:
+				if (hasSel) copy();
+				return true;
+			case NLMISC::KeyX:
+				if (hasSel)
+				{
+					copy();
+					cutSelection();
+				}
+				return true;
+			case NLMISC::KeyV:
+				paste();
+				return true;
+			default:
+				return false;
+		}
 	}
 
 	// ----------------------------------------------------------------------------
@@ -1458,7 +1516,7 @@ namespace NLGUI
 	{
 		makeTopWindow();
 		// if selection is activated and not same cursors pos, then cut the selection
-		if(_CurrSelection != NULL && _CursorPos != _SelectCursorPos)
+		if(_CurrSelection != nullptr && _CursorPos != _SelectCursorPos)
 		{
 			if (_CurrSelection != this)
 			{
@@ -1485,7 +1543,7 @@ namespace NLGUI
 			{
 				nlwarning("Selection can only be on focus");
 			}
-			_CurrSelection = NULL;
+			_CurrSelection = nullptr;
 		}
 	}
 
@@ -1505,23 +1563,28 @@ namespace NLGUI
 			// KEY EVENT //
 			///////////////
 			const NLGUI::CEventDescriptorKey &rEDK = (const NLGUI::CEventDescriptorKey&)event;
+			bool keyDownHandled = false;
 			switch(rEDK.getKeyEventType())
 			{
 				case NLGUI::CEventDescriptorKey::keychar: handleEventChar(rEDK); break;
 				case NLGUI::CEventDescriptorKey::keystring: handleEventString(rEDK); break;
+				case NLGUI::CEventDescriptorKey::keydown: keyDownHandled = handleEventKeyDown(rEDK); break;
 				default: break;
 			}
 			// update the text
 			setInputStringRef(_InputString);
 
-			// if event of type char or string, consider handle all of them
+			// if event of type char or string, consider handle all of them; a
+			// keydown is only consumed when a shortcut actually fired
 			if( rEDK.getKeyEventType()==NLGUI::CEventDescriptorKey::keychar || rEDK.getKeyEventType()==NLGUI::CEventDescriptorKey::keystring )
+				return true;
+			if( keyDownHandled )
 				return true;
 			// Else filter the EventKeyDown AND EventKeyUp.
 			else
 			{
 				// Look into the input handler Manager if the key combo has to be considered as handled
-				if( ( CGroupEditBox::comboKeyHandler != NULL ) && comboKeyHandler->isComboKeyChat(rEDK) )
+				if( ( CGroupEditBox::comboKeyHandler != nullptr) && comboKeyHandler->isComboKeyChat(rEDK) )
 					return true;
 				else
 					return false;
@@ -1539,10 +1602,10 @@ namespace NLGUI
 			{
 				if (CWidgetManager::getInstance()->getCapturePointerRight() == this)
 				{
-					CWidgetManager::getInstance()->setCapturePointerRight(NULL);
+					CWidgetManager::getInstance()->setCapturePointerRight(nullptr);
 					if (!_ListMenuRight.empty())
 					{
-						if (CCtrlDraggable::getDraggedSheet() == NULL)
+						if (CCtrlDraggable::getDraggedSheet() == nullptr)
 						{
 							_MenuFather = this;
 							CWidgetManager::getInstance()->enableModalWindow (this, _ListMenuRight);
@@ -1562,7 +1625,7 @@ namespace NLGUI
 			{
 				_SelectingText = false;
 				if (_SelectCursorPos == _CursorPos)
-					_CurrSelection = NULL;
+					_CurrSelection = nullptr;
 				
 				return true;
 			}
@@ -1591,7 +1654,7 @@ namespace NLGUI
 				_CursorPos -= (sint32)_Prompt.length();
 				_CursorPos = std::max(_CursorPos, sint32(0));
 				_SelectCursorPos = _CursorPos;
-				_CurrSelection = NULL;
+				_CurrSelection = nullptr;
 
 				return true;
 			}
@@ -1628,7 +1691,7 @@ namespace NLGUI
 				{
 					CWidgetManager::getInstance()->resetCaptureKeyboard();
 					// If a selection was shown, reset it
-					if (_CurrSelection == this) _CurrSelection = NULL;
+					if (_CurrSelection == this) _CurrSelection = nullptr;
 				}
 				CInterfaceGroup::handleEvent(activeEvent);
 			}
@@ -1674,7 +1737,7 @@ namespace NLGUI
 				}
 			}
 			if ((_TextTags.empty() && !_HadTextTags) || _EntryType == Password)
-				_ViewText->setText(usTmp);
+				_ViewText->setText (usTmp);
 			else
 				_ViewText->setSingleLineTextFormatTaged(usTmp);
 		}
@@ -1805,7 +1868,7 @@ namespace NLGUI
 		nlwarning("Interface: CGroupEditBox: text 'edit_text' missing or bad type");
 		nlwarning( "Trying to create a new 'edit_text' for %s", getId().c_str() );
 		_ViewText = dynamic_cast< CViewText* >( CInterfaceFactory::createClass( "text" ) );
-		if( _ViewText == NULL )
+		if( _ViewText == nullptr)
 		{
 			nlwarning( "Failed to create new 'edit_text' for %s", getId().c_str() );
 			return;
@@ -1830,10 +1893,10 @@ namespace NLGUI
 	void CGroupEditBox::setup()
 	{
 		// bind to the controls
-		if( _ViewText == NULL )
+		if( _ViewText == nullptr)
 			_ViewText = dynamic_cast<CViewText *>(CInterfaceGroup::getView("edit_text"));
 
-		if(_ViewText == NULL)
+		if(_ViewText == nullptr)
 			createViewText();
 
 		_ViewText->setEditorSelectable( false );
@@ -1850,7 +1913,7 @@ namespace NLGUI
 
 		// read options
 		CInterfaceOptions *pIO = CWidgetManager::getInstance()->getOptions("text_selection");
-		if (pIO != NULL)
+		if (pIO != nullptr)
 		{
 			_BackSelectColor= pIO->getValColor("back_select_color");
 			_TextSelectColor= pIO->getValColor("text_select_color");
@@ -2000,7 +2063,7 @@ namespace NLGUI
 				++_InputRevision;
 			_InputString= _InputString.substr(0, minPos) + _InputString.substr(maxPos);
 		}
-		_CurrSelection = NULL;
+		_CurrSelection = nullptr;
 		_CursorPos= minPos;
 		triggerOnChangeAH();
 	}
@@ -2091,20 +2154,6 @@ namespace NLGUI
 		_CursorAtPreviousLineEnd = false;
 	}
 
-#ifdef RYZOM_LUA_UCSTRING
-	// ***************************************************************************
-	void	CGroupEditBox::setInputStringAsUtf16(const ucstring &str)
-	{
-		setInputStringAsUtf32(CUtfStringView(str).toUtf32());
-	}
-
-	// ***************************************************************************
-	ucstring	CGroupEditBox::getInputStringAsUtf16() const
-	{
-		return CUtfStringView(_InputString).toUtf16();
-	}
-#endif
-
 	// ***************************************************************************
 	void CGroupEditBox::setCommand(const std::string &command, bool execute)
 	{
@@ -2117,7 +2166,7 @@ namespace NLGUI
 		if (execute)
 		{
 			// stop selection
-			_CurrSelection = NULL;
+			_CurrSelection = nullptr;
 			_CursorAtPreviousLineEnd = false;
 			CAHManager::getInstance()->runActionHandler(_AHOnEnter, this, _AHOnEnterParams);
 		}
@@ -2219,7 +2268,7 @@ namespace NLGUI
 	{
 		// clear the text and restore backup pos before final save
 		setInputStringRef(::u32string());
-		_CurrSelection = NULL;
+		_CurrSelection = nullptr;
 	}
 
 	// ***************************************************************************
@@ -2227,7 +2276,7 @@ namespace NLGUI
 	{
 		// config is not saved when there's an empty string, so restore that default state.
 		setInputStringRef(::u32string());
-		_CurrSelection = NULL;
+		_CurrSelection = nullptr;
 		_PrevNumLine = 1;
 	}
 
@@ -2304,7 +2353,7 @@ namespace NLGUI
 		if (CWidgetManager::getInstance()->getCaptureKeyboard()==this || CWidgetManager::getInstance()->getOldCaptureKeyboard()==this)
 			CWidgetManager::getInstance()->resetCaptureKeyboard();
 
-		_CurrSelection = NULL;
+		_CurrSelection = nullptr;
 		_SelectCursorPos= 0;
 		_CursorPos= 0;
 		_CursorAtPreviousLineEnd = false;
@@ -2337,8 +2386,8 @@ namespace NLGUI
 		if(_Frozen)
 		{
 			// stop capture and selection
-			CWidgetManager::getInstance()->setCaptureKeyboard (NULL);
-			if(_CurrSelection==this)	_CurrSelection = NULL;
+			CWidgetManager::getInstance()->setCaptureKeyboard (nullptr);
+			if(_CurrSelection==this)	_CurrSelection = nullptr;
 			// do not allow to recover focus
 			if (CWidgetManager::getInstance()->getOldCaptureKeyboard() == this)
 			{
@@ -2346,5 +2395,49 @@ namespace NLGUI
 			}
 		}
 	}
+
+	// Right-click menu handlers. Operate on the edit box that opened the menu
+	// (tracked by _MenuFather in the right-click branch of handleEvent).
+	class CAHEditboxCopy : public IActionHandler
+	{
+		virtual void execute(CCtrlBase * /* pCaller */, const std::string & /* params */) NL_OVERRIDE
+		{
+			CGroupEditBox *eb = CGroupEditBox::getMenuFather();
+			if (eb) eb->copy();
+		}
+	};
+	REGISTER_ACTION_HANDLER(CAHEditboxCopy, "editbox_copy");
+
+	class CAHEditboxCut : public IActionHandler
+	{
+		virtual void execute(CCtrlBase * /* pCaller */, const std::string & /* params */) NL_OVERRIDE
+		{
+			CGroupEditBox *eb = CGroupEditBox::getMenuFather();
+			if (!eb) return;
+			eb->copy();
+			eb->cutSelection();
+		}
+	};
+	REGISTER_ACTION_HANDLER(CAHEditboxCut, "editbox_cut");
+
+	class CAHEditboxPaste : public IActionHandler
+	{
+		virtual void execute(CCtrlBase * /* pCaller */, const std::string & /* params */) NL_OVERRIDE
+		{
+			CGroupEditBox *eb = CGroupEditBox::getMenuFather();
+			if (eb) eb->paste();
+		}
+	};
+	REGISTER_ACTION_HANDLER(CAHEditboxPaste, "editbox_paste");
+
+	class CAHEditboxSelectAll : public IActionHandler
+	{
+		virtual void execute(CCtrlBase * /* pCaller */, const std::string & /* params */) NL_OVERRIDE
+		{
+			CGroupEditBox *eb = CGroupEditBox::getMenuFather();
+			if (eb) eb->setSelectionAll();
+		}
+	};
+	REGISTER_ACTION_HANDLER(CAHEditboxSelectAll, "editbox_select_all");
 }
 

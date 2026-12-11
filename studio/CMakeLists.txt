@@ -4,6 +4,20 @@
 #   Copyright (C) 2010 Dzmitry Kamiahin <dnk-88@tut.by>
 #
 #-----------------------------------------------------------------------------
+cmake_minimum_required(VERSION 3.28)
+
+project(Studio VERSION ${RyzomCore_VERSION} LANGUAGES CXX)
+
+# gui for the GUI editor plug-in (WITH_GUI); without sound the object viewer plug-in is left out
+set(STUDIO_NEL_COMPONENTS 3d georges ligo misc)
+if(WITH_GUI)
+  list(APPEND STUDIO_NEL_COMPONENTS gui)
+endif()
+find_package(NeL ${RyzomCore_VERSION} REQUIRED COMPONENTS ${STUDIO_NEL_COMPONENTS} OPTIONAL_COMPONENTS sound)
+
+set(CMAKE_AUTOMOC ON)
+set(CMAKE_AUTORCC ON)
+set(CMAKE_AUTOUIC ON)
 
 # This tells the application(s) where to find the installed data.
 IF(WIN32)
@@ -26,11 +40,7 @@ ELSE()
   CONFIGURE_FILE(${CMAKE_CURRENT_SOURCE_DIR}/ovqt_config.h.cmake ${CMAKE_CURRENT_BINARY_DIR}/ovqt_config.h)
   INCLUDE_DIRECTORIES(${CMAKE_CURRENT_BINARY_DIR})
 
-  ADD_DEFINITIONS(-DHAVE_OVQT_CONFIG_H)
-ENDIF()
-
-IF(UNIX AND WITH_STATIC)
-	MESSAGE(FATAL_ERROR "Studio does not work with static NeL builds on Unix atm.")
+  add_compile_definitions(HAVE_OVQT_CONFIG_H)
 ENDIF()
 
 ADD_SUBDIRECTORY(src)

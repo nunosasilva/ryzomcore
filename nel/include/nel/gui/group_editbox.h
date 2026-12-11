@@ -59,18 +59,18 @@ namespace NLGUI
 		/// Constructor
 		CGroupEditBox(const TCtorParam &param);
 		/// Dtor
-		~CGroupEditBox();
+		~CGroupEditBox() NL_OVERRIDE;
 
-		std::string getProperty( const std::string &name ) const;
-		void setProperty( const std::string &name, const std::string &value );
-		xmlNodePtr serialize( xmlNodePtr parentNode, const char *type ) const;
+		std::string getProperty( const std::string &name ) const NL_OVERRIDE;
+		void setProperty( const std::string &name, const std::string &value ) NL_OVERRIDE;
+		xmlNodePtr serialize( xmlNodePtr parentNode, const char *type ) const NL_OVERRIDE;
 
-		bool parse(xmlNodePtr cur,CInterfaceGroup * parentGroup);
-		virtual uint32 getMemory() { return (uint32)(sizeof(*this)+_Id.size()); }
+		bool parse(xmlNodePtr cur,CInterfaceGroup * parentGroup) NL_OVERRIDE;
+		virtual uint32 getMemory() NL_OVERRIDE { return (uint32)(sizeof(*this)+_Id.size()); }
 
-		virtual void draw();
+		virtual void draw() NL_OVERRIDE;
 
-		virtual bool handleEvent (const NLGUI::CEventDescriptor& eventDesc);
+		virtual bool handleEvent (const NLGUI::CEventDescriptor& eventDesc) NL_OVERRIDE;
 
 		/// Accessors
 		std::string getInputString() const;
@@ -94,23 +94,17 @@ namespace NLGUI
 		sint64		getInputStringAsInt64() const;
 		void		setInputStringAsFloat(float val);
 		float		getInputStringAsFloat() const;
-#ifdef RYZOM_LUA_UCSTRING
-		void		setInputStringAsUtf16(const ucstring &str); // Compatibility
-		ucstring    getInputStringAsUtf16() const; // Compatibility
-		void		setInputStringAsUtf32(const ::u32string &str) { setInputStringRef(str); } // Compatibility
-		::u32string   getInputStringAsUtf32() const { return _InputString; } // Compatibility
-#endif
 		void		setColor(NLMISC::CRGBA col);
 
 
 		/// force the selection of all the text
 		void		setSelectionAll();
 
-		virtual void checkCoords();
-		virtual void updateCoords();
-		virtual void clearViews ();
+		virtual void checkCoords() NL_OVERRIDE;
+		virtual void updateCoords() NL_OVERRIDE;
+		virtual void clearViews () NL_OVERRIDE;
 
-		virtual void setActive (bool state);
+		virtual void setActive (bool state) NL_OVERRIDE;
 
 		static CGroupEditBox *getMenuFather() { return _MenuFather; }
 
@@ -154,8 +148,8 @@ namespace NLGUI
 		void	cutSelection();
 
 		/// From CInterfaceElement
-		sint32	getMaxUsedW() const;
-		sint32	getMinUsedW() const;
+		sint32	getMaxUsedW() const NL_OVERRIDE;
+		sint32	getMinUsedW() const NL_OVERRIDE;
 
 		// Copy the selection into buffer
 		bool		copy();
@@ -178,21 +172,21 @@ namespace NLGUI
 		// True if the editBox loose the focus on enter
 		bool		getLooseFocusOnEnter() const {return _LooseFocusOnEnter;}
 		//
-		virtual void    clearAllEditBox();
+		virtual void    clearAllEditBox() NL_OVERRIDE;
 		// From CInterfaceElement
-		virtual bool wantSerialConfig() const;
+		virtual bool wantSerialConfig() const NL_OVERRIDE;
 		// From CInterfaceElement
-		virtual void serialConfig(NLMISC::IStream &f);
+		virtual void serialConfig(NLMISC::IStream &f) NL_OVERRIDE;
 		// From CInterfaceElement
-		virtual void onQuit();
+		virtual void onQuit() NL_OVERRIDE;
 		// From CInterfaceElement
-		virtual void onLoadConfig();
+		virtual void onLoadConfig() NL_OVERRIDE;
 
 		// from CCtrlBase
-		virtual	void elementCaptured(CCtrlBase *capturedElement);
+		virtual	void elementCaptured(CCtrlBase *capturedElement) NL_OVERRIDE;
 
 		// from CCtrlBase
-		virtual void onKeyboardCaptureLost();
+		virtual void onKeyboardCaptureLost() NL_OVERRIDE;
 
 		// set the input string as "default". will be reseted at first click (used for user information)
 		void	setDefaultInputString(const std::string &str);
@@ -218,7 +212,7 @@ namespace NLGUI
 			REFLECT_STRING("prompt", getPrompt, setPrompt);
 			REFLECT_SINT32("cursor_pos", getCursorPosUtf8, setCursorPosUtf8);
 #ifdef RYZOM_LUA_UCSTRING
-			REFLECT_UCSTRING("uc_input_string", getInputStringAsUtf16, setInputStringAsUtf16); // Compatibility
+			REFLECT_UCSTRING("uc_input_string", getInputString, setInputString); // Compatibility
 #endif
 		REFLECT_EXPORT_END
 
@@ -332,6 +326,7 @@ namespace NLGUI
 		void makeTopWindow();
 		void handleEventChar(const NLGUI::CEventDescriptorKey &event);
 		void handleEventString(const NLGUI::CEventDescriptorKey &event);
+		bool handleEventKeyDown(const NLGUI::CEventDescriptorKey &event);
 		void setup();
 		void triggerOnChangeAH();
 		bool appendStringFromClipboard(const std::string &str, const std::vector<CTextTag> *textTags,
@@ -397,6 +392,8 @@ namespace NLGUI
 			}
 			return false;
 		}
+		// false when the entry is a number with bounds and str holds a number outside them
+		bool isWithinBounds(const ::u32string &str) const;
 
 		static IComboKeyHandler *comboKeyHandler;
 

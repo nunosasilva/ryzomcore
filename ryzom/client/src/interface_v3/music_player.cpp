@@ -3,7 +3,7 @@
 //
 // This source file has been modified by the following contributors:
 // Copyright (C) 2013  Laszlo KIS-ADAM (dfighter) <dfighter1985@gmail.com>
-// Copyright (C) 2020  Jan BOON (Kaetemi) <jan.boon@kaetemi.be>
+// Copyright (C) 2020-2023  Jan BOON (Kaetemi) <jan.boon@kaetemi.be>
 //
 // This program is free software: you can redistribute it and/or modify
 // it under the terms of the GNU Affero General Public License as
@@ -64,24 +64,24 @@ private:
 	std::vector<std::string> _Files;
 
 public:
-	CMusicPlayerWorker(): _Running(false), _Thread(NULL)
+	CMusicPlayerWorker(): _Running(false), _Thread(nullptr)
 	{
 	}
 
-	~CMusicPlayerWorker()
+	~CMusicPlayerWorker() NL_OVERRIDE
 	{
 		_Running = false;
 		if (_Thread)
 		{
 			_Thread->terminate();
 			delete _Thread;
-			_Thread = NULL;
+			_Thread = nullptr;
 		}
 	}
 
 	bool isRunning() const { return _Running; }
 
-	void run()
+	void run() NL_OVERRIDE
 	{
 		_Running = true;
 
@@ -128,7 +128,7 @@ public:
 		{
 			_Thread->wait();
 			delete _Thread;
-			_Thread = NULL;
+			_Thread = nullptr;
 		}
 	}
 };
@@ -299,7 +299,11 @@ void CMusicPlayer::updateSong(const CSongs &song)
 // ***************************************************************************
 void CMusicPlayer::shuffleAndRebuildPlaylist()
 {
+#ifndef NL_CPP17
 	std::random_shuffle(_Songs.begin(), _Songs.end());
+#else
+	std::shuffle(_Songs.begin(), _Songs.end(), std::default_random_engine());
+#endif
 	rebuildPlaylist();
 }
 
@@ -521,6 +525,8 @@ void CMusicPlayer::update ()
 		{
 			_State = Stopped;
 			clearPlayingInfo();
+			// sound was turned off during a song: the play button must not stay on pause
+			NLGUI::CDBManager::getInstance()->getDbProp("UI:TEMP:MP3_PLAYING")->setValueBool(false);
 		}
 		return;
 	}
@@ -693,14 +699,17 @@ void CMusicPlayer::createPlaylistFromMusic()
 class CMusicPlayerPlaySongs: public IActionHandler
 {
 public:
-	virtual void execute(CCtrlBase * /* pCaller */, const string &Params)
+	virtual void execute(CCtrlBase * /* pCaller */, const string &Params) NL_OVERRIDE
 	{
 		if(!SoundMngr)
 		{
-			// Do not show warning on volume change as its restored at startup
-			if (Params.find("volume") == std::string::npos)
+			// Do not show warning on volume change as its restored at startup, nor on pause or stop: the play button
+			// pauses right after playing once the flag below is put back
+			if (Params.find("volume") == std::string::npos && Params != "pause" && Params != "stop")
 				CInterfaceManager::getInstance()->messageBox (CI18N::get ("uiMP3SoundDisabled"));
 
+			// the play button flipped the flag before calling here: nothing plays without sound, put the button back
+			NLGUI::CDBManager::getInstance()->getDbProp("UI:TEMP:MP3_PLAYING")->setValueBool(false);
 			return;
 		}
 

@@ -32,7 +32,7 @@ using namespace NLMISC;
 namespace NLMISC {
 
 //ICommand::TCategorySet* ICommand::_Categories;
-ICommand::TCommand *ICommand::LocalCommands = NULL;
+ICommand::TCommand *ICommand::LocalCommands = nullptr;
 bool ICommand::LocalCommandsInit = false;
 //set<std::string>		ICommand::_CommandsDisablingControlChar;
 
@@ -92,7 +92,7 @@ ICommand::~ICommand()
 			if (!LocalCommands->size())
 			{
 				delete LocalCommands;
-				LocalCommands = NULL;
+				LocalCommands = nullptr;
 				LocalCommandsInit = false;
 			}
 
@@ -120,6 +120,7 @@ void CCommandRegistry::registerCommand(ICommand *command)
 	}
 	_Commands[command->getName()] = command;
 	_Categories.insert(command->CategoryName);
+	notifyAdded(command->getName(), CommandEntryKind, command->CommandArgs, command->HelpString);
 }
 
 void CCommandRegistry::unregisterCommand(ICommand *command)
@@ -129,6 +130,7 @@ void CCommandRegistry::unregisterCommand(ICommand *command)
 		if (comm->second == command)
 		{
 			//printf("remove command\n");
+			notifyRemoved(comm->first);
 			_Commands.erase (comm);
 			return;
 		}
@@ -139,7 +141,7 @@ void CCommandRegistry::unregisterCommand(ICommand *command)
 void CCommandRegistry::registerNamedCommandHandler(ICommandsHandler *handler, const std::string &className)
 {
 	const std::string &name = handler->getCommandHandlerName();
-	if (_CommandsHandlers.getB(name) != NULL)
+	if (_CommandsHandlers.getB(name) != nullptr)
 	{
 		nlwarning("CCommandRegistry : a commands handler with the name '%s' already exist, ignoring new candidat", name.c_str());
 		return;
@@ -166,12 +168,28 @@ void CCommandRegistry::registerNamedCommandHandler(ICommandsHandler *handler, co
 	if (chci._Commands.empty())
 		std::swap(chci._Commands, commands);
 
+	// the instance, then its member commands as instance.command
+	notifyAdded(name, HandlerEntryKind, "", "commands of " + className);
+	for (TCommandHandlerClassInfo::TCommandsInfo::const_iterator cit = chci._Commands.begin(); cit != chci._Commands.end(); ++cit)
+		notifyAdded(name + "." + cit->first, HandlerCommandEntryKind, cit->second.CommandArgs, cit->second.CommandHelp);
 }
 
 void CCommandRegistry::unregisterNamedCommandHandler(ICommandsHandler *handler, const std::string &className)
 {
-	if (_CommandsHandlers.getA(handler) == NULL)
+	if (_CommandsHandlers.getA(handler) == nullptr)
 		return;
+
+	// the member commands go with the instance
+	{
+		const std::string name = *_CommandsHandlers.getA(handler);
+		TCommandsHandlersClass::iterator cit = _CommandsHandlersClass.find(className);
+		if (cit != _CommandsHandlersClass.end())
+		{
+			for (TCommandHandlerClassInfo::TCommandsInfo::const_iterator mit = cit->second._Commands.begin(); mit != cit->second._Commands.end(); ++mit)
+				notifyRemoved(name + "." + mit->first);
+		}
+		notifyRemoved(name);
+	}
 
 	_CommandsHandlers.removeWithB(handler);
 
@@ -189,6 +207,46 @@ void CCommandRegistry::unregisterNamedCommandHandler(ICommandsHandler *handler, 
 	}
 }
 
+void CCommandRegistry::addListener(ICommandRegistryListener *listener)
+{
+	if (std::find(_Listeners.begin(), _Listeners.end(), listener) == _Listeners.end())
+		_Listeners.push_back(listener);
+}
+
+void CCommandRegistry::removeListener(ICommandRegistryListener *listener)
+{
+	std::vector<ICommandRegistryListener *>::iterator it = std::find(_Listeners.begin(), _Listeners.end(), listener);
+	if (it != _Listeners.end())
+		_Listeners.erase(it);
+}
+
+void CCommandRegistry::notifyAdded(const std::string &name, TCommandEntryKind kind, const std::string &args, const std::string &help)
+{
+	for (uint i = 0; i < _Listeners.size(); ++i)
+		_Listeners[i]->onCommandAdded(name, kind, args, help);
+}
+
+void CCommandRegistry::notifyRemoved(const std::string &name)
+{
+	for (uint i = 0; i < _Listeners.size(); ++i)
+		_Listeners[i]->onCommandRemoved(name);
+}
+
+void CCommandRegistry::listCommands(ICommandRegistryListener &listener)
+{
+	for (TCommand::const_iterator it = _Commands.begin(); it != _Commands.end(); ++it)
+		listener.onCommandAdded(it->first, CommandEntryKind, it->second->CommandArgs, it->second->HelpString);
+	for (TCommandsHandlers::TAToBMap::const_iterator it = _CommandsHandlers.getAToBMap().begin(); it != _CommandsHandlers.getAToBMap().end(); ++it)
+	{
+		const std::string className = it->second->getCommandHandlerClassName();
+		listener.onCommandAdded(it->first, HandlerEntryKind, "", "commands of " + className);
+		TCommandsHandlersClass::const_iterator cit = _CommandsHandlersClass.find(className);
+		if (cit == _CommandsHandlersClass.end())
+			continue;
+		for (TCommandHandlerClassInfo::TCommandsInfo::const_iterator mit = cit->second._Commands.begin(); mit != cit->second._Commands.end(); ++mit)
+			listener.onCommandAdded(it->first + "." + mit->first, HandlerCommandEntryKind, mit->second.CommandArgs, mit->second.CommandHelp);
+	}
+}
 
 bool ICommand::execute (const std::string &commandWithArgs, CLog &log, bool quiet, bool human)
 {
@@ -199,18 +257,51 @@ bool ICommand::execute (const std::string &commandWithArgs, CLog &log, bool quie
 	catch(const exception &e)
 	{
 		log.displayNL("Command '%s' thrown an exception :", commandWithArgs.c_str());
-		log.displayNL(e.what());
+		log.displayNL("%s", e.what());
 
 		return false;
 	}
 }
 
-struct TCommandParams
+bool ICommand::executeArgs(const std::string &commandName, const std::vector<std::string> &args, CLog &log, bool quiet, bool human)
 {
-	string			CommandName;
-	string			RawCommandString;
-	vector<string>	CommandArgs;
-};
+	try
+	{
+		return CCommandRegistry::getInstance().executeArgs(commandName, args, log, quiet, human);
+	}
+	catch (const exception &e)
+	{
+		log.displayNL("Command '%s' thrown an exception :", commandName.c_str());
+		log.displayNL("%s", e.what());
+
+		return false;
+	}
+}
+
+bool ICommand::parseCommandLine(const std::string &commandLine, std::vector<CParsedCommand> &commands, CLog &log, bool quiet)
+{
+	return CCommandRegistry::getInstance().parseCommandLine(commandLine, commands, log, quiet);
+}
+
+bool ICommand::executeParsed(const CParsedCommand &command, CLog &log, bool quiet, bool human)
+{
+	try
+	{
+		return CCommandRegistry::getInstance().executeParsed(command, log, quiet, human);
+	}
+	catch (const exception &e)
+	{
+		log.displayNL("Command '%s' thrown an exception :", command.CommandName.c_str());
+		log.displayNL("%s", e.what());
+
+		return false;
+	}
+}
+
+bool ICommand::composeCommandLine(const std::string &commandName, const std::vector<std::string> &args, std::string &commandLine)
+{
+	return CCommandRegistry::getInstance().composeCommandLine(commandName, args, commandLine);
+}
 
 bool CCommandRegistry::execute (const std::string &commandWithArgs, CLog &log, bool quiet, bool human)
 {
@@ -219,13 +310,49 @@ bool CCommandRegistry::execute (const std::string &commandWithArgs, CLog &log, b
 		log.displayNL ("Executing command : '%s'", commandWithArgs.c_str());
 	}
 
+	// nothing runs when the line cannot be read
+	vector<CParsedCommand> commands;
+	if (!parseCommandLineInternal(commandWithArgs, commands, log, quiet))
+		return false;
+
+	bool ret = true;
+
+	for (uint u = 0; u < commands.size(); u++)
+	{
+		// every command runs, even after one failed, as before
+		bool res = executeParams(commands[u], log, quiet, human);
+		ret = ret && res;
+	}
+
+	// false if at least one command returned false
+	return ret;
+}
+
+bool CCommandRegistry::parseCommandLine(const std::string &commandLine, std::vector<CParsedCommand> &commands, CLog &log, bool quiet)
+{
+	if (parseCommandLineInternal(commandLine, commands, log, quiet))
+		return true;
+	commands.clear();
+	return false;
+}
+
+bool CCommandRegistry::executeParsed(const CParsedCommand &command, CLog &log, bool quiet, bool human)
+{
+	if (!quiet)
+		log.displayNL("Executing command : '%s'", command.RawCommandString.c_str());
+	return executeParams(command, log, quiet, human);
+}
+
+bool CCommandRegistry::parseCommandLineInternal(const std::string &commandWithArgs, std::vector<CParsedCommand> &commands, CLog &log, bool quiet)
+{
+	commands.clear();
+
 	// true to indicate that '"', ';' and '\' are special character sequence control
 	bool allowControlChar= true;
 	// Start of each command in the command line
 	string::size_type commandBegin = 0;
 
 	// convert the buffer into string vector
-	vector<TCommandParams>	commands;
 	bool firstArg = true;
 	uint i = 0;
 	for(;;)
@@ -246,9 +373,12 @@ bool CCommandRegistry::execute (const std::string &commandWithArgs, CLog &log, b
 
 		// get param
 		string arg;
+		// an argument in quotes is kept when it is empty
+		bool quoted = false;
 		if (allowControlChar && commandWithArgs[i] == '\"')
 		{
 			// starting with a quote "
+			quoted = true;
 			i++;
 			for(;;)
 			{
@@ -332,12 +462,12 @@ bool CCommandRegistry::execute (const std::string &commandWithArgs, CLog &log, b
 			}
 		}
 
-		if (!arg.empty())
+		if (!arg.empty() || quoted)
 		{
 			if (firstArg)
 			{
 				// the first arg is the command
-				TCommandParams cp;
+				CParsedCommand cp;
 				cp.CommandName = arg;
 				commands.push_back(cp);
 				firstArg = false;
@@ -368,61 +498,107 @@ end:
 	if (!commands.empty() && commands.back().RawCommandString.empty())
 		commands.back().RawCommandString = string(commandWithArgs.begin()+commandBegin, commandWithArgs.begin()+i);
 
-	bool ret = true;
+	return true;
+}
 
-	for (uint u = 0; u < commands.size (); u++)
+bool CCommandRegistry::executeParams(const CParsedCommand &cp, CLog &log, bool quiet, bool human)
+{
+	// find the command
+	// check for object name
+	string::size_type pos = cp.CommandName.find(".");
+	if (pos != string::npos)
 	{
-		TCommandParams &cp = commands[u];
-		// find the command
-		// check for object name
-		string::size_type pos = cp.CommandName.find(".");
-		if (pos != string::npos)
+		// there is an object name, separate it and look in the object registry
+		string objectName = cp.CommandName.substr(0, pos);
+		string commandName = cp.CommandName.substr(pos + 1);
+		ICommandsHandler *const *ppch = _CommandsHandlers.getB(objectName);
+		if (ppch != nullptr)
 		{
-			// there is an object name, separate it and look in the object registry
-			string objectName = cp.CommandName.substr(0, pos);
-			string commandName = cp.CommandName.substr(pos+1);
-			ICommandsHandler *const *ppch = _CommandsHandlers.getB(objectName);
-			if (ppch != NULL)
-			{
-				// ok, we found the object
-				ret = ret && (*ppch)->execute(commands[u].RawCommandString, commandName, commands[u].CommandArgs, log, quiet, human);
-			}
-			else
-			{
-				if (!quiet)
-					log.displayNL("Command '%s' : can't found object named '%s'",
-						cp.CommandName.c_str(),
-						objectName.c_str());
-			}
+			// ok, we found the object
+			return (*ppch)->execute(cp.RawCommandString, commandName, cp.CommandArgs, log, quiet, human);
+		}
+		if (!quiet)
+			log.displayNL("Command '%s' : can't find object named '%s'",
+			    cp.CommandName.c_str(),
+			    objectName.c_str());
+		// an unknown object never failed the command line
+		return true;
+	}
+
+	// this is a global command
+	TCommand::iterator comm = _Commands.find(cp.CommandName);
+	if (comm == _Commands.end())
+	{
+		// the command doesn't exist
+		if (!quiet)
+			log.displayNL("Command '%s' not found, try 'help'", cp.CommandName.c_str());
+		return false;
+	}
+	bool res = comm->second->execute(cp.RawCommandString, cp.CommandArgs, log, quiet, human);
+	if (!res)
+	{
+		if (!quiet)
+			log.displayNL("Bad command usage, try 'help %s'", cp.CommandName.c_str());
+	}
+	return res;
+}
+
+std::string ICommand::escapeArg(const std::string &arg)
+{
+	// in quotes when it is empty or has a character the parser reads as syntax
+	if (!arg.empty() && arg.find_first_of(" \t\n\r\"\\;") == string::npos)
+		return arg;
+	std::string quoted = "\"";
+	for (string::size_type i = 0; i < arg.size(); ++i)
+	{
+		if (arg[i] == '\n')
+		{
+			quoted += "\\n";
+			continue;
+		}
+		if (arg[i] == '\"' || arg[i] == '\\')
+			quoted += '\\';
+		quoted += arg[i];
+	}
+	quoted += '\"';
+	return quoted;
+}
+
+bool CCommandRegistry::composeCommandLine(const std::string &commandName, const std::vector<std::string> &args, std::string &commandLine)
+{
+	// the name is read with control characters on, whatever the command
+	commandLine = ICommand::escapeArg(commandName);
+	const bool controlChar = isControlCharForCommandEnabled(commandName);
+	bool readsBack = true;
+	for (uint i = 0; i < args.size(); ++i)
+	{
+		commandLine += ' ';
+		if (controlChar)
+		{
+			commandLine += ICommand::escapeArg(args[i]);
 		}
 		else
 		{
-			// this is a global command
-			TCommand::iterator comm = _Commands.find(commands[u].CommandName);
-			if (comm == _Commands.end ())
-			{
-				// the command doesn't exist
-				ret = false;
-				if (!quiet)
-					log.displayNL("Command '%s' not found, try 'help'", commands[u].CommandName.c_str());
-			}
-			else
-			{
-				bool res = comm->second->execute (commands[u].RawCommandString, commands[u].CommandArgs, log, quiet, human);
-				ret = ret & res;
-				if (!res)
-				{
-					if (!quiet)
-						log.displayNL("Bad command usage, try 'help %s'", commands[u].CommandName.c_str());
-				}
-			}
+			if (args[i].empty() || args[i].find_first_of(" \t\n\r") != string::npos)
+				readsBack = false;
+			commandLine += args[i];
 		}
 	}
-
-	// false if at least one command returned false
-	return ret;
+	return readsBack;
 }
 
+bool CCommandRegistry::executeArgs(const std::string &commandName, const std::vector<std::string> &args, CLog &log, bool quiet, bool human)
+{
+	CParsedCommand cp;
+	cp.CommandName = commandName;
+	cp.CommandArgs = args;
+	// the raw command string is what a user would have typed for these arguments; a command that
+	// reads the raw string rather than the arguments gets the same values
+	composeCommandLine(commandName, args, cp.RawCommandString);
+	if (!quiet)
+		log.displayNL("Executing command : '%s'", cp.RawCommandString.c_str());
+	return executeParams(cp, log, quiet, human);
+}
 
 /*
  * Command name completion.
@@ -498,7 +674,7 @@ void CCommandRegistry::expand (std::string &commandName, NLMISC::CLog &log)
 		else
 		{
 			ICommandsHandler *const *pch = _CommandsHandlers.getB(objectName);
-			if (pch != NULL)
+			if (pch != nullptr)
 			{
 				// ok, an object of this name exist, lookup the class
 				TCommandsHandlersClass::iterator it = _CommandsHandlersClass.find((*pch)->getCommandHandlerClassName());
@@ -624,7 +800,7 @@ bool CCommandRegistry::exists (std::string const &commandName)
 
 bool CCommandRegistry::isNamedCommandHandler(const std::string &handlerName)
 {
-	return _CommandsHandlers.getB(handlerName) != NULL;
+	return _CommandsHandlers.getB(handlerName) != nullptr;
 }
 
 bool ICommand::isCommand (const std::string &str)
@@ -650,7 +826,7 @@ ICommand *CCommandRegistry::getCommand(const std::string &commandName)
 	TCommand::iterator it(_Commands.find(commandName));
 
 	if (it == _Commands.end())
-		return NULL;
+		return nullptr;
 	else
 		return it->second;
 }
@@ -797,7 +973,7 @@ NLMISC_CATEGORISED_COMMAND(nel,help,"display help on a specific variable/command
 	{
 		string objName = args[0].substr(0, args[0].find("."));
 
-		if (cr._CommandsHandlers.getB(objName) != NULL)
+		if (cr._CommandsHandlers.getB(objName) != nullptr)
 		{
 			const string &className = (*(cr._CommandsHandlers.getB(objName)))->getCommandHandlerClassName();
 			if (cr._CommandsHandlersClass.find(className) != cr._CommandsHandlersClass.end())
@@ -976,13 +1152,13 @@ bool	CCommandRegistry::isControlCharForCommandEnabled(const std::string &command
 }
 
 ICommandsHandler::ICommandsHandler()
-: _ClassName(NULL)
+: _ClassName(nullptr)
 {
 }
 
 void ICommandsHandler::registerCommandsHandler()
 {
-	if (_ClassName == NULL)
+	if (_ClassName == nullptr)
 	{
 		// store the class name for unregistering during destruction
 		_ClassName = &getCommandHandlerClassName();
@@ -992,10 +1168,10 @@ void ICommandsHandler::registerCommandsHandler()
 
 void ICommandsHandler::unregisterCommandsHandler()
 {
-	if (_ClassName != NULL)
+	if (_ClassName != nullptr)
 	{
 		CCommandRegistry::getInstance().unregisterNamedCommandHandler(this, *_ClassName);
-		_ClassName = NULL;
+		_ClassName = nullptr;
 	}
 }
 

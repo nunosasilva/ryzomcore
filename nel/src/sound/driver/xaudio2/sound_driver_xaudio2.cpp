@@ -249,6 +249,7 @@ void CSoundDriverXAudio2::release()
 	// XAudio2
 	NLSOUND_XAUDIO2_RELEASE_EX(_MasteringVoice, _MasteringVoice->DestroyVoice());	
 	NLSOUND_XAUDIO2_RELEASE_EX(_XAudio2, _XAudio2->Release());
+	m_DeviceName.clear();
 	_SoundDriverOk = false;
 }
 
@@ -302,7 +303,9 @@ uint CSoundDriverXAudio2::getDeviceIndex(const std::string &device, XAUDIO2_DEVI
 			return i;
 	}
 
+	// the details are those of the device that is taken in its place
 	nldebug("XA2: Device '%s' not found", device.c_str());
+	_XAudio2->GetDeviceDetails(0, deviceDetails);
 	return 0;
 }
 
@@ -313,12 +316,13 @@ void CSoundDriverXAudio2::initDevice(const std::string &device, TSoundOptions op
 
 	// list of supported options in this driver
 	const sint supportedOptions = 
-		OptionEnvironmentEffects
-		| OptionAllowADPCM
+		OptionAllowADPCM
 		| OptionSoftwareBuffer
 		| OptionManualRolloff
 		| OptionLocalBufferCopy
-		| OptionHasBufferStreaming;
+		| OptionHasBufferStreaming
+		| OptionReverbEffect
+		| OptionFilterEffect;
 
 	// list of forced options in this driver
 	// always use software buffer, always have local copy
@@ -338,22 +342,17 @@ void CSoundDriverXAudio2::initDevice(const std::string &device, TSoundOptions op
 
 	// XAudio2
 	XAUDIO2_DEVICE_DETAILS deviceDetails;
+	memset(&deviceDetails, 0, sizeof(deviceDetails));
 	uint deviceIndex = getDeviceIndex(device, &deviceDetails);
-	// a device that was not found leaves the details of the last enumerated one
+	// the details of the device the mastering voice is made on, asked for with a checked call
 	if (FAILED(hr = _XAudio2->GetDeviceDetails(deviceIndex, &deviceDetails)))
-		{ release(); throw ESoundDriver(NLSOUND_XAUDIO2_PREFIX "FAILED GetDeviceDetails!"); return; }
-	// the reverb effect refuses a rate outside its range, such a device gets resampled output
-	UINT32 sampleRate = NLSOUND_XAUDIO2_MASTER_SAMPLE_RATE;
-	if (getOption(OptionEnvironmentEffects))
 	{
-		UINT32 deviceRate = deviceDetails.OutputFormat.Format.nSamplesPerSec;
-		if (deviceRate > XAUDIO2FX_REVERB_MAX_FRAMERATE)
-			sampleRate = XAUDIO2FX_REVERB_MAX_FRAMERATE;
-		else if (deviceRate < XAUDIO2FX_REVERB_MIN_FRAMERATE)
-			sampleRate = XAUDIO2FX_REVERB_MIN_FRAMERATE;
+		release();
+		throw ESoundDriver(NLSOUND_XAUDIO2_PREFIX "FAILED GetDeviceDetails!");
 	}
-	if (FAILED(hr = _XAudio2->CreateMasteringVoice(&_MasteringVoice, 0, sampleRate, 0, deviceIndex, NULL)))
+	if (FAILED(hr = _XAudio2->CreateMasteringVoice(&_MasteringVoice, 0, NLSOUND_XAUDIO2_MASTER_SAMPLE_RATE, 0, deviceIndex, NULL)))
 		{ release(); throw ESoundDriver(NLSOUND_XAUDIO2_PREFIX "FAILED CreateMasteringVoice _MasteringVoice!"); return; }
+	m_DeviceName = wideToUtf8(deviceDetails.DisplayName);
 	
 	// X3DAudio
 	// speed of sound in meters per second for dry air at approximately 20C, used with X3DAudioInitialize
@@ -411,7 +410,11 @@ IXAudio2SourceVoice *CSoundDriverXAudio2::createSourceVoice(IBuffer::TBufferForm
 	IXAudio2SourceVoice *source_voice = NULL;
 
 	if (FAILED(hr = _XAudio2->CreateSourceVoice(&source_voice, &wfe, 0, NLSOUND_MAX_PITCH, callback, NULL, NULL)))
-	{ if (source_voice) source_voice->DestroyVoice(); nlwarning(NLSOUND_XAUDIO2_PREFIX "FAILED CreateSourceVoice (0x%08x)", (uint32)hr); return NULL; }
+	{
+		if (source_voice) source_voice->DestroyVoice();
+		nlwarning(NLSOUND_XAUDIO2_PREFIX "FAILED CreateSourceVoice (0x%08x)", (uint32)hr);
+		return NULL;
+	}
 
 	return source_voice;
 }
@@ -541,13 +544,6 @@ void CSoundDriverXAudio2::removeBuffer(CBufferXAudio2 *buffer)
 {
 	if (_Buffers.find(buffer) != _Buffers.end()) _Buffers.erase(buffer);
 	else nlwarning("removeBuffer already called");
-	// the buffer data is freed next, a voice stopped or restarted just before can still read it
-	set<CSourceXAudio2 *>::iterator it(_Sources.begin()), end(_Sources.end());
-	for (; it != end; ++it)
-	{
-		if ((*it)->isPlaying()) (*it)->releasePreviousBuffer();
-		else (*it)->releaseQueuedBuffers();
-	}
 }
 
 /// Remove a source (should be called by the friend destructor of the source class)

@@ -1,9 +1,9 @@
 // Ryzom - MMORPG Framework <http://dev.ryzom.com/projects/ryzom/>
-// Copyright (C) 2010-2020  Winch Gate Property Limited
+// Copyright (C) 2010-2022  Winch Gate Property Limited
 //
 // This source file has been modified by the following contributors:
 // Copyright (C) 2010  Robert TIMM (rti) <mail@rtti.de>
-// Copyright (C) 2010-2020  Jan BOON (Kaetemi) <jan.boon@kaetemi.be>
+// Copyright (C) 2010-2023  Jan BOON (Kaetemi) <jan.boon@kaetemi.be>
 // Copyright (C) 2011-2012  Matt RAYKOWSKI (sfb) <matt.raykowski@gmail.com>
 // Copyright (C) 2013  Laszlo KIS-ADAM (dfighter) <dfighter1985@gmail.com>
 //
@@ -29,6 +29,7 @@
 #include "stdpch.h"
 // Misc.
 #include "nel/misc/config_file.h"
+#include "nel/misc/bitmap.h"
 #include "nel/misc/bit_mem_stream.h"
 #include "nel/misc/i18n.h"
 #include "nel/misc/cmd_args.h"
@@ -41,6 +42,8 @@
 #include "user_entity.h"
 #include "misc.h"
 #include "user_agent.h"
+// GUI.
+#include "nel/gui/lua_ihm.h"
 
 // 3D Interface.
 #include "nel/3d/u_driver.h"
@@ -278,7 +281,7 @@ static bool	DisplayCFGWarning= false;
 static void	cfgWarning(const char *s)
 {
 	if(DisplayCFGWarning)
-		nlwarning(s);
+		nlwarning("%s", s);
 }
 
 //---------------------------------------------------
@@ -327,6 +330,10 @@ CClientConfig::CClientConfig()
 
 	Local				= false;					// Default is Net Mode.
 	FSHost				= "";						// Default Host.
+	QuicConnection		= true;
+	QuicCertValidation	= true;
+	QuicStreams			= false; // client_default.cfg turns it on
+	ConnectionRate		= 0;
 
 	TexturesInterface.push_back("texture_interfaces_v3_2x");
 	TexturesInterfaceDXTC.push_back("texture_interfaces_dxtc_2x");
@@ -338,9 +345,9 @@ CClientConfig::CClientConfig()
 	TexturesLoginInterface.push_back("texture_interfaces_v3_login");
 
 	DisplayAccountButtons = true;
-	CreateAccountURL	= RYZOM_CLIENT_CREATE_ACCOUNT_URL;	// "https://open.ryzom.dev/ams/";
-	EditAccountURL		= RYZOM_CLIENT_EDIT_ACCOUNT_URL;	// "https://open.ryzom.dev/ams/";
-	ForgetPwdURL		= RYZOM_CLIENT_FORGET_PASSWORD_URL;	// "https://open.ryzom.dev/ams/";
+	CreateAccountURL	= RYZOM_CLIENT_CREATE_ACCOUNT_URL;	// "https://core.ryzom.dev/account/?page=register";
+	EditAccountURL		= RYZOM_CLIENT_EDIT_ACCOUNT_URL;	// "https://core.ryzom.dev/account/?page=settings";
+	ForgetPwdURL		= RYZOM_CLIENT_FORGET_PASSWORD_URL;	// "https://core.ryzom.dev/account/";
 	Position			= CVector(0.f, 0.f, 0.f);	// Default Position.
 	Heading				= CVector(0.f, 1.f, 0.f);	// Default Heading.
 	EyesHeight			= 1.5f;						// Default User Eyes Height.
@@ -358,10 +365,7 @@ CClientConfig::CClientConfig()
 
 	HardwareCursor			= true;					// Default HardwareCursor
 	HardwareCursorScale     = 1.f;
-	CursorSpeed				= 1.f;					// Default CursorSpeed
-	CursorAcceleration		= 0;					// Default CursorAcceleration
 	FreeLookSpeed			= 0.001f;				// Default FreeLookSpeed
-	FreeLookAcceleration    = 0;					// Default FreeLookAcceleration
 	FreeLookSmoothingPeriod = 0.f;                  // when in absolute mode, free look factor is used instead of speed, the mouse gives the absolute angle
 	FreeLookInverted		= false;
 	FreeLookTablet			= false;                // Mouse reports absolute coordinates, so avoid mouse recentering
@@ -400,9 +404,18 @@ CClientConfig::CClientConfig()
 
 	FXAA				= true;
 
+	WeatherLightingEntities		= true;
+	WeatherLightingLandscape	= true;
+	WeatherLightningFlash		= false;
+
 	Bloom				= true;
 	SquareBloom			= true;
 	DensityBloom		= 255.f;
+	MaxWaterReflections	= 3;
+	MaxWaterReflectionTextures = 1;
+	ForceWaterReflections = false;
+	WaterReflections	= false;
+	WaterReflectionEnvMapFallback = true;
 
 	GlobalWindPower		= 0.10f;					// Default is 0.25
 	GlobalWindDirection	= CVector(1,0,0);			// Default direction is X>0
@@ -437,12 +450,21 @@ CClientConfig::CClientConfig()
 	PatchletUrl.clear();
 	PatchVersion.clear();
 
+	StartupVerify = true;
+
 	WebIgMainDomain = RYZOM_WEBIG_MAIN_URL;						// https://open.ryzom.dev/"
 	WebIgTrustedDomains.push_back(RYZOM_WEBIG_TRUSTED_DOMAIN);	// open.ryzom.dev
 	WebIgNotifInterval = 10; // time in minutes
+	WebIgTrustedHttpsOnly = true;
+	AllowRemoteAdmin = false;
 
 	CurlMaxConnections = 5;
 	CurlCABundle.clear();
+	WebIgImageMaxSize = 4096;
+	WebIgDataUrlMaxBytes = 4 * 1024 * 1024;
+	WebIgImageMaxBytes = 16 * 1024 * 1024;
+	WebIgPageMaxBytes = 8 * 1024 * 1024;
+	WebIgStylesheetMaxBytes = 1024 * 1024;
 
 	RingReleaseNotePath = WebIgMainDomain + "/app_releasenotes/index.php";
 	ReleaseNotePath = WebIgMainDomain + "/app_releasenotes/index.php";
@@ -460,6 +482,7 @@ CClientConfig::CClientConfig()
 	// SOUND //
 	SoundOn				= true;						// Default is with sound.
 	DriverSound			= SoundDrvAuto;
+	SoundDevice			= "";						// Default device of the sound driver
 	SoundForceSoftwareBuffer = true;
 	StartMusic = "main theme air.ogg"; // Use at game startup (originally no music)
 	EmptySlotMusic = "loading music loop.ogg"; // Use in character selection for empty slots
@@ -516,6 +539,8 @@ CClientConfig::CClientConfig()
 	End_BG				= "end_bg.tga";				// Default name for the last background file.
 	IntroNevrax_BG		= "launcher_nevrax.tga";
 	IntroNVidia_BG		= "launcher_nvidia.tga";
+
+	UiFeatureFlags.push_back(RYZOM_CLIENT_UI_FEATURE_FLAG);
 
 	TipsY				= 0.07f;
 	TeleportInfoY		= 0.23f;
@@ -602,6 +627,7 @@ CClientConfig::CClientConfig()
 	TrykerScale			= 0.88f;
 	ZoraiScale			= 1.25f;
 	EnableRacialAnimation = true;
+	GPUSkinning = true;
 
 	// OPTIONS
 	RunAtTheBeginning	= true;
@@ -670,6 +696,7 @@ CClientConfig::CClientConfig()
 	ExtendedCommands = false;
 
 	WaterEnvMapUpdateTime = 1.f;
+	ForceWaterEnvMap = false;
 
 	NumFrameForProfile = 0;
 	SimulateServerTick = false;
@@ -768,7 +795,7 @@ void CClientConfig::setValuesOnFileChange()
 //---------------------------------------------------
 void CClientConfig::setValues()
 {
-	CConfigFile::CVar *varPtr = 0;
+	CConfigFile::CVar *varPtr = nullptr;
 	static bool	firstTimeSetValues= true;
 
 	//////////////////////
@@ -810,6 +837,7 @@ void CClientConfig::setValues()
 
 	// r2ed interfaces
 	READ_STRINGVECTOR_FV(XMLR2EDInterfaceFiles);
+	READ_STRINGVECTOR_FV(UiFeatureFlags)
 
 	// logos
 	READ_STRINGVECTOR_FV(Logos);
@@ -888,6 +916,8 @@ void CClientConfig::setValues()
 		else if (nlstricmp(varPtr->asString(), "OpenGL") == 0 || nlstricmp(varPtr->asString(), "1") == 0) ClientCfg.Driver3D = CClientConfig::OpenGL;
 		else if (nlstricmp(varPtr->asString(), "Direct3D") == 0 || nlstricmp(varPtr->asString(), "2") == 0) ClientCfg.Driver3D = CClientConfig::Direct3D;
 		else if (nlstricmp(varPtr->asString(), "OpenGLES") == 0 || nlstricmp(varPtr->asString(), "3") == 0) ClientCfg.Driver3D = CClientConfig::OpenGLES;
+		else if (nlstricmp(varPtr->asString(), "OpenGL3") == 0 || nlstricmp(varPtr->asString(), "4") == 0) ClientCfg.Driver3D = CClientConfig::OpenGL3;
+		else if (nlstricmp(varPtr->asString(), "OpenGLES3") == 0 || nlstricmp(varPtr->asString(), "5") == 0) ClientCfg.Driver3D = CClientConfig::OpenGLES3;
 	}
 	else
 		cfgWarning ("Default value used for 'Driver3D' !!!");
@@ -900,10 +930,7 @@ void CClientConfig::setValues()
 	// INPUTS //
 	READ_BOOL_FV(HardwareCursor)
 	READ_FLOAT_FV(HardwareCursorScale)
-	READ_FLOAT_FV(CursorSpeed)
-	READ_INT_FV(CursorAcceleration)
 	READ_FLOAT_FV(FreeLookSpeed)
-	READ_INT_FV(FreeLookAcceleration)
 	READ_FLOAT_FV(FreeLookSmoothingPeriod)
 	READ_BOOL_FV(FreeLookInverted)
 	READ_BOOL_FV(FreeLookTablet)
@@ -919,23 +946,28 @@ void CClientConfig::setValues()
 #endif // FINAL_VERSION
 	// FSHost
 	READ_STRING_FV(FSHost)
+	// QUIC
+	READ_BOOL_FV(QuicConnection)
+	READ_BOOL_FV(QuicCertValidation)
+	READ_BOOL_FV(QuicStreams)
+	READ_INT_FV(ConnectionRate)
 
 	READ_BOOL_DEV(DisplayAccountButtons)
-
-
+	
+	
 	READ_STRING_FV(CreateAccountURL)
 	READ_STRING_FV(EditAccountURL)
 	READ_STRING_FV(ForgetPwdURL)
-
+	
 	READ_STRING_DEV(BetaAccountURL)
 	READ_STRING_DEV(FreeTrialURL)
 
 	// defined in client_default.cfg
 	READ_STRING_FV(LoginSupportURL)
-
+	
 	// read NamingPolicyURL from client_default.cfg
 	//READ_STRING_FV(NamingPolicyURL)
-
+	
 	std::string languageCo = "wk";
 	CConfigFile::CVar *languageCodeVarPtr = ClientCfg.ConfigFile.getVarPtr("LanguageCode");
 
@@ -965,7 +997,7 @@ void CClientConfig::setValues()
 			}
 		}
 	}
-
+	
 	// read NamingPolicyURL from client_default.cfg
 	//READ_STRING_FV(ConditionsTermsURL)
 	CConfigFile::CVar *coturl = ClientCfg.ConfigFile.getVarPtr("ConditionsTermsURL");
@@ -975,7 +1007,7 @@ void CClientConfig::setValues()
 		for (uint i = 0; i < coturl->size(); ++i)
 		{
 			std::string entry = coturl->asString(i);
-
+			
 			if (entry.size() >= languageCo.size())
 			{
 				if (nlstricmp(entry.substr(0, languageCo.size()), languageCo) == 0)
@@ -990,7 +1022,7 @@ void CClientConfig::setValues()
 			}
 		}
 	}
-
+	
 
 #ifndef RZ_NO_CLIENT
 	// if cookie is not empty, it means that the client was launch
@@ -1083,9 +1115,21 @@ void CClientConfig::setValues()
 	READ_BOOL_FV(Bloom)
 	READ_BOOL_FV(SquareBloom)
 	READ_FLOAT_FV(DensityBloom)
+	// Water reflections
+	READ_INT_FV(MaxWaterReflections)
+	READ_INT_FV(MaxWaterReflectionTextures)
+	READ_BOOL_DEV(ForceWaterReflections)
+	READ_BOOL_FV(WaterReflections)
+	READ_STRINGVECTOR_FV(WaterReflectionShapes)
+	READ_BOOL_FV(WaterReflectionEnvMapFallback)
 
 	// FXAA
 	READ_BOOL_FV(FXAA)
+
+	// Weather lighting
+	READ_BOOL_FV(WeatherLightingEntities)
+	READ_BOOL_FV(WeatherLightingLandscape)
+	READ_BOOL_FV(WeatherLightningFlash)
 
 	// ScreenAspectRatio.
 	READ_FLOAT_FV(ScreenAspectRatio)
@@ -1177,6 +1221,8 @@ void CClientConfig::setValues()
 	// NEW PATCHLET SYSTEM //
 	READ_STRING_FV(PatchletUrl)
 
+	READ_BOOL_DEV(StartupVerify); // a development shard may have a certificate of its own; a final build always verifies it
+
 	///////////
 	// WEBIG //
 	READ_STRING_FV(WebIgMainDomain);
@@ -1184,10 +1230,37 @@ void CClientConfig::setValues()
 		|| ClientCfg.WebIgMainDomain.find("https://") == std::string::npos)
 		ClientCfg.WebIgMainDomain = "https://" + ClientCfg.WebIgMainDomain;
 	READ_STRINGVECTOR_FV(WebIgTrustedDomains);
+	READ_BOOL_DEV(WebIgTrustedHttpsOnly); // a development shard may serve its web apps over plain http; a final build always requires https
 	READ_INT_FV(WebIgNotifInterval);
+	READ_BOOL_FV(AllowRemoteAdmin);
 	READ_INT_FV(CurlMaxConnections);
 	if (ClientCfg.CurlMaxConnections < 0)
 		ClientCfg.CurlMaxConnections = 2;
+	READ_INT_FV(WebIgImageMaxSize);
+	if (ClientCfg.WebIgImageMaxSize < 0 || ClientCfg.WebIgImageMaxSize > (sint32)NLMISC::MAX_BITMAP_SIZE)
+	{
+		nlwarning("CFG: WebIgImageMaxSize is %d, a web image is at most %u pixels a side", ClientCfg.WebIgImageMaxSize, NLMISC::MAX_BITMAP_SIZE);
+		ClientCfg.WebIgImageMaxSize = 0;
+	}
+	READ_INT_FV(WebIgDataUrlMaxBytes);
+	if (ClientCfg.WebIgDataUrlMaxBytes < 0)
+	{
+		nlwarning("CFG: WebIgDataUrlMaxBytes is %d, a negative value is no limit as 0", ClientCfg.WebIgDataUrlMaxBytes);
+		ClientCfg.WebIgDataUrlMaxBytes = 0;
+	}
+	READ_INT_FV(WebIgImageMaxBytes);
+	READ_INT_FV(WebIgPageMaxBytes);
+	READ_INT_FV(WebIgStylesheetMaxBytes);
+	sint32 *webByteLimits[] = { &ClientCfg.WebIgImageMaxBytes, &ClientCfg.WebIgPageMaxBytes, &ClientCfg.WebIgStylesheetMaxBytes };
+	const char *webByteLimitNames[] = { "WebIgImageMaxBytes", "WebIgPageMaxBytes", "WebIgStylesheetMaxBytes" };
+	for (uint i = 0; i < sizeof(webByteLimits) / sizeof(webByteLimits[0]); ++i)
+	{
+		if (*webByteLimits[i] < 0)
+		{
+			nlwarning("CFG: %s is %d, a negative value is no limit as 0", webByteLimitNames[i], *webByteLimits[i]);
+			*webByteLimits[i] = 0;
+		}
+	}
 
 	READ_STRING_FV(CurlCABundle);
 	if (!ClientCfg.CurlCABundle.empty() && ClientCfg.CurlCABundle[0] == '%') // Path is relative to client_default.cfg path (used by ryzom patch)
@@ -1290,6 +1363,9 @@ void CClientConfig::setValues()
 	// EnableRacialAnimation
 	READ_BOOL_FV(EnableRacialAnimation);
 
+	// GPUSkinning
+	READ_BOOL_FV(GPUSkinning);
+
 #if !FINAL_VERSION
 	READ_FLOAT_DEV(FyrosScale);
 	READ_FLOAT_DEV(MatisScale);
@@ -1307,12 +1383,15 @@ void CClientConfig::setValues()
 	if (varPtr)
 	{
 		if (nlstricmp(varPtr->asString(), "Auto") == 0) ClientCfg.DriverSound = CClientConfig::SoundDrvAuto;
+		else if (nlstricmp(varPtr->asString(), "FMod") == 0) ClientCfg.DriverSound = CClientConfig::SoundDrvFMod;
 		else if (nlstricmp(varPtr->asString(), "OpenAL") == 0) ClientCfg.DriverSound = CClientConfig::SoundDrvOpenAL;
 		else if (nlstricmp(varPtr->asString(), "DirectSound") == 0) ClientCfg.DriverSound = CClientConfig::SoundDrvDirectSound;
 		else if (nlstricmp(varPtr->asString(), "XAudio2") == 0) ClientCfg.DriverSound = CClientConfig::SoundDrvXAudio2;
 	}
 	else
 		cfgWarning ("Default value used for 'DriverSound' !!!");
+	// SoundDevice
+	READ_STRING_FV(SoundDevice)
 	// SoundForceSoftwareBuffer
 	READ_BOOL_FV(SoundForceSoftwareBuffer);
 	// SoundOutGameMusic
@@ -1664,6 +1743,8 @@ void CClientConfig::setValues()
 	if (!ClientCfg.ForceLanguage)
 	{
 		READ_STRING_FV(LanguageCode)
+		if (!ClientCfg.LanguageWithoutTexts.empty() && ClientCfg.LanguageCode == ClientCfg.LanguageWithoutTexts)
+			ClientCfg.LanguageCode = "en";
 	}
 	// DebugStringManager
 	READ_BOOL_DEV(DebugStringManager)
@@ -1731,6 +1812,7 @@ void CClientConfig::setValues()
 	READ_BOOL_DEV(Check)
 	READ_BOOL_DEV(UsePACSForAll)
 	READ_FLOAT_DEV(WaterEnvMapUpdateTime)
+	READ_BOOL_DEV(ForceWaterEnvMap)
 	READ_BOOL_DEV(BlendForward)
 
 	ClientCfg.ZCPacsPrim = "gen_bt_col_ext.pacs_prim";
@@ -1839,9 +1921,10 @@ void CClientConfig::setValues()
 	{
 		Scene->setGlobalWindPower(ClientCfg.GlobalWindPower);
 		Scene->setGlobalWindDirection(ClientCfg.GlobalWindDirection);
+		Scene->setForceWaterEnvMap(ClientCfg.ForceWaterEnvMap);
 	}
 
-	if (Driver)
+	if (Driver && Driver->supportMonitorColorProperties())
 	{
 		// Set the monitor color properties
 		CMonitorColorProperties monitorColor;
@@ -1865,9 +1948,11 @@ void CClientConfig::setValues()
 		// Run speed and camera dist max are set according to R2 char mode
 		UserEntity->flushR2CharMode();
 	}
-
-	// Initialize the camera distance (after camera dist max)
-	View.setCameraDistanceMaxForPlayer();
+	else
+	{
+		// No user entity yet (initial load) — default to player distance
+		View.setCameraDistanceMaxForPlayer();
+	}
 
 	// draw in client light?
 	if(ClientCfg.Light)
@@ -1904,6 +1989,8 @@ void CClientConfig::setValues()
 
 	READ_BOOL_DEV(DamageShieldEnabled)
 
+	// The Lua commands, and in a client that is not a final version the ah command and the development libraries
+	// of Lua. Read by a final version too: it is off by default, a published client has it only if its player sets it.
 	READ_BOOL_FV(AllowDebugLua)
 	READ_BOOL_FV(DisplayLuaDebugInfo)
 
@@ -1983,6 +2070,8 @@ void CClientConfig::setValues()
 	READ_INT_FV(TPButtonH)
 
 	READ_STRING_FV(ScenarioSavePath)
+	// the Ring windows list this folder (getPathContent), which a player may have put outside the client's folder
+	NLGUI::CLuaIHM::setListableDirectory(ClientCfg.ScenarioSavePath);
 
 
 	ClientCfg.R2EDClippedEntityBlendTime = 0.18f;
@@ -2070,14 +2159,24 @@ void CClientConfig::serial(NLMISC::IStream &f)
 //-----------------------------------------------
 void CClientConfig::init(const string &configFileName)
 {
+	// The clients of a directory share client.cfg: it is created, read and fixed here under its lock, held until
+	// the end of this function (the saves here don't take it again), and every other save takes it (saveConfigFile).
+	// Without the lock the file is read as it was before there was one: another client may be writing it.
+	std::string lockFileName = configFileName + ".lock";
+	CFileLock configLock;
+	if (configLock.lock(lockFileName, 10000) != CFileLock::Locked)
+		nlwarning("CFG::init: %s is read without its lock %s in '%s' (%s): another client of the directory may be writing it",
+		    configFileName.c_str(), lockFileName.c_str(), CPath::getCurrentPath().c_str(), configLock.getError().c_str());
+
 	// if the users client config does not exist
 	if(!CFile::fileExists(configFileName))
 	{
 		// create the basic .cfg
 		FILE *fp = nlfopen(configFileName, "w");
 
-		if (fp == NULL)
-			nlerror("CFG::init: Can't create config file '%s'", configFileName.c_str());
+		if (fp == nullptr)
+			nlerror("CFG::init: Can't create config file '%s' in directory '%s'. The client keeps its files (client.cfg, logs, saves) in the directory it is started from when that directory holds client_default.cfg: make that directory writable, or start the client with the option --profile to keep them in the per-user directory",
+			    configFileName.c_str(), CPath::getCurrentPath().c_str());
 		else
 			nlwarning("CFG::init: creating '%s' with default values", configFileName.c_str ());
 
@@ -2171,7 +2270,35 @@ void CClientConfig::init(const string &configFileName)
 
 
 //-----------------------------------------------
-// init :
+// writeWindowPos :
+//-----------------------------------------------
+void CClientConfig::writeWindowPos ()
+{
+#ifndef RZ_NO_CLIENT
+	// Driver still alive ?
+	if (ClientCfg.SaveConfig && Driver && Driver->isActive ())
+	{
+		sint32 x, y;
+		uint32 width, height;
+
+		Driver->getWindowPos(x, y);
+		Driver->getWindowSize(width, height);
+
+		// Are we in window mode ? Windows moves a minimized window off the screen. With some drivers it has an
+		// empty size then; where it keeps its size, or has it back while the desktop shows a picture of it (see
+		// UDriver::setMinimizedWindowPictureSupplied), the driver tells that it is minimized.
+		if (ClientCfg.Windowed && width != 0 && height != 0 && !Driver->isWindowMinimized() /* && !isWindowMaximized() */)
+		{
+			// Save windows position. width/height are saved when leaving ingame.
+			writeInt("PositionX", x);
+			writeInt("PositionY", y);
+		}
+	}
+#endif
+}
+
+//-----------------------------------------------
+// release :
 //-----------------------------------------------
 void CClientConfig::release ()
 {
@@ -2182,25 +2309,10 @@ void CClientConfig::release ()
 		// Save values
 		try
 		{
-			CConfigFile::CVar *varPtr = NULL;
+			CConfigFile::CVar *varPtr = nullptr;
 
-			// Driver still alive ?
-			if (Driver && Driver->isActive ())
-			{
-				sint32 x, y;
-				uint32 width, height;
-
-				Driver->getWindowPos(x, y);
-				Driver->getWindowSize(width, height);
-
-				// Are we in window mode ?
-				if (ClientCfg.Windowed /* && !isWindowMaximized() */)
-				{
-					// Save windows position. width/height are saved when leaving ingame.
-					writeInt("PositionX", x);
-					writeInt("PositionY", y);
-				}
-			}
+			// The driver is gone already when the client quits from the character selection: releaseOutGame() did this
+			writeWindowPos();
 
 			// Save if in FPV or TPV.
 			writeBool("FPV", ClientCfg.FPV);
@@ -2214,9 +2326,22 @@ void CClientConfig::release ()
 		}
 
 		// Save it
-		ClientCfg.ConfigFile.save ();
+		ClientCfg.saveConfigFile ();
 	}
 #endif
+}
+
+//-----------------------------------------------
+// saveConfigFile :
+//-----------------------------------------------
+void CClientConfig::saveConfigFile ()
+{
+	// without the lock the file is saved as it was before there was one: another client may be reading it
+	std::string lockFileName = ConfigFile.getFilename() + ".lock";
+	CFileLock configLock;
+	if (configLock.lock(lockFileName, 5000) != CFileLock::Locked)
+		nlwarning("CFG: %s is saved without its lock %s (%s): another client of the directory may be reading it", ConfigFile.getFilename().c_str(), lockFileName.c_str(), configLock.getError().c_str());
+	ConfigFile.save();
 }
 
 bool CClientConfig::readBool (const std::string &varName)

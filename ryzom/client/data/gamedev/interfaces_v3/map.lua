@@ -99,7 +99,6 @@ function game:updateMapArkPointHelp()
 	if whm_html.html ~= "<body style:'background-color: #ffffff00'>...</body>" and game.mapArkPointsCachedHelp[game.mapMapArkPointHelpUrl] == nil then
 		game.mapArkPointsCachedHelp[game.mapMapArkPointHelpUrl] = whm_html.html
 	end
-
 	local x, y = getMousePos()
 	x0 = game.mapArkPointHelpMousePosX
 	if caller.x ~= 0 or caller.y ~= 0 then
@@ -109,7 +108,6 @@ function game:updateMapArkPointHelp()
 		end
 	end
 end
-
 function game:onLoadMap(map)
 	if map then
 		game.currentMap = map
@@ -127,10 +125,10 @@ function game:onLoadMap(map)
 		texture = game.currentMapTexture
 	end
 
-
 	delArkPoints()
 	game.mapMapArkPointHelpUrl = ""
 	for section, points in pairs(game.mapArkPoints) do
+		local currentSection = section
 		real_section = {}
 		map_section = section
 		for k, v in string.gmatch(section, "(%w+)/(%w+)") do
@@ -138,11 +136,11 @@ function game:onLoadMap(map)
 		end
 
 		if real_section[1] then
-			section = real_section[1]
+			currentSection = real_section[1]
 			map_section = real_section[2]
 		end
 
-		if game.mapHideSections[section] == nil then
+		if game.mapHideSections[currentSection] == nil then
 			if game.mapRegionSections[map_section] == nil or game.mapRegionSections[map_section][texture] == true then
 				for name, point in pairs(points) do
 					addLandMark(point[1], point[2], point[3], point[4], "lua", point[5], "", "", "lua", point[6])
@@ -156,13 +154,11 @@ function game:onLoadMap(map)
 		return
 	end
 
-
 	if self.mapTextures[texture] ~= nil then
 		-- debugInfo("-- using ".. self.mapTextures[texture] .." for " .. texture)
 		return self.mapTextures[texture]
 	end
 end
-
 function game:openFullMap()
 	local ui = getUI("ui:interface:map")
 	if ui.active == false then
@@ -275,9 +271,9 @@ game:addMapArkPoint("Vip/tryker_newbie", 22022, -34295, "vip_tryker_newbie", "Be
 game:addMapArkPoint("Vip/matis_newbie", 1483, -7251, "vip_matis_newbie", "Danibona Cuilli", "teammate_map.tga")
 game:addMapArkPoint("Vip/fyros_newbie", 21645, -26177, "vip_fyros_newbie", "Metis Medos", "teammate_map.tga")
 
-
 -- register map overrride
 -- game:setAltMap("fyros_map.tga", "fyros_map_sp.tga")
-
 -- VERSION --
 FILE_MAP_VERSION = 101
+
+

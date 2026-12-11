@@ -1,9 +1,9 @@
 // NeL - MMORPG Framework <http://dev.ryzom.com/projects/nel/>
-// Copyright (C) 2010  Winch Gate Property Limited
+// Copyright (C) 2010-2021  Winch Gate Property Limited
 //
 // This source file has been modified by the following contributors:
 // Copyright (C) 2010  Matt RAYKOWSKI (sfb) <matt.raykowski@gmail.com>
-// Copyright (C) 2014-2019  Jan BOON (Kaetemi) <jan.boon@kaetemi.be>
+// Copyright (C) 2014-2022  Jan BOON (Kaetemi) <jan.boon@kaetemi.be>
 //
 // This program is free software: you can redistribute it and/or modify
 // it under the terms of the GNU Affero General Public License as
@@ -57,7 +57,7 @@ namespace NLSOUND
 /// Interface version, increase when any part of sound_lowlevel is changed.
 /// Put your name in comment to make sure you don't commit with
 /// the same interface version number as someone else.
-const uint32 ISoundDriver::InterfaceVersion = 0x16; // Kaetemi
+const uint32 ISoundDriver::InterfaceVersion = 0x18; // Kaetemi
 
 #ifdef NL_STATIC
 
@@ -90,6 +90,28 @@ const char *IDRV_VERSION_PROC_NAME = "NLSOUND_interfaceVersion";
 
 #endif
 
+/// The driver that DriverAuto stands for in this build (DriverAuto itself when the build has no driver)
+static ISoundDriver::TDriver getAutoDriver()
+{
+#ifdef NL_STATIC
+	// the first one the build has, in this order: FMod, OpenAl, XAudio2, DSound
+#	if defined(NL_FMOD_AVAILABLE)
+	return ISoundDriver::DriverFMod;
+#	elif defined(NL_OPENAL_AVAILABLE)
+	return ISoundDriver::DriverOpenAl;
+#	elif defined(NL_XAUDIO2_AVAILABLE)
+	return ISoundDriver::DriverXAudio2;
+#	elif defined(NL_DSOUND_AVAILABLE)
+	return ISoundDriver::DriverDSound;
+#	else
+	return ISoundDriver::DriverAuto;
+#	endif
+#else
+	// OpenAL on every platform; on Windows, createDriver() falls back to XAudio2 when OpenAL cannot be made
+	return ISoundDriver::DriverOpenAl;
+#endif
+}
+
 /// Return driver name from type.
 const char *ISoundDriver::getDriverName(TDriver driverType)
 {
@@ -104,11 +126,186 @@ const char *ISoundDriver::getDriverName(TDriver driverType)
 	}
 }
 
+/// Return driver filename from type.
+std::string ISoundDriver::getDriverFileName(TDriver driverType)
+{
+	switch(driverType)
+	{
+	case DriverFMod:
+#if defined (NL_COMP_MINGW)
+		return "libnel_drv_fmod_win";
+#elif defined (NL_OS_WINDOWS)
+		return "nel_drv_fmod_win";
+#elif defined (NL_OS_UNIX)
+		return "nel_drv_fmod";
+#else
+#		error "Driver name not define for this platform"
+#endif // NL_OS_UNIX / NL_OS_WINDOWS
+		break;
+	case DriverOpenAl:
+#if defined (NL_COMP_MINGW)
+		return "libnel_drv_openal_win";
+#elif defined (NL_OS_WINDOWS)
+		return "nel_drv_openal_win";
+#elif defined (NL_OS_UNIX)
+		return "nel_drv_openal";
+#else
+#		error "Driver name not define for this platform"
+#endif
+		break;
+	case DriverDSound:
+#if defined (NL_COMP_MINGW)
+		return "libnel_drv_dsound_win";
+#elif defined (NL_OS_WINDOWS)
+		return "nel_drv_dsound_win";
+#elif defined (NL_OS_UNIX)
+		return "";
+#else
+#		error "Driver name not define for this platform"
+#endif
+		break;
+	case DriverXAudio2:
+#if defined (NL_COMP_MINGW)
+		return "libnel_drv_xaudio2_win";
+#elif defined (NL_OS_WINDOWS)
+		return "nel_drv_xaudio2_win";
+#elif defined (NL_OS_UNIX)
+		return "";
+#else
+#		error "Driver name not define for this platform"
+#endif
+		break;
+	case DriverAuto:
+		// the file of the driver it stands for
+		if (getAutoDriver() != DriverAuto)
+			return getDriverFileName(getAutoDriver());
+		break;
+	default:
+		break;
+	}
+
+	return "";
+}
+
+///
+std::vector<ISoundDriver::TDriver> ISoundDriver::getAvailableDrivers()
+{
+	static std::vector<TDriver> m_AvailableDrivers;
+
+	if (!m_AvailableDrivers.empty())
+		return m_AvailableDrivers;
+
+#ifdef NL_STATIC
+#	ifdef NL_FMOD_AVAILABLE
+	m_AvailableDrivers.push_back(DriverFMod);
+#	endif
+#	ifdef NL_OPENAL_AVAILABLE
+	m_AvailableDrivers.push_back(DriverOpenAl);
+#	endif
+#	ifdef NL_DSOUND_AVAILABLE
+	m_AvailableDrivers.push_back(DriverDSound);
+#	endif
+#	ifdef NL_XAUDIO2_AVAILABLE
+	m_AvailableDrivers.push_back(DriverXAudio2);
+#	endif
+
+#else // NL_STATIC
+
+#if 0
+	// if platform has dynamic driver name set, consider it as available
+	for(uint i = 0; i < vec.size(); i++)
+	{
+		std::string dllName = getDriverFileName(vec[i]);
+		if(!dllName.empty())
+			m_AvailableDrivers.push_back(vec[i]);
+	}
+#else
+	CLibrary driverLib;
+#if defined(NL_OS_UNIX) && defined(NL_DRIVER_PREFIX)
+	driverLib.addLibPath(NL_DRIVER_PREFIX);
+#endif
+	nlinfo("Detecting available sound drivers");
+	for(uint i = (uint)DriverAuto + 1; i < (uint)NumDrivers; i++)
+	{
+		std::string dllName = getDriverFileName((TDriver)i);
+		if(!dllName.empty())
+		{
+			// Load it (adding standard nel pre/suffix, looking in library path and taking ownership)
+			if (driverLib.loadLibrary(dllName, true, true, true))
+			{
+				m_AvailableDrivers.push_back((TDriver)i);
+				driverLib.freeLibrary();
+			}
+		}
+	}
+#endif
+
+#endif
+
+	return m_AvailableDrivers;
+}
+
+///
+std::vector<ISoundDriver::TDriver> ISoundDriver::getInstalledDrivers()
+{
+	std::vector<TDriver> drivers;
+
+#ifdef NL_STATIC
+#	ifdef NL_FMOD_AVAILABLE
+	drivers.push_back(DriverFMod);
+#	endif
+#	ifdef NL_OPENAL_AVAILABLE
+	drivers.push_back(DriverOpenAl);
+#	endif
+#	ifdef NL_DSOUND_AVAILABLE
+	drivers.push_back(DriverDSound);
+#	endif
+#	ifdef NL_XAUDIO2_AVAILABLE
+	drivers.push_back(DriverXAudio2);
+#	endif
+#else // NL_STATIC
+	// where createDriver looks for the libraries
+#if defined(NL_OS_UNIX) && defined(NL_DRIVER_PREFIX)
+	CLibrary::addLibPath(NL_DRIVER_PREFIX);
+#endif
+	for (uint i = (uint)DriverAuto + 1; i < (uint)NumDrivers; i++)
+	{
+		std::string dllName = getDriverFileName((TDriver)i);
+		if (!dllName.empty() && !CLibrary::findLibraryFile(dllName, true, true).empty())
+			drivers.push_back((TDriver)i);
+	}
+#endif // NL_STATIC
+
+	return drivers;
+}
+
 /*
  * The static method which builds the sound driver instance
  */
 ISoundDriver *ISoundDriver::createDriver(IStringMapperProvider *stringMapper, TDriver driverType)
 {
+	// DriverAuto stands for one of the drivers of this build. The driver that is made is told which one it is
+	// (getDriverType())
+	if (driverType == DriverAuto)
+	{
+		driverType = getAutoDriver();
+#if defined(NL_OS_WINDOWS) && (!defined(NL_STATIC) || (defined(NL_OPENAL_AVAILABLE) && defined(NL_XAUDIO2_AVAILABLE)))
+		// Windows: OpenAL first, XAudio2 when the OpenAL driver cannot be made (missing driver or library)
+		if (driverType == DriverOpenAl)
+		{
+			try
+			{
+				return createDriver(stringMapper, DriverOpenAl);
+			}
+			catch (const ESoundDriver &e)
+			{
+				nlwarning("Sound driver OpenAL not available (%s), falling back to XAudio2", e.what());
+				return createDriver(stringMapper, DriverXAudio2);
+			}
+		}
+#endif
+	}
+
 #ifdef NL_STATIC
 	
 	nlinfo("Creating statically linked sound driver %s", getDriverName(driverType));
@@ -129,90 +326,22 @@ ISoundDriver *ISoundDriver::createDriver(IStringMapperProvider *stringMapper, TD
 #	ifdef NL_XAUDIO2_AVAILABLE
 		case DriverXAudio2: result = createISoundDriverInstanceXAudio2(stringMapper); break;
 #	endif
-		// auto driver = first available in this order: FMod, OpenAl, XAudio2, DSound
-#	if defined(NL_FMOD_AVAILABLE)
-		case DriverAuto: result = createISoundDriverInstanceFMod(stringMapper); break;
-#	elif defined(NL_OPENAL_AVAILABLE)
-		case DriverAuto: result = createISoundDriverInstanceOpenAl(stringMapper); break;
-#	elif defined(NL_XAUDIO2_AVAILABLE)
-		case DriverAuto: result = createISoundDriverInstanceXAudio2(stringMapper); break;
-#	elif defined(NL_DSOUND_AVAILABLE)
-		case DriverAuto: result = createISoundDriverInstanceDSound(stringMapper); break;
-#	endif
-		// unavailable driver = FAIL
+		// unavailable driver = FAIL (DriverAuto too, in a build without a driver)
 		default: throw ESoundDriverNotFound(getDriverName(driverType));
 	}
 	if (!result) throw ESoundDriverCantCreateDriver(getDriverName(driverType)); 
+	result->m_DriverType = driverType;
 	return result;
 	
 #else
 
-	ISDRV_CREATE_PROC createSoundDriver = NULL;
-	ISDRV_VERSION_PROC versionDriver = NULL;
+	ISDRV_CREATE_PROC createSoundDriver = nullptr;
+	ISDRV_VERSION_PROC versionDriver = nullptr;
 
 	// dll selected
-	std::string	dllName;
-
-	// Choose the DLL
-	switch(driverType)
-	{
-	case DriverFMod:
-#if defined (NL_COMP_MINGW)
-		dllName = "libnel_drv_fmod_win";
-#elif defined (NL_OS_WINDOWS)
-		dllName = "nel_drv_fmod_win";
-#elif defined (NL_OS_UNIX)
-		dllName = "nel_drv_fmod";
-#else
-#		error "Driver name not define for this platform"
-#endif // NL_OS_UNIX / NL_OS_WINDOWS
-		break;
-	case DriverOpenAl:
-#if defined (NL_COMP_MINGW)
-		dllName = "libnel_drv_openal_win";
-#elif defined (NL_OS_WINDOWS)
-		dllName = "nel_drv_openal_win";
-#elif defined (NL_OS_UNIX)
-		dllName = "nel_drv_openal";
-#else
-#		error "Driver name not define for this platform"
-#endif
-		break;
-	case DriverDSound:
-#if defined (NL_COMP_MINGW)
-		dllName = "libnel_drv_dsound_win";
-#elif defined (NL_OS_WINDOWS)
-		dllName = "nel_drv_dsound_win";
-#elif defined (NL_OS_UNIX)
-		nlerror("DriverDSound doesn't exist on Unix because it requires DirectX");
-#else
-#		error "Driver name not define for this platform"
-#endif
-		break;
-	case DriverXAudio2:
-#if defined (NL_COMP_MINGW)
-		dllName = "libnel_drv_xaudio2_win";
-#elif defined (NL_OS_WINDOWS)
-		dllName = "nel_drv_xaudio2_win";
-#elif defined (NL_OS_UNIX)
-		nlerror("DriverXAudio2 doesn't exist on Unix because it requires DirectX");
-#else
-#		error "Driver name not define for this platform"
-#endif
-		break;
-	default:
-		// the auto driver is OpenAL, on Windows XAudio2 when the OpenAL driver is missing
-#if defined (NL_COMP_MINGW)
-		dllName = "libnel_drv_openal_win";
-#elif defined (NL_OS_WINDOWS)
-		dllName = "nel_drv_openal_win";
-#elif defined (NL_OS_UNIX)
-		dllName = "nel_drv_openal";
-#else
-#		error "Driver name not define for this platform"
-#endif
-		break;
-	}
+	std::string dllName = getDriverFileName(driverType);
+	if (dllName.empty())
+		throw ESoundDriverCantCreateDriver(NLMISC::toString("Driver '%s' not available for this platform", ISoundDriver::getDriverName(driverType)));
 
 	CLibrary driverLib;
 
@@ -223,13 +352,6 @@ ISoundDriver *ISoundDriver::createDriver(IStringMapperProvider *stringMapper, TD
 	// Load it (adding standard nel pre/suffix, looking in library path and not taking ownership)
 	if (!driverLib.loadLibrary(dllName, true, true, false))
 	{
-#ifdef NL_OS_WINDOWS
-		if (driverType == DriverAuto)
-		{
-			nlwarning("Sound driver '%s' not found, trying XAudio2", dllName.c_str());
-			return createDriver(stringMapper, DriverXAudio2);
-		}
-#endif
 		throw ESoundDriverNotFound(dllName);
 	}
 
@@ -244,7 +366,7 @@ ISoundDriver *ISoundDriver::createDriver(IStringMapperProvider *stringMapper, TD
 #endif
 
 	createSoundDriver = (ISDRV_CREATE_PROC) driverLib.getSymbolAddress(IDRV_CREATE_PROC_NAME);
-	if (createSoundDriver == NULL)
+	if (createSoundDriver == nullptr)
 	{
 #ifdef NL_OS_WINDOWS
 		nlinfo( "Error: %u", GetLastError() );
@@ -255,7 +377,7 @@ ISoundDriver *ISoundDriver::createDriver(IStringMapperProvider *stringMapper, TD
 	}
 
 	versionDriver = (ISDRV_VERSION_PROC) driverLib.getSymbolAddress(IDRV_VERSION_PROC_NAME);
-	if (versionDriver != NULL)
+	if (versionDriver != nullptr)
 	{
 		if (versionDriver()<ISoundDriver::InterfaceVersion)
 			throw ESoundDriverOldVersion(dllName);
@@ -264,7 +386,7 @@ ISoundDriver *ISoundDriver::createDriver(IStringMapperProvider *stringMapper, TD
 	}
 
 	ISoundDriver *ret = createSoundDriver(stringMapper);
-	if ( ret == NULL )
+	if ( ret == nullptr)
 	{
 		throw ESoundDriverCantCreateDriver(dllName);
 	}
@@ -272,6 +394,7 @@ ISoundDriver *ISoundDriver::createDriver(IStringMapperProvider *stringMapper, TD
 	{
 		// Fill the DLL name
 		ret->_DllName = driverLib.getLibFileName();
+		ret->m_DriverType = driverType;
 	}
 
 	return ret;

@@ -37,16 +37,20 @@ using namespace NLMISC;
 namespace NLSOUND {
 
 CSourceAL::CSourceAL(CSoundDriverAL *soundDriver) :
-_SoundDriver(NULL), _Buffer(NULL), _Source(AL_NONE),
+_SoundDriver(nullptr)
+    , _Buffer(nullptr)
+    , _Source(AL_NONE),
 _DirectFilter(AL_FILTER_NULL), _EffectFilter(AL_FILTER_NULL), 
 _IsPlaying(false), _IsPaused(false), _StartTime(0), _IsStreaming(false), _RelativeMode(false), 
 _Pos(0.0f, 0.0f, 0.0f), _Gain(NLSOUND_DEFAULT_GAIN), _Alpha(1.0), 
 _MinDistance(1.0f), _MaxDistance(sqrt(numeric_limits<float>::max())), 
-_Effect(NULL), _Direct(true), 
+_Effect(nullptr)
+    , _Direct(true), 
 _DirectGain(NLSOUND_DEFAULT_DIRECT_GAIN), _EffectGain(NLSOUND_DEFAULT_EFFECT_GAIN), 
 _DirectFilterType(ISource::FilterLowPass), _EffectFilterType(ISource::FilterLowPass), 
 _DirectFilterEnabled(false), _EffectFilterEnabled(false), 
 _DirectFilterPassGain(NLSOUND_DEFAULT_FILTER_PASS_GAIN), _EffectFilterPassGain(NLSOUND_DEFAULT_FILTER_PASS_GAIN)
+    , m_StoppedByLostDevice(false)
 {
 	// create the al source
 	alGenSources(1, &_Source);
@@ -65,7 +69,7 @@ _DirectFilterPassGain(NLSOUND_DEFAULT_FILTER_PASS_GAIN), _EffectFilterPassGain(N
 	}
 	
 	// create filters
-	if (soundDriver->getOption(ISoundDriver::OptionEnvironmentEffects))
+	if (soundDriver->getOption(ISoundDriver::OptionFilterEffect))
 	{
 		alGenFilters(1, &_DirectFilter);
 		alFilteri(_DirectFilter, AL_FILTER_TYPE, AL_FILTER_LOWPASS);
@@ -95,7 +99,7 @@ void CSourceAL::release()
 	if (_Source != AL_NONE) { alDeleteSources(1, &_Source); _Source = AL_NONE; }
 	if (_DirectFilter != AL_FILTER_NULL) { alDeleteFilters(1, &_DirectFilter); _DirectFilter = AL_FILTER_NULL; }
 	if (_EffectFilter != AL_FILTER_NULL) { alDeleteFilters(1, &_EffectFilter); _EffectFilter = AL_FILTER_NULL; }
-	_SoundDriver = NULL;
+	_SoundDriver = nullptr;
 }
 
 /// (Internal) Update the 3d changes.
@@ -122,8 +126,9 @@ void CSourceAL::setStreaming(bool streaming)
 	// bring the source type to AL_UNDETERMINED
 	alSourcei(_Source, AL_BUFFER, AL_NONE);
 	alTestError();
-	_Buffer = NULL;
+	_Buffer = nullptr;
 	_IsStreaming = streaming;
+	m_StoppedByLostDevice = false;
 	if (_IsStreaming)
 	{
 		// make sure looping is disabled on OpenAL side
@@ -140,13 +145,16 @@ void CSourceAL::setStaticBuffer( IBuffer *buffer )
 	// Stop source
 	alSourceStop(_Source);
 	alTestError();
+	// A sound that is held for a lost output device is one that play() started and stop() did not end
+	_IsPlaying = false;
+	_IsPaused = false;
 
 	// Set buffer
-	if ( buffer == NULL )
+	if ( buffer == nullptr)
 	{
 		alSourcei(_Source, AL_BUFFER, AL_NONE );
 		alTestError();
-		_Buffer = NULL;
+		_Buffer = nullptr;
 	}
 	else
 	{
@@ -191,8 +199,20 @@ void CSourceAL::submitStreamingBuffer(IBuffer *buffer)
 	alTestError();
 	if (_IsPlaying && (srcstate == AL_STOPPED || srcstate == AL_INITIAL))
 	{
-		nlwarning("AL: Streaming buffer underrun, resuming playback.");
-		play();
+		if (_SoundDriver->isDeviceLost())
+		{
+			// The library stops every source when the output device is lost and starts none until it is back.
+			// The buffers wait in the queue, and the first buffer that is submitted after that starts the source.
+			m_StoppedByLostDevice = true;
+		}
+		else
+		{
+			if (m_StoppedByLostDevice)
+				m_StoppedByLostDevice = false;
+			else
+				nlwarning("AL: Streaming buffer underrun, resuming playback.");
+			play();
+		}
 	}
 }
 
@@ -202,6 +222,14 @@ uint CSourceAL::countStreamingBuffers() const
 	// a bit ugly here, but makes a much easier/simpler implementation on both drivers
 	ALint buffersProcessed;
 	alGetSourcei(_Source, AL_BUFFERS_PROCESSED, &buffersProcessed);
+	if (buffersProcessed > 0 && (size_t)buffersProcessed >= _QueuedBuffers.size() && _SoundDriver->isDeviceLost())
+	{
+		// A source that the library stopped with a lost output device tells all its buffers processed. They stay
+		// in the queue until the device is back, so that the caller waits as it does for a full queue: it would
+		// fill buffers that are processed at once, as fast as it can.
+		m_StoppedByLostDevice = true;
+		return (uint)_QueuedBuffers.size();
+	}
 	if (buffersProcessed && _QueuedBuffers.empty())
 	{
 		nlwarning("AL: QueuedBuffers is empty, but OpenAL buffers processed > 0");
@@ -255,13 +283,6 @@ bool CSourceAL::play()
 	if (_Buffer)
 	{
 		// Static playing mode
-		// a lost device holds a new voice for every start until the reopen, so new sounds end at once
-		if (_SoundDriver->isAlDeviceLost() && !_IsPaused)
-		{
-			_IsPlaying = true;
-			_StartTime = CTime::getLocalTime();
-			return true;
-		}
 		_IsPaused = false;
 		alSourcePlay(_Source);
 		_IsPlaying = (alGetError() == AL_NO_ERROR);
@@ -313,7 +334,7 @@ void CSourceAL::stop()
 {
 	_StartTime = 0;
 
-	if ( _Buffer != NULL )
+	if ( _Buffer != nullptr)
 	{
 		// Static playing mode
 		_IsPlaying = false;
@@ -333,6 +354,7 @@ void CSourceAL::stop()
 		alTestError();
 		while (!_QueuedBuffers.empty())
 			_QueuedBuffers.pop();
+		m_StoppedByLostDevice = false;
 		// Streaming mode
 		//nlwarning("AL: Cannot stop null buffer; streaming not implemented" );
 		//nlstop;
@@ -342,7 +364,7 @@ void CSourceAL::stop()
 /// Pause. Call play() to resume.
 void CSourceAL::pause()
 {
-	if ( _Buffer != NULL )
+	if ( _Buffer != nullptr)
 	{
 		if (_IsPaused) nlwarning("AL: Called pause() while _IsPaused == true!");
 
@@ -370,12 +392,12 @@ void CSourceAL::pause()
 bool CSourceAL::isPlaying() const
 {
 	//return !isStopped() && !_IsPaused;
-	if (_Buffer != NULL)
+	if (_Buffer != nullptr)
 	{
 		ALint srcstate;
 		alGetSourcei(_Source, AL_SOURCE_STATE, &srcstate);
 		alTestError();
-		return (srcstate == AL_PLAYING || srcstate == AL_PAUSED);
+		return (srcstate == AL_PLAYING || srcstate == AL_PAUSED) || isHeldForLostDevice();
 	}
 	else
 	{
@@ -384,15 +406,44 @@ bool CSourceAL::isPlaying() const
 	}
 }
 
+/// A looping sound that plays for the caller while OpenAL tells it stopped, because the output device is lost
+bool CSourceAL::isHeldForLostDevice() const
+{
+	// The library stops every source when the output device is lost and starts none until it is back
+	// (ALC_EXT_disconnect). A sound that does not loop is over then, as it would be by now or soon. A looping
+	// sound only ends with stop(), so it stays playing for the caller and restoreAfterDeviceLoss() starts it
+	// again. The device is only asked for a sound that play() started and that OpenAL does not play.
+	return _IsPlaying && !_IsPaused && _SoundDriver && getLooping() && _SoundDriver->isDeviceLost();
+}
+
+/// (Internal) Called by the driver when a lost output device is back
+void CSourceAL::restoreAfterDeviceLoss()
+{
+	// A streaming source is used by the thread that fills it and starts again with the next buffer it submits
+	if (!_Buffer || !_IsPlaying || _IsPaused)
+		return;
+
+	ALint srcstate;
+	alGetSourcei(_Source, AL_SOURCE_STATE, &srcstate);
+	alTestError();
+	if ((srcstate == AL_STOPPED || srcstate == AL_INITIAL) && getLooping())
+	{
+		if (_SoundDriver->getOption(ISoundDriver::OptionManualRolloff))
+			updateManualRolloff();
+		alSourcePlay(_Source);
+		alTestError();
+	}
+}
+
 /// Return true if playing is finished or stop() has been called.
 bool CSourceAL::isStopped() const
 {
-	if (_Buffer != NULL)
+	if (_Buffer != nullptr)
 	{
 		ALint srcstate;
 		alGetSourcei(_Source, AL_SOURCE_STATE, &srcstate);
 		alTestError();
-		return (srcstate == AL_STOPPED || srcstate == AL_INITIAL);
+		return (srcstate == AL_STOPPED || srcstate == AL_INITIAL) && !isHeldForLostDevice();
 	}
 	else
 	{
@@ -404,7 +455,7 @@ bool CSourceAL::isStopped() const
 /// Return true if the playing source is paused
 bool CSourceAL::isPaused() const
 {
-	if (_Buffer != NULL)
+	if (_Buffer != nullptr)
 	{
 		ALint srcstate;
 		alGetSourcei(_Source, AL_SOURCE_STATE, &srcstate);
@@ -678,8 +729,11 @@ float CSourceAL::getDirectGain() const
 /// Enable or disable the filter for the direct channel
 void CSourceAL::enableDirectFilter(bool enable)
 {
-	_DirectFilterEnabled = enable;
-	setupDirectFilter();
+	if (_DirectFilterEnabled != enable)
+	{
+		_DirectFilterEnabled = enable;
+		setupDirectFilter();
+	}
 }
 
 /// Check if the filter on the direct channel is enabled
@@ -777,14 +831,14 @@ void CSourceAL::setEffect(CEffectAL *effect)
 /// Set the effect send for this source, NULL to disable. [IEffect], default: NULL
 void CSourceAL::setEffect(IReverbEffect *reverbEffect)
 {
-	setEffect(reverbEffect ? dynamic_cast<CEffectAL *>(reverbEffect) : NULL);
+	setEffect(reverbEffect ? dynamic_cast<CEffectAL *>(reverbEffect) : nullptr);
 }
 
 /// Get the effect send for this source
 IEffect *CSourceAL::getEffect() const
 {
 	// return _Effect ? NLMISC::safe_cast<IEffect *>(_Effect) : NULL;
-	return NULL;
+	return nullptr;
 }
 
 /// Set the gain for the effect path
@@ -803,8 +857,11 @@ float CSourceAL::getEffectGain() const
 /// Enable or disable the filter for the effect channel
 void CSourceAL::enableEffectFilter(bool enable)
 {
-	_EffectFilterEnabled = enable;
-	setupEffectFilter();
+	if (_EffectFilterEnabled != enable)
+	{
+		_EffectFilterEnabled = enable;
+		setupEffectFilter();
+	}
 }
 
 /// Check if the filter on the effect channel is enabled

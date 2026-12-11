@@ -26,6 +26,7 @@
 #include "nel/misc/event_server.h"
 #include <vector>
 #include <map>
+#include <set>
 #include <string>
 #include "nel/gui/event_descriptor.h"
 #include "nel/gui/input_handler.h"
@@ -60,7 +61,7 @@ public:
 	 */
 	static CInputHandlerManager* getInstance()
 	{
-		if (_Instance == NULL)
+		if (_Instance == nullptr)
 			_Instance = new CInputHandlerManager();
 		return _Instance;
 	}
@@ -86,7 +87,7 @@ public:
 	 *	EventServer
 	 * \param event : the event received
 	 */
-	void operator ()(const NLMISC::CEvent& event);
+	void operator ()(const NLMISC::CEvent& event) NL_OVERRIDE;
 
 
 	/**
@@ -102,16 +103,18 @@ public:
 	 *	Basics events such as KeyA, KeyB etc.. should be in this config file.
 	 *	Combo Keys like Ctrl+A (select all) should be in this config file too.
 	 */
-	bool	isComboKeyChat(const NLGUI::CEventDescriptorKey &edk) const;
+	bool	isComboKeyChat(const NLGUI::CEventDescriptorKey &edk) const NL_OVERRIDE;
 
 
 	/** Pump The Events of The setuped EventServer (ie Driver->EventServer).
 	 *	Then pump the filtered ones
+	 *	The input of a control tool (--ctrl-listen) is posted at the start of this pump only.
 	 */
 	void	pumpEvents();
 
 	/** Same as pumpEvents() but the messages are not processed by the InterfaceManager, but directly
 	 *	posted to FilteredEventServer
+	 *	The input of a control tool that waits is dropped here, apart from its releases, as it was meant for the interface.
 	 */
 	void	pumpEventsNoIM();
 
@@ -119,8 +122,15 @@ public:
 	*/
 	void	resetPos (sint x, sint y);
 
+	/** The pointer may not be where the system cursor is (the interface saw no mouse move for a while, as during
+	 *	a loading screen): a click that comes before the next mouse move first brings the pointer to its own
+	 *	position, as the click that gives the window the focus does. A click acts where the pointer is.
+	 */
+	void	recoverMousePos() { _RecoverFocusLost = true; }
 
-	bool hasFocus() const { return _Focus; }
+
+	// the window has the focus, or a control tool drives the client (--ctrl-listen): its input counts as focused
+	bool hasFocus() const;
 
 private:
 
@@ -130,7 +140,7 @@ private:
 	CInputHandlerManager();
 
 	// destructor
-	~CInputHandlerManager();
+	~CInputHandlerManager() NL_OVERRIDE;
 
 	///the singleton's instance
 	static CInputHandlerManager* _Instance;
@@ -148,6 +158,10 @@ private:
 	bool					_Focus;
 	bool					_SkipInterfaceManager;
 	bool					_RecoverFocusLost;
+
+	// the events of a control tool (--ctrl-listen) in the pump that posted them: they pass the focus test, and leave
+	// the mouse capture of the window alone
+	std::set<const NLMISC::CEvent *> m_Injected;
 
 	// CComboKey
 	class	CComboKey

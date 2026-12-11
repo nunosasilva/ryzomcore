@@ -503,7 +503,7 @@ public:
 				{
 					// Construct object.
 					ptr= new T;
-					if(ptr==NULL)
+					if(ptr == nullptr)
 						throw EStream();
 
 					// Insert the node.
@@ -518,7 +518,7 @@ public:
 		}
 		else
 		{
-			if(ptr==NULL)
+			if(ptr == nullptr)
 			{
 				node= 0;
 				serial(node);
@@ -580,6 +580,20 @@ public:
 	void			serialPolyPtr(T* &ptr)
 	{ IStreamable *p=ptr; serialIStreamable(p); ptr= static_cast<T*>(p);}
 
+	/**
+	 * Serialize a Polymorphic Objet Ptr as serialPolyPtr() does, for an object that will be the caller's alone (the root
+	 * of a file the program can go on without, as a shape). When reading and the serial of that object, or of a
+	 * polymorphic object read inside it, throws, every such object whose serial did not end is deleted before the
+	 * exception goes on (its destructor must take the state its serial left it in), and the stream forgets the
+	 * objects it has read (resetPtrTable()).
+	 */
+	template <class T>
+	void serialOwnedPolyPtr(T *&ptr)
+	{
+		IStreamable *p = ptr;
+		serialOwnedIStreamable(p);
+		ptr = static_cast<T *>(p);
+	}
 
 	/**
 	 * Serialize a version number.
@@ -626,7 +640,7 @@ public:
 		xmlPop ();
 	}
 
-	/// \name Seek fonctionnality
+	/// \name Seek functionality
 
 	/**
 	 * Parameters for seek().
@@ -639,7 +653,7 @@ public:
 	/**
 	 * Moves the stream pointer to a specified location.
 	 *
-	 * NB: If the stream doesn't support the seek fonctionnality, it throw ESeekNotSupported.
+	 * NB: If the stream doesn't support the seek functionality, it throw ESeekNotSupported.
 	 * Default implementation:
 	 * { throw ESeekNotSupported; }
 	 * \param offset is the wanted offset from the origin.
@@ -653,7 +667,7 @@ public:
 	/**
 	 * Get the location of the stream pointer.
 	 *
-	 * NB: If the stream doesn't support the seek fonctionnality, it throw ESeekNotSupported.
+	 * NB: If the stream doesn't support the seek functionality, it throw ESeekNotSupported.
 	 * Default implementation:
 	 * { throw ESeekNotSupported; }
 	 * \param offset is the wanted offset from the origin.
@@ -995,8 +1009,10 @@ private:
 
 	// Ptr serialization.
 	void			serialIStreamable(IStreamable* &ptr) ;
+	void serialOwnedIStreamable(IStreamable *&ptr);
 
-
+	// The depth of serialOwnedPolyPtr() reads in progress: within one, an object whose serial throws is deleted
+	uint32 m_OwnedReadDepth;
 
 private:
 	/**

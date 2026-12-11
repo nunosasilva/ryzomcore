@@ -1,5 +1,5 @@
 // Ryzom - MMORPG Framework <http://dev.ryzom.com/projects/ryzom/>
-// Copyright (C) 2010-2015  Winch Gate Property Limited
+// Copyright (C) 2010-2021  Winch Gate Property Limited
 //
 // This source file has been modified by the following contributors:
 // Copyright (C) 2013  Laszlo KIS-ADAM (dfighter) <dfighter1985@gmail.com>
@@ -69,7 +69,7 @@ class CAHCommand : public IActionHandler
 {
 public:
 
-	virtual void execute (CCtrlBase * /* pCaller */, const string &Params)
+	virtual void execute (CCtrlBase * /* pCaller */, const string &Params) NL_OVERRIDE
 	{
 		ICommand::execute(Params, g_log);
 	}
@@ -120,7 +120,7 @@ void CActionHandlerActive::execute (CCtrlBase * /* pCaller */, const std::string
 	std::string active = getParam(params, "active");
 	std::string target = getParam(params, "target");
 	CInterfaceExprValue activeValue;
-	if (CInterfaceExpr::eval(active, activeValue, NULL))
+	if (CInterfaceExpr::eval(active, activeValue, nullptr))
 	{
 		if (!activeValue.toBool())
 		{
@@ -151,7 +151,7 @@ void CActionHandlerSetOpen::execute (CCtrlBase * /* pCaller */, const std::strin
 	std::string open   = getParam(params, "open");
 	std::string target = getParam(params, "target");
 	CInterfaceExprValue activeValue;
-	if (CInterfaceExpr::eval(open, activeValue, NULL))
+	if (CInterfaceExpr::eval(open, activeValue, nullptr))
 	{
 		if (!activeValue.toBool())
 		{
@@ -287,7 +287,7 @@ void	CActionHandlerLeaveModal::execute(CCtrlBase * /* pCaller */, const std::str
 class CActionHandlerProc : public IActionHandler
 {
 public:
-	virtual void execute (CCtrlBase *pCaller, const std::string &params)
+	virtual void execute (CCtrlBase *pCaller, const std::string &params) NL_OVERRIDE
 	{
 		// split the parameters
 		vector<string>		paramList;
@@ -307,7 +307,7 @@ REGISTER_ACTION_HANDLER (CActionHandlerProc, "proc");
 class CActionHandlerConfirmCanDeactivate : public IActionHandler
 {
 public:
-	virtual void execute (CCtrlBase * /* pCaller */, const std::string &/* params */)
+	virtual void execute (CCtrlBase * /* pCaller */, const std::string &/* params */) NL_OVERRIDE
 	{
 		CGroupContainer::validateCanDeactivate(true);
 	}
@@ -319,7 +319,7 @@ REGISTER_ACTION_HANDLER (CActionHandlerConfirmCanDeactivate, "confirm_can_deacti
 class CActionHandlerCancelCanDeactivate : public IActionHandler
 {
 public:
-	virtual void execute (CCtrlBase * /* pCaller */, const std::string &/* params */)
+	virtual void execute (CCtrlBase * /* pCaller */, const std::string &/* params */) NL_OVERRIDE
 	{
 		CGroupContainer::validateCanDeactivate(false);
 	}
@@ -341,7 +341,7 @@ REGISTER_ACTION_HANDLER (CActionHandlerCancelCanDeactivate, "cancel_can_deactiva
 class CActionHandlerEditBoxNumber : public IActionHandler
 {
 public:
-	virtual void execute (CCtrlBase *pCaller, const std::string &params)
+	virtual void execute (CCtrlBase *pCaller, const std::string &params) NL_OVERRIDE
 	{
 		CGroupEditBox		*pEditBox= dynamic_cast<CGroupEditBox*>(pCaller);
 		if(!pEditBox)
@@ -406,7 +406,7 @@ REGISTER_ACTION_HANDLER (CActionHandlerEditBoxNumber, "editbox_number");
   */
 class CActionHandlerAddLink : public IActionHandler
 {
-	virtual void execute (CCtrlBase *pCaller, const std::string &params)
+	virtual void execute (CCtrlBase *pCaller, const std::string &params) NL_OVERRIDE
 	{
 		std::string expr	= getParam(params, "expr");
 		std::string targets = getParam(params, "target");
@@ -446,7 +446,7 @@ REGISTER_ACTION_HANDLER (CActionHandlerAddLink, "add_link");
   */
 class CActionHandlerRemoveLink : public IActionHandler
 {
-	virtual void execute (CCtrlBase * /* pCaller */, const std::string &params)
+	virtual void execute (CCtrlBase * /* pCaller */, const std::string &params) NL_OVERRIDE
 	{
 		std::string id     = getParam(params, "id");
 		if (id.empty())
@@ -553,15 +553,32 @@ void renderSceneScreenShot (uint left, uint right, uint top, uint bottom, uint s
 
 // ***************************************************************************
 
-void getBuffer (CBitmap &btm)
+// The picture of a screenshot. When z is given, it gets the depth of the same picture, row by row from the top like
+// the bitmap; it is left empty when the driver gives no depth.
+// Returns false, with a warning, when the window has no area (minimized, or resized down to its title bar): there
+// is no picture then, and the tiles of a custom size screenshot are counted in steps of the window size.
+bool getBuffer(CBitmap &btm, std::vector<float> *z = NULL)
 {
 	NL3D::UDriver *Driver = CViewRenderer::getInstance()->getDriver();
 	//
+	if (z)
+		z->clear();
+	if (Driver->getWindowWidth() == 0 || Driver->getWindowHeight() == 0)
+	{
+		nlwarning("Screenshot not taken: the window has no area (%ux%u)", Driver->getWindowWidth(), Driver->getWindowHeight());
+		return false;
+	}
 	if (ClientCfg.ScreenShotWidth && ClientCfg.ScreenShotHeight)
 	{
 		// Destination image
 		CBitmap temp;
 		btm.resize (ClientCfg.ScreenShotWidth, ClientCfg.ScreenShotHeight, CBitmap::RGBA);
+
+		// Destination depth: every tile of the picture is a frame of its own, with a depth buffer of its own
+		std::vector<float> tempZ;
+		bool zComplete = z != NULL;
+		if (z)
+			z->resize((size_t)ClientCfg.ScreenShotWidth * ClientCfg.ScreenShotHeight, 1.f);
 
 		uint top;
 		uint bottom = std::min (Driver->getWindowHeight (), ClientCfg.ScreenShotHeight);
@@ -575,8 +592,29 @@ void getBuffer (CBitmap &btm)
 				renderSceneScreenShot (left, right, top, bottom, ClientCfg.ScreenShotWidth, ClientCfg.ScreenShotHeight);
 				// Get the bitmap
 				Driver->getBuffer (temp);
+				// Get the depth, before the swap leaves the back buffer undefined
+				if (zComplete)
+					Driver->getZBuffer(tempZ);
 				Driver->swapBuffers ();
 				btm.blit (temp, 0, Driver->getWindowHeight ()-(bottom-top), right-left, bottom-top, left, top);
+				if (zComplete)
+				{
+					// the same part of the window as the blit above
+					uint windowWidth = Driver->getWindowWidth();
+					uint windowHeight = Driver->getWindowHeight();
+					if (tempZ.size() == (size_t)windowWidth * windowHeight)
+					{
+						for (uint y = 0; y < bottom - top; ++y)
+						{
+							std::vector<float>::const_iterator src = tempZ.begin() + (size_t)(windowHeight - (bottom - top) + y) * windowWidth;
+							std::copy(src, src + (right - left), z->begin() + (size_t)(top + y) * ClientCfg.ScreenShotWidth + left);
+						}
+					}
+					else
+					{
+						zComplete = false;
+					}
+				}
 
 				// Next
 				right = std::min (right+Driver->getWindowWidth (), ClientCfg.ScreenShotWidth);
@@ -585,11 +623,17 @@ void getBuffer (CBitmap &btm)
 			// Next
 			bottom = std::min (bottom+Driver->getWindowHeight (), ClientCfg.ScreenShotHeight);
 		}
+
+		if (z && !zComplete)
+			z->clear();
 	}
 	else
 	{
 		Driver->getBuffer(btm);
+		if (z)
+			Driver->getZBuffer(*z);
 	}
+	return true;
 }
 
 void displayScreenShotSavedInfo(const string &filename)
@@ -599,48 +643,64 @@ void displayScreenShotSavedInfo(const string &filename)
 	pIM->displaySystemInfo(msg);
 }
 
-bool screenshotZBuffer(const std::string &filename)
+// Writes the depth of a screenshot (getBuffer) beside it as a gray picture of the same size and file format, from
+// the nearest depth of the picture (black) to its farthest (white). The depth is the one of the back buffer: with
+// FXAA or Bloom on, the scene is drawn into an effect target and the back buffer has no depth of it
+bool screenshotZBuffer(const std::string &filename, const std::vector<float> &z, uint width, uint height)
 {
-	std::string::size_type pos = filename.find(".");
+	// the extension of the file, not a dot of its directory
+	std::string::size_type pos = filename.find_last_of('.');
 
 	if (pos == std::string::npos)
 		return false;
 
+	// the name keeps the extension: the screenshots are numbered per extension
 	std::string filename_z = filename.substr(0, pos) + "_z" + filename.substr(pos);
 	std::string ext = filename.substr(pos+1);
 
-	std::vector<float> z;
-	NL3D::UDriver *Driver = CViewRenderer::getInstance()->getDriver();
-
-	Driver->getZBuffer(z);
-
-	float min = std::numeric_limits<float>::max();
-	float max = std::numeric_limits<float>::min();
-
-	// get min and max values
-	for(uint i = 0; i < z.size(); ++i)
+	if (width == 0 || height == 0 || z.size() != (size_t)width * height)
 	{
-		float value = z[i];
-		if (value > max)
-		{
-			max = value;
-		}
-		else if (value < min)
-		{
-			min = value;
-		}
+		nlwarning("No depth buffer for the screenshot '%s': the driver gave %u values for %ux%u", filename.c_str(), (uint)z.size(), width, height);
+		return false;
 	}
 
-	max = max - min;
+	// get min and max values
+	float zMin = z[0];
+	float zMax = z[0];
+	for (uint i = 1; i < z.size(); ++i)
+	{
+		float value = z[i];
+		if (value > zMax)
+			zMax = value;
+		if (value < zMin)
+			zMin = value;
+	}
+
+	float range = zMax - zMin;
+	bool flat = !(range > 0.f);
+	// the test the main loop makes before it draws the scene into an effect target (the FXAA effect exists when
+	// its setting is on); what is drawn over the scene afterwards may still write some depth into the back buffer,
+	// so the depth is not the same everywhere then
+	NL3D::UDriver *driver = CViewRenderer::getInstance()->getDriver();
+	if (driver->getPolygonMode() == UDriver::Filled && driver->supportBloomEffect() && (ClientCfg.Bloom || ClientCfg.FXAA))
+	{
+		nlwarning("The depth picture of the screenshot '%s' does not show the scene. With FXAA or Bloom on (FXAA = %d, Bloom = %d) the scene is drawn into an effect target, not into the back buffer this depth is read from: switch both off for a depth picture",
+			filename.c_str(), ClientCfg.FXAA ? 1 : 0, ClientCfg.Bloom ? 1 : 0);
+	}
+	else if (flat)
+	{
+		nlwarning("The depth buffer of the screenshot '%s' is %f everywhere", filename.c_str(), zMin);
+	}
 
 	CBitmap zi;
-	zi.resize(Driver->getWindowWidth(), Driver->getWindowHeight());
+	zi.resize(width, height);
 	CRGBA *dest = (CRGBA *) &zi.getPixels()[0];
 
 	for(uint k = 0; k < z.size(); ++k)
 	{
-		// normalize values
-		uint8 i = (uint8) ((z[k] - min) * 255.f / max);
+		// normalize values (a depth that is no number is far)
+		float value = flat ? 255.f : (z[k] - zMin) * 255.f / range;
+		uint8 i = (value >= 0.f && value <= 255.f) ? (uint8)value : 255;
 		dest->set(i, i, i, i);
 		++ dest;
 	}
@@ -648,14 +708,27 @@ bool screenshotZBuffer(const std::string &filename)
 	try
 	{
 		COFile f;
-		f.open(filename_z);
+		if (!f.open(filename_z))
+		{
+			nlwarning("Cannot write the depth buffer of the screenshot to '%s'", filename_z.c_str());
+			return false;
+		}
+		bool written;
 		if (ext == "png")
-			zi.writePNG(f, 32);
+			written = zi.writePNG(f, 32);
+		else if (ext == "jpg")
+			written = zi.writeJPG(f, 100);
 		else
-			zi.writeTGA(f, 32);
+			written = zi.writeTGA(f, 32);
+		if (!written)
+		{
+			nlwarning("Cannot write the depth buffer of the screenshot to '%s'", filename_z.c_str());
+			return false;
+		}
 	}
-	catch(...)
+	catch (const Exception &e)
 	{
+		nlwarning("Cannot write the depth buffer of the screenshot to '%s': %s", filename_z.c_str(), e.what());
 		return false;
 	}
 
@@ -693,7 +766,9 @@ static std::string findNewScreenShotFileName(std::string filename)
 void screenShotTGA()
 {
 	CBitmap btm;
-	getBuffer (btm);
+	std::vector<float> z;
+	if (!getBuffer(btm, ClientCfg.ScreenShotZBuffer ? &z : NULL))
+		return;
 
 	string filename = findNewScreenShotFileName("screenshot.tga");
 	COFile fs(filename);
@@ -706,16 +781,18 @@ void screenShotTGA()
 	}
 
 	if (ClientCfg.ScreenShotZBuffer)
-		screenshotZBuffer(filename);
+		screenshotZBuffer(filename, z, btm.getWidth(), btm.getHeight());
 
-	nlinfo("Screenshot '%s' saved in tga format (%ux%u)", filename.c_str(), ClientCfg.ScreenShotWidth, ClientCfg.ScreenShotHeight);
+	nlinfo("Screenshot '%s' saved in tga format (%ux%u)", filename.c_str(), btm.getWidth(), btm.getHeight());
 	displayScreenShotSavedInfo(filename);
 }
 
 void screenShotPNG()
 {
 	CBitmap btm;
-	getBuffer (btm);
+	std::vector<float> z;
+	if (!getBuffer(btm, ClientCfg.ScreenShotZBuffer ? &z : NULL))
+		return;
 
 	string filename = findNewScreenShotFileName("screenshot.png");
 	COFile fs(filename);
@@ -728,16 +805,18 @@ void screenShotPNG()
 	}
 
 	if (ClientCfg.ScreenShotZBuffer)
-		screenshotZBuffer(filename);
+		screenshotZBuffer(filename, z, btm.getWidth(), btm.getHeight());
 
-	nlinfo("Screenshot '%s' saved in png format (%ux%u)", filename.c_str(), ClientCfg.ScreenShotWidth, ClientCfg.ScreenShotHeight);
+	nlinfo("Screenshot '%s' saved in png format (%ux%u)", filename.c_str(), btm.getWidth(), btm.getHeight());
 	displayScreenShotSavedInfo(filename);
 }
 
 void screenShotJPG()
 {
 	CBitmap btm;
-	getBuffer (btm);
+	std::vector<float> z;
+	if (!getBuffer(btm, ClientCfg.ScreenShotZBuffer ? &z : NULL))
+		return;
 
 	string filename = findNewScreenShotFileName("screenshot.jpg");
 	COFile fs(filename);
@@ -750,9 +829,9 @@ void screenShotJPG()
 	}
 
 	if (ClientCfg.ScreenShotZBuffer)
-		screenshotZBuffer(filename);
+		screenshotZBuffer(filename, z, btm.getWidth(), btm.getHeight());
 
-	nlinfo("Screenshot '%s' saved in jpg format (%ux%u)", filename.c_str(), ClientCfg.ScreenShotWidth, ClientCfg.ScreenShotHeight);
+	nlinfo("Screenshot '%s' saved in jpg format (%ux%u)", filename.c_str(), btm.getWidth(), btm.getHeight());
 	displayScreenShotSavedInfo(filename);
 }
 
@@ -760,7 +839,7 @@ void screenShotJPG()
 
 class CAHScreenShot : public IActionHandler
 {
-	void execute(CCtrlBase * /* pCaller */, const std::string &/* params */)
+	void execute(CCtrlBase * /* pCaller */, const std::string &/* params */) NL_OVERRIDE
 	{
 		// if custom screenshot size is asked, then do it right now
 		if (ClientCfg.ScreenShotWidth && ClientCfg.ScreenShotHeight)
@@ -782,7 +861,7 @@ REGISTER_ACTION_HANDLER (CAHScreenShot, "screen_shot");
 // ***************************************************************************
 class CAHScreenShotJPG : public IActionHandler
 {
-	void execute(CCtrlBase * /* pCaller */, const std::string &/* params */)
+	void execute(CCtrlBase * /* pCaller */, const std::string &/* params */) NL_OVERRIDE
 	{
 		// if custom screenshot size is asked, then do it right now
 		if (ClientCfg.ScreenShotWidth && ClientCfg.ScreenShotHeight)
@@ -802,7 +881,7 @@ REGISTER_ACTION_HANDLER (CAHScreenShotJPG, "screen_shot_jpg");
 // ***************************************************************************
 class CAHScreenShotPNG : public IActionHandler
 {
-	void execute(CCtrlBase * /* pCaller */, const std::string &/* params */)
+	void execute(CCtrlBase * /* pCaller */, const std::string &/* params */) NL_OVERRIDE
 	{
 		// if custom screenshot size is asked, then do it right now
 		if (ClientCfg.ScreenShotWidth && ClientCfg.ScreenShotHeight)
@@ -824,7 +903,7 @@ REGISTER_ACTION_HANDLER (CAHScreenShotPNG, "screen_shot_png");
 // Reply to the last people who talked in the chat -> this change the target of the main chat to the name of the last teller
 class CAHReplyTeller : public IActionHandler
 {
-	void execute(CCtrlBase * /* pCaller */, const std::string &/* params */)
+	void execute(CCtrlBase * /* pCaller */, const std::string &/* params */) NL_OVERRIDE
 	{
 		if (!PeopleInterraction.LastSenderName.empty())
 		{
@@ -835,7 +914,7 @@ class CAHReplyTeller : public IActionHandler
 				w->enableBlink(1);
 				PeopleInterraction.ChatGroup.Filter.setTargetPlayer(CEntityCL::removeTitleAndShardFromName(PeopleInterraction.LastSenderName));
 				CGroupEditBox *eb = w->getEditBox();
-				if (eb != NULL)
+				if (eb != nullptr)
 				{
 					eb->bypassNextKey();
 				}
@@ -850,7 +929,7 @@ REGISTER_ACTION_HANDLER (CAHReplyTeller, "reply_teller")
 // Reply to the last people who talked in the chat only once (display '/tell name' in the last activated chat window)
 class CAHReplyTellerOnce : public IActionHandler
 {
-	void execute(CCtrlBase * /* pCaller */, const std::string &/* params */)
+	void execute(CCtrlBase * /* pCaller */, const std::string &/* params */) NL_OVERRIDE
 	{
 		// display a /tell command in the main chat
 		if (!PeopleInterraction.LastSenderName.empty())
@@ -862,7 +941,7 @@ class CAHReplyTellerOnce : public IActionHandler
 				w->enableBlink(1);
 				w->setCommand("tell " + CEntityCL::removeTitleAndShardFromName(PeopleInterraction.LastSenderName) + " ", false);
 				CGroupEditBox *eb = w->getEditBox();
-				if (eb != NULL)
+				if (eb != nullptr)
 				{
 					eb->bypassNextKey();
 				}
@@ -878,7 +957,7 @@ REGISTER_ACTION_HANDLER (CAHReplyTellerOnce, "reply_teller_once")
   */
 class CAHCycleTell : public IActionHandler
 {
-	void execute(CCtrlBase * /* pCaller */, const std::string &/* params */)
+	void execute(CCtrlBase * /* pCaller */, const std::string &/* params */) NL_OVERRIDE
 	{
 		CInterfaceManager *im = CInterfaceManager::getInstance();
 		if (!im->isInGame()) return;
@@ -963,7 +1042,7 @@ bool CStringPostProcessNPCRemoveTitle::cbIDStringReceived(string &inOut)
 class CAHAnimStart : public IActionHandler
 {
 public:
-	virtual void execute (CCtrlBase * /* pCaller */, const std::string &Params)
+	virtual void execute (CCtrlBase * /* pCaller */, const std::string &Params) NL_OVERRIDE
 	{
 		string sAnim = getParam(Params, "anim");
 		CWidgetManager::getInstance()->startAnim(sAnim);
@@ -975,7 +1054,7 @@ REGISTER_ACTION_HANDLER (CAHAnimStart, "anim_start");
 class CAHAnimStop : public IActionHandler
 {
 public:
-	virtual void execute (CCtrlBase * /* pCaller */, const std::string &Params)
+	virtual void execute (CCtrlBase * /* pCaller */, const std::string &Params) NL_OVERRIDE
 	{
 		string sAnim = getParam(Params, "anim");
 		CWidgetManager::getInstance()->stopAnim(sAnim);

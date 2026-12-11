@@ -19,10 +19,10 @@ along with this program.  If not, see <http://www.gnu.org/licenses/>.
 #include "objectviewer_dialog.h"
 
 // Qt includes
-#include <QtGui/QAction>
-#include <QtGui/QResizeEvent>
-#include <QtGui/QColorDialog>
-#include <QtGui/QFileDialog>
+#include <QAction>
+#include <QResizeEvent>
+#include <QColorDialog>
+#include <QFileDialog>
 #include <QLabel>
 
 // NeL includes
@@ -50,7 +50,10 @@ namespace NLQT
 		{
 			_nlw = dynamic_cast<QNLWidget*>(Modules::objViewInt()->getWidget());
 			//_nlw->setObjectName(QString::fromUtf8("nlwidget"));
-			_ui.gridLayout->addWidget(_nlw, 0, 0);
+			if (_nlw)
+				_ui.gridLayout->addWidget(_nlw, 0, 0);
+			else
+				nlwarning("The object viewer plugin gave no widget for the 3D view");
 		}
 	}
 

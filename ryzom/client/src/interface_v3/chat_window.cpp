@@ -45,6 +45,7 @@
 #include "nel/gui/action_handler.h"
 #include "../client_chat_manager.h"
 #include "../client_cfg.h"
+#include "../client_ctrl.h"
 //
 #include "../session_browser_impl.h"
 
@@ -58,7 +59,7 @@ using namespace std;
 // STATIC //
 ////////////
 
-CChatWindow *CChatWindow::_ChatWindowLaunchingCommand = NULL;
+CChatWindow *CChatWindow::_ChatWindowLaunchingCommand = nullptr;
 
 
 ////////////
@@ -76,7 +77,7 @@ CChatWindowDesc::CChatWindowDesc() :	InsertPosition(-1),
 										ParentBlink(false),
 										Savable(false),
 										Localize(false),
-										Listener(NULL)
+										Listener(nullptr)
 {
 }
 
@@ -85,7 +86,10 @@ CChatWindowDesc::CChatWindowDesc() :	InsertPosition(-1),
 /////////////////
 
 //=================================================================================
-CChatWindow::CChatWindow() : _Listener(NULL), _Chat(NULL), _EB(NULL), _ParentBlink(false)
+CChatWindow::CChatWindow() : _Listener(nullptr)
+    , _Chat(nullptr)
+    , _EB(nullptr)
+    , _ParentBlink(false)
 {
 }
 
@@ -96,7 +100,7 @@ bool CChatWindow::create(const CChatWindowDesc &desc, const std::string &chatId)
 	CInterfaceManager *im = CInterfaceManager::getInstance();
 
 	// get the father container
-	CGroupContainer *fatherContainer = NULL;
+	CGroupContainer *fatherContainer = nullptr;
 	if (!desc.FatherContainer.empty())
 	{
 		if (desc.FatherContainer != "ui:interface" )
@@ -196,7 +200,7 @@ bool CChatWindow::isVisible() const
 			ig = ig->getParent();
 		}
 		while(ig);
-		return ig == NULL; // all parent windows must be open & visible
+		return ig == nullptr; // all parent windows must be open & visible
 	}
 	else
 	{
@@ -206,7 +210,7 @@ bool CChatWindow::isVisible() const
 
 //=================================================================================
 void CChatWindow::displayMessage(const string &msg, NLMISC::CRGBA col, CChatGroup::TGroupType gt,
-	uint32 dynamicChatDbIndex, uint numBlinks /* = 0*/, bool *windowVisible /*= NULL*/,
+	uint32 dynamicChatDbIndex, uint numBlinks /* = 0*/, bool *windowVisible /*= nullptr*/,
 	const CChatMessage *sharedMessage, const string &senderName)
 {
 	if (!_Chat)
@@ -246,7 +250,7 @@ void CChatWindow::displayMessage(const string &msg, NLMISC::CRGBA col, CChatGrou
 		if (gl)
 		{
 			gl->addChild(child);
-			ctm.setMentionTab(child, NULL);
+			ctm.setMentionTab(child, nullptr);
 		}
 
 		// if the group is closed, make it blink
@@ -262,7 +266,7 @@ void CChatWindow::displayMessage(const string &msg, NLMISC::CRGBA col, CChatGrou
 				father->enableBlink(numBlinks);
 			}
 		}
-		if (windowVisible != NULL)
+		if (windowVisible != nullptr)
 		{
 			*windowVisible = isVisible();
 		}
@@ -339,7 +343,7 @@ void CChatWindow::deleteContainer()
 	}
 	// Removes from parent group
 
-	_Chat = NULL;
+	_Chat = nullptr;
 }
 
 //=================================================================================
@@ -449,7 +453,7 @@ CChatWindow::~CChatWindow()
 	}
 	if (this == _ChatWindowLaunchingCommand)
 	{
-		_ChatWindowLaunchingCommand = NULL;
+		_ChatWindowLaunchingCommand = nullptr;
 	}
 }
 
@@ -574,7 +578,7 @@ void CChatGroupWindow::displayMessage(const string &msg, NLMISC::CRGBA col, CCha
 
 	CChatTextManager &ctm = getChatTextMngr();
 
-	if (_Chat->getHeaderOpened()==NULL)
+	if (_Chat->getHeaderOpened() == nullptr)
 		return;
 
 
@@ -619,7 +623,7 @@ void CChatGroupWindow::displayMessage(const string &msg, NLMISC::CRGBA col, CCha
 				CGroupScrollText *scroll = dynamic_cast<CGroupScrollText *>(gl->getParent());
 				if (scroll)
 					scroll->markUnread(child);
-				if (tab != NULL)
+				if (tab != nullptr)
 					if (!ctm.hasUnreadMention(tab))
 						tab->setTextColorNormal(newMsgColor);
 			}
@@ -629,7 +633,7 @@ void CChatGroupWindow::displayMessage(const string &msg, NLMISC::CRGBA col, CCha
 	// *** Display the message in the UserChat (special case)
 	{
 		tab = dynamic_cast<CCtrlTabButton*>(_Chat->getCtrl("header_opened:channel_select:tab5"));
-		gl = NULL;
+		gl = nullptr;
 		CGroupList *gl2 = dynamic_cast<CGroupList *>(_Chat->getGroup("content:cb:user:text_list"));
 
 		CChatWindow *cw = PeopleInterraction.TheUserChat.Window;
@@ -688,7 +692,7 @@ void CChatGroupWindow::displayMessage(const string &msg, NLMISC::CRGBA col, CCha
 				break;
 		}
 
-		if (gl != NULL)
+		if (gl != nullptr)
 		{
 			child = sharedMessage ? ctm.createMsgText(newmsg, *sharedMessage, col, false, gt) : ctm.createMsgText(newmsg, col);
 			if (child)
@@ -701,7 +705,7 @@ void CChatGroupWindow::displayMessage(const string &msg, NLMISC::CRGBA col, CCha
 					CGroupScrollText *scroll = dynamic_cast<CGroupScrollText *>(gl->getParent());
 					if (scroll)
 						scroll->markUnread(child);
-					if (tab != NULL)
+					if (tab != nullptr)
 						if (!ctm.hasUnreadMention(tab))
 							tab->setTextColorNormal(newMsgColor);
 				}
@@ -725,7 +729,7 @@ void CChatGroupWindow::displayMessage(const string &msg, NLMISC::CRGBA col, CCha
 				father->enableBlink(numBlinks);
 			}
 		}
-		if (windowVisible != NULL)
+		if (windowVisible != nullptr)
 		{
 			*windowVisible = isVisible();
 		}
@@ -737,7 +741,7 @@ void CChatGroupWindow::displayTellMessage(const string &msg, NLMISC::CRGBA col, 
 {
 	// If we are here with a tell message this is because the teller doesn't belong to any people list
 	CGroupContainer *gcChat = createFreeTeller(sender);
-	if (gcChat == NULL)
+	if (gcChat == nullptr)
 	{
 		nlwarning("<CChatGroupWindow::displayTellMessage> cannot open chat.");
 		return;
@@ -749,7 +753,7 @@ void CChatGroupWindow::displayTellMessage(const string &msg, NLMISC::CRGBA col, 
 
 	// add the text to this window
 	CGroupList *gl = dynamic_cast<CGroupList *>(gcChat->getGroup("text_list"));
-	if (gl == NULL)
+	if (gl == nullptr)
 	{
 		nlwarning("<CChatGroupWindow::displayTellMessage> can't get text_list.");
 		return;
@@ -760,7 +764,7 @@ void CChatGroupWindow::displayTellMessage(const string &msg, NLMISC::CRGBA col, 
 	{
 		getChatTextMngr().setMessageTarget(child, CChatGroup::tell, 0, sender, sender);
 		gl->addChild(child);
-		getChatTextMngr().setMentionTab(child, NULL);
+		getChatTextMngr().setMentionTab(child, nullptr);
 	}
 }
 
@@ -768,7 +772,7 @@ void CChatGroupWindow::displayTellMessage(const string &msg, NLMISC::CRGBA col, 
 sint32 CChatGroupWindow::getTabIndex()
 {
 	CGroupTab *pTab = dynamic_cast<CGroupTab*>(_Chat->getGroup("header_opened:channel_select"));
-	if (pTab != NULL)
+	if (pTab != nullptr)
 		return pTab->getSelection();
 	else
 		return -1;
@@ -778,7 +782,7 @@ sint32 CChatGroupWindow::getTabIndex()
 void CChatGroupWindow::setTabIndex(sint32 n)
 {
 	CGroupTab *pTab = dynamic_cast<CGroupTab*>(_Chat->getGroup("header_opened:channel_select"));
-	if (pTab != NULL)
+	if (pTab != nullptr)
 	{
 		pTab->select(n);
 		// if the current button is hidden, select default not hid
@@ -802,13 +806,54 @@ const string CChatGroupWindow::getValidUiStringId(const string &stringId)
 }
 
 //=================================================================================
-CGroupContainer *CChatGroupWindow::createFreeTeller(const string &winNameIn, const string &winColor)
+// The title of the window of a free teller, from the name of the entity
+static string getFreeTellerTitle(const string &winNameIn)
 {
 	// must parse the entity name, and eventually make it Full with shard name (eg: 'ani.yoyo' becomes 'yoyo(Aniro)')
 	string winNameFull= CShardNames::getInstance().makeFullNameFromRelative(PlayerSelectedMainland, winNameIn);
 
 	// remove shard name if necessary
-	string winName= CEntityCL::removeShardFromName(winNameFull);
+	return CEntityCL::removeShardFromName(winNameFull);
+}
+
+//=================================================================================
+uint CChatGroupWindow::getFreeTellerIndex(const string &winNameIn) const
+{
+	uint i;
+	string sWinName = toLower(getFreeTellerTitle(winNameIn));
+	for (i = 0; i < _FreeTellers.size(); ++i)
+	{
+		CGroupContainer *pGC = _FreeTellers[i];
+		if (toLower(pGC->getTitle()) == sWinName)
+			break;
+	}
+	return i;
+}
+
+//=================================================================================
+CGroupContainer *CChatGroupWindow::findFreeTeller(const string &winName) const
+{
+	uint i = getFreeTellerIndex(winName);
+	return i < _FreeTellers.size() ? _FreeTellers[i] : NULL;
+}
+
+//=================================================================================
+// True when the user owns the animation session of the Ring he is in, from the load of its scenario on: a
+// tell window has its INVITE button then.
+static bool userCanInviteToRingSession()
+{
+	R2::CEditor::TMode mode = R2::getEditor().getMode();
+	if (mode == R2::CEditor::NotInitialized)
+		return false;
+	return R2::getEditor().getDMC().getEditionModule().isSessionOwner()
+		&& uint32(R2::CEditor::AnimationModeLoading) <= uint32(mode)
+		&& uint32(mode) <= uint32(R2::CEditor::AnimationModeGoingToPlay);
+}
+
+//=================================================================================
+CGroupContainer *CChatGroupWindow::createFreeTeller(const string &winNameIn, const string &winColor)
+{
+	string winName = getFreeTellerTitle(winNameIn);
 
 	// get the color
 	string sWinColor = winColor;
@@ -816,15 +861,8 @@ CGroupContainer *CChatGroupWindow::createFreeTeller(const string &winNameIn, con
 		sWinColor = "UI:SAVE:WIN:COLORS:COM";
 
 	// Look if the free teller do not already exists
-	uint32 i;
-	string sWinName = winName;
-	sWinName = toLower(sWinName);
-	for (i = 0; i < _FreeTellers.size(); ++i)
-	{
-		CGroupContainer *pGC = _FreeTellers[i];
-		if (toLower(pGC->getTitle()) == sWinName)
-			break;
-	}
+	string sWinName = toLower(winName);
+	uint i = getFreeTellerIndex(winNameIn);
 	// Create container if not present
 	if (i == _FreeTellers.size())
 	{
@@ -839,13 +877,13 @@ CGroupContainer *CChatGroupWindow::createFreeTeller(const string &winNameIn, con
 
 		CInterfaceManager *pIM = CInterfaceManager::getInstance();
 		CInterfaceGroup *pIG = CWidgetManager::getInstance()->getParser()->createGroupInstance(templateName, "ui:interface", properties);
-		if (!pIG) return NULL;
+		if (!pIG) return nullptr;
 		CGroupContainer *pGC = dynamic_cast<CGroupContainer *>(pIG);
 		if (!pGC)
 		{
 			delete pIG;
 			nlwarning("<CChatGroupWindow::createFreeTeller> group is not a container.(%s)", winName.c_str());
-			return NULL;
+			return nullptr;
 		}
 		// set title from the name
 		pGC->setTitle(winName);
@@ -862,23 +900,14 @@ CGroupContainer *CChatGroupWindow::createFreeTeller(const string &winNameIn, con
 		pGC->center();
 		_FreeTellers.push_back(pGC);
 
-		CInterfaceElement *result = pRoot->findFromShortId(string("invite"));
-		if(result)
-		{
-			CCtrlBaseButton * inviteButton = dynamic_cast<CCtrlBaseButton*>(result);
-			if(inviteButton)
-			{
-				bool isDM = false;
-				R2::CEditor::TMode mode = R2::getEditor().getMode();
-				if (mode != R2::CEditor::NotInitialized )
-				{
-					isDM =  R2::getEditor().getDMC().getEditionModule().isSessionOwner()
-						&& uint32(R2::CEditor::AnimationModeLoading) <= uint32(mode)
-						&& uint32(mode) <= uint32(R2::CEditor::AnimationModeGoingToPlay);
-				}
-				inviteButton->setActive(isDM);
-			}
-		}
+		// The INVITE button of this window. (It was looked up from the root of the interface, by its short
+		// id: that finds the first control named 'invite' of all the windows, and the Invite button of the
+		// Ring's list of characters comes before any tell window. The button of this window stayed hidden
+		// until a contact list changed.)
+		// The FRIEND and IGNORE buttons are set with it: they were set only when a contact list changed, so the
+		// tell window of a friend had a FRIEND button to press until then (in an animation, where the lists
+		// rarely change, for as long as the window was there).
+		updateFreeTellerHeader(*pGC);
 
 		// the group is only active on the current desktop
 		pGC->setActive(true);
@@ -922,14 +951,7 @@ void CChatGroupWindow::updateFreeTellerHeader(CGroupContainer &ft)
 
 	if (inviteBut)
 	{
-		bool isDM = false;
-		R2::CEditor::TMode mode = R2::getEditor().getMode();
-		if (mode != R2::CEditor::NotInitialized )
-		{
-			isDM =  R2::getEditor().getDMC().getEditionModule().isSessionOwner()
-				&& uint32(R2::CEditor::AnimationModeLoading) <= uint32(mode)
-				&& uint32(mode) <= uint32(R2::CEditor::AnimationModeGoingToPlay);
-		}
+		bool isDM = userCanInviteToRingSession();
 
 		inviteBut->setActive(isDM);
 		if (isDM)
@@ -950,7 +972,7 @@ void CChatGroupWindow::updateFreeTellerHeader(CGroupContainer &ft)
 void CChatGroupWindow::setActiveFreeTeller(const string &winName, bool bActive)
 {
 	CGroupContainer *pGC = createFreeTeller(winName);
-	if (pGC != NULL)
+	if (pGC != nullptr)
 		pGC->setActive(bActive);
 }
 
@@ -987,7 +1009,7 @@ bool CChatGroupWindow::removeFreeTeller(const std::string &containerID)
 	CInterfaceGroup *pRoot = dynamic_cast<CInterfaceGroup*>(CWidgetManager::getInstance()->getElementFromId("ui:interface"));
 	CWidgetManager::getInstance()->unMakeWindow(_FreeTellers[i]);
 	pRoot->delGroup (_FreeTellers[i]);
-	_FreeTellers[i] = NULL;
+	_FreeTellers[i] = nullptr;
 	_FreeTellers.erase(_FreeTellers.begin()+i);
 	return true;
 }
@@ -1072,7 +1094,7 @@ void CChatGroupWindow::loadFreeTeller(NLMISC::IStream &f)
 		CGroupContainer *pGC = createFreeTeller(title, "");
 
 		// With version 1 all tells are active because windows information have "title based" ids and no "sID based".
-		if ((ver == 1) && (pGC != NULL))
+		if ((ver == 1) && (pGC != nullptr))
 			pGC->setActive(false);
 	}
 }
@@ -1090,7 +1112,7 @@ void CChatGroupWindow::clearMessages(CChatGroup::TGroupType gt, uint32 dynamicCh
 	getAssociatedSubWindow(gt, dynamicChatDbIndex, gl, tab);
 
 	// delete all text lines
-	if(gl!=NULL)
+	if(gl != nullptr)
 	{
 		gl->deleteAllChildren();
 	}
@@ -1100,8 +1122,8 @@ void CChatGroupWindow::clearMessages(CChatGroup::TGroupType gt, uint32 dynamicCh
 void CChatGroupWindow::getAssociatedSubWindow(CChatGroup::TGroupType gt, uint32 dynamicChatDbIndex, CGroupList *&gl, CCtrlTabButton *&tab)
 {
 	nlassert(_Chat);
-	gl= NULL;
-	tab= NULL;
+	gl = nullptr;
+	tab = nullptr;
 
 	switch(gt)
 	{
@@ -1164,7 +1186,7 @@ CChatWindow *CChatWindowManager::createChatWindow(const CChatWindowDesc &desc)
 {
 	if (getChatWindow(desc.Title))
 	{
-		return NULL; // duplicate name encountered
+		return nullptr; // duplicate name encountered
 	}
 	CChatWindow *w;
 	w = new CChatWindow;
@@ -1194,7 +1216,7 @@ CChatWindow *CChatWindowManager::createChatWindow(const CChatWindowDesc &desc)
 	}
 	else
 	{
-		return NULL;
+		return nullptr;
 	}
 }
 
@@ -1203,7 +1225,7 @@ CChatWindow *CChatWindowManager::createChatGroupWindow(const CChatWindowDesc &de
 {
 	if (getChatWindow(desc.Title))
 	{
-		return NULL; // duplicate name encountered
+		return nullptr; // duplicate name encountered
 	}
 	CChatGroupWindow *w;
 	w = new CChatGroupWindow;
@@ -1242,7 +1264,7 @@ CChatWindow *CChatWindowManager::createChatGroupWindow(const CChatWindowDesc &de
 	}
 	else
 	{
-		return NULL;
+		return nullptr;
 	}
 }
 
@@ -1251,7 +1273,7 @@ CChatWindow *CChatWindowManager::getChatWindow(const string &title)
 {
 	TChatWindowMap::iterator it = _ChatWindowMap.find(title);
 	if (it == _ChatWindowMap.end())
-		return NULL;
+		return nullptr;
 	else
 	{
 		nlassert(it->second != NULL);
@@ -1285,14 +1307,14 @@ CChatWindow *CChatWindowManager::getChatWindowFromCaller(CCtrlBase *caller)
 {
 	// retrieve pointer on the CChatWindow instance associated with the ui
 	// find first enclosing group container
-	CGroupContainer *father = NULL;
+	CGroupContainer *father = nullptr;
 	while (caller)
 	{
 		father = dynamic_cast<CGroupContainer *>(caller);
 		if (father) break;
 		caller = caller->getParent();
 	}
-	if (!father) return NULL;
+	if (!father) return nullptr;
 
 	return  getChatWindow(father->getTitle());
 }
@@ -1302,7 +1324,7 @@ bool CChatWindowManager::rename(const string &oldName, const string &newName, bo
 {
 	// if (oldName == newName) return true;
 	CChatWindow *newWin = getChatWindow(newName);
-	if (newWin != NULL) return false; // target window exists
+	if (newWin != nullptr) return false; // target window exists
 	TChatWindowMap::iterator it = _ChatWindowMap.find(oldName);
 	if (it == _ChatWindowMap.end()) return false;
 	_ChatWindowMap[newName] = it->second;
@@ -1315,7 +1337,7 @@ bool CChatWindowManager::rename(const string &oldName, const string &newName, bo
 //=================================================================================
 CGroupEditBox *CChatWindow::getEditBox() const
 {
-	if (!_Chat) return NULL;
+	if (!_Chat) return nullptr;
 	return dynamic_cast<CGroupEditBox *>(_Chat->getGroup("eb"));
 }
 
@@ -1343,10 +1365,10 @@ CChatWindow *CChatWindowManager::getChatWindowByIndex(uint index)
 class CHandlerChatBoxEntry : public IActionHandler
 {
 public:
-	void execute (CCtrlBase *pCaller, const std::string &/* sParams */)
+	void execute (CCtrlBase *pCaller, const std::string &/* sParams */) NL_OVERRIDE
 	{
 		CGroupEditBox *pEB = dynamic_cast<CGroupEditBox*>(pCaller);
-		if (pEB == NULL) return;
+		if (pEB == nullptr) return;
 		string text = pEB->getInputString();
 		// If the line is empty, do nothing
 		if(text.empty())
@@ -1401,17 +1423,14 @@ public:
 			}
 		}
 
-		// Parse any tokens in the text
-		if (!hasLinks && !CInterfaceManager::parseTokens(text))
-		{
-			if (getChatTextMngr().getQuoteMessageId(pEB).empty())
-				pEB->setInputString(std::string());
-			return;
-		}
-
+		// A command with a quote. A chat command takes the quote with it: its request carries the text, so the tokens
+		// are replaced in the text here. Another command leaves the quote for the next line.
 		if (!hasLinks && text[0] == '/' && !getChatTextMngr().getQuoteMessageId(pEB).empty())
 		{
-			linkRequest.Text = CUtfStringView(text).toUtf16();
+			string commandText = text;
+			if (!CInterfaceManager::parseTokens(commandText))
+				return;
+			linkRequest.Text = CUtfStringView(commandText).toUtf16();
 			string commandName;
 			if (CHAT_SHARE::isChatCommand(linkRequest, commandName))
 			{
@@ -1427,33 +1446,49 @@ public:
 		if(text[0] == '/')
 		{
 			CChatWindow::_ChatWindowLaunchingCommand = chat;
-			string str = text;
-			string cmdWithArgs = str.substr(1);
+			string cmdWithArgs = text.substr(1);
 
-			// Get the command name from the string, can contain spaces
-			string cmd = cmdWithArgs.substr(0, cmdWithArgs.find(' '));
-			if (cmdWithArgs.find('"') == 0)
+			// a control tool that drives a client whose content is not trusted may type what it read there: the command
+			// would do what the privileged methods of the endpoint are refused for
+			if (ClientCtrl::refuseTypedCommand(cmdWithArgs))
 			{
-				string::size_type pos = cmdWithArgs.find('"', 1);
-				if (string::npos != pos)
-				{
-					cmd = cmdWithArgs.substr(1, pos - 1);
-				}
-			}
-
-			if ( NLMISC::ICommand::exists( cmd ) )
-			{
-				NLMISC::ICommand::execute( cmdWithArgs, g_log );
+				// the warning and the system message say why
 			}
 			else
 			{
-				CInterfaceManager *im = CInterfaceManager::getInstance();
-				im->displaySystemInfo (cmd + ": " + CI18N::get ("uiCommandNotExists"));
+				// The line is split into its commands first; the values of the tokens go into the split commands
+				std::vector<NLMISC::CParsedCommand> commands;
+				if (!CInterfaceManager::parseCommandLineWithTokens(cmdWithArgs, commands, g_log))
+				{
+					pEB->setInputString(std::string());
+					return;
+				}
+
+				// The command name is the name of the first command of the line
+				string cmd = commands.empty() ? string() : commands[0].CommandName;
+				if (NLMISC::ICommand::exists(cmd))
+				{
+					for (uint i = 0; i < commands.size(); ++i)
+						NLMISC::ICommand::executeParsed(commands[i], g_log);
+				}
+				else
+				{
+					CInterfaceManager *im = CInterfaceManager::getInstance();
+					im->displaySystemInfo(cmd + ": " + CI18N::get("uiCommandNotExists"));
+				}
 			}
 		}
 		else
 		{
-			if (getChatTextMngr().sendQuote(pEB, text, hasLinks ? &linkRequest : NULL))
+			// Parse any tokens in the text, unless it is a command line: the listener splits it first
+			if (!hasLinks && !(chat->getListener() && chat->getListener()->msgIsCommandLine()) && !CInterfaceManager::parseTokens(text))
+			{
+				if (getChatTextMngr().getQuoteMessageId(pEB).empty())
+					pEB->setInputString(std::string());
+				return;
+			}
+
+			if (getChatTextMngr().sendQuote(pEB, text, hasLinks ? &linkRequest : nullptr))
 				return;
 			if (chat->getListener())
 			{
@@ -1463,7 +1498,7 @@ public:
 					if (linkRequest.ClientRequestId == 0)
 						return;
 				}
-				CHAT_SHARE::CRequestScope requestScope(hasLinks ? &linkRequest : NULL);
+				CHAT_SHARE::CRequestScope requestScope(hasLinks ? &linkRequest : nullptr);
 				chat->getListener()->msgEntered(text, chat);
 				if (hasLinks && !ClientCfg.Local)
 				{
@@ -1478,7 +1513,7 @@ public:
 				return;
 			}
 		}
-		if (keepQuote && quoteEditBox == NULL)
+		if (keepQuote && quoteEditBox == nullptr)
 			return;
 		// Clear input string
 		pEB->setInputString (std::string());
@@ -1514,7 +1549,7 @@ static string getFreeTellerName(CInterfaceElement *pCaller)
 class CHandlerAddTellerToFriendList : public IActionHandler
 {
 public:
-	void execute (CCtrlBase *pCaller, const std::string &/* sParams */)
+	void execute (CCtrlBase *pCaller, const std::string &/* sParams */) NL_OVERRIDE
 	{
 		string playerName = ::getFreeTellerName(pCaller);
 		if (!playerName.empty())
@@ -1539,7 +1574,7 @@ REGISTER_ACTION_HANDLER(CHandlerAddTellerToFriendList, "add_teller_to_friend_lis
 class CHandlerAddTellerToIgnoreList : public IActionHandler
 {
 public:
-	void execute (CCtrlBase *pCaller, const std::string &sParams)
+	void execute (CCtrlBase *pCaller, const std::string &sParams) NL_OVERRIDE
 	{
 		CInterfaceManager *im = CInterfaceManager::getInstance();
 		std::string callerId = getParam(sParams, "id");
@@ -1574,22 +1609,31 @@ REGISTER_ACTION_HANDLER(CHandlerAddTellerToIgnoreList, "add_teller_to_ignore_lis
 class CHandlerInviteToRingSession : public IActionHandler
 {
 public:
-	void execute (CCtrlBase *pCaller, const std::string &/* sParams */)
+	void execute (CCtrlBase *pCaller, const std::string &/* sParams */) NL_OVERRIDE
 	{
 		string playerName = ::getFreeTellerName(pCaller);
 		if (!playerName.empty())
 		{
-			// ask the SBS to invite the character in the session
-			CSessionBrowserImpl::getInstance().inviteCharacterByName(CSessionBrowserImpl::getInstance().getCharId(), playerName);
-			// additionaly, send a tell to signal the player he has been invited to a ring session
-			ChatMngr.tell(playerName, CI18N::get("uiRingInviteNotification"));
-			//
-			CInterfaceManager *im = CInterfaceManager::getInstance();
-			im->displaySystemInfo("@{6F6F}" +  playerName +" @{FFFF}" + CI18N::get("uiRingInvitationSent"), "BC");
-			// force a refresh of the ui
-			CLuaManager::getInstance().executeLuaScript("CharTracking:forceRefresh()");
+			// ask the SBS to invite the character in the session, and wait for the answer: the session manager
+			// can refuse (the character is already invited, a newcomer or free trial rule, a scenario that is
+			// not started). The player is told a refusal, and the other player is told nothing. An invitation
+			// that is granted is told to both, and the list of the characters of the session is asked for again.
+			CSessionBrowserImpl::getInstance().inviteCharacterByNameAndWait(playerName, pCaller);
 		}
 	}
 };
 REGISTER_ACTION_HANDLER(CHandlerInviteToRingSession, "invite_to_ring_session");
+
+// ***************************************************************************************
+// The buttons in the header of the tell windows are set again: the INVITE button depends on the mode of the
+// Ring editor, whose scripts run this at each change of mode (r2:onModeChanged).
+class CHandlerUpdateFreeTellerHeaders : public IActionHandler
+{
+public:
+	void execute (CCtrlBase * /* pCaller */, const std::string &/* sParams */) NL_OVERRIDE
+	{
+		PeopleInterraction.updateAllFreeTellerHeaders();
+	}
+};
+REGISTER_ACTION_HANDLER(CHandlerUpdateFreeTellerHeaders, "update_free_teller_headers");
 

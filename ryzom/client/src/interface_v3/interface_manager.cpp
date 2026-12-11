@@ -1,8 +1,8 @@
 // Ryzom - MMORPG Framework <http://dev.ryzom.com/projects/ryzom/>
-// Copyright (C) 2010-2021  Winch Gate Property Limited
+// Copyright (C) 2010-2023  Winch Gate Property Limited
 //
 // This source file has been modified by the following contributors:
-// Copyright (C) 2010-2020  Jan BOON (Kaetemi) <jan.boon@kaetemi.be>
+// Copyright (C) 2010-2023  Jan BOON (Kaetemi) <jan.boon@kaetemi.be>
 // Copyright (C) 2011  Robert TIMM (rti) <mail@rtti.de>
 // Copyright (C) 2012  Matt RAYKOWSKI (sfb) <matt.raykowski@gmail.com>
 // Copyright (C) 2013  Laszlo KIS-ADAM (dfighter) <dfighter1985@gmail.com>
@@ -75,6 +75,7 @@
 #include "group_skills.h"
 #include "group_compas.h"
 #include "nel/gui/group_html.h"
+#include <nel/gui/url_parser.h>
 
 // Misc
 #include "../input.h"
@@ -119,6 +120,8 @@
 #include "../npc_icon.h"
 
 #include "nel/gui/lua_helper.h"
+#include "../client_ctrl.h"
+#include "nel/misc/json.h"
 using namespace NLGUI;
 #include "nel/gui/lua_ihm.h"
 #include "nel/web/curl_certificates.h"
@@ -143,6 +146,9 @@ using namespace NLGUI;
 #include "../item_group_manager.h"
 
 #include "group_html_webig.h"
+
+// The build options that are interface feature flags (NL_MSQUIC_AVAILABLE). Last, to keep its macros out of the headers
+#include "config.h"
 
 using namespace NLMISC;
 
@@ -196,9 +202,9 @@ void setLoginFinished( bool f );
 // Edit actions
 CActionsManager EditActions;
 
-CInterfaceManager * CInterfaceManager::_Instance = NULL;
+CInterfaceManager * CInterfaceManager::_Instance = nullptr;
 
-CChatDisplayer * ChatDisplayer = NULL;
+CChatDisplayer * ChatDisplayer = nullptr;
 
 
 void initActions();
@@ -275,7 +281,7 @@ int CInterfaceManager::DebugTrackGroupsGetId( CInterfaceGroup *pIG )
 class CDesktopUpdater : public CWidgetManager::INewScreenSizeHandler
 {
 public:
-	void process( uint32 w, uint32 h )
+	void process( uint32 w, uint32 h ) NL_OVERRIDE
 	{
 		CInterfaceManager::getInstance()->updateDesktops( w, h );
 	}
@@ -284,17 +290,17 @@ public:
 class CDrawDraggedSheet : public CWidgetManager::IOnWidgetsDrawnHandler
 {
 public:
-	void process()
+	void process() NL_OVERRIDE
 	{
 		// the pointer does not exist yet (or anymore) during some screens, eg: login
 		CViewPointerBase *pointer = CWidgetManager::getInstance()->getPointer();
-		if ( pointer && pointer->show())
+		if (pointer && pointer->show())
 		{
 			CDBCtrlSheet *pCS = dynamic_cast<CDBCtrlSheet*>( CWidgetManager::getInstance()->getCapturePointerLeft() );
-			if ((pCS != NULL) && (pCS->isDragged()))
+			if ((pCS != nullptr) && (pCS->isDragged()))
 			{
-				sint	x= pointer->getX() - pCS->getDeltaDragX();
-				sint	y= pointer->getY() - pCS->getDeltaDragY();
+				sint x = pointer->getX() - pCS->getDeltaDragX();
+				sint y = pointer->getY() - pCS->getDeltaDragY();
 				pCS->drawSheet (x, y, false, false);
 
 				// if the control support CopyDrag, and if copy key pressed, display a tiny "+"
@@ -314,12 +320,12 @@ public:
 
 class CStringManagerTextProvider : public CViewTextID::IViewTextProvider
 {
-	bool getString( uint32 stringId, string &result )
+	bool getString( uint32 stringId, string &result ) NL_OVERRIDE
 	{
 		return STRING_MANAGER::CStringManagerClient::instance()->getString( stringId, result );
 	}
 
-	bool getDynString( uint32 dynStringId, string &result )
+	bool getDynString( uint32 dynStringId, string &result ) NL_OVERRIDE
 	{
 		return STRING_MANAGER::CStringManagerClient::instance()->getDynString( dynStringId, result );
 	}
@@ -328,7 +334,7 @@ class CStringManagerTextProvider : public CViewTextID::IViewTextProvider
 class CRyzomTextFormatter : public CViewTextFormated::IViewTextFormatter
 {
 public:
-	std::string formatString( const std::string &inputString, const std::string &paramString )
+	std::string formatString( const std::string &inputString, const std::string &paramString ) NL_OVERRIDE
 	{
 		std::string formatedResult;
 
@@ -385,7 +391,7 @@ public:
 						if (trader != CLFECOMMON::INVALID_SLOT)
 						{
 							CEntityCL *entity = EntitiesMngr.entity(trader);
-							if (entity != NULL)
+							if (entity != nullptr)
 							{
 								uint32 nDBid = entity->getNameId();
 								if (nDBid != 0)
@@ -398,7 +404,7 @@ public:
 									botName = entity->getDisplayName();
 								}
 								CCharacterCL *pChar = dynamic_cast<CCharacterCL*>(entity);
-								if (pChar != NULL)
+								if (pChar != nullptr)
 									womanTitle = pChar->getGender() == GSGENDER::female;
 							}
 						}
@@ -457,9 +463,15 @@ namespace
 
 CInterfaceManager* CInterfaceManager::getInstance()
 {
-	if( _Instance == NULL )
+	if( _Instance == nullptr)
 		_Instance = new CInterfaceManager();
 	return _Instance;
+}
+void setGroupHTMLWebServer(const std::string &webServer)
+{
+	CUrlParser uri(webServer);
+	CGroupHTML::options.webServer = webServer;
+	CGroupHTML::options.webServerDomain = uri.host;
 }
 
 // ------------------------------------------------------------------------------------------------
@@ -469,6 +481,24 @@ CInterfaceManager::CInterfaceManager()
 	CWidgetManager::getInstance()->registerOnWidgetsDrawnHandler( new CDrawDraggedSheet() );
 
 	CInterfaceParser *parser = dynamic_cast< CInterfaceParser* >( CWidgetManager::getInstance()->getParser() );
+
+	parser->clearFeatureFlags();
+	for (size_t i = 0; i < ClientCfg.UiFeatureFlags.size(); ++i)
+		parser->addFeatureFlag(ClientCfg.UiFeatureFlags[i]);
+
+	// build options that the interface depends on, so that it only uses what this client has
+#ifdef RYZOM_BG_DOWNLOADER
+	parser->addFeatureFlag("bg_downloader");
+#endif
+#ifdef NL_MSQUIC_AVAILABLE
+	parser->addFeatureFlag("quic");
+#endif
+#ifdef RYZOM_FORGE
+	parser->addFeatureFlag("ryzom_forge");
+#endif
+#ifdef RYZOM_CLASSIC
+	parser->addFeatureFlag("ryzom_classic");
+#endif
 
 	parser->setSetupOptionsCallback( this );
 	parser->addModule( "scene3d", new CIF3DSceneParser() );
@@ -489,10 +519,16 @@ CInterfaceManager::CInterfaceManager()
 	CViewTextFormated::setFormatter( &RyzomTextFormatter );
 
 	CGroupHTML::options.trustedDomains = ClientCfg.WebIgTrustedDomains;
+	CGroupHTML::options.trustedHttpsOnly = ClientCfg.WebIgTrustedHttpsOnly;
 	CGroupHTML::options.languageCode = ClientCfg.getHtmlLanguageCode();
 	CGroupHTML::options.appName = getUserAgentName();
 	CGroupHTML::options.appVersion = getUserAgentVersion();
 	CGroupHTML::options.curlMaxConnections = ClientCfg.CurlMaxConnections;
+	CGroupHTML::options.imageMaxSize = (uint32)ClientCfg.WebIgImageMaxSize;
+	CGroupHTML::options.dataUrlMaxBytes = (uint32)ClientCfg.WebIgDataUrlMaxBytes;
+	CGroupHTML::options.imageMaxBytes = (uint32)ClientCfg.WebIgImageMaxBytes;
+	CGroupHTML::options.pageMaxBytes = (uint32)ClientCfg.WebIgPageMaxBytes;
+	CGroupHTML::options.stylesheetMaxBytes = (uint32)ClientCfg.WebIgStylesheetMaxBytes;
 
 	if (!ClientCfg.CurlCABundle.empty())
 	{
@@ -515,9 +551,9 @@ CInterfaceManager::CInterfaceManager()
 	CWidgetManager::getInstance()->resetColorProps();
 	CWidgetManager::getInstance()->resetAlphaRolloverSpeedProps();
 	CWidgetManager::getInstance()->resetGlobalAlphasProps();
-	_NeutralColor = NULL;
-	_WarningColor = NULL;
-	_ErrorColor = NULL;
+	_NeutralColor = nullptr;
+	_WarningColor = nullptr;
+	_ErrorColor = nullptr;
 	_EmotesInitialized = false;
 
 
@@ -547,21 +583,21 @@ CInterfaceManager::CInterfaceManager()
 		_CurrentPlayerCharac[i]= 0;
 	}
 
-	_CheckMailNode = NULL;
-	_CheckForumNode = NULL;
+	_CheckMailNode = nullptr;
+	_CheckForumNode = nullptr;
 	_UpdateWeatherTime = 0;
 
-	_DBB_UI_DUMMY = NULL;
-	_DB_UI_DUMMY_QUANTITY = NULL;
-	_DB_UI_DUMMY_QUALITY = NULL;
-	_DB_UI_DUMMY_SHEET = NULL;
-	_DB_UI_DUMMY_NAMEID = NULL;
-	_DB_UI_DUMMY_ENCHANT = NULL;
-	_DB_UI_DUMMY_SLOT_TYPE = NULL;
-	_DB_UI_DUMMY_PHRASE = NULL;
-	_DB_UI_DUMMY_WORNED = NULL;
-	_DB_UI_DUMMY_PREREQUISIT_VALID = NULL;
-	_DB_UI_DUMMY_FACTION_TYPE = NULL;
+	_DBB_UI_DUMMY = nullptr;
+	_DB_UI_DUMMY_QUANTITY = nullptr;
+	_DB_UI_DUMMY_QUALITY = nullptr;
+	_DB_UI_DUMMY_SHEET = nullptr;
+	_DB_UI_DUMMY_NAMEID = nullptr;
+	_DB_UI_DUMMY_ENCHANT = nullptr;
+	_DB_UI_DUMMY_SLOT_TYPE = nullptr;
+	_DB_UI_DUMMY_PHRASE = nullptr;
+	_DB_UI_DUMMY_WORNED = nullptr;
+	_DB_UI_DUMMY_PREREQUISIT_VALID = nullptr;
+	_DB_UI_DUMMY_FACTION_TYPE = nullptr;
 
 #ifdef AJM_DEBUG_TRACK_INTERFACE_GROUPS
 	_DebugTrackGroupSet.clear();
@@ -575,8 +611,8 @@ CInterfaceManager::CInterfaceManager()
 // ------------------------------------------------------------------------------------------------
 CInterfaceManager::~CInterfaceManager()
 {
-	CViewTextID::setTextProvider( NULL );
-	CViewTextFormated::setFormatter( NULL );
+	CViewTextID::setTextProvider(nullptr);
+	CViewTextFormated::setFormatter(nullptr);
 	reset(); // to flush IDStringWaiters
 
 	// release the database observers
@@ -587,7 +623,7 @@ CInterfaceManager::~CInterfaceManager()
 	delete interfaceLinkUpdater;
 	interfaceLinkUpdater = NULL;
 	*/
-	_Instance = NULL;
+	_Instance = nullptr;
 }
 
 // ------------------------------------------------------------------------------------------------
@@ -601,9 +637,9 @@ void CInterfaceManager::reset()
 	_IDStringWaiters.clear();
 	CGroupFrame::resetDisplayTypes();
 
-	_NeutralColor			= NULL;
-	_WarningColor			= NULL;
-	_ErrorColor				= NULL;
+	_NeutralColor			= nullptr;
+	_WarningColor			= nullptr;
+	_ErrorColor				= nullptr;
 
 }
 
@@ -629,13 +665,13 @@ void CInterfaceManager::resetShardSpecificData()
 	_LocalSyncActionCounter= 0;
 	CGroupSkills::InhibitSkillUpFX = true;
 	CBarManager::getInstance()->resetShardSpecificData();
-	CBotChatManager::getInstance()->setCurrPage(NULL);
+	CBotChatManager::getInstance()->setCurrPage(nullptr);
 
 	CSPhraseManager	*pPM= CSPhraseManager::getInstance();
 	pPM->setEquipInvalidation(0, 0);
 
 	CGroupContainer *pGC = dynamic_cast<CGroupContainer*>(CWidgetManager::getInstance()->getElementFromId(WIN_TEMPINV));
-	if (pGC != NULL)
+	if (pGC != nullptr)
 		pGC->setActive(false);
 }
 
@@ -645,14 +681,68 @@ void CInterfaceManager::resetShardSpecificData()
 void CInterfaceManager::destroy ()
 {
 	delete _Instance;
-	_Instance = NULL;
+	_Instance = nullptr;
 }
 
+// ------------------------------------------------------------------------------------------------
+// Script errors are shown in the system info window, with a button to open the script at the failing line when
+// ClientCfg.LuaDebugInfoGotoButtonEnabled is set, or with the script lines around the error when the error text
+// does not name a file. The same text goes to the log.
+class CLuaScriptErrorReporterRyzom : public CLuaManager::IScriptErrorReporter
+{
+public:
+	virtual void onScriptError(const std::string &error, const std::string &luaScript) NL_OVERRIDE
+	{
+		std::string msg = error;
+		char filename[MAX_PATH];
+		char exceptionName[MAX_PATH];
+		uint32 line;
+		// Hamster: quick fix on AJM code but sscanf is still awfull
+		if (sscanf(msg.c_str(), "%259s: %259s.lua:%d:", exceptionName, filename, &line) == 3) // NB: test not exact here, but should work in 99,9 % of cases
+		{
+			msg = CLuaIHMRyzom::createGotoFileButtonTag(filename, line) + msg;
+		}
+		else if (!luaScript.empty()) // AJM: handle the other 0.1% of cases
+		{
+			// Yoyo: seems that previous test doesn't work.... btw, must still print the message please...
+			std::vector<string> errorParts;
+			splitString(msg, ":", errorParts);
+			if (errorParts.size() > 3)
+			{
+				std::vector<string> contextList;
+				explode(luaScript, string("\n"), contextList);
+				fromString(errorParts[2], line);
+				if (line >= 3 && contextList.size() >= line)
+					msg = errorParts[0]+": \n>>> "+contextList[line-3]+"\n>>> "+contextList[line-2]+"\n>>> "+contextList[line-1]+"\nError:"+errorParts[2]+": "+errorParts[3];
+				else if (line >= 2 && contextList.size() >= line)
+					msg = errorParts[0]+": \n>>>"+contextList[line-2]+"\n>>>"+contextList[line-1]+"\nError:"+errorParts[2]+": "+errorParts[3];
+				else if (line >= 1 && contextList.size() >= line)
+					msg = errorParts[0]+": \n>>>"+contextList[line-1]+"\nError:"+errorParts[2]+": "+errorParts[3];
+			}
+		}
+		nlwarning("%s", LuaHelperStuff::formatLuaErrorNlWarn(msg).c_str());
+		CInterfaceManager::getInstance()->displaySystemInfo(LuaHelperStuff::formatLuaErrorSysInfo(msg));
+	}
+};
+static CLuaScriptErrorReporterRyzom LuaScriptErrorReporterRyzom;
+
+// ------------------------------------------------------------------------------------------------
 void CInterfaceManager::initLUA()
 {
 	CInterfaceParser *parser = dynamic_cast< CInterfaceParser* >( CWidgetManager::getInstance()->getParser() );
 	if( parser->isLuaInitialized() )
 		return;
+
+	// script errors are reported in game, not only in the log
+	CLuaManager::setScriptErrorReporter(&LuaScriptErrorReporterRyzom);
+
+#if !FINAL_VERSION
+	// A development client with AllowDebugLua gets the full Lua standard libraries (io, package, os, debug)
+	// for the R2 editor's file exports and profiler and for MobDebug. A release client never does: the same
+	// Lua state runs scripts served by the trusted web domains.
+	if (ClientCfg.AllowDebugLua)
+		CLuaManager::enableDevelopmentLibraries();
+#endif
 
 	parser->initLUA();
 
@@ -663,8 +753,6 @@ void CInterfaceManager::initLUA()
 }
 
 // ------------------------------------------------------------------------------------------------
-void badXMLParseMessageBox();
-
 void CInterfaceManager::initLogin()
 {
 	// Init LUA Scripting
@@ -682,7 +770,7 @@ void CInterfaceManager::initLogin()
 	if (ClientCfg.XMLLoginInterfaceFiles.empty())
 	{
 		// without the login interface there is no pointer and nothing to display
-		nlerror("no xml login config files in client.cfg");
+		nlerror("XMLLoginInterfaceFiles is empty in the client configuration");
 	}
 
 	nldebug("Textures Login Interface");
@@ -699,9 +787,11 @@ void CInterfaceManager::initLogin()
 		loadTextures(*it + ".tga", *it + ".txt", true);
 	}
 
-	if (!parseInterface (ClientCfg.XMLLoginInterfaceFiles, false))
+	if (!parseInterface(ClientCfg.XMLLoginInterfaceFiles, false))
 	{
-		badXMLParseMessageBox();
+		// parseInterface has logged the file. Without the interface there is no pointer, which the widget manager's
+		// mouse handling needs: the login screen cannot run.
+		nlerror("Cannot load the login interface, its XML data is broken");
 	}
 
 	CWidgetManager::getInstance()->updateAllLocalisedElements();
@@ -723,7 +813,7 @@ void CInterfaceManager::uninitLogin()
 	parser->removeAll();
 	reset();
 
-	CWidgetManager::getInstance()->setPointer( NULL );
+	CWidgetManager::getInstance()->setPointer(nullptr);
 
 	CInterfaceLink::removeAllLinks();
 
@@ -756,7 +846,7 @@ void CInterfaceManager::initOutGame()
 		return;
 
 	{
-		if (SoundMngr != NULL)
+		if (SoundMngr != nullptr)
 		{
 			NLSOUND::UAudioMixer *pMixer = SoundMngr->getMixer();
 			pMixer->loadSampleBank(false, "ui_outgame");
@@ -770,8 +860,8 @@ void CInterfaceManager::initOutGame()
 
 	if (ClientCfg.XMLOutGameInterfaceFiles.empty())
 	{
-		nlinfo("no xml outgame config files in client.cfg");
-		return;
+		// without the outgame interface there is no pointer and nothing to display
+		nlerror("XMLOutGameInterfaceFiles is empty in the client configuration");
 	}
 
 	nldebug("Textures OutGame Interface");
@@ -788,9 +878,11 @@ void CInterfaceManager::initOutGame()
 		loadTextures(*it + ".tga", *it + ".txt", true);
 	}
 
-	if (!parseInterface (ClientCfg.XMLOutGameInterfaceFiles, false))
+	if (!parseInterface(ClientCfg.XMLOutGameInterfaceFiles, false))
 	{
-		badXMLParseMessageBox();
+		// parseInterface has logged the file. Without the interface there is no pointer, which the widget manager's
+		// mouse handling needs: the outgame screens cannot run.
+		nlerror("Cannot load the outgame interface, its XML data is broken");
 	}
 
 	CWidgetManager::getInstance()->updateAllLocalisedElements();
@@ -833,13 +925,13 @@ void CInterfaceManager::uninitOutGame()
 	CWidgetManager::getInstance()->disableModalWindow();
 
 	//_Database->display("");
-	CBotChatManager::getInstance()->setCurrPage(NULL);
+	CBotChatManager::getInstance()->setCurrPage(nullptr);
 
-	CInterfaceItemEdition::getInstance()->setCurrWindow(NULL);
+	CInterfaceItemEdition::getInstance()->setCurrWindow(nullptr);
 
 //	NLMISC::TTime initStart;
 //	initStart = ryzomGetLocalTime ();
-	if (SoundMngr != NULL)
+	if (SoundMngr != nullptr)
 	{
 		NLSOUND::UAudioMixer *pMixer = SoundMngr->getMixer();
 		pMixer->unloadSampleBank("ui_outgame");
@@ -858,7 +950,7 @@ void CInterfaceManager::uninitOutGame()
 	reset();
 	//nlinfo ("%d seconds for reset", (uint32)(ryzomGetLocalTime ()-initStart)/1000);
 	// reset the mouse pointer to avoid invalid pointer access
-	CWidgetManager::getInstance()->setPointer( NULL );
+	CWidgetManager::getInstance()->setPointer(nullptr);
 //	initStart = ryzomGetLocalTime ();
 	CInterfaceLink::removeAllLinks();
 	//nlinfo ("%d seconds for removeAllLinks", (uint32)(ryzomGetLocalTime ()-initStart)/1000);
@@ -894,6 +986,7 @@ void badXMLParseMessageBox()
 																		NL3D::UDriver::exclamationIcon);
 	if (ret == NL3D::UDriver::yesId)
 	{
+		ClientCtrl::setExitReason("the interface XML did not load, and the user chose to quit");
 		extern void quitCrashReport ();
 		quitCrashReport ();
 		exit (EXIT_FAILURE);
@@ -924,7 +1017,7 @@ void CInterfaceManager::initInGame()
 	ActionsContext.addActionsManager(&EditActions, RZ_CATEGORY_EDIT);
 
 
-	if (SoundMngr != NULL)
+	if (SoundMngr != nullptr)
 	{
 		NLSOUND::UAudioMixer *pMixer = SoundMngr->getMixer();
 		pMixer->loadSampleBank(false, "ui_ingame");
@@ -936,7 +1029,7 @@ void CInterfaceManager::initInGame()
 	if (ClientCfg.XMLInterfaceFiles.empty())
 	{
 		// without the interface there is nothing to display
-		nlerror("no xml config files in client.cfg");
+		nlerror("XMLInterfaceFiles is empty in the client configuration");
 	}
 
 	// Textures
@@ -1078,8 +1171,8 @@ void CInterfaceManager::initInGame()
 	}
 
 	// rebuild mp3 player playlist if user reselected a char (songs are already scanned)
-	CAHManager::getInstance()->runActionHandler("music_player", NULL, "update_playlist");
-	CAHManager::getInstance()->runActionHandler("music_player", NULL, "stop");
+	CAHManager::getInstance()->runActionHandler("music_player", nullptr, "update_playlist");
+	CAHManager::getInstance()->runActionHandler("music_player", nullptr, "stop");
 
 	CCDBNodeLeaf *node = NLGUI::CDBManager::getInstance()->getDbProp("UI:SAVE:CHATLOG_STATE", false);
 	if (node)
@@ -1224,6 +1317,12 @@ void CInterfaceManager::configureQuitDialogBox()
 				eltQuitNow->setActive(false);
 			}
 		}
+	}
+	else
+	{
+		// The interface XML that declares the dialog is missing or failed to load
+		nlwarning("Interface element '%s' not found, the quit dialog box is not configured", quitDialogStr.c_str());
+		return;
 	}
 
 	// Make all controls have the same size
@@ -1380,7 +1479,7 @@ void CInterfaceManager::uninitInGame1 ()
 		AssertLog->removeDisplayer (ChatDisplayer);
 		g_log.removeDisplayer(ChatDisplayer);
 		delete ChatDisplayer;
-		ChatDisplayer = NULL;
+		ChatDisplayer = nullptr;
 	}
 
 	// Release interface help before inventory manager
@@ -1397,13 +1496,13 @@ void CInterfaceManager::uninitInGame1 ()
 	CGuildManager::release();
 
 	// release bot chat and manager
-	CBotChatManager::getInstance()->setCurrPage(NULL);
+	CBotChatManager::getInstance()->setCurrPage(nullptr);
 	delete BotChatPageAll;
-	BotChatPageAll = NULL;
+	BotChatPageAll = nullptr;
 	CBotChatManager::releaseInstance();
 
 	//release CInterfaceItemEdition
-	CInterfaceItemEdition::getInstance()->setCurrWindow(NULL);
+	CInterfaceItemEdition::getInstance()->setCurrWindow(nullptr);
 	CInterfaceItemEdition::releaseInstance();
 
 	// release task bar manager
@@ -1412,7 +1511,7 @@ void CInterfaceManager::uninitInGame1 ()
 	// People inetrraction release
 	PeopleInterraction.release();
 
-	if (SoundMngr != NULL)
+	if (SoundMngr != nullptr)
 	{
 		NLSOUND::UAudioMixer *pMixer = SoundMngr->getMixer();
 		pMixer->unloadSampleBank("ui_ingame");
@@ -1430,7 +1529,7 @@ void CInterfaceManager::uninitInGame1 ()
 	reset();
 	CInterfaceLink::removeAllLinks();
 
-	CWidgetManager::getInstance()->setPointer( NULL );
+	CWidgetManager::getInstance()->setPointer(nullptr);
 
 	// Release DDX manager, before DB remove
 	CDDXManager::getInstance()->release();
@@ -1471,9 +1570,9 @@ void CInterfaceManager::uninitInGame1 ()
 	parser->uninitLUA();
 
 	setInGame( false );
-	_NeutralColor = NULL;
-	_WarningColor = NULL;
-	_ErrorColor = NULL;
+	_NeutralColor = nullptr;
+	_WarningColor = nullptr;
+	_ErrorColor = nullptr;
 	CWidgetManager::getInstance()->resetColorProps();
 	CWidgetManager::getInstance()->resetAlphaRolloverSpeedProps();
 	CWidgetManager::getInstance()->resetGlobalAlphasProps();
@@ -1490,7 +1589,7 @@ void CInterfaceManager::uninitInGame1 ()
 // ------------------------------------------------------------------------------------------------
 void CInterfaceManager::flushDebugWindow()
 {
-	if (ChatDisplayer != NULL)
+	if (ChatDisplayer != nullptr)
 		ChatDisplayer->update();
 }
 
@@ -1565,11 +1664,11 @@ void CInterfaceManager::updateFrameEvents()
 
 
 			CViewText *pVT = dynamic_cast<CViewText*>(CWidgetManager::getInstance()->getElementFromId("ui:interface:map:content:map_content:weather"));
-			if (pVT != NULL)
+			if (pVT != nullptr)
 				pVT->setText(str);
 
 			CCtrlBase *pTooltip= dynamic_cast<CCtrlBase*>(CWidgetManager::getInstance()->getElementFromId("ui:interface:map:content:map_content:weather_tt"));
-			if (pTooltip != NULL)
+			if (pTooltip != nullptr)
 			{
 				string tt =	toString("%02d", WeatherManager.getNextWeatherHour()) + CI18N::get("uiMissionTimerHour") +
 								" - " + CI18N::get("uiHumidity") + " " +
@@ -1599,13 +1698,13 @@ void CInterfaceManager::updateFrameEvents()
 			str += toString("%04d", RT.getRyzomYear());
 
 			pVT = dynamic_cast<CViewText*>(CWidgetManager::getInstance()->getElementFromId("ui:interface:map:content:map_content:time"));
-			if (pVT != NULL)
+			if (pVT != nullptr)
 				pVT->setText(str);
 
 			str.clear();
 			// Update the clock in the compass if enabled.
 			pVT = dynamic_cast<CViewText*>(CWidgetManager::getInstance()->getElementFromId("ui:interface:compass:clock:time"));
-			if (pVT != NULL)
+			if (pVT != nullptr)
 			{
 				if (pVT->getActive())
 				{
@@ -1664,12 +1763,12 @@ void CInterfaceManager::setupOptions()
 	// Try to change font if any
 	string sFont = wm->getSystemOption( CWidgetManager::OptionFont ).getValStr();
 
-	if ((!sFont.empty()) && (Driver != NULL))
+	if ((!sFont.empty()) && (Driver != nullptr))
 		resetTextContext(sFont.c_str(), true);
 	// Continue to parse the rest of the interface
 
 	sFont = wm->getSystemOption (CWidgetManager::OptionMonospaceFont).getValStr();
-	if ((!sFont.empty()) && (Driver != NULL))
+	if ((!sFont.empty()) && (Driver != nullptr))
 		CViewRenderer::registerFont("monospace", sFont);
 }
 
@@ -1716,11 +1815,11 @@ bool CInterfaceManager::loadConfig (const string &filename)
 	vector<string> v;
 	if (ClientCfg.R2EDEnabled)
 	{
-		CWidgetManager::getInstance()->runProcedure ("proc_reset_r2ed_interface", NULL, v);
+		CWidgetManager::getInstance()->runProcedure ("proc_reset_r2ed_interface", nullptr, v);
 	}
 	else
 	{
-		CWidgetManager::getInstance()->runProcedure ("proc_reset_interface", NULL, v);
+		CWidgetManager::getInstance()->runProcedure ("proc_reset_interface", nullptr, v);
 	}
 
 	// By default, consider the reset interface has been set with the current resolution
@@ -1882,7 +1981,7 @@ bool CInterfaceManager::loadConfig (const string &filename)
 		vector<string> v;
 		if (!ClientCfg.R2EDEnabled)
 		{
-			CWidgetManager::getInstance()->runProcedure ("proc_reset_interface", NULL, v);
+			CWidgetManager::getInstance()->runProcedure ("proc_reset_interface", nullptr, v);
 		}
 		return false;
 	}
@@ -1901,13 +2000,20 @@ bool CInterfaceManager::loadConfig (const string &filename)
 			{
 				// create placeholder player landmarks file so saveLandmarks will use it
 				// even if shared landmarks file exists
-				COFile f;
-				if (f.open(lmfile, false, false, true))
+				try
 				{
-					std::string xml;
-					xml = "<?xml version=\"1.0\"?>\n<interface_config />";
-					f.serialBuffer((uint8 *)xml.c_str(), xml.size());
-					f.close();
+					COFile f;
+					if (f.open(lmfile, false, false, true))
+					{
+						std::string xml;
+						xml = "<?xml version=\"1.0\"?>\n<interface_config />";
+						f.serialBuffer((uint8 *)xml.c_str(), xml.size());
+						f.close();
+					}
+				}
+				catch (const Exception &e)
+				{
+					nlwarning("Error while writing the file %s : %s.", lmfile.c_str(), e.what());
 				}
 			}
 		}
@@ -1960,8 +2066,8 @@ public:
 	bool IsR2ED;
 	bool BadWindowFound; //
 	uint Desktop;
-	virtual void visit(CInterfaceElement *elem)	{ elem->onQuit(); }
-	virtual void visitGroup(CInterfaceGroup *group)
+	virtual void visit(CInterfaceElement *elem) NL_OVERRIDE	{ elem->onQuit(); }
+	virtual void visitGroup(CInterfaceGroup *group) NL_OVERRIDE
 	{
 		if (!IsR2ED) return;
 		if (Desktop != 0) return;
@@ -2035,7 +2141,7 @@ bool CInterfaceManager::saveLandmarks(const std::string &filename) const
 			xmlStream.init (&f);
 
 			xmlDocPtr doc = xmlStream.getDocument ();
-			xmlNodePtr node = xmlNewDocNode(doc, NULL, (const xmlChar*)"interface_config", NULL);
+			xmlNodePtr node = xmlNewDocNode(doc, nullptr, (const xmlChar*)"interface_config", nullptr);
 			xmlDocSetRootElement (doc, node);
 
 			ContinentMngr.writeTo(node);
@@ -2207,9 +2313,9 @@ bool CInterfaceManager::saveConfig (const string &filename)
 
 		f.close();
 	}
-	catch(const NLMISC::EStream &)
+	catch (const NLMISC::EStream &e)
 	{
-		nlwarning("Config saving failed.");
+		nlwarning("Config saving failed: %s", e.what());
 		return false;
 	}
 
@@ -2231,7 +2337,7 @@ void CInterfaceManager::drawViews(NL3D::UCamera camera)
 		if (!_CurrentPlayerCharacLeaf[i])
 			_CurrentPlayerCharacLeaf[i] = NLGUI::CDBManager::getInstance()->getDbProp(toString("SERVER:CHARACTER_INFO:CHARACTERISTICS%d:VALUE", i), false);
 
-		NLMISC::CCDBNodeLeaf *node = NULL;
+		NLMISC::CCDBNodeLeaf *node = nullptr;
 
 		if (_CurrentPlayerCharacLeaf[i])
 			node = &*_CurrentPlayerCharacLeaf[i];
@@ -2248,7 +2354,7 @@ void CInterfaceManager::drawViews(NL3D::UCamera camera)
 			CViewRenderer::getInstance()->getScreenSize(w, h);
 
 			if (_InterfaceScale768)
-				CViewRenderer::getInstance()->setInterfaceScale(1.0f, 1024, 768);
+			CViewRenderer::getInstance()->setInterfaceScale(1.0f, 1024, 768);
 			else if (w < 1920 || h < 1080)
 				CViewRenderer::getInstance()->setInterfaceScale(1.0f);
 			else
@@ -2283,7 +2389,7 @@ bool CInterfaceManager::handleEvent (const NLGUI::CEventDescriptor& event)
 			// prevent 'click in scene' as mouse was previously captured
 			// (more a patch that anything, but 'UserControls' test for 'mouse up'
 			// directly later in the main loop (not through message queue), so it has no way of knowing that the event was handled...
-			if( CWidgetManager::getInstance()->getCapturePointerRight() == NULL )
+			if( CWidgetManager::getInstance()->getCapturePointerRight() == nullptr)
 				EventsListener.addUIHandledButtonMask(rightButton);
 		}else
 		if( ( eventDesc.getEventTypeExtended() == NLGUI::CEventDescriptorMouse::mouseleftup ) && handled )
@@ -2291,7 +2397,7 @@ bool CInterfaceManager::handleEvent (const NLGUI::CEventDescriptor& event)
 			// prevent 'click in scene' as mouse was previously captured
 			// (more a patch that anything, but 'UserControls' test for 'mouse up'
 			// directly later in the main loop (not through message queue), so it has no way of knowing that the event was handled...
-			if( CWidgetManager::getInstance()->getCapturePointerLeft() == NULL )
+			if( CWidgetManager::getInstance()->getCapturePointerLeft() == nullptr)
 				EventsListener.addUIHandledButtonMask(leftButton);
 		}
 
@@ -2329,13 +2435,13 @@ public:
 		this->reset = reset;
 	}
 
-	void visitGroup( CInterfaceGroup *group )
+	void visitGroup( CInterfaceGroup *group ) NL_OVERRIDE
 	{
 		const std::vector< CViewBase* > &vs = group->getViews();
 		for( std::vector< CViewBase* >::const_iterator itr = vs.begin(); itr != vs.end(); ++itr )
 		{
 			CViewText *vt = dynamic_cast< CViewText* >( *itr );
-			if( vt != NULL )
+			if( vt != nullptr)
 			{
 				if( reset )
 					vt->resetTextIndex();
@@ -2411,7 +2517,7 @@ void CInterfaceManager::processServerIDString()
 			CInterfaceExprValue val;
 			bool bValid = true;
 
-			if (pISW->Cb != NULL)
+			if (pISW->Cb != nullptr)
 			{
 				bValid = pISW->Cb->cbIDStringReceived(ucstrToAffect);
 				delete pISW->Cb;
@@ -2435,6 +2541,10 @@ void CInterfaceManager::processServerIDString()
 // ------------------------------------------------------------------------------------------------
 void CInterfaceManager::messageBoxInternal(const string &msgBoxGroup, const string &text, const string &masterGroup, TCaseMode caseMode)
 {
+	// a box that takes the input until it is closed: a control tool learns of it at once
+	if (ClientCtrl::isActive())
+		ClientCtrl::addEvent("message_box", NLMISC::CJsonValue::object().set("group", masterGroup + ":" + msgBoxGroup).set("text", text));
+
 	CInterfaceGroup *group= dynamic_cast<CInterfaceGroup*>(CWidgetManager::getInstance()->getElementFromId(masterGroup+":" + msgBoxGroup));
 	CViewText		*viewText= dynamic_cast<CViewText*>(CWidgetManager::getInstance()->getElementFromId(masterGroup+":" + msgBoxGroup + ":text"));
 
@@ -2442,7 +2552,7 @@ void CInterfaceManager::messageBoxInternal(const string &msgBoxGroup, const stri
 	{
 		viewText->setCaseMode(caseMode);
 		viewText->setText(text);
-		CWidgetManager::getInstance()->enableModalWindow(NULL, group);
+		CWidgetManager::getInstance()->enableModalWindow(nullptr, group);
 		// don't understand why but need to update coords here
 		group->updateCoords();
 		group->updateCoords();
@@ -2510,7 +2620,7 @@ void	CInterfaceManager::validMessageBox(TValidMessageIcon icon, const std::strin
 		}
 
 		// Go
-		CWidgetManager::getInstance()->enableModalWindow(NULL, group);
+		CWidgetManager::getInstance()->enableModalWindow(nullptr, group);
 		// don't understand why but need to update coords here
 		group->updateCoords();
 		group->updateCoords();
@@ -2550,7 +2660,7 @@ void CInterfaceManager::displayDebugInfo(const string &str, TSystemInfoMode mode
 // ***************************************************************************
 NLMISC::CRGBA CInterfaceManager::getDebugInfoColor(TSystemInfoMode mode)
 {
-	if (_NeutralColor == NULL) // not initialised ?
+	if (_NeutralColor == nullptr) // not initialised ?
 	{
 		#define SYSTEM_INFO_COLOR_DB_PATH "UI:VARIABLES:SYSTEM_INFOS:COLORS"
 		_NeutralColor = NLGUI::CDBManager::getInstance()->getDbProp(SYSTEM_INFO_COLOR_DB_PATH ":NEUTRAL");
@@ -2573,6 +2683,8 @@ NLMISC::CRGBA CInterfaceManager::getDebugInfoColor(TSystemInfoMode mode)
 // ***************************************************************************
 void CInterfaceManager::displaySystemInfo(const string &str, const string &cat)
 {
+	// a control tool reads the system messages, and a command it runs gets those it shows
+	ClientCtrl::showSystemInfo(cat, str);
 	CClientConfig::SSysInfoParam::TMode mode = CClientConfig::SSysInfoParam::Normal;
 	CRGBA color = CRGBA::White;
 
@@ -2642,7 +2754,7 @@ CRGBA CInterfaceManager::getSystemInfoColor(const std::string &cat)
 void	CInterfaceManager::launchContextMenuInGame (const std::string &nameOfCM)
 {
 	// Launch the context menu in-game: can't appear while dragging an item
-	if (CCtrlDraggable::getDraggedSheet() == NULL)
+	if (CCtrlDraggable::getDraggedSheet() == nullptr)
 	{
 		if ( !CWidgetManager::getInstance()->hasModal() )
 		{
@@ -2657,13 +2769,13 @@ void	CInterfaceManager::launchContextMenuInGame (const std::string &nameOfCM)
 			{
 				pMG = CWidgetManager::getInstance()->getMasterGroupFromId("ui:outgame");
 			}
-			if ((pMG != NULL) && (pMG->getActive()))
+			if ((pMG != nullptr) && (pMG->getActive()))
 			{
 				CInterfaceElement *pIE = CWidgetManager::getInstance()->getElementFromId(nameOfCM);
 				CInterfaceGroup *pIG = dynamic_cast<CInterfaceGroup*>(pIE);
-				if (pIG != NULL)
+				if (pIG != nullptr)
 				{
-					CWidgetManager::getInstance()->enableModalWindow (NULL, pIG);
+					CWidgetManager::getInstance()->enableModalWindow (nullptr, pIG);
 				}
 			}
 		}
@@ -2727,7 +2839,7 @@ void	CInterfaceManager::setMode(uint8 newMode)
 				for (itw = rList.begin(); itw!= rList.end(); itw++)
 				{
 					CGroupContainer *pGC = dynamic_cast<CGroupContainer*>(*itw);
-					if ((pGC != NULL)&&(pGC->getActive()))
+					if ((pGC != nullptr) &&(pGC->getActive()))
 					{
 						// if this GC is a Full modal window, or if it is a modal son of another GC,
 						if (pGC->isModal() || pGC->isModalSon())
@@ -2750,11 +2862,11 @@ void	CInterfaceManager::setMode(uint8 newMode)
 	}
 
 	// check if there's a special behaviour with current captured ctrl that prevent from changing desktop
-	if ( CWidgetManager::getInstance()->getCapturePointerLeft() != NULL)
+	if ( CWidgetManager::getInstance()->getCapturePointerLeft() != nullptr)
 	{
 		if (!CWidgetManager::getInstance()->getCapturePointerLeft()->canChangeVirtualDesktop()) return;
 	}
-	if ( CWidgetManager::getInstance()->getCapturePointerRight() != NULL)
+	if ( CWidgetManager::getInstance()->getCapturePointerRight() != nullptr)
 	{
 		if (!CWidgetManager::getInstance()->getCapturePointerRight()->canChangeVirtualDesktop()) return;
 	}
@@ -2811,7 +2923,7 @@ void CInterfaceManager::dumpUI(bool /* indent */)
 			std::string info(currDepth * 4, ' ');
 			info += id;
 			info += toString(", address=0x%p", ig);
-			nlinfo(info.c_str());
+			nlinfo("%s", info.c_str());
 			// dump view & controls for this group
 			for(uint k = 0; k < ig->getViews().size(); ++k)
 			{
@@ -2827,7 +2939,7 @@ void CInterfaceManager::dumpUI(bool /* indent */)
 				{
 					info += "<NULL>";
 				}
-				nlinfo(info.c_str());
+				nlinfo("%s", info.c_str());
 			}
 			//
 			for(uint k = 0; k < ig->getControls().size(); ++k)
@@ -2844,7 +2956,7 @@ void CInterfaceManager::dumpUI(bool /* indent */)
 				{
 					info += "<NULL>";
 				}
-				nlinfo(info.c_str());
+				nlinfo("%s", info.c_str());
 			}
 
 			//
@@ -2927,7 +3039,7 @@ void writeComboActionMap (const CActionsManager &actions, xmlNodePtr node, const
 	while (ite != combos.end ())
 	{
 		// Key node
-		xmlNodePtr keyNode = xmlNewChild ( node, NULL, (const xmlChar*)"key", NULL );
+		xmlNodePtr keyNode = xmlNewChild ( node, nullptr, (const xmlChar*)"key", nullptr);
 
 		// Props
 		xmlSetProp (keyNode, (const xmlChar*)"name", (const xmlChar*)CEventKey::getStringFromKey(ite->first.Key).c_str());
@@ -2996,7 +3108,7 @@ bool	CInterfaceManager::saveKeys(const std::string &filename)
 			xmlStream.init (&file);
 
 			xmlDocPtr doc = xmlStream.getDocument ();
-			xmlNodePtr node = xmlNewDocNode(doc, NULL, (const xmlChar*)"interface_config", NULL);
+			xmlNodePtr node = xmlNewDocNode(doc, nullptr, (const xmlChar*)"interface_config", nullptr);
 			xmlDocSetRootElement (doc, node);
 
 			writeComboActionMap (Actions, node, "");
@@ -3026,22 +3138,6 @@ bool	CInterfaceManager::saveKeys(const std::string &filename)
 }
 
 // ***************************************************************************
-bool CInterfaceManager::deletePlayerConfig (const std::string &playerFileIdent)
-{
-	string fileName= "save/interface_" + playerFileIdent + ".icfg";
-	return CFile::deleteFile(fileName);
-}
-
-
-// ***************************************************************************
-bool CInterfaceManager::deletePlayerKeys (const std::string &playerFileIdent)
-{
-	string fileName = "save/keys_"+playerFileIdent+".xml";
-	string fileNameEditor = "save/keys_r2ed_"+playerFileIdent+".xml";
-	return CFile::deleteFile(fileName) && CFile::deleteFile(fileNameEditor);
-}
-
-// ***************************************************************************
 void CInterfaceManager::log(const std::string &str, const std::string &cat)
 {
 	if (_LogState)
@@ -3049,7 +3145,7 @@ void CInterfaceManager::log(const std::string &str, const std::string &cat)
 		// Open file with the name of the player
 		const string fileName= "save/log_" + PlayerSelectedFileName + ".txt";
 		FILE *f = nlfopen(fileName, "at");
-		if (f != NULL)
+		if (f != nullptr)
 		{
 			const string finalString = string(NLMISC::IDisplayer::dateToHumanString()) + " (" + NLMISC::toUpperAscii(cat) + ") * " + str;
 			fprintf(f, "%s\n", finalString.c_str());
@@ -3072,7 +3168,7 @@ void CInterfaceManager::clearAllEditBox()
 			for(it = rList.begin(); it != rList.end(); ++it)
 			{
 				CInterfaceGroup *pIG = *it;
-				if (pIG != NULL)
+				if (pIG != nullptr)
 					pIG->clearAllEditBox();
 			}
 		}
@@ -3140,6 +3236,17 @@ NLMISC_COMMAND(loadui, "Load an interface file", "<loadui [all]/interface.xml>")
 	if (args.size() != 1)
 		return false;
 
+	// A page's Lua may run this command, and the name reaches CPath::lookup, which opens a full path as it is: a
+	// network or device path is not opened, as Windows would send the user's credentials to its host, nor a device
+	// name (COM1 would wait on a serial port). A local path stays, for an interface file being edited.
+	if (CFile::isNetworkOrDevicePath(args[0]) || CFile::hasWindowsDeviceName(args[0]))
+	{
+		log.displayNL("loadui: '%s' is refused: a network path (\\\\host\\share), a device path (\\\\.\\, \\\\?\\) or a "
+		              "device name (CON, NUL, COM1, LPT1...) is not opened. Copy the file to this computer.",
+		    args[0].c_str());
+		return true;
+	}
+
 	CInterfaceManager *im = CInterfaceManager::getInstance();
 
 	std::vector<std::string> xmlFileNames;
@@ -3161,10 +3268,10 @@ NLMISC_COMMAND(loadui, "Load an interface file", "<loadui [all]/interface.xml>")
 	CWidgetManager::getInstance()->updateAllLocalisedElements();
 
 	// reset captures
-	CWidgetManager::getInstance()->setCapturePointerLeft(NULL);
-	CWidgetManager::getInstance()->setCapturePointerRight(NULL);
-	CWidgetManager::getInstance()->setOldCaptureKeyboard(NULL);
-	CWidgetManager::getInstance()->setCaptureKeyboard(NULL);
+	CWidgetManager::getInstance()->setCapturePointerLeft(nullptr);
+	CWidgetManager::getInstance()->setCapturePointerRight(nullptr);
+	CWidgetManager::getInstance()->setOldCaptureKeyboard(nullptr);
+	CWidgetManager::getInstance()->setCaptureKeyboard(nullptr);
 
 	return result;
 }
@@ -3173,20 +3280,20 @@ NLMISC_COMMAND(loadui, "Load an interface file", "<loadui [all]/interface.xml>")
 void CInterfaceManager::displayWebWindow(const string & name, const string & url)
 {
 	CInterfaceGroup *pIG = dynamic_cast<CInterfaceGroup*>(CWidgetManager::getInstance()->getElementFromId(name));
-	if (pIG != NULL)
+	if (pIG != nullptr)
 	{
 		pIG->setActive(true);
 		pIG->updateCoords();
 		pIG->center();
 	}
 
-	CAHManager::getInstance()->runActionHandler("browse", NULL, "name="+name+":content:html|url="+url);
+	CAHManager::getInstance()->runActionHandler("browse", nullptr, "name="+name+":content:html|url="+url);
 }
 
 // ***************************************************************************
 class CAHSaveUI : public IActionHandler
 {
-	virtual void execute (CCtrlBase *pCaller, const string &Params)
+	virtual void execute (CCtrlBase *pCaller, const string &Params) NL_OVERRIDE
 	{
 		CInterfaceManager::getInstance()->saveKeys(true);
 		CInterfaceManager::getInstance()->saveConfig(true);
@@ -3290,7 +3397,7 @@ void CInterfaceManager::initEmotes()
 {
 	_EmotesInitialized = true;
 	CTextEmotListSheet *pTELS = dynamic_cast<CTextEmotListSheet*>(SheetMngr.get(CSheetId("list.text_emotes")));
-	if (pTELS == NULL)
+	if (pTELS == nullptr)
 		return;
 
 	static list<CEmoteEntry> entries;
@@ -3321,7 +3428,7 @@ void CInterfaceManager::initEmotes()
 
 	betaTester = pSM->isTitleUnblocked(CHARACTER_TITLE::FBT);
 	string	previousMind;
-	CGroupSubMenu *pFirstMenu = 0;
+	CGroupSubMenu *pFirstMenu = nullptr;
 
 	for (list<CEmoteEntry>::const_iterator it = entries.begin(); it != entries.end(); it++)
 	{
@@ -3401,7 +3508,7 @@ void CInterfaceManager::initEmotes()
 					CGroupSubMenu *pNewSubMenu = new CGroupSubMenu(CViewBase::TCtorParam());
 					pMenu->setSubMenu(j, pNewSubMenu);
 
-					if (pFirstMenu == 0)
+					if (pFirstMenu == nullptr)
 						pFirstMenu = pNewSubMenu;
 				}
 				else
@@ -3500,7 +3607,7 @@ void CInterfaceManager::uninitEmotes()
 
 	// reset the emotes menu
 	CTextEmotListSheet *pTELS = dynamic_cast<CTextEmotListSheet*>(SheetMngr.get(CSheetId("list.text_emotes")));
-	if (pTELS != NULL && !pTELS->TextEmotList.empty())
+	if (pTELS != nullptr && !pTELS->TextEmotList.empty())
 	{
 		// get the emotes menu id
 		string sPath = pTELS->TextEmotList[0].Path;
@@ -3551,7 +3658,7 @@ bool CInterfaceManager::CEmoteCmd::execute(const std::string &/* rawCommandStrin
 		customPhrase += " ";
 		customPhrase += args[i];
 	}
-	CAHManager::getInstance()->runActionHandler("emote", NULL, "nb="+toString(EmoteNb)+"|behav="+toString(Behaviour)+"|custom_phrase="+customPhrase);
+	CAHManager::getInstance()->runActionHandler("emote", nullptr, "nb="+toString(EmoteNb)+"|behav="+toString(Behaviour)+"|custom_phrase="+customPhrase);
 	return true;
 }
 
@@ -3567,13 +3674,13 @@ bool	CInterfaceManager::testDragCopyKey()
 // ***************************************************************************
 void	CInterfaceManager::notifyMailAvailable()
 {
-	if (_CheckMailNode != NULL)
+	if (_CheckMailNode != nullptr)
 		_CheckMailNode->setValue32(1);
 }
 
 void	CInterfaceManager::notifyForumUpdated()
 {
-	if (_CheckForumNode != NULL)
+	if (_CheckForumNode != nullptr)
 		_CheckForumNode->setValue32(1);
 }
 
@@ -3677,7 +3784,7 @@ std::vector<std::string>		CInterfaceManager::getInGameXMLInterfaceFiles()
 // ***************************************************************************
 void		CInterfaceManager::dumpLuaString(const std::string &str)
 {
-	nlinfo(str.c_str());
+	nlinfo("%s", str.c_str());
 	displaySystemInfo(LuaHelperStuff::formatLuaErrorSysInfo(str));
 }
 
@@ -3853,7 +3960,7 @@ void CInterfaceManager::createLocalBranch(const std::string &fileName, NLMISC::I
 #endif
 CInterfaceManager::CServerToLocalAutoCopy::CServerToLocalAutoCopy() : _LocalObserver(*this), _ServerObserver(*this)
 {
-	_ServerCounter= NULL;
+	_ServerCounter = nullptr;
 	_UpdateList.reserve(300);
 	_LocalUpdating= false;
 }
@@ -3866,7 +3973,7 @@ CInterfaceManager::CServerToLocalAutoCopy::CServerToLocalAutoCopy() : _LocalObse
 void CInterfaceManager::CServerToLocalAutoCopy::release()
 {
 	_Nodes.clear();
-	_ServerCounter = NULL;
+	_ServerCounter = nullptr;
 	_ServerNodeMap.clear();
 	_LocalNodeMap.clear();
 	_UpdateList.clear();
@@ -4113,17 +4220,239 @@ char* CInterfaceManager::getTimestampHuman(const char* format /* "[%H:%M:%S] " *
  *
  * All \d's in default parameter remove a following character.
  */
-bool CInterfaceManager::parseTokens(string& ucstr)
-{
-	string str = ucstr;
-	string start_token("$");
-	string end_token("$");
-	size_t start_pos = 0;
-	size_t end_pos = 1;
+namespace {
 
+enum TTokenResult
+{
+	/// The token has a value
+	TokenValue,
+	/// The text between the two '$' is not a token: it stays as it is
+	TokenNotOne,
+	/// A token without a value and without a default
+	TokenUntranslated
+};
+
+/// What a token gives
+struct CTokenValue
+{
+	/// The token as it was written
+	std::string Token;
+	std::string Value;
+	/// Characters after the token that go with it: one for each \d of a default that was used
+	uint EraseAfter;
+};
+
+/// Reads one token, "$...$", and gives what it stands for.
+TTokenResult evalToken(const string &token_whole, CTokenValue &value)
+{
+	string token_string = token_whole.substr(1, token_whole.length() - 2);
+	string token_replacement = token_whole;
+	string token_default = token_whole;
+
+	string token_subject;
+	string token_param;
+
+	// Does the token have a parameter?
+	// If not it is 'name' by default
+	vector<string> token_vector;
+	vector<string> param_vector;
+	splitString(token_string, ".", token_vector);
+	if (token_vector.empty())
+	{
+		// Wrong formatting; give up on this one.
+		return TokenNotOne;
+	}
+	token_subject = token_vector[0];
+	if (token_vector.size() == 1)
+	{
+		splitString(token_subject, "/", param_vector);
+		token_subject = !param_vector.empty() ? param_vector[0] : string();
+		token_param = string("name");
+	}
+	else if (token_vector.size() > 1)
+	{
+		token_param = token_vector[1];
+		if (token_param.substr(0, 3) != "gs(")
+		{
+			splitString(token_vector[1], "/", param_vector);
+			token_param = !param_vector.empty() ? param_vector[0] : string();
+		}
+	}
+
+	// Get any default value, if not gs
+	uint extra_replacement = 0;
+	if (token_param.substr(0, 3) != "gs(")
+	{
+		if (param_vector.size() == 2)
+		{
+			// Set default value
+			token_replacement = param_vector[1];
+			// Delete following chars for every '\d' in default
+			string::size_type token_replacement_pos;
+			while ((token_replacement_pos = token_replacement.find(string("\\d"))) != string::npos)
+			{
+				token_replacement.replace(token_replacement_pos, 2, string());
+				extra_replacement++;
+			}
+			token_default = token_replacement;
+		}
+	}
+
+	CEntityCL *pTokenSubjectEntity = nullptr;
+
+	if (token_subject == "me")
+	{
+		pTokenSubjectEntity = static_cast<CEntityCL *>(UserEntity);
+	}
+	else if (token_subject == "t")
+	{
+		// Target
+		uint targetSlot = UserEntity->targetSlot();
+		pTokenSubjectEntity = EntitiesMngr.entity(targetSlot);
+	}
+	else if (token_subject == "tt")
+	{
+		// Target's target
+		uint targetSlot = UserEntity->targetSlot();
+		CEntityCL *target = EntitiesMngr.entity(targetSlot);
+
+		if (target)
+		{
+			// Check the new slot.
+			CLFECOMMON::TCLEntityId newSlot = target->targetSlot();
+			CEntityCL *pE = EntitiesMngr.entity(newSlot);
+			if (pE)
+			{
+				pTokenSubjectEntity = pE;
+			}
+		}
+	}
+	else if ((token_subject.length() == 3) && (token_subject.substr(0, 2) == "tm"))
+	{
+		// Teammate
+		uint indexInTeam = 0;
+		fromString(token_subject.substr(2, 1), indexInTeam);
+
+		// Make 0-based
+		--indexInTeam;
+		if (indexInTeam < PeopleInterraction.TeamList.getNumPeople())
+		{
+			// Index is the database index (serverIndex() not used for team list)
+			CCDBNodeLeaf *pNL = NLGUI::CDBManager::getInstance()->getDbProp(NLMISC::toString(TEAM_DB_PATH ":%hu:NAME", indexInTeam), false);
+			if (pNL && pNL->getValueBool())
+			{
+				// There is a character corresponding to this index
+				pNL = NLGUI::CDBManager::getInstance()->getDbProp(NLMISC::toString(TEAM_DB_PATH ":%hu:UID", indexInTeam), false);
+				if (pNL)
+				{
+					CLFECOMMON::TClientDataSetIndex compressedIndex = pNL->getValue32();
+
+					// Search entity in vision
+					CEntityCL *entity = EntitiesMngr.getEntityByCompressedIndex(compressedIndex);
+					if (entity)
+					{
+						pTokenSubjectEntity = entity;
+					}
+				}
+			}
+		}
+	}
+	else
+	{
+		// Unknown token subject, skip it
+		return TokenNotOne;
+	}
+
+	if (pTokenSubjectEntity != nullptr)
+	{
+		// Parse the parameter
+		if (token_param == "name")
+		{
+			string name = pTokenSubjectEntity->getDisplayName();
+			// special case where there is only a title, very rare case for some NPC
+			if (name.empty())
+			{
+				name = pTokenSubjectEntity->getTitle();
+			}
+			token_replacement = name.empty() ? token_replacement : name;
+		}
+		else if (token_param == "title")
+		{
+			string title = pTokenSubjectEntity->getTitle();
+			token_replacement = title.empty() ? token_replacement : title;
+		}
+		else if (token_param == "race")
+		{
+			CCharacterCL *pC = dynamic_cast<CCharacterCL *>(pTokenSubjectEntity);
+			if (pC)
+			{
+				EGSPD::CPeople::TPeople race = pC->people();
+				if (race >= EGSPD::CPeople::Playable && race <= EGSPD::CPeople::EndPlayable)
+				{
+					string srace = NLMISC::CI18N::get("io" + EGSPD::CPeople::toString(race));
+					token_replacement = srace.empty() ? token_replacement : srace;
+				}
+			}
+		}
+		else if (token_param == "guild")
+		{
+			STRING_MANAGER::CStringManagerClient *pSMC = STRING_MANAGER::CStringManagerClient::instance();
+			string ucGuildName;
+			if (pSMC->getString(pTokenSubjectEntity->getGuildNameID(), ucGuildName))
+			{
+				token_replacement = ucGuildName.empty() ? token_replacement : ucGuildName;
+			}
+		}
+		else if (token_param.substr(0, 3) == "gs(" && token_param.substr(token_param.length() - 1, 1) == ")")
+		{
+			// Gender string
+			vector<string> strList;
+			string gender_string = token_param.substr(3, token_param.length() - 4);
+			splitString(gender_string, "/", strList);
+
+			if (strList.size() <= 1)
+			{
+				return TokenNotOne;
+			}
+
+			// We only care about the gender if the subject is humanoid.
+			GSGENDER::EGender gender = GSGENDER::neutral;
+			if (pTokenSubjectEntity->isUser() || pTokenSubjectEntity->isPlayer() || pTokenSubjectEntity->isNPC())
+			{
+				CCharacterCL *pC = dynamic_cast<CCharacterCL*>(pTokenSubjectEntity);
+				if (pC)
+				{
+					gender = pC->getGender();
+				}
+			}
+
+			// The neuter part is optional. Fallback to male if something is wrong.
+			GSGENDER::EGender g = ((uint)gender >= strList.size()) ? GSGENDER::male : gender;
+			token_replacement = strList[g];
+		}
+	}
+
+	if (token_whole == token_replacement)
+	{
+		// Nothing to replace
+		return TokenUntranslated;
+	}
+
+	value.Value = token_replacement;
+	// Only do extra replacement spaces if using default
+	value.EraseAfter = (token_replacement == token_default) ? extra_replacement : 0;
+	return TokenValue;
+}
+
+/// Finds the tokens of str. Without a marker each is replaced by its value. With one, each is replaced by
+/// the marker, the index of its value in values, and the marker: a piece of text without a character a
+/// command line reads as syntax, which bindTokens() replaces by the value once the line is parsed.
+/// False, with a message to the player, for a token without a value.
+bool scanTokens(string &str, char marker, vector<CTokenValue> *values)
+{
+	string::size_type start_pos = 0;
 	sint endless_loop_protector = 0;
-	while ((start_pos < str.length() - 1) &&
-		((start_pos = str.find(start_token, start_pos)) != string::npos))
+	while ((start_pos + 1 < str.length()) && ((start_pos = str.find('$', start_pos)) != string::npos))
 	{
 		endless_loop_protector++;
 		if (endless_loop_protector > 100)
@@ -4132,21 +4461,13 @@ bool CInterfaceManager::parseTokens(string& ucstr)
 		}
 
 		// Get the whole token substring first
-		end_pos = str.find(end_token, start_pos + 1);
-
-		if ((start_pos == string::npos) ||
-			(end_pos   == string::npos) ||
-			(end_pos   <= start_pos + 1))
+		string::size_type end_pos = str.find('$', start_pos + 1);
+		if (end_pos == string::npos)
 		{
-			// Wrong formatting; give up on this one.
-			start_pos = max(start_pos, end_pos);
-			continue;
+			// No end; nothing more to find.
+			break;
 		}
-
-		// Get everything between the two "$"
-		size_t token_start_pos = start_pos + start_token.length();
-		size_t token_end_pos   = end_pos - end_token.length();
-		if (token_start_pos > token_end_pos)
+		if (end_pos <= start_pos + 1)
 		{
 			// Wrong formatting; give up on this one.
 			start_pos = end_pos;
@@ -4154,222 +4475,170 @@ bool CInterfaceManager::parseTokens(string& ucstr)
 		}
 
 		string token_whole = str.substr(start_pos, end_pos - start_pos + 1);
-		string token_string = token_whole.substr(1, token_whole.length() - 2);
-		string token_replacement = token_whole;
-		string token_default = token_whole;
-
-		string token_subject;
-		string token_param;
-
-		// Does the token have a parameter?
-		// If not it is 'name' by default
-		vector<string> token_vector;
-		vector<string> param_vector;
-		splitString(token_string, ".", token_vector);
-		if (token_vector.empty())
+		CTokenValue value;
+		TTokenResult result = evalToken(token_whole, value);
+		if (result == TokenNotOne)
 		{
-			// Wrong formatting; give up on this one.
+			// The '$' that ends this one may start a token
 			start_pos = end_pos;
 			continue;
 		}
-		token_subject = token_vector[0];
-		if (token_vector.size() == 1)
-		{
-			splitString(token_subject, "/", param_vector);
-			token_subject = !param_vector.empty() ? param_vector[0] : string();
-			token_param = string("name");
-		}
-		else if (token_vector.size() > 1)
-		{
-			token_param = token_vector[1];
-			if (token_param.substr(0, 3) != "gs(")
-			{
-				splitString(token_vector[1], "/", param_vector);
-				token_param = !param_vector.empty() ? param_vector[0] : string();
-			}
-		}
-
-		// Get any default value, if not gs
-		sint extra_replacement = 0;
-		if (token_param.substr(0, 3) != "gs(")
-		{
-			if (param_vector.size() == 2)
-			{
-				// Set default value
-				token_replacement = param_vector[1];
-				// Delete following chars for every '\d' in default
-				string::size_type token_replacement_pos;
-				while ((token_replacement_pos = token_replacement.find(string("\\d"))) != string::npos)
-				{
-					token_replacement.replace(token_replacement_pos, 2, string());
-					extra_replacement++;
-				}
-				token_default = token_replacement;
-			}
-		}
-
-		CEntityCL *pTokenSubjectEntity = NULL;
-
-		if (token_subject == "me")
-		{
-			pTokenSubjectEntity = static_cast<CEntityCL*>(UserEntity);
-		}
-		else if (token_subject == "t")
-		{
-			// Target
-			uint targetSlot = UserEntity->targetSlot();
-			pTokenSubjectEntity = EntitiesMngr.entity(targetSlot);
-		}
-		else if (token_subject == "tt")
-		{
-			// Target's target
-			uint targetSlot = UserEntity->targetSlot();
-			CEntityCL *target = EntitiesMngr.entity(targetSlot);
-
-			if (target)
-			{
-				// Check the new slot.
-				CLFECOMMON::TCLEntityId newSlot = target->targetSlot();
-				CEntityCL* pE = EntitiesMngr.entity(newSlot);
-				if (pE)
-				{
-					pTokenSubjectEntity = pE;
-				}
-			}
-		}
-		else if ((token_subject.length() == 3) &&
-			     (token_subject.substr(0, 2) == "tm"))
-		{
-			// Teammate
-			uint indexInTeam = 0;
-			fromString(token_subject.substr(2, 1), indexInTeam);
-
-			// Make 0-based
-			--indexInTeam;
-			if (indexInTeam < PeopleInterraction.TeamList.getNumPeople() )
-			{
-				// Index is the database index (serverIndex() not used for team list)
-				CCDBNodeLeaf *pNL = NLGUI::CDBManager::getInstance()->getDbProp( NLMISC::toString(TEAM_DB_PATH ":%hu:NAME", indexInTeam ), false);
-				if (pNL && pNL->getValueBool() )
-				{
-					// There is a character corresponding to this index
-					pNL = NLGUI::CDBManager::getInstance()->getDbProp( NLMISC::toString( TEAM_DB_PATH ":%hu:UID", indexInTeam ), false );
-					if (pNL)
-					{
-						CLFECOMMON::TClientDataSetIndex compressedIndex = pNL->getValue32();
-
-						// Search entity in vision
-						CEntityCL *entity = EntitiesMngr.getEntityByCompressedIndex( compressedIndex );
-						if (entity)
-						{
-							pTokenSubjectEntity = entity;
-						}
-					}
-				}
-			}
-		}
-		else
-		{
-			// Unknown token subject, skip it
-			start_pos = end_pos;
-			continue;
-		}
-
-		if (pTokenSubjectEntity != NULL)
-		{
-			// Parse the parameter
-			if (token_param == "name")
-			{
-				string name = pTokenSubjectEntity->getDisplayName();
-				// special case where there is only a title, very rare case for some NPC
-				if (name.empty())
-				{
-					name = pTokenSubjectEntity->getTitle();
-				}
-				token_replacement = name.empty() ? token_replacement : name;
-			}
-			else if (token_param == "title")
-			{
-				string title = pTokenSubjectEntity->getTitle();
-				token_replacement = title.empty() ? token_replacement : title;
-			}
-			else if (token_param == "race")
-			{
-				CCharacterCL *pC = dynamic_cast<CCharacterCL*>(pTokenSubjectEntity);
-				if (pC)
-				{
-					EGSPD::CPeople::TPeople race = pC->people();
-					if (race >= EGSPD::CPeople::Playable && race <= EGSPD::CPeople::EndPlayable)
-					{
-						string srace = NLMISC::CI18N::get("io" + EGSPD::CPeople::toString(race));
-						token_replacement = srace.empty() ? token_replacement : srace;
-					}
-				}
-			}
-			else if (token_param == "guild")
-			{
-				STRING_MANAGER::CStringManagerClient *pSMC = STRING_MANAGER::CStringManagerClient::instance();
-				string ucGuildName;
-				if (pSMC->getString(pTokenSubjectEntity->getGuildNameID(), ucGuildName))
-				{
-					token_replacement = ucGuildName.empty() ? token_replacement : ucGuildName;
-				}
-			}
-			else if (token_param.substr(0, 3) == "gs(" &&
-				token_param.substr(token_param.length() - 1 , 1) == ")")
-			{
-				// Gender string
-				vector<string> strList;
-				string gender_string = token_param.substr(3, token_param.length() - 4);
-				splitString(gender_string, "/", strList);
-
-				if (strList.size() <= 1)
-				{
-					start_pos = end_pos;
-					continue;
-				}
-
-				// We only care about the gender if the subject is humanoid.
-				GSGENDER::EGender gender = GSGENDER::neutral;
-				if (pTokenSubjectEntity->isUser() || pTokenSubjectEntity->isPlayer() || pTokenSubjectEntity->isNPC())
-				{
-					CCharacterCL *pC = dynamic_cast<CCharacterCL*>(pTokenSubjectEntity);
-					if (pC)
-					{
-						gender = pC->getGender();
-					}
-				}
-
-				// The neuter part is optional. Fallback to male if something is wrong.
-				GSGENDER::EGender g = ((uint)gender >= strList.size()) ? GSGENDER::male : gender;
-				token_replacement = strList[g];
-			}
-		}
-
-		if (token_whole == token_replacement)
+		if (result == TokenUntranslated)
 		{
 			// Nothing to replace; show message and exit
 			CInterfaceManager *im = CInterfaceManager::getInstance();
 			string message = CI18N::get("uiUntranslatedToken");
-			message.replace(message.find("%s"), 2, token_whole);
+			string::size_type format_pos = message.find("%s");
+			if (format_pos != string::npos)
+				message.replace(format_pos, 2, token_whole);
 			im->displaySystemInfo(message);
 			return false;
 		}
 
-		// Replace token
-		size_t token_whole_pos = str.find(token_whole);
-
-		// Only do extra replacement spaces if using default
-		extra_replacement = (token_replacement == token_default) ? extra_replacement : 0;
-		if (str.find(token_whole, start_pos) != string::npos)
+		if (marker == 0)
 		{
-			str = str.replace(token_whole_pos, token_whole.length() + extra_replacement, token_replacement);
-			start_pos = token_whole_pos + token_replacement.length();
+			// Replace token
+			str.replace(start_pos, token_whole.length() + value.EraseAfter, value.Value);
+			start_pos += value.Value.length();
+		}
+		else
+		{
+			string piece;
+			piece += marker;
+			piece += NLMISC::toString((uint)values->size());
+			piece += marker;
+			value.Token = token_whole;
+			values->push_back(value);
+			str.replace(start_pos, token_whole.length(), piece);
+			start_pos += piece.length();
 		}
 	}
+	return true;
+}
 
+/// Puts the values in place of the pieces scanTokens() left in str. True when str had one.
+bool bindTokens(string &str, char marker, const vector<CTokenValue> &values)
+{
+	bool found = false;
+	string::size_type pos = 0;
+	while ((pos = str.find(marker, pos)) != string::npos)
+	{
+		string::size_type end = str.find(marker, pos + 1);
+		uint index = 0;
+		if (end == string::npos || !fromString(str.substr(pos + 1, end - pos - 1), index) || index >= values.size())
+		{
+			// the line had no marker character before scanTokens(), and the parser adds none
+			nlwarning("A chat token marker is not one that was written: the command line is not bound");
+			return found;
+		}
+		// the characters a default takes with it are those of this piece of text, up to the next token
+		string::size_type next = str.find(marker, end + 1);
+		string::size_type erase = ((next == string::npos) ? str.length() : next) - (end + 1);
+		if (erase > values[index].EraseAfter)
+			erase = values[index].EraseAfter;
+		str.replace(pos, end - pos + 1 + erase, values[index].Value);
+		pos += values[index].Value.length();
+		found = true;
+	}
+	return found;
+}
+
+} // namespace
+
+bool CInterfaceManager::parseTokens(string &ucstr)
+{
+	string str = ucstr;
+	if (!scanTokens(str, 0, nullptr))
+		return false;
 	ucstr = str;
-	return true;;
+	return true;
+}
+
+bool CInterfaceManager::parseCommandLineWithTokens(const std::string &commandLine, std::vector<NLMISC::CParsedCommand> &commands, NLMISC::CLog &log)
+{
+	commands.clear();
+
+	// A line without a token
+	if (commandLine.find('$') == string::npos)
+		return NLMISC::ICommand::parseCommandLine(commandLine, commands, log);
+
+	// The values of the tokens are text the player did not write (names, titles), so they are never
+	// read as a part of the command line: each token is taken out of the line first, the line is
+	// parsed, and the values go into the parsed commands. A control character the line does not have
+	// marks where the tokens were.
+	char marker = 0;
+	for (char c = 1; c < 32; ++c)
+	{
+		if (c == '\t' || c == '\n' || c == '\r')
+			continue;
+		if (commandLine.find(c) == string::npos)
+		{
+			marker = c;
+			break;
+		}
+	}
+	if (marker == 0)
+	{
+		nlwarning("The command line holds every control character, its chat tokens cannot be marked; it is not run");
+		return false;
+	}
+
+	string line = commandLine;
+	vector<CTokenValue> values;
+	if (!scanTokens(line, marker, &values))
+		return false;
+
+	if (!NLMISC::ICommand::parseCommandLine(line, commands, log))
+		return false;
+
+	if (values.empty())
+		return true;
+
+	for (uint i = 0; i < commands.size(); ++i)
+	{
+		NLMISC::CParsedCommand &command = commands[i];
+		// The name of a command is what the player wrote. A value does not choose the command.
+		if (command.CommandName.find(marker) != string::npos)
+		{
+			// The player is told that the token is not replaced, as for a token without a value
+			string name = command.CommandName;
+			string::size_type first = name.find(marker);
+			string::size_type last = name.find(marker, first + 1);
+			uint index = 0;
+			string token;
+			if (last != string::npos && fromString(name.substr(first + 1, last - first - 1), index) && index < values.size())
+				token = values[index].Token;
+			string message = CI18N::get("uiUntranslatedToken");
+			string::size_type format_pos = message.find("%s");
+			if (format_pos != string::npos)
+				message.replace(format_pos, 2, token);
+			CInterfaceManager::getInstance()->displaySystemInfo(message);
+			log.displayNL("A chat token cannot be the name of a command");
+			commands.clear();
+			return false;
+		}
+		bool bound = false;
+		vector<string> args;
+		args.reserve(command.CommandArgs.size());
+		for (uint j = 0; j < command.CommandArgs.size(); ++j)
+		{
+			string &arg = command.CommandArgs[j];
+			if (bindTokens(arg, marker, values))
+			{
+				bound = true;
+				// an argument that its tokens leave empty is not an argument
+				if (arg.empty())
+					continue;
+			}
+			args.push_back(arg);
+		}
+		command.CommandArgs.swap(args);
+		// The raw text of a command with values is written again from its arguments, for a command that
+		// reads its raw text and not its arguments: the values are escaped in it.
+		if (bound)
+			NLMISC::ICommand::composeCommandLine(command.CommandName, command.CommandArgs, command.RawCommandString);
+	}
+	return true;
 }
 
 std::string CInterfaceManager::getNextBackupName(std::string filename)

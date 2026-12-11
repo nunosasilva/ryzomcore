@@ -45,6 +45,8 @@
 #include "nel/gui/ctrl_tooltip.h"
 #include "nel/gui/view_renderer.h"
 #include "nel/gui/widget_manager.h"
+#include "nel/gui/lua_manager.h"
+#include "nel/gui/lua_object.h"
 #include "interface_manager.h"
 #include "people_interraction.h"
 #include "misc.h"
@@ -61,7 +63,7 @@ using namespace NLMISC;
 
 extern CClientChatManager ChatMngr;
 
-CChatTextManager* CChatTextManager::_Instance = NULL;
+CChatTextManager* CChatTextManager::_Instance = nullptr;
 
 // last selected chat from 'copy_chat_popup' action handler
 static std::string LastSelectedChat;
@@ -107,7 +109,7 @@ public:
 		DynamicChannelId(CEntityId::Unknown)
 	{}
 	~CChatMessageParagraph();
-	virtual void draw();
+	virtual void draw() NL_OVERRIDE;
 	bool HasMessage;
 	CChatMessage Message;
 	CChatGroup::TGroupType Group;
@@ -169,7 +171,7 @@ bool CChatTextManager::isMentionInput(CGroupEditBox *editBox) const
 class CHandlerChatMention : public IActionHandler
 {
 public:
-	virtual void execute(CCtrlBase *caller, const std::string &params)
+	virtual void execute(CCtrlBase *caller, const std::string &params) NL_OVERRIDE
 	{
 		CGroupEditBox *editBox = dynamic_cast<CGroupEditBox *>(caller);
 		if (!editBox)
@@ -237,7 +239,7 @@ public:
 			editBox->setFocusOnText();
 			editBox->setCursorPos((sint32)(start + replacement.size()));
 			CGroupEditBox::setSelectCursorPos(editBox->getCursorPos());
-			CGroupEditBoxBase::setCurrSelection(NULL);
+			CGroupEditBoxBase::setCurrSelection(nullptr);
 			return;
 		}
 		std::string players;
@@ -310,13 +312,13 @@ static void setReactionTarget(const string &messageId, CChatGroup::TGroupType gr
 
 struct CChatMentionTab : public IOnReceiveTextId
 {
-	CChatMentionTab() : TextModifier(NULL) {}
+	CChatMentionTab() : TextModifier(nullptr) {}
 	~CChatMentionTab()
 	{
-		if (TextId != NULL && TextId->getOnReceiveTextId() == this)
+		if (TextId != nullptr && TextId->getOnReceiveTextId() == this)
 			TextId->setOnReceiveTextId(TextModifier);
 	}
-	virtual void onReceiveTextId(std::string &str)
+	virtual void onReceiveTextId(std::string &str) NL_OVERRIDE
 	{
 		if (TextModifier)
 			TextModifier->onReceiveTextId(str);
@@ -350,7 +352,7 @@ static void updateMentionTabs()
 {
 	for (std::list<CChatMentionTab>::iterator it = ChatMentionTabs.begin(); it != ChatMentionTabs.end();)
 	{
-		if (it->Tab == NULL)
+		if (it->Tab == nullptr)
 		{
 			it = ChatMentionTabs.erase(it);
 			continue;
@@ -519,7 +521,7 @@ void CChatTextManager::setMentionTab(CViewBase *message, CCtrlTabButton *tab)
 			ChatMentionTabs.push_back(state);
 			CChatMentionTab &stored = ChatMentionTabs.back();
 			stored.TextId = dynamic_cast<CViewTextID *>(tab->getViewText());
-			if (stored.TextId != NULL)
+			if (stored.TextId != nullptr)
 			{
 				stored.TextModifier = stored.TextId->getOnReceiveTextId();
 				stored.TextId->setOnReceiveTextId(&stored);
@@ -531,12 +533,15 @@ void CChatTextManager::setMentionTab(CViewBase *message, CCtrlTabButton *tab)
 
 //=================================================================================
 CChatTextManager::CChatTextManager() :
-	_TextFontSize(NULL),
-	_TextMultilineSpace(NULL),
-	_TextShadowed(NULL),
-	_ShowTimestamps(NULL),
-	_EmojiMode(NULL),
-	_EmojiSize(NULL)
+	_TextFontSize(nullptr)
+    ,
+	_TextMultilineSpace(nullptr)
+    ,
+	_TextShadowed(nullptr)
+    ,
+	_ShowTimestamps(nullptr),
+	_EmojiMode(nullptr),
+	_EmojiSize(nullptr)
 {
 }
 
@@ -549,17 +554,17 @@ CChatTextManager::~CChatTextManager()
 	updateMentionTabs();
 	ChatMentionViews.clear();
 	delete _TextFontSize;
-	_TextFontSize = NULL;
+	_TextFontSize = nullptr;
 	delete _TextMultilineSpace;
-	_TextMultilineSpace = NULL;
+	_TextMultilineSpace = nullptr;
 	delete _TextShadowed;
-	_TextShadowed = NULL;
+	_TextShadowed = nullptr;
 	delete _ShowTimestamps;
-	_ShowTimestamps = NULL;
+	_ShowTimestamps = nullptr;
 	delete _EmojiMode;
-	_EmojiMode = NULL;
+	_EmojiMode = nullptr;
 	delete _EmojiSize;
-	_EmojiSize = NULL;
+	_EmojiSize = nullptr;
 }
 //=================================================================================
 uint CChatTextManager::getTextFontSize() const
@@ -655,9 +660,9 @@ bool CChatTextManager::showTimestamps() const
 static CInterfaceGroup *parseCommandTag(string &line)
 {
 	string::size_type start = line.find("/$$");
-	if (start == string::npos) return NULL;
+	if (start == string::npos) return nullptr;
 	string::size_type end = line.find("$$/", start + 3);
-	if (end == string::npos) return NULL;
+	if (end == string::npos) return nullptr;
 	std::string commandLine = line.substr(start + 3, end - start - 3);
 	line = line.substr(0, start) + line.substr(end +3);
 	vector<string> params;
@@ -665,7 +670,7 @@ static CInterfaceGroup *parseCommandTag(string &line)
 	if (params.size() != 4)
 	{
 		nlwarning("4 parameters wanted for command tag : template|caption|ah|ah_params");
-		return NULL;
+		return nullptr;
 	}
 	//
 	static int commandId = 0;
@@ -713,8 +718,8 @@ static inline bool	isUrlTag(const string &s, string::size_type index, string::si
 		// advance index to url section if markdown style link is detected
 		if (s[i] == '(')
 		{
-			// scan for ')[http://'
-			while(i < textSize-9)
+			// scan for ')[http://' (written so that it does not wrap for a text shorter than that)
+			while (i + 9 < textSize)
 			{
 				if (s[i] == ')' && s[i+1] == '[')
 				{
@@ -776,7 +781,7 @@ static inline void getUrlTag(const string &s, string::size_type &index, string &
 	{
 		index++;
 		pos = index;
-		while(pos < textSize-9)
+		while (pos + 9 < textSize)
 		{
 			if (s[pos] == ')' && s[pos + 1] == '[')
 			{
@@ -1340,13 +1345,13 @@ void CChatTextManager::updateReactionViews(CChatMessageParagraph *paragraph)
 			paragraph->invalidateCoords();
 		return;
 	}
-	CViewText *first = paragraph->getNumChildren() ? dynamic_cast<CViewText *>(paragraph->getChild(0)) : NULL;
+	CViewText *first = paragraph->getNumChildren() ? dynamic_cast<CViewText *>(paragraph->getChild(0)) : nullptr;
 	const CRGBA color = first ? first->getColor() : CRGBA::White;
 	const CRGBA ownColor = CRGBA::stringToRGBA(
 		CWidgetManager::getInstance()->getParser()->getDefine("chat_message_color_mention").c_str());
 	const uint32 localCharacter = getLocalCharacterId();
 	// The row starts on its own line below the message.
-	CViewBase *lineBreak = createMsgTextSimple("\n", color, false, NULL);
+	CViewBase *lineBreak = createMsgTextSimple("\n", color, false, nullptr);
 	paragraph->addChild(lineBreak);
 	paragraph->ReactionViews.push_back(lineBreak);
 	for (std::vector<CChatReaction>::const_iterator it = reactions->second.begin(); it != reactions->second.end(); ++it)
@@ -1360,7 +1365,7 @@ void CChatTextManager::updateReactionViews(CChatMessageParagraph *paragraph)
 		}
 		const string code = ":" + it->Emoji + ":";
 		string::size_type length = 0;
-		const CEmojiManager::CEntry *entry = NULL;
+		const CEmojiManager::CEntry *entry = nullptr;
 		string label = code;
 		if (CEmojiManager::getInstance().matchAt(code, 0, code.size(), length, entry) && length == code.size() &&
 			!entry->Texture.empty())
@@ -1383,7 +1388,7 @@ void CChatTextManager::updateReactionViews(CChatMessageParagraph *paragraph)
 			label.clear();
 		}
 		CViewBase *count = createMsgTextSimple(label + " " + toString(it->Reactors.size()) + "   ",
-			own ? ownColor : color, false, NULL);
+			own ? ownColor : color, false, nullptr);
 		paragraph->addChild(count);
 		paragraph->ReactionViews.push_back(count);
 	}
@@ -1562,10 +1567,10 @@ void CChatTextManager::failPendingQuoteSends()
 //=================================================================================
 static bool setQuotePreviewActive(CGroupEditBox *editBox, bool active, sint32 &historyOffset, sint32 &minHeightOffset)
 {
-	CInterfaceGroup *widget = editBox ? editBox->getParent() : NULL;
-	CInterfaceGroup *content = widget ? widget->getParent() : NULL;
-	CInterfaceGroup *preview = content ? content->getGroup("quote_preview") : NULL;
-	CInterfaceGroup *viewport = widget ? dynamic_cast<CInterfaceGroup*>(widget->getParentPos()) : NULL;
+	CInterfaceGroup *widget = editBox ? editBox->getParent() : nullptr;
+	CInterfaceGroup *content = widget ? widget->getParent() : nullptr;
+	CInterfaceGroup *preview = content ? content->getGroup("quote_preview") : nullptr;
+	CInterfaceGroup *viewport = widget ? dynamic_cast<CInterfaceGroup*>(widget->getParentPos()) : nullptr;
 	if (!preview || !viewport || !content)
 		return false;
 	if (active)
@@ -1613,7 +1618,7 @@ void CChatTextManager::quoteSelectedMessage(CGroupEditBox *editBox)
 		!getSelectedMessageTarget(group, dynamicChannelId, receiver))
 		return;
 	CInterfaceGroup *widget = editBox->getParent();
-	CInterfaceGroup *content = widget ? widget->getParent() : NULL;
+	CInterfaceGroup *content = widget ? widget->getParent() : nullptr;
 	if (!content)
 		return;
 	CInterfaceGroup *preview = content->getGroup("quote_preview");
@@ -1663,7 +1668,7 @@ void CChatTextManager::clearQuote(CGroupEditBox *editBox)
 	bool reserved = false;
 	for (list<CChatQuoteDraft>::iterator it = ChatQuoteDrafts.begin(); it != ChatQuoteDrafts.end();)
 	{
-		if (it->EditBox == NULL || it->EditBox == editBox)
+		if (it->EditBox == nullptr || it->EditBox == editBox)
 		{
 			// A cleared input already hid its quote preview.
 			if (it->EditBox == editBox && !it->Message.MessageId.empty() && !it->InputCleared)
@@ -1714,7 +1719,7 @@ bool CChatTextManager::isChatInput(CGroupEditBox *editBox) const
 	if (handler == "contact_entry")
 		return true;
 	CChatWindow *chatWindow = handler == "chat_box_entry" ?
-		getChatWndMgr().getChatWindowFromCaller(editBox) : NULL;
+		getChatWndMgr().getChatWindowFromCaller(editBox) : nullptr;
 	return chatWindow && chatWindow->getEditBox() == editBox;
 }
 
@@ -1767,7 +1772,7 @@ void CChatTextManager::addTextSegment(CGroupParagraph *para, const string &msg,
 	if (getEmojiMode() == EmojiUnicode)
 		seg = CEmojiManager::getInstance().substituteShortcodes(seg);
 
-	CViewBase *vt = createMsgTextSimple(seg, col, justified, NULL);
+	CViewBase *vt = createMsgTextSimple(seg, col, justified, nullptr);
 	if (id)
 		vt->setId(id);
 	para->addChild(vt);
@@ -1787,7 +1792,7 @@ public:
 		return !_TextureId.empty();
 	}
 
-	virtual void draw()
+	virtual void draw() NL_OVERRIDE
 	{
 		// Only the alpha of the interface colour applies to the tile.
 		CRGBA col = CRGBA::White;
@@ -1807,14 +1812,14 @@ private:
 CViewBase *CChatTextManager::createEmojiView(const string &texture, const string &name)
 {
 	if (texture.empty())
-		return NULL;
+		return nullptr;
 
 	CCtrlEmoji *bm = new CCtrlEmoji(CViewBase::TCtorParam());
 	bm->setId("emoji");
 	if (!bm->setTexture(texture))
 	{
 		delete bm;
-		return NULL;
+		return nullptr;
 	}
 	sint32 size = getEmojiPixelSize();
 	bm->setW(size);
@@ -1850,7 +1855,7 @@ void CChatTextManager::addMsgText(CGroupParagraph *paragraph, const string &msg,
 		while (mentions && mentionIndex < mentions->size() && (*mentions)[mentionIndex].first < i)
 			++mentionIndex;
 		string::size_type emojiLength = 0;
-		const CEmojiManager::CEntry *emojiEntry = NULL;
+		const CEmojiManager::CEntry *emojiEntry = nullptr;
 		if (mentions && mentionIndex < mentions->size() && (*mentions)[mentionIndex].first == i)
 		{
 			const size_t length = (*mentions)[mentionIndex].second;
@@ -1860,7 +1865,7 @@ void CChatTextManager::addMsgText(CGroupParagraph *paragraph, const string &msg,
 			addTextSegment(paragraph, msg, pos, i, col, justified);
 			const CRGBA color = CRGBA::stringToRGBA(
 				CWidgetManager::getInstance()->getParser()->getDefine("chat_message_color_mention").c_str());
-			CViewBase *highlight = createMsgTextSimple(msg.substr(i, length), color, justified, NULL);
+			CViewBase *highlight = createMsgTextSimple(msg.substr(i, length), color, justified, nullptr);
 			paragraph->addChild(highlight);
 			static_cast<CChatMessageParagraph *>(paragraph)->MentionViews.push_back(highlight);
 			i += length;
@@ -1878,7 +1883,7 @@ void CChatTextManager::addMsgText(CGroupParagraph *paragraph, const string &msg,
 				// nothing: the unicode form, still carrying the format state.
 				string segment = CViewText::getFormatTagPrefixAt(msg, (uint)i);
 				segment += emojiEntry->Utf8;
-				paragraph->addChild(createMsgTextSimple(segment, col, justified, NULL));
+				paragraph->addChild(createMsgTextSimple(segment, col, justified, nullptr));
 			}
 			i += emojiLength;
 			pos = i;
@@ -1903,15 +1908,10 @@ void CChatTextManager::addMsgText(CGroupParagraph *paragraph, const string &msg,
 				link->setColor(col);
 				link->LinkTitle = title.empty() ? url : title;
 				link->setText(link->LinkTitle);
-				if (url.find_first_of('\'') != string::npos)
-				{
-					string clean;
-					for (string::size_type j = 0; j < url.size(); ++j)
-						clean += url[j] == '\'' ? "%27" : string(1, url[j]);
-					url.swap(clean);
-				}
-				link->setActionOnLeftClick("lua");
-				link->setParamsOnLeftClick("game:chatUrl('" + url + "')");
+				// the address goes to the menu of the link as a value (CHandlerChatUrl): it comes from the chat, and
+				// is never made part of a script. The menu of a link shown by a title says where it goes.
+				link->setActionOnLeftClick((title.empty() || title == url) ? "chat_url" : "chat_titled_url");
+				link->setParamsOnLeftClick(url);
 				paragraph->addChildLink(link);
 				pos = i;
 			}
@@ -1991,12 +1991,12 @@ CViewBase *CChatTextManager::createMsgTextComplex(const string &msg, NLMISC::CRG
 	}
 
 	if (pos < textSize)
-	{
+			{
 		std::vector<std::pair<size_t, size_t> > visibleMentions;
 		if (mentions)
-		{
-			for (uint i = 0; i < mentions->size(); ++i)
 			{
+			for (uint i = 0; i < mentions->size(); ++i)
+					{
 				const size_t start = (*mentions)[i].first;
 				const size_t length = (*mentions)[i].second;
 				if (start >= pos && start < textSize && length <= textSize - start)
@@ -2022,7 +2022,7 @@ void CChatTextManager::releaseInstance()
 {
 	if( _Instance )
 		delete _Instance;
-	_Instance = NULL;
+	_Instance = nullptr;
 }
 
 //=================================================================================
@@ -2030,18 +2030,18 @@ void CChatTextManager::reset ()
 {
 	while (!ChatQuoteDrafts.empty())
 		clearQuote(ChatQuoteDrafts.front().EditBox);
-	LastSelectedChatInput = NULL;
+	LastSelectedChatInput = nullptr;
 	ChatMessageParagraphs.clear();
 	ChatReactions.clear();
 	ChatMentionUnread.clear();
 	updateMentionTabs();
 	ChatMentionViews.clear();
-	_TextFontSize = NULL;
-	_TextMultilineSpace = NULL;
-	_TextShadowed = NULL;
-	_ShowTimestamps = NULL;
-	_EmojiMode = NULL;
-	_EmojiSize = NULL;
+	_TextFontSize = nullptr;
+	_TextMultilineSpace = nullptr;
+	_TextShadowed = nullptr;
+	_ShowTimestamps = nullptr;
+	_EmojiMode = nullptr;
+	_EmojiSize = nullptr;
 }
 
 // ***************************************************************************
@@ -2049,9 +2049,9 @@ void CChatTextManager::reset ()
 class	CHandlerCopyChatPopup: public IActionHandler
 {
 public:
-	virtual void execute(CCtrlBase *pCaller, const string &params )
+	virtual void execute(CCtrlBase *pCaller, const string &params ) NL_OVERRIDE
 	{
-		if (pCaller == NULL) return;
+		if (pCaller == nullptr) return;
 
 		LastSelectedChat = params;
 		LastSelectedHasMessage = false;
@@ -2059,7 +2059,7 @@ public:
 		LastSelectedDynamicChannelId = CEntityId::Unknown;
 		LastSelectedReceiver.clear();
 		LastSelectedSender.clear();
-		LastSelectedChatInput = NULL;
+		LastSelectedChatInput = nullptr;
 		CChatMessageParagraph *paragraph = dynamic_cast<CChatMessageParagraph *>(pCaller);
 		if (paragraph)
 		{
@@ -2072,11 +2072,11 @@ public:
 			LastSelectedSender = paragraph->Sender;
 		}
 		CChatWindow *chat = getChatWndMgr().getChatWindowFromCaller(pCaller);
-		LastSelectedChatInput = chat ? chat->getEditBox() : NULL;
-		if (LastSelectedChatInput == NULL)
+		LastSelectedChatInput = chat ? chat->getEditBox() : nullptr;
+		if (LastSelectedChatInput == nullptr)
 		{
 			CInterfaceGroup *container = pCaller->getParentContainer();
-			LastSelectedChatInput = container ? dynamic_cast<CGroupEditBox*>(container->getGroup("eb")) : NULL;
+			LastSelectedChatInput = container ? dynamic_cast<CGroupEditBox*>(container->getGroup("eb")) : nullptr;
 		}
 
 		CGroupParagraph *pGP = dynamic_cast<CGroupParagraph *>(pCaller);
@@ -2104,7 +2104,7 @@ public:
 			const sint line = menu->getRootMenu()->getLineFromId("quote");
 			if (line >= 0)
 			{
-				const bool selectable = hasTarget && LastSelectedChatInput != NULL;
+				const bool selectable = hasTarget && LastSelectedChatInput != nullptr;
 				menu->getRootMenu()->setSelectable(line, selectable);
 				menu->getRootMenu()->setGrayedLine(line, !selectable);
 			}
@@ -2145,7 +2145,7 @@ REGISTER_ACTION_HANDLER( CHandlerCopyChatPopup, "copy_chat_popup");
 class CHandlerQuoteChat : public IActionHandler
 {
 public:
-	virtual void execute(CCtrlBase *, const string &params)
+	virtual void execute(CCtrlBase *, const string &params) NL_OVERRIDE
 	{
 		CWidgetManager *widgets = CWidgetManager::getInstance();
 		if (params != "from_modal")
@@ -2168,14 +2168,14 @@ REGISTER_ACTION_HANDLER(CHandlerQuoteChat, "quote_chat");
 class	CHandlerCopyChat: public IActionHandler
 {
 public:
-	virtual void execute(CCtrlBase *pCaller, const string &params )
+	virtual void execute(CCtrlBase *pCaller, const string &params ) NL_OVERRIDE
 	{
-		if (pCaller == NULL) return;
+		if (pCaller == nullptr) return;
 
 		CGroupParagraph *pGP = dynamic_cast<CGroupParagraph *>(pCaller);
 		if (pGP) pGP->disableTempOver();
 
-		CAHManager::getInstance()->runActionHandler("copy_to_clipboard", NULL, LastSelectedChat);
+		CAHManager::getInstance()->runActionHandler("copy_to_clipboard", nullptr, LastSelectedChat);
 		CWidgetManager::getInstance()->disableModalWindow();
 	}
 };
@@ -2186,15 +2186,15 @@ REGISTER_ACTION_HANDLER( CHandlerCopyChat, "copy_chat");
 class CHandlerCopyChatSheetId: public IActionHandler
 {
 public:
-	virtual void execute(CCtrlBase *pCaller, const string &/* params */)
+	virtual void execute(CCtrlBase *pCaller, const string &/* params */) NL_OVERRIDE
 	{
-		if (pCaller == NULL) return;
+		if (pCaller == nullptr) return;
 
 		CGroupParagraph *pGP = dynamic_cast<CGroupParagraph *>(pCaller);
 		if (pGP) pGP->disableTempOver();
 
 		if (!UserPrivileges.empty() && LastSelectedChatSheetId != CSheetId::Unknown)
-			CAHManager::getInstance()->runActionHandler("copy_to_clipboard", NULL, LastSelectedChatSheetId.toString());
+			CAHManager::getInstance()->runActionHandler("copy_to_clipboard", nullptr, LastSelectedChatSheetId.toString());
 		LastSelectedChatSheetId = CSheetId::Unknown;
 		CWidgetManager::getInstance()->disableModalWindow();
 	}
@@ -2206,9 +2206,9 @@ REGISTER_ACTION_HANDLER( CHandlerCopyChatSheetId, "copy_chat_sheet_id");
 class CHandlerChatReact : public IActionHandler
 {
 public:
-	virtual void execute(CCtrlBase *pCaller, const string &/* params */)
+	virtual void execute(CCtrlBase *pCaller, const string &/* params */) NL_OVERRIDE
 	{
-		if (pCaller == NULL) return;
+		if (pCaller == nullptr) return;
 
 		CGroupParagraph *pGP = dynamic_cast<CGroupParagraph *>(pCaller);
 		if (pGP) pGP->disableTempOver();
@@ -2232,9 +2232,9 @@ REGISTER_ACTION_HANDLER( CHandlerChatReact, "chat_react");
 class CHandlerChatReaction : public IActionHandler
 {
 public:
-	virtual void execute(CCtrlBase *pCaller, const string &params)
+	virtual void execute(CCtrlBase *pCaller, const string &params) NL_OVERRIDE
 	{
-		CChatMessageParagraph *paragraph = pCaller ? dynamic_cast<CChatMessageParagraph *>(pCaller->getParent()) : NULL;
+		CChatMessageParagraph *paragraph = pCaller ? dynamic_cast<CChatMessageParagraph *>(pCaller->getParent()) : nullptr;
 		if (!paragraph || params.empty() ||
 			!CHAT_MESSAGE::isValidTarget(paragraph->Group, paragraph->DynamicChannelId, paragraph->Receiver))
 			return;
@@ -2248,9 +2248,9 @@ REGISTER_ACTION_HANDLER( CHandlerChatReaction, "chat_reaction");
 class CHandlerChatAddFriend: public IActionHandler
 {
 public:
-	virtual void execute(CCtrlBase *pCaller, const string &/* params */)
+	virtual void execute(CCtrlBase *pCaller, const string &/* params */) NL_OVERRIDE
 	{
-		if (pCaller == NULL) return;
+		if (pCaller == nullptr) return;
 
 		CGroupParagraph *pGP = dynamic_cast<CGroupParagraph *>(pCaller);
 		if (pGP) pGP->disableTempOver();
@@ -2269,4 +2269,43 @@ public:
 	}
 };
 REGISTER_ACTION_HANDLER( CHandlerChatAddFriend, "chat_add_friend");
+
+// ***************************************************************************
+// The menu of a link in a chat line, game:chatUrl(url, titled) of interaction.lua: the address is the parameter of
+// the action handler and goes to Lua as a value. A link shown by a title (markdown) has its menu show the address.
+static void openChatUrlMenu(const string &url, bool titled)
+{
+	CLuaState *ls = CLuaManager::getInstance().getLuaState();
+	if (ls == nullptr)
+		return;
+	CLuaStackRestorer lsr(ls, ls->getTop());
+	ls->push(url);
+	ls->push(titled);
+	ls->pushGlobalTable();
+	CLuaObject game(*ls);
+	game = game["game"];
+	game.callMethodByNameNoThrow("chatUrl", 2, 0);
+}
+
+// Called when a link in a chat line is clicked
+class CHandlerChatUrl : public IActionHandler
+{
+public:
+	virtual void execute(CCtrlBase * /* pCaller */, const string &params) NL_OVERRIDE
+	{
+		openChatUrlMenu(params, false);
+	}
+};
+REGISTER_ACTION_HANDLER(CHandlerChatUrl, "chat_url");
+
+// Called when a link in a chat line that is shown by a title is clicked
+class CHandlerChatTitledUrl : public IActionHandler
+{
+public:
+	virtual void execute(CCtrlBase * /* pCaller */, const string &params) NL_OVERRIDE
+	{
+		openChatUrlMenu(params, true);
+	}
+};
+REGISTER_ACTION_HANDLER(CHandlerChatTitledUrl, "chat_titled_url");
 

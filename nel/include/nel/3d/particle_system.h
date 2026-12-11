@@ -137,12 +137,16 @@ public:
 
 		//// get the scene set by setScene()
 		CScene *getScene() const { return _Scene; }
+
+		/// Allocate a sequential ID for attrib makers (deterministic random seeding)
+		uint32 allocAttribMakerId() { return _NextAttribMakerId++; }
 		//@}
 
 	// *****************************************************************************************************
 
 	///\name Position of the system
 		//@{
+		// clang-format off
 			/** Hide / show the system
 			  * This just duplicates the 'hiden' flag of matching transform (instance of CParticleSystemModel)
 			  * If the system goes from 'hide' to 'show', then no trails are generated
@@ -198,14 +202,22 @@ public:
 
 			/** set the view matrix
 			  * This must be called otherwise results can't be correct
+			  * LOD, distances and colour attenuation are taken from this camera.
 			  */
 			void setViewMat(const NLMISC::CMatrix &m);
+
+			/** set the view matrix of the coming renders only: the camera the particles face, when the
+			  * render is seen through another camera than the one of setViewMat (a water reflection, the
+			  * other eye). LOD and distances stay those of the camera of setViewMat.
+			  */
+			void setRenderViewMat(const NLMISC::CMatrix &m);
 
 			/// get the view matrix .
 			const NLMISC::CMatrix &getViewMat(void) const { return _ViewMat; }
 
-			/// get the inverted view matrix . It is stored each time a new frame is processed
+			/// get the inverted view matrix . It is stored each time setViewMat or setRenderViewMat is called
 			const NLMISC::CMatrix &getInvertedViewMat(void) const { return _InvertedViewMat; }
+		// clang-format on
 		//@}
 
 
@@ -363,8 +375,8 @@ public:
 			const NLMISC::CVector &get() const						 { nlassert(_Value); return *_Value; }
 			void				   set(const NLMISC::CVector &value) { nlassert(_Value); *_Value = value; }
 			const std::string     &getName() const					 { nlassert(_Name); return *_Name; }
-			bool				   isValid() const { return _Name != NULL && _Value != NULL; }
-			void                   reset() { _Name = NULL; _Value = NULL; }
+			bool				   isValid() const { return _Name != nullptr && _Value != nullptr; }
+			void                   reset() { _Name = nullptr; _Value = nullptr; }
 		/////////////////////////////
 		private:
 			friend class CParticleSystem;
@@ -386,7 +398,7 @@ public:
 		 *  \index the index of the element in the located.
 		 *  \lb the located bindable that is selected into a located (NULL = all)
 		 */
-		 void setCurrentEditedElement(CPSLocated *loc = NULL , uint32 index = 0, class CPSLocatedBindable *bd = NULL )
+		 void setCurrentEditedElement(CPSLocated *loc = nullptr, uint32 index = 0, class CPSLocatedBindable *bd = nullptr)
 		 {
 			NL_PS_FUNC_MAIN(setCurrentEditedElement)
 			_CurrEditedElementLocated = loc;
@@ -535,13 +547,13 @@ public:
 		  * \param lastingForeverObj, if not NULL, the pointer will be filled with the first object that last or emit forever, or create a loop.
 		  */
 
-		bool canFinish(CPSLocatedBindable **lastingForeverObj = NULL) const;
+		bool canFinish(CPSLocatedBindable **lastingForeverObj = nullptr) const;
 
 		/** Test if there are loops in the system. E.g A emit B emit A
 		  * NB : we assume that all emitters in the system are accessible, e.g that the located graph is connex
 		  * \param loopingObj, if not NULL, will be filled with the first object that creates a loop.
 		  */
-		bool hasLoop(CPSLocatedBindable **loopingObj = NULL) const;
+		bool hasLoop(CPSLocatedBindable **loopingObj = nullptr) const;
 
 
 	// @}
@@ -1087,7 +1099,7 @@ private:
 	public:
 		CCoordSystemInfo()
 		{
-			Matrix = NULL;
+			Matrix = nullptr;
 		}
 	};
 
@@ -1107,6 +1119,7 @@ private:
 		}
 	};
 
+	// clang-format off
 	CCoordSystemInfo		   _CoordSystemInfo;				// coordinate system infos for this fx
 	CUserCoordSystemInfo	   *_UserCoordSystemInfo;           // coordinate system infos for an hypothetic user matrix
 
@@ -1121,12 +1134,20 @@ private:
 	// the inverted view matrix (TODO : this is duplcated from CScene)
 	NLMISC::CMatrix			 _InvertedViewMat;
 
+	// the inverted view matrix of setViewMat, that LOD and distances are taken from
+	NLMISC::CMatrix			 m_InvertedLODViewMat;
+
 
 	// number of rendered pass on the system, incremented each time the system is redrawn
 	uint64					 _Date;
 
 	/// Last update date of the system. Useful with sharing only, to avoid several motions.
 	sint64					 _LastUpdateDate;
+
+	/// Frame ID deduplication for stereo rendering: prevents double-processing of
+	/// animation and render state updates when the scene is rendered multiple times per frame.
+	uint64					 _LastAnimFrameId;
+	uint64					 _LastRenderFrameId;
 
 	// current edited element located (edition purpose only)
 	CPSLocated				 *_CurrEditedElementLocated;
@@ -1142,6 +1163,7 @@ private:
 
 	CScene					*_Scene;
 
+	uint32					_NextAttribMakerId; // sequential counter for deterministic attrib maker IDs
 
 	// contains the name of the system. (VERSION >= 2 only)
 	std::string _Name;
@@ -1215,6 +1237,7 @@ private:
 	#ifdef NL_DEBUG
 		static uint									_NumInstances;
 	#endif
+	// clang-format on
 public:
 	// For use by emitters only : This compute a delta of position of the fx matrix to ensure that spawning position are correct when the system moves
 	void		interpolateFXPosDelta(NLMISC::CVector &dest, TAnimationTime deltaT);
@@ -1253,6 +1276,7 @@ public:
 	static TAnimationTime								InverseTotalEllapsedTime;
 	static TAnimationTime								RealEllapsedTime;
 	static float										RealEllapsedTimeRatio;
+	static uint32										RandomSeed; // deterministic seed for CRandomIterator, set per frame from _FrameId
 	static bool											InsideSimLoop;
 	static bool											InsideRemoveLoop;
 	static bool											InsideNewElementsLoop;

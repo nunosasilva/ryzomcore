@@ -2,7 +2,7 @@
 // Copyright (C) 2010  Winch Gate Property Limited
 //
 // This source file has been modified by the following contributors:
-// Copyright (C) 2019  Jan BOON (Kaetemi) <jan.boon@kaetemi.be>
+// Copyright (C) 2019-2022  Jan BOON (Kaetemi) <jan.boon@kaetemi.be>
 //
 // This program is free software: you can redistribute it and/or modify
 // it under the terms of the GNU Affero General Public License as
@@ -651,7 +651,7 @@ void CPlugin::init(IPluginAccess *pluginAccess)
 		{
 			for(uint k = 0; k < (uint) path->size(); ++k)
 			{
-				NLMISC::CPath::addSearchPath(path->asString(k), false, false);
+				NLMISC::CPath::addSearchPath(_PluginAccess->transformProjectPath(path->asString(k)), false, false);
 			}
 		}
 
@@ -670,7 +670,7 @@ void CPlugin::init(IPluginAccess *pluginAccess)
 		std::string sheetIDPath = CPath::lookup("sheet_id.bin", false, false);
 		if (sheetIDPath.empty())
 		{
-			_PluginAccess->errorMessage(NULL, "Couldn't find sheet_id.bin, Please check shard monitor paths in world_editor_plugin.cfg.", "Warning", MB_OK|MB_ICONEXCLAMATION);		
+			errorMessage("Couldn't find sheet_id.bin, please check the shard monitor paths in world_editor_plugin.cfg.");
 		}	
 		else
 		{			
@@ -680,7 +680,7 @@ void CPlugin::init(IPluginAccess *pluginAccess)
 	}
 	catch (const Exception &e)
 	{
-		errorMessage (e.what ());
+		errorMessage("%s", e.what());
 	}
 }
 
@@ -733,7 +733,7 @@ void CPlugin::connectDisconnect()
 			}
 			catch(const ESocket &e)
 			{
-				errorMessage (e.what ());
+				errorMessage("%s", e.what());
 				return;
 			}
 			
@@ -782,7 +782,7 @@ void CPlugin::connectDisconnect()
 	}
 	catch (const Exception &e)
 	{
-		errorMessage (e.what ());
+		errorMessage("%s", e.what());
 		delete _Client;
 		_Client = NULL;
 	}

@@ -49,13 +49,17 @@ public:
 	void addMode (const std::string &action, uint numArg, bool infiniteAgr, const std::vector<std::string> &keywords);
 
 	// From ICommand
-	virtual bool execute(const std::string &rawCommandString, const std::vector<std::string> &args, NLMISC::CLog &log, bool quiet, bool human);
+	virtual bool execute(const std::string &rawCommandString, const std::vector<std::string> &args, NLMISC::CLog &log, bool quiet, bool human) NL_OVERRIDE;
 
 	// Create a command
 	static void createCommand (const char *name, const char *action, const char *params);
 
 	// release memory
 	static void release();
+
+	/// True while an interface command runs its action handler: what the handler is given was put
+	/// together from the arguments of that command, and is not a line that somebody wrote.
+	static bool isRunningAction() { return s_RunningActions != 0; }
 
 	// The command map
 	static std::map<std::string, CUserCommand*> CommandMap;
@@ -65,6 +69,27 @@ public:
 	std::map<uint, CMode>					FixedArgModes;
 	std::string	CommandName;
 	std::string	Params;
+
+private:
+	static uint s_RunningActions;
+
+	/// Counts an action handler that runs, also when it leaves by an exception
+	struct CRunningAction
+	{
+		CRunningAction(bool counted = true)
+		    : m_Counted(counted)
+		{
+			if (m_Counted) ++s_RunningActions;
+		}
+		~CRunningAction()
+		{
+			if (m_Counted) --s_RunningActions;
+		}
+
+	private:
+		bool m_Counted;
+	};
+	friend struct CRunningAction;
 };
 
 #endif // CL_COMMANDS_H

@@ -40,6 +40,7 @@ function game:openUrlOnWebig(url, noblink, close_if_open)
 end
 
 
+
 function webig:addSheet(dst, sheet, quality, quantity, worned, user_color, rm_class_type, rm_faber_stat_type)
 	if quality == nil then quality=0 end
 	if quantity == nil then quantity=0 end
@@ -230,24 +231,25 @@ end
 
 function webig:openUrl(url, ui)
 	if ui == nil then
-		getUI("ui:interface:web_transactions"):find("html"):browse(url)
-	else
-		getUI("ui:interface:"..ui):find("html"):browse(url)
-	end
+	getUI("ui:interface:web_transactions"):find("html"):browse(url)
+else
+	getUI("ui:interface:"..ui):find("html"):browse(url)
+end
 end
 
 function webig:openUrlInBg(url)
-	if webig.urls[url] ~= nil then
-		WebQueue:push(webig.urls[url])
-	else
-		WebQueue:push(url)
-	end
+if webig.urls[url] ~= nil then
+	WebQueue:push(webig.urls[url])
+else
+	WebQueue:push(url)
 end
-
-
-
-
-
-
+end
 -- VERSION --
 FILE_WEBIG_VERSION = 31
+
+
+
+
+
+
+

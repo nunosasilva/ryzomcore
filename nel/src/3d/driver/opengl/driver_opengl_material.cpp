@@ -2,7 +2,7 @@
 // Copyright (C) 2010-2017  Winch Gate Property Limited
 //
 // This source file has been modified by the following contributors:
-// Copyright (C) 2013-2014  Jan BOON (Kaetemi) <jan.boon@kaetemi.be>
+// Copyright (C) 2013-2023  Jan BOON (Kaetemi) <jan.boon@kaetemi.be>
 //
 // This program is free software: you can redistribute it and/or modify
 // it under the terms of the GNU Affero General Public License as
@@ -189,10 +189,20 @@ void CDriverGL::setTextureEnvFunction(uint stage, CMaterial& mat)
 void CDriverGL::setupUserTextureMatrix(uint numStages, CMaterial& mat)
 {
 	H_AUTO_OGL(CDriverGL_setupUserTextureMatrix)
+	// The stages that look a cube map up with reflection coordinates: those are in the eye space, and the cube map is
+	// the world's, so their texture matrix is _SpecularTexMtx, followed by the user matrix of the stage when it has
+	// one, as Direct3D does and as the specular shader's stage is. It depends on the view, so it is set at each call.
+	uint worldMask = 0;
+	for (uint k = 0; k < numStages; ++k)
+	{
+		ITexture *text = mat.getTexture(uint8(k));
+		if (text && text->isTextureCube() && mat.getTexCoordGen(k) && mat.getTexCoordGenMode(k) == CMaterial::TexCoordGenReflect)
+			worldMask |= 1 << k;
+	}
 	if (
-		(_UserTexMatEnabled != 0 && (mat.getFlags() & IDRV_MAT_USER_TEX_MAT_ALL) == 0)
-		|| (mat.getFlags() & IDRV_MAT_USER_TEX_MAT_ALL) != 0
-	   )
+	    (_UserTexMatEnabled != 0 && (mat.getFlags() & IDRV_MAT_USER_TEX_MAT_ALL) == 0)
+	    || (mat.getFlags() & IDRV_MAT_USER_TEX_MAT_ALL) != 0
+	    || worldMask != 0)
 	{
 		glMatrixMode(GL_TEXTURE);
 
@@ -201,7 +211,22 @@ void CDriverGL::setupUserTextureMatrix(uint numStages, CMaterial& mat)
 		uint shiftMask = 1;
 		for (uint k = 0; k < numStages ; ++k)
 		{
-			if (newMask & shiftMask) // user matrix for this stage
+			if (worldMask & shiftMask) // reflection coordinates of a cube map, from the eye space to the world
+			{
+				_DriverGLStates.activeTextureARB(k);
+				if (newMask & shiftMask)
+				{
+					CMatrix texMtx = mat.getUserTexMat(k) * _SpecularTexMtx;
+					glLoadMatrixf(texMtx.get());
+				}
+				else
+				{
+					glLoadMatrixf(_SpecularTexMtx.get());
+				}
+
+				_UserTexMatEnabled |= shiftMask;
+			}
+			else if (newMask & shiftMask) // user matrix for this stage
 			{
 				_DriverGLStates.activeTextureARB(k);
 				glLoadMatrixf(mat.getUserTexMat(k).get());
@@ -305,7 +330,7 @@ bool CDriverGL::setupMaterial(CMaterial& mat)
 	if (!mat._MatDrvInfo)
 	{
 		// insert into driver list. (so it is deleted when driver is deleted).
-		ItMatDrvInfoPtrList		it= _MatDrvInfos.insert(_MatDrvInfos.end(), (NL3D::IMaterialDrvInfos*)NULL);
+		ItMatDrvInfoPtrList		it= _MatDrvInfos.insert(_MatDrvInfos.end(), (NL3D::IMaterialDrvInfos*)nullptr);
 		// create and set iterator, for future deletion.
 		*it= mat._MatDrvInfo= new CShaderGL(this, it);
 
@@ -360,7 +385,7 @@ bool CDriverGL::setupMaterial(CMaterial& mat)
 				material is created, with the same pointer (bad luck). Since an newly allocated material always
 				pass here before use, we are sure to avoid any problems.
 			*/
-			_CurrentMaterial= NULL;
+			_CurrentMaterial = nullptr;
 		}
 
 		// Optimize: reset all flags at the end.
@@ -417,7 +442,7 @@ bool CDriverGL::setupMaterial(CMaterial& mat)
 		for (uint stage = 0; stage < inlGetNumTextStages(); ++stage)
 		{
 			ITexture	*text= mat.getTexture(uint8(stage));
-			if (text != NULL && !setupTexture(*text))
+			if (text != nullptr && !setupTexture(*text))
 				return false;
 		}
 	}
@@ -427,7 +452,7 @@ bool CDriverGL::setupMaterial(CMaterial& mat)
 		for (uint stage = 0; stage < mat._LightMaps.size(); ++stage)
 		{
 			ITexture *text = mat._LightMaps[stage].Texture;
-			if (text != NULL && !setupTexture(*text))
+			if (text != nullptr && !setupTexture(*text))
 				return(false);
 		}
 	}
@@ -532,15 +557,17 @@ bool CDriverGL::setupMaterial(CMaterial& mat)
 		// Fog Part.
 		//=================
 
-		// Disable fog if dest blend is ONE
-		if (blend && (pShader->DstBlend == GL_ONE))
+		_DriverGLStates.enableFog(_FogEnabled);
+
+		// Use black fog color for additive blend to avoid brightening the scene with fog
+		if (blend && (pShader->DstBlend == GL_ONE) && _FogEnabled)
 		{
-			_DriverGLStates.enableFog(false);
+			static GLfloat blackFog[4] = { 0, 0, 0, 0 };
+			glFogfv(GL_FOG_COLOR, blackFog);
 		}
-		else
+		else if (_FogEnabled)
 		{
-			// Restore fog state to its current value
-			_DriverGLStates.enableFog(_FogEnabled);
+			glFogfv(GL_FOG_COLOR, _CurrentFogColor);
 		}
 
 		// Texture shader part.
@@ -708,6 +735,18 @@ void CDriverGL::computeLightMapInfos (const CMaterial &mat)
 	}
 
 	// Compute how many pass, according to driver caps.
+	// The lightmaps of a pass are summed stage by stage, each stage clamped to white, and the passes are added by
+	// blending. With four texture units and the combine extensions, three lightmaps a pass: the path that the
+	// OpenGL 3 programs and the Direct3D effects draw as this driver does. The known differences of the other paths:
+	// - with two or three texture units, this driver draws one or two lightmaps a pass, each pass clamped on its own;
+	// - without the combine extensions (_LightMapNoMulAddFallBack), one lightmap a pass lit through the vertex colour,
+	//   which multiplies the dynamic light by the lightmap where the other paths add it;
+	// - the one pass of four lightmaps of the Direct3D effects sums the first three and the fourth apart, each up to
+	//   white, then adds them before blending and fog, where this driver adds its second pass by blending after the
+	//   fog of that pass; and it sums the ambient of the compressed fourth lightmap in the first sum, where this
+	//   driver adds it in the second pass;
+	// - the Direct3D effects without pixel shaders light one lightmap a pass (their fixed function stages have one
+	//   texture factor), each pass clamped on its own.
 	_NLightMapPerPass = inlGetNumTextStages()-1;
 	// Can do more than 2 texture stages only if NVTextureEnvCombine4 or ATITextureEnvCombine3
 	if (!_Extensions.NVTextureEnvCombine4 && !_Extensions.ATITextureEnvCombine3)
@@ -775,7 +814,7 @@ void			CDriverGL::setupLightMapPass(uint pass)
 	// No lightmap or all blacks??, just setup "black texture" for stage 0.
 	if(_NLightMaps==0)
 	{
-		ITexture	*text= mat.getTexture(0);
+		ITexture *text = lightMapBaseTexture(mat);
 		activateTexture(0,text);
 
 		// setup std modulate env
@@ -794,7 +833,7 @@ void			CDriverGL::setupLightMapPass(uint pass)
 		for(uint stage = 1; stage < inlGetNumTextStages(); stage++)
 		{
 			// disable texturing.
-			activateTexture(stage, NULL);
+			activateTexture(stage, nullptr);
 		}
 
 		return;
@@ -864,7 +903,7 @@ void			CDriverGL::setupLightMapPass(uint pass)
 
 			activateTexture(stage,text);
 
-			// If texture not NULL, Change texture env fonction.
+			// If texture not NULL, Change texture env function.
 			//==================================================
 			if(text)
 			{
@@ -940,6 +979,7 @@ void			CDriverGL::setupLightMapPass(uint pass)
 							// Arg3.
 							glTexEnvi(GL_TEXTURE_ENV, GL_SOURCE3_RGB_NV, GL_ZERO);
 							glTexEnvi(GL_TEXTURE_ENV, GL_OPERAND3_RGB_NV, GL_ONE_MINUS_SRC_COLOR);
+							// FIXME: Alpha not setup
 						}
 						else
 						{
@@ -947,8 +987,8 @@ void			CDriverGL::setupLightMapPass(uint pass)
 							// What we want to setup is  Texture*Constant + Previous.
 							glTexEnvi(GL_TEXTURE_ENV, GL_TEXTURE_ENV_MODE, GL_COMBINE_EXT);
 							// Operator.
-							glTexEnvf(GL_TEXTURE_ENV, GL_COMBINE_RGB_EXT, GL_MODULATE_ADD_ATI);
-							glTexEnvf(GL_TEXTURE_ENV, GL_COMBINE_ALPHA_EXT, GL_MODULATE_ADD_ATI);
+							glTexEnvi(GL_TEXTURE_ENV, GL_COMBINE_RGB_EXT, GL_MODULATE_ADD_ATI);
+							glTexEnvi(GL_TEXTURE_ENV, GL_COMBINE_ALPHA_EXT, GL_REPLACE);
 							// Arg0.
 							glTexEnvi(GL_TEXTURE_ENV, GL_SOURCE0_RGB_EXT, GL_TEXTURE );
 							glTexEnvi(GL_TEXTURE_ENV, GL_OPERAND0_RGB_EXT, GL_SRC_COLOR);
@@ -958,6 +998,9 @@ void			CDriverGL::setupLightMapPass(uint pass)
 							// Arg2.
 							glTexEnvi(GL_TEXTURE_ENV, GL_SOURCE1_RGB_EXT, GL_PREVIOUS_EXT );
 							glTexEnvi(GL_TEXTURE_ENV, GL_OPERAND1_RGB_EXT, GL_SRC_COLOR);
+							// Arg0 = PREVIOUS ALPHA
+							glTexEnvi(GL_TEXTURE_ENV, GL_SOURCE0_ALPHA_EXT, GL_PREVIOUS_EXT);
+							glTexEnvi(GL_TEXTURE_ENV, GL_OPERAND0_ALPHA_EXT, GL_SRC_COLOR);
 						}
 #endif
 					}
@@ -981,7 +1024,7 @@ void			CDriverGL::setupLightMapPass(uint pass)
 			if(pass==0 || (pass==_NLightMapPass-1 && stage!=_NLightMapPerPass))
 			{
 				// activate the texture at last stage.
-				ITexture	*text= mat.getTexture(0);
+				ITexture *text = lightMapBaseTexture(mat);
 				activateTexture(stage,text);
 
 				// setup ModulateRGB/ReplaceAlpha env. (this may disable possible COMBINE4_NV setup).
@@ -1008,7 +1051,7 @@ void			CDriverGL::setupLightMapPass(uint pass)
 		else
 		{
 			// else all other stages are disabled.
-			activateTexture(stage,NULL);
+			activateTexture(stage, nullptr);
 		}
 	}
 
@@ -1082,6 +1125,28 @@ void			CDriverGL::setupLightMapPass(uint pass)
 	// no need to reset for pass after 1, since same than prec pass (black)!
 	else if(pass==1)
 		_DriverGLStates.setDiffuse(packedColorBlack, glcolBlack);
+}
+
+// ***************************************************************************
+ITexture *CDriverGL::lightMapBaseTexture(const CMaterial &mat)
+{
+	// A LightMap material without a texture at stage 0 is drawn as with a white one: its lightmaps as they are lit,
+	// doubled in the x2 mode, in every driver. (The texture stages of legacy OpenGL left a stage without a texture
+	// out, the doubling of the x2 mode with it; the effects of Direct3D sample a texture there)
+	ITexture *text = mat.getTexture(0);
+	if (text)
+		return text;
+	if (!m_WhiteTexture)
+	{
+		uint8 *pixels = new uint8[4];
+		memset(pixels, 255, 4);
+		CTextureMem *white = new CTextureMem(pixels, 4, true, false, 1, 1);
+		white->setFilterMode(ITexture::Nearest, ITexture::NearestMipMapOff);
+		m_WhiteTexture = white;
+	}
+	if (!setupTexture(*m_WhiteTexture))
+		return nullptr;
+	return m_WhiteTexture;
 }
 
 // ***************************************************************************
@@ -1163,7 +1228,7 @@ void			CDriverGL::setupSpecularBegin()
 	for(; stage < inlGetNumTextStages(); stage++)
 	{
 		// disable texturing
-		activateTexture(stage, NULL);
+		activateTexture(stage, nullptr);
 	}
 
 	// ---- Stage 0 Common Setup.
@@ -1228,7 +1293,7 @@ sint			CDriverGL::beginSpecularMultiPass()
 		setupSpecularBegin();
 
 	// Manage the rare case when the SpecularMap is not provided (fault of graphist).
-	if(mat.getTexture(1)==NULL)
+	if(mat.getTexture(1) == nullptr)
 		return 1;
 
 	if(!_Extensions.ARBTextureCubeMap)
@@ -1247,7 +1312,7 @@ void			CDriverGL::setupSpecularPass(uint pass)
 	const CMaterial &mat= *_CurrentMaterial;
 
 	// Manage the rare case when the SpecularMap is not provided (error of a graphist).
-	if(mat.getTexture(1)==NULL)
+	if(mat.getTexture(1) == nullptr)
 	{
 		// Just display the texture
 		// NB: setupMaterial() code has correclty setuped textures.
@@ -1313,7 +1378,7 @@ void			CDriverGL::setupSpecularPass(uint pass)
 		// Set Stage 1
 		// Special: not the same sepcial env if there is or not texture in stage 0.
 		CTexEnvSpecial		newEnvStage1;
-		if( mat.getTexture(0) == NULL )
+		if( mat.getTexture(0) == nullptr)
 			newEnvStage1= TexEnvSpecialSpecularStage1NoText;
 		else
 			newEnvStage1= TexEnvSpecialSpecularStage1;
@@ -1370,7 +1435,7 @@ void			CDriverGL::setupSpecularPass(uint pass)
 		// Set Stage 1
 		// Special: not the same special env if there is or not texture in stage 0.
 		CTexEnvSpecial		newEnvStage1;
-		if( mat.getTexture(0) == NULL )
+		if( mat.getTexture(0) == nullptr)
 			newEnvStage1= TexEnvSpecialSpecularStage1NoText;
 		else
 			newEnvStage1= TexEnvSpecialSpecularStage1;
@@ -1384,7 +1449,7 @@ void			CDriverGL::setupSpecularPass(uint pass)
 			glTexEnvi(GL_TEXTURE_ENV, GL_TEXTURE_ENV_MODE, GL_COMBINE_EXT);
 			// Operator Add (Arg0*Arg2+Arg1)
 			glTexEnvi(GL_TEXTURE_ENV, GL_COMBINE_RGB_EXT, GL_MODULATE_ADD_ATI );
-			glTexEnvi(GL_TEXTURE_ENV, GL_COMBINE_ALPHA_EXT, GL_MODULATE_ADD_ATI );
+			glTexEnvi(GL_TEXTURE_ENV, GL_COMBINE_ALPHA_EXT, GL_REPLACE );
 			// Arg0.
 			glTexEnvi(GL_TEXTURE_ENV, GL_SOURCE0_RGB_EXT, GL_TEXTURE );
 			glTexEnvi(GL_TEXTURE_ENV, GL_OPERAND0_RGB_EXT, GL_SRC_COLOR );
@@ -1406,12 +1471,6 @@ void			CDriverGL::setupSpecularPass(uint pass)
 			// Setup Alpha Diffuse Copy
 			glTexEnvi(GL_TEXTURE_ENV, GL_SOURCE0_ALPHA_EXT, GL_PRIMARY_COLOR_EXT );
 			glTexEnvi(GL_TEXTURE_ENV, GL_OPERAND0_ALPHA_EXT, GL_SRC_ALPHA );
-			// Arg2.
-			glTexEnvi(GL_TEXTURE_ENV, GL_SOURCE2_ALPHA_EXT, GL_ZERO );
-			glTexEnvi(GL_TEXTURE_ENV, GL_OPERAND2_ALPHA_EXT, GL_ONE_MINUS_SRC_ALPHA );
-			// Arg1.
-			glTexEnvi(GL_TEXTURE_ENV, GL_SOURCE1_ALPHA_EXT, GL_ZERO );
-			glTexEnvi(GL_TEXTURE_ENV, GL_OPERAND1_ALPHA_EXT, GL_SRC_ALPHA);
 		}
 	}
 	else
@@ -1549,7 +1608,7 @@ CTextureCube	*CDriverGL::getSpecularCubeMap(uint exp)
 	uint cubeMapIndex = expToCubeMap[exp];
 	nlassert(cubeMapIndex < numCubeMap);
 
-	if (_SpecularTextureCubes[cubeMapIndex] != NULL) // has the cube map already been cted ?
+	if (_SpecularTextureCubes[cubeMapIndex] != nullptr) // has the cube map already been cted ?
 	{
 		return _SpecularTextureCubes[cubeMapIndex];
 	}
@@ -1648,7 +1707,7 @@ void			CDriverGL::setupPPLPass(uint pass)
 
 	for (uint k = 3; k < inlGetNumTextStages(); ++k)
 	{
-		activateTexture(k, NULL);
+		activateTexture(k, nullptr);
 	}
 
 	// setup the tex envs
@@ -1800,16 +1859,10 @@ void			CDriverGL::setupPPLPass(uint pass)
 			glTexEnvi(GL_TEXTURE_ENV, GL_OPERAND1_RGB_EXT, GL_SRC_COLOR);
 
 			//== alpha ==
-			glTexEnvi(GL_TEXTURE_ENV, GL_COMBINE_ALPHA_EXT, GL_MODULATE_ADD_ATI);
+			glTexEnvi(GL_TEXTURE_ENV, GL_COMBINE_ALPHA_EXT, GL_REPLACE);
 			// Arg0 = PREVIOUS ALPHA
 			glTexEnvi(GL_TEXTURE_ENV, GL_SOURCE0_ALPHA_EXT, GL_PREVIOUS_EXT);
 			glTexEnvi(GL_TEXTURE_ENV, GL_OPERAND0_ALPHA_EXT, GL_SRC_COLOR);
-			// Arg2 = 1
-			glTexEnvi(GL_TEXTURE_ENV, GL_SOURCE2_ALPHA_EXT, GL_ZERO);
-			glTexEnvi(GL_TEXTURE_ENV, GL_OPERAND2_ALPHA_EXT, GL_ONE_MINUS_SRC_COLOR);
-			// Arg1 = 0
-			glTexEnvi(GL_TEXTURE_ENV, GL_SOURCE1_ALPHA_EXT, GL_ZERO);
-			glTexEnvi(GL_TEXTURE_ENV, GL_OPERAND1_ALPHA_EXT, GL_SRC_COLOR);
 		}
 #endif
 	}
@@ -1855,7 +1908,7 @@ void			CDriverGL::setupPPLNoSpecPass(uint pass)
 
 	for (uint k = 2; k < inlGetNumTextStages(); ++k)
 	{
-		activateTexture(k, NULL);
+		activateTexture(k, nullptr);
 	}
 
 	// setup the tex envs
@@ -2113,8 +2166,8 @@ void		CDriverGL::setupCloudPass (uint /* pass */)
 			_DriverGLStates.activeTextureARB(0);
 			glTexEnvi(GL_TEXTURE_ENV, GL_TEXTURE_ENV_MODE, GL_COMBINE_EXT);
 			// Operator.
-			glTexEnvf(GL_TEXTURE_ENV, GL_COMBINE_RGB_EXT, GL_INTERPOLATE_EXT);
-			glTexEnvf(GL_TEXTURE_ENV, GL_COMBINE_ALPHA_EXT, GL_INTERPOLATE_EXT);
+			glTexEnvi(GL_TEXTURE_ENV, GL_COMBINE_RGB_EXT, GL_INTERPOLATE_EXT);
+			glTexEnvi(GL_TEXTURE_ENV, GL_COMBINE_ALPHA_EXT, GL_INTERPOLATE_EXT);
 			// Arg0.
 			glTexEnvi(GL_TEXTURE_ENV, GL_SOURCE0_RGB_EXT, GL_ZERO );
 			glTexEnvi(GL_TEXTURE_ENV, GL_OPERAND0_RGB_EXT, GL_SRC_COLOR);
@@ -2133,8 +2186,8 @@ void		CDriverGL::setupCloudPass (uint /* pass */)
 			_DriverGLStates.activeTextureARB(1);
 			glTexEnvi(GL_TEXTURE_ENV, GL_TEXTURE_ENV_MODE, GL_COMBINE_EXT);
 			// Operator.
-			glTexEnvf(GL_TEXTURE_ENV, GL_COMBINE_RGB_EXT, GL_MODULATE);
-			glTexEnvf(GL_TEXTURE_ENV, GL_COMBINE_ALPHA_EXT, GL_MODULATE);
+			glTexEnvi(GL_TEXTURE_ENV, GL_COMBINE_RGB_EXT, GL_MODULATE);
+			glTexEnvi(GL_TEXTURE_ENV, GL_COMBINE_ALPHA_EXT, GL_MODULATE);
 			// Arg0.
 			glTexEnvi(GL_TEXTURE_ENV, GL_SOURCE0_RGB_EXT, GL_ZERO );
 			glTexEnvi(GL_TEXTURE_ENV, GL_OPERAND0_RGB_EXT, GL_SRC_COLOR);
@@ -2217,9 +2270,9 @@ void CDriverGL::setupWaterPassR200(const CMaterial &mat)
 	}
 	for (k = 4; k < inlGetNumTextStages(); ++k)
 	{
-		activateTexture(k, NULL);
+		activateTexture(k, nullptr);
 	}
-	if (mat.getTexture(3) != NULL) // is there a diffuse map ?
+	if (mat.getTexture(3) != nullptr) // is there a diffuse map ?
 	{
 		nglBindFragmentShaderATI(ATIWaterShaderHandle);
 	}
@@ -2293,9 +2346,15 @@ void CDriverGL::setupWaterPassARB(const CMaterial &mat)
 	}
 	for (k = 4; k < inlGetNumTextStages(); ++k)
 	{
-		activateTexture(k, NULL);
+		activateTexture(k, nullptr);
 	}
-	nglBindProgramARB(GL_FRAGMENT_PROGRAM_ARB, ARBWaterShader[(_FogEnabled ? 1 : 0) | (mat.getTexture(3) != NULL ? 2 : 0)]);
+	uint waterShaderIdx = (_FogEnabled ? 1 : 0) | (mat.getTexture(3) != nullptr ? 2 : 0);
+	// Calculated reflectivity: blend alpha from the per-vertex
+	// reflectivity base + reflection luma (variant optional; flat
+	// reflection alpha otherwise)
+	if (mat.isWaterCalcReflectivity() && ARBWaterShader[4])
+		waterShaderIdx |= 4;
+	nglBindProgramARB(GL_FRAGMENT_PROGRAM_ARB, ARBWaterShader[waterShaderIdx]);
 	glEnable(GL_FRAGMENT_PROGRAM_ARB);
 
 	// setup the constant
@@ -2388,6 +2447,9 @@ void CDriverGL::setupWaterPassNV20(const CMaterial &mat)
 	ITexture *tex = mat.getTexture(0);
 	if (tex)
 	{
+		// offset texture shaders read DsDt; the ARB path leaves the bump maps in RGBA8888
+		if (tex->isBumpMap())
+			tex->setUploadFormat(ITexture::DsDt);
 		setupTexture(*tex);
 		activateTexture(0, tex);
 		_DriverGLStates.activeTextureARB(1);
@@ -2407,6 +2469,9 @@ void CDriverGL::setupWaterPassNV20(const CMaterial &mat)
 	tex = mat.getTexture(1);
 	if (tex)
 	{
+		// offset texture shaders read DsDt; the ARB path leaves the bump maps in RGBA8888
+		if (tex->isBumpMap())
+			tex->setUploadFormat(ITexture::DsDt);
 		setupTexture(*tex);
 		activateTexture(1, tex);
 		_DriverGLStates.activeTextureARB(2);
@@ -2437,7 +2502,7 @@ void CDriverGL::setupWaterPassNV20(const CMaterial &mat)
 	}
 	for (uint k = 4; k < inlGetNumTextStages(); ++k)
 	{
-		activateTexture(k, NULL);
+		activateTexture(k, nullptr);
 	}
 
 	// setup the texture shaders
@@ -2445,7 +2510,7 @@ void CDriverGL::setupWaterPassNV20(const CMaterial &mat)
 	activateTexEnvMode(0, texEnvReplace);
 	activateTexEnvMode(1, texEnvReplace);
 	nlctassert(IDRV_MAT_MAXTEXTURES == 4); // if this value changes, may have to change the arrays WaterNoDiffuseTexAddrMode & WaterTexAddrMode
-	if (mat.getTexture(3) == NULL)
+	if (mat.getTexture(3) == nullptr)
 	{
 		setTextureShaders(WaterNoDiffuseTexAddrMode, mat._Textures);
 		activateTexEnvMode(2, texEnvReplace);
@@ -2467,13 +2532,27 @@ void CDriverGL::setupWaterPass(uint /* pass */)
 	CMaterial &mat = *_CurrentMaterial;
 	nlassert(_CurrentMaterial->getShader() == CMaterial::Water);
 
-	if (_Extensions.NVTextureShader)
+	// Calculated reflectivity draws need the ARB variants (the NV20
+	// texture shader path cannot derive the blend alpha from the
+	// reflection luma); legacy envmap draws keep the original NV-first
+	// order by design intent.
+	// Both paths read the same bump maps, the ARB programs as RGBA8888 and
+	// the NV20 offset texture shaders as DsDt, so each sets the upload format
+	// it needs. A bump map left in RGBA8888 by the ARB path makes the NV20
+	// stages inconsistent: the water shows the opaque bump map (that was the
+	// failure of switching the reflections off, or of MaxWaterReflections 0,
+	// after reflections in the session; legacy draws of a session with
+	// reflections, such as those from under the surface, took the same way).
+	const bool calcARB = mat.isWaterCalcReflectivity() && ARBWaterShader[4] != 0;
+	_CurWaterPassIsARB = false;
+	if (_Extensions.NVTextureShader && !calcARB)
 	{
 		setupWaterPassNV20(mat);
 	}
 	else if (ARBWaterShader[0])
 	{
 		setupWaterPassARB(mat);
+		_CurWaterPassIsARB = true;
 	}
 	else if (ATIWaterShaderHandleNoDiffuseMap)
 	{
@@ -2489,6 +2568,14 @@ void CDriverGL::endWaterMultiPass()
 #ifndef USE_OPENGLES
 	nlassert(_CurrentMaterial->getShader() == CMaterial::Water);
 	// NB : as fragment shaders / programs bypass the texture envs, no special env enum is added (c.f CTexEnvSpecial)
+	// mirror the setupWaterPass routing (calculated reflectivity draws
+	// take the ARB path even when NV_texture_shader is present)
+	if (_CurWaterPassIsARB)
+	{
+		glDisable(GL_FRAGMENT_PROGRAM_ARB);
+		_CurWaterPassIsARB = false;
+		return;
+	}
 	if (_Extensions.NVTextureShader) return;
 	if (ARBWaterShader[0])
 	{

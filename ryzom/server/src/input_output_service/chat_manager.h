@@ -162,8 +162,7 @@ public :
 	 * \param langs is string to fill all langs where translated
 	 * \param nbrReceivers is a integer to fill with number of players who will receive the message
 	 */
-	void checkNeedDeeplize(const TDataSetRow& sender, const ucstring& ucstr, const std::string& senderLang,
-		std::string &langs, uint &nbrReceivers, bool controlPrefix, TGroupId grpId = NLMISC::CEntityId::Unknown);
+	void checkNeedDeeplize(const TDataSetRow& sender, const ucstring& ucstr, const std::string& senderLang, std::string &langs, uint &nbrReceivers, bool controlPrefix, TGroupId grpId = NLMISC::CEntityId::Unknown);
 
 	/**
 	 * Transmit a chat message
@@ -187,17 +186,18 @@ public :
 	};
 	CMessageHistoryEntry *findMessage(const std::string &messageId);
 	CMessageHistoryEntry *rememberMessage(const CChatMessage &message);
-	bool resolveQuote(CChatMessage &message, const std::string &channel,
-		const NLMISC::CEntityId &sender, const std::string &receiver = std::string());
-	bool resolveReaction(const CChatMessage &message, const std::string &channel,
-		const NLMISC::CEntityId &sender, const std::string &receiver = std::string());
+	bool resolveQuote(CChatMessage &message, const std::string &channel, const NLMISC::CEntityId &sender, const std::string &receiver = std::string());
+	bool resolveReaction(const CChatMessage &message, const std::string &channel, const NLMISC::CEntityId &sender, const std::string &receiver = std::string());
 	bool canReceiveQuote(const std::string &messageId, const NLMISC::CEntityId &receiver);
-	bool bridgeReaction(const std::string &sender, const std::string &messageId,
-		const std::string &emoji, bool remove);
-	bool bridgeChat(const std::string &sender, const std::string &channel,
-		const std::string &externalId, const std::string &messageId, const std::string &quoteId,
-		const std::string &sourceLanguage, const std::string &targetLanguage, const ucstring &text,
-		const std::string &translatedParts);
+	bool bridgeReaction(const std::string &sender, const std::string &messageId, const std::string &emoji, bool remove);
+	bool bridgeChat(const std::string &sender, const std::string &channel, const std::string &externalId, const std::string &messageId, const std::string &quoteId, const std::string &sourceLanguage, const std::string &targetLanguage, const ucstring &text, const std::string &translatedParts);
+
+	/**
+	 * Check a chat line, tell or custom emote of a player against the player's allowance (ChatLineBurst lines at once,
+	 * then one each ChatLineInterval ms). A refused line is not sent, and the player is told once, until a line is
+	 * accepted again. Privileged players are not limited.
+	 */
+	bool acceptChatLine(const TDataSetRow &sender);
 
 	/**
 	 * Transmit a chat message to a group
@@ -226,7 +226,7 @@ public :
 	/**
 	 * Transmit a chat message to the receiver
 	 */
-	void farTell(  const NLMISC::CEntityId &senderCharId, const ucstring &senderName, bool havePrivilege, const ucstring& receiver, const ucstring& ucstr);
+	void farTell(  const NLMISC::CEntityId &senderCharId, const ucstring &senderName, bool havePrivilege, const ucstring& receiver, const ucstring& ucstr   );
 	void bridgeTell(const std::string &sender, const CCharacterInfos *receiver, const ucstring &text);
 	void echoTellShared(const NLMISC::CEntityId &senderCharId, const ucstring &receiver, const CChatMessage &message);
 	bool dropTell(const NLMISC::CEntityId &senderCharId, const std::string &receiver, bool structuredMessage);
@@ -414,8 +414,7 @@ private :
 	std::map<std::string, std::string> _ExternalMessageIds;
 	// A reaction reaches logSharedMessage once per audience; the bridge gets it once.
 	std::string _ExportedReaction;
-	void logSharedMessage(const CChatMessage &message, const std::string &channel,
-		const std::string &language);
+	void logSharedMessage(const CChatMessage &message, const std::string &channel, const std::string &language);
 	void recordSharedReceiver(const NLMISC::CEntityId &receiver, CChatGroup::TGroupType chatMode);
 
 
@@ -464,9 +463,8 @@ public:
 	 * \param phraseId the string manager string number of the chat phrase
 	 * \param sender is the id of the sender
 	 * \param customTxt is a custom text which can be added immediately after the chat message, on the same line
-	 * \param isEmote if true, change receiver to unknown so that client dont display "toto says : toto bows"
 	 */
-	void sendChat2Ex( CChatGroup::TGroupType senderChatMode, const TDataSetRow &receiver, uint32 phraseId, const TDataSetRow &sender = TDataSetRow(), ucstring customTxt = ucstring(""), bool isEmote = false);
+	void sendChat2Ex( CChatGroup::TGroupType senderChatMode, const TDataSetRow &receiver, uint32 phraseId, const TDataSetRow &sender = TDataSetRow(), ucstring customTxt = ucstring());
 
 	/**
 	 * Send a custom emote chat message

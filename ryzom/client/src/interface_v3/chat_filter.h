@@ -46,12 +46,12 @@ public:
 	  * Listening windows will blick only if there isnt a single visible listening window, so that the player can know if there's a message
 	  * \param windowVisible is not NULL, points a bool that will be filled with true if one of the window on the which the msg was displayed is visible.
 	  */
-	void displayMessage(const std::string &msg, NLMISC::CRGBA col, uint numBlinks = 0, bool *windowVisible = NULL,
-		const CChatMessage *sharedMessage = NULL, const std::string &senderName = std::string());
+	void displayMessage(const std::string &msg, NLMISC::CRGBA col, uint numBlinks = 0, bool *windowVisible = nullptr,
+		const CChatMessage *sharedMessage = nullptr, const std::string &senderName = std::string());
 	/** The same as displayMessage, but with sender name, so that the msg will be displayed in attached people lists as well
 	  */
 	void displayTellMessage(/*TDataSetIndex &senderIndex, */const std::string &msg, const std::string &sender,
-		NLMISC::CRGBA col, uint numBlinks = 0, bool *windowVisible = NULL, const CChatMessage *sharedMessage = NULL);
+		NLMISC::CRGBA col, uint numBlinks = 0, bool *windowVisible = nullptr, const CChatMessage *sharedMessage = nullptr);
 	/** Clear the messages in all registered chat windows
 	 */
 	void clearMessages();
@@ -84,7 +84,7 @@ private:
 	std::vector<CChatWindow *> _ListeningWindows;
 	std::vector<CPeopleList *> _ListeningPeopleList;
 	// from CChatWindow::IObserver
-	virtual void chatWindowRemoved(CChatWindow *cw);
+	virtual void chatWindowRemoved(CChatWindow *cw) NL_OVERRIDE;
 	//
 	// copy not supported
 	CChatInputFilter(const CChatInputFilter &/* other */):NLMISC::CRefCount() { nlassert(0); }
@@ -160,8 +160,8 @@ private:
 	// @}
 private:
 	// from IChatWindowListener
-	void chatWindowRemoved(CChatWindow *cw);
-	void msgEntered(const std::string &msg, CChatWindow *chatWindow);
+	void chatWindowRemoved(CChatWindow *cw) NL_OVERRIDE;
+	void msgEntered(const std::string &msg, CChatWindow *chatWindow) NL_OVERRIDE;
 	// copy not supported
 	CChatTargetFilter(const CChatTargetFilter &/* other */):NLMISC::CRefCount() { nlassert(0); }
 	CChatTargetFilter& operator=(const CChatTargetFilter &/* other */) { nlassert(0); return *this; }

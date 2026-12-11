@@ -1,6 +1,9 @@
 // Ryzom - MMORPG Framework <http://dev.ryzom.com/projects/ryzom/>
 // Copyright (C) 2010  Winch Gate Property Limited
 //
+// This source file has been modified by the following contributors:
+// Copyright (C) 2023  Jan BOON (Kaetemi) <jan.boon@kaetemi.be>
+//
 // This program is free software: you can redistribute it and/or modify
 // it under the terms of the GNU Affero General Public License as
 // published by the Free Software Foundation, either version 3 of the
@@ -274,6 +277,8 @@ bool CNpcZonePlace::calcRandomPos(CAIPos& pos) const
 //////////////////////////////////////////////////////////////////////////////
 
 CNpcZonePlaceNoPrim::CNpcZonePlaceNoPrim()
+    : m_HasHeight(false)
+    , m_Height(0)
 {
 }
 
@@ -334,14 +339,17 @@ void CNpcZonePlaceNoPrim::getRandomPos(RYAI_MAP_CRUNCH::CWorldPosition& pos) con
 	while (!foundRandomPos)
 	{
 		if (calcRandomPos(dummyPos))
-			foundRandomPos = CWorldContainer::getWorldMap().setWorldPosition(_VerticalPos, pos, dummyPos);
+			foundRandomPos = placeAt(pos, dummyPos);
 		--maxTries;
 		if (maxTries<=0)
 			break;
 	}
 	if (!foundRandomPos)
 	{
-		if (!CWorldContainer::calcNearestWPosFromPosAnRadius(_VerticalPos, pos, _WorldValidPos, _Radius, 1000, CWorldContainer::CPosValidatorDefault()))
+		// the height was measured at the centre, the search starts from the valid position found near it
+		const bool found = m_HasHeight ? CWorldContainer::calcNearestWPosAtHeight(m_Height, _WorldValidPos.toAIVector().distTo(_Pos), _VerticalPos, pos, _WorldValidPos, _Radius, 1000, CWorldContainer::CPosValidatorDefault())
+		                               : CWorldContainer::calcNearestWPosFromPosAnRadius(_VerticalPos, pos, _WorldValidPos, _Radius, 1000, CWorldContainer::CPosValidatorDefault());
+		if (!found)
 		{
 			if (LogAcceptablePos)
 				nlwarning("Unvalid place (no collision free position found) at %d %d", _WorldValidPos.toAIVector().x().asInt(), _WorldValidPos.toAIVector().y().asInt());
@@ -360,11 +368,26 @@ void CNpcZonePlaceNoPrim::setPosAndRadius(AITYPES::TVerticalPos verticalPos, con
 	_Pos = pos;
 	_Radius = float(radius)/1000.0f;
 	
-	if (!CWorldContainer::calcNearestWPosFromPosAnRadius(_VerticalPos, _WorldValidPos, _Pos, _Radius, 1000, CWorldContainer::CPosValidatorDefault()))
+	const bool found = m_HasHeight ? CWorldContainer::calcNearestWPosAtHeight(m_Height, 0.0, _VerticalPos, _WorldValidPos, _Pos, _Radius, 1000, CWorldContainer::CPosValidatorDefault())
+	                               : CWorldContainer::calcNearestWPosFromPosAnRadius(_VerticalPos, _WorldValidPos, _Pos, _Radius, 1000, CWorldContainer::CPosValidatorDefault());
+	if (!found)
 	{
 		if (LogAcceptablePos)
 			nlwarning("Unvalid place (no collision free position found) at %d %d ", _Pos.x().asInt(), _Pos.y().asInt());
 	}
+}
+
+void CNpcZonePlaceNoPrim::setHeight(sint32 height)
+{
+	m_HasHeight = true;
+	m_Height = height;
+}
+
+bool CNpcZonePlaceNoPrim::placeAt(RYAI_MAP_CRUNCH::CWorldPosition &wpos, const CAIVector &pos) const
+{
+	if (m_HasHeight)
+		return CWorldContainer::getWorldMap().setWorldPositionNearestHeight(m_Height, pos.distTo(_Pos), _VerticalPos, wpos, pos);
+	return CWorldContainer::getWorldMap().setWorldPosition(_VerticalPos, wpos, pos);
 }
 
 bool CNpcZonePlaceNoPrim::calcRandomPos(CAIPos& pos) const
@@ -480,6 +503,7 @@ void CNpcZoneShape::getRandomPos(RYAI_MAP_CRUNCH::CWorldPosition& pos) const
 
 void CNpcZoneShape::setPatat(AITYPES::TVerticalPos verticalPos, const std::vector<CAIVector>& points)
 {
+	_shape.setOwnerName(getAliasFullName());
 	if (!_shape.setPatat(verticalPos, points))
 	{
 		nlwarning("CNpcZoneShape::setPatat: error while placing the points of '%s'",
@@ -1682,7 +1706,11 @@ const	CFaunaZone	*CCellZone::lookupFaunaZone(const	CPropertySet &activity,	TASta
 	vector<CCell*>	cells;
 	for	(CCont<CCell>::iterator	it=_Cells.begin(), itEnd=_Cells.end();it!=itEnd;++it)
 		cells.push_back(*it);
+#ifndef NL_CPP17
 	random_shuffle(cells.begin(), cells.end());
+#else
+	std::shuffle(cells.begin(), cells.end(), CAIS::instance().RandomGenerator);
+#endif
 	
 
 	// look for a conveninent zone in a convenient cell.
@@ -1795,7 +1823,11 @@ const CNpcZone	*CCellZone::lookupNpcZone(const	CPropertySet &activity, size_t re
 	vector<CCell*>	cells;
 	for	(CCont<CCell>::iterator	it=_Cells.begin(), itEnd=_Cells.end();it!=itEnd;++it)
 		cells.push_back(*it);
+#ifndef NL_CPP17
 	random_shuffle(cells.begin(), cells.end());
+#else
+	std::shuffle(cells.begin(), cells.end(), CAIS::instance().RandomGenerator);
+#endif
 	
 	vector<const CNpcZone*>	candidates;
 
@@ -2295,7 +2327,10 @@ private:
 	float	_Value;
 };
 
-struct	TOrderItemOnValue	:	unary_function<TListItem, bool>
+struct	TOrderItemOnValue	
+#ifndef NL_CPP17
+	:	unary_function<TListItem, bool>
+#endif
 {
 	bool operator () (const TListItem &item1, const TListItem &item2) const
 	{
@@ -2304,7 +2339,10 @@ struct	TOrderItemOnValue	:	unary_function<TListItem, bool>
 
 };
 
-struct TOrderItemOnZone : unary_function<TListItem, bool>
+struct TOrderItemOnZone
+#ifndef NL_CPP17
+	: unary_function<TListItem, bool>
+#endif
 {
 	bool operator () (const TListItem &item1, const TListItem &item2) const
 	{

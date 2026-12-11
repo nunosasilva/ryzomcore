@@ -1,5 +1,5 @@
 // Ryzom - MMORPG Framework <http://dev.ryzom.com/projects/ryzom/>
-// Copyright (C) 2010-2020  Winch Gate Property Limited
+// Copyright (C) 2010-2022  Winch Gate Property Limited
 //
 // This source file has been modified by the following contributors:
 // Copyright (C) 2013-2014  Jan BOON (Kaetemi) <jan.boon@kaetemi.be>
@@ -45,8 +45,30 @@ using namespace NLMISC;
 using namespace NL3D;
 
 void updateVRDevicesComboUI(); // from action_handler_game.cpp
+void updateDriversInUseConfigUI(); // from action_handler_game.cpp
 void initStereoDisplayDevice(); // from init.cpp
 void releaseStereoDisplayDevice(); // from release.cpp
+
+//---------------------------------------------------
+// Reset the sound manager. It makes its mixer again, and that fails as at startup when the sound
+// driver or the device of 'SoundDevice' is gone: the sound is off then, the warning tells why.
+//---------------------------------------------------
+static void resetSoundManager()
+{
+	try
+	{
+		SoundMngr->reset();
+	}
+	catch(const Exception &e)
+	{
+		nlwarning("reset : Error when creating 'SoundMngr' : %s", e.what());
+		delete SoundMngr;
+		SoundMngr = NULL;
+	}
+
+	// the configuration window tells which sound driver and device are in use
+	updateDriversInUseConfigUI();
+}
 
 //---------------------------------------------------
 // Compare ClientCfg and LastClientCfg to know what we must update
@@ -64,15 +86,14 @@ void updateFromClientCfg()
 	{
 		nldebug("Apply VR device change");
 		// detach display mode
-		if (StereoDisplay && StereoDisplayAttached)
+		if (StereoDisplayAttached)
 			StereoDisplay->detachFromDisplay();
 		StereoDisplayAttached = false;
 		// re-init
 		releaseStereoDisplayDevice();
 		initStereoDisplayDevice();
 		// try attach display mode
-		if (StereoDisplay)
-			StereoDisplayAttached = StereoDisplay->attachToDisplay();
+		StereoDisplayAttached = StereoDisplay->attachToDisplay();
 		// set latest config display mode if not attached
 		if (!StereoDisplayAttached)
 			setVideoMode(UDriver::CMode(ClientCfg.Width, ClientCfg.Height, (uint8)ClientCfg.Depth,
@@ -150,7 +171,7 @@ void updateFromClientCfg()
 					std::vector<string>		zonesAdded;
 					std::vector<string>		zonesRemoved;
 					const R2::CScenarioEntryPoints::CCompleteIsland *ci = R2::CScenarioEntryPoints::getInstance().getCompleteIslandFromCoords(CVector2f((float) UserEntity->pos().x, (float) UserEntity->pos().y));
-					Landscape->refreshAllZonesAround(View.refinePos(), ClientCfg.Vision + ExtraZoneLoadingVision, zonesAdded, zonesRemoved, ProgressBar, ci ? &(ci->ZoneIDs) : NULL);
+					Landscape->refreshAllZonesAround(View.refinePos(), ClientCfg.Vision + ExtraZoneLoadingVision, zonesAdded, zonesRemoved, ProgressBar, ci ? &(ci->ZoneIDs) : nullptr);
 					LandscapeIGManager.unloadArrayZoneIG(zonesRemoved);
 					LandscapeIGManager.loadArrayZoneIG(zonesAdded);
 				}
@@ -198,6 +219,19 @@ void updateFromClientCfg()
 
 	// GRAPHICS - SPECIAL EFFECTS
 	//---------------------------------------------------
+	// Water reflections
+	if (ClientCfg.MaxWaterReflections != LastClientCfg.MaxWaterReflections)
+		Scene->setMaxRealtimeWaterReflections(ClientCfg.MaxWaterReflections);
+	if (ClientCfg.MaxWaterReflectionTextures != LastClientCfg.MaxWaterReflectionTextures)
+		Scene->setWaterReflectionMaxTextures(ClientCfg.MaxWaterReflectionTextures);
+	if (ClientCfg.ForceWaterReflections != LastClientCfg.ForceWaterReflections)
+		Scene->setForceRealtimeWaterReflections(ClientCfg.ForceWaterReflections);
+	if (ClientCfg.WaterReflectionShapes != LastClientCfg.WaterReflectionShapes)
+		Scene->setRealtimeWaterReflectionShapes(ClientCfg.WaterReflectionShapes);
+	if (ClientCfg.WaterReflections != LastClientCfg.WaterReflections)
+		Scene->setRealtimeWaterReflectionsEnabled(ClientCfg.WaterReflections);
+	// WaterReflectionEnvMapFallback is applied every frame, with the continent (updateWaterEnvMap)
+
 	if (ClientCfg.FxNbMaxPoly != LastClientCfg.FxNbMaxPoly)
 	{
 		if (Scene->getGroupLoadMaxPolygon("Fx") != ClientCfg.FxNbMaxPoly)
@@ -214,23 +248,23 @@ void updateFromClientCfg()
 		}
 		else
 		{
-			if (CloudScape != NULL)
+			if (CloudScape != nullptr)
 				Scene->deleteCloudScape(CloudScape);
-			CloudScape = NULL;
+			CloudScape = nullptr;
 		}
 	}
 
 	//---------------------------------------------------
 	if (ClientCfg.CloudQuality != LastClientCfg.CloudQuality)
 	{
-		if (CloudScape != NULL)
+		if (CloudScape != nullptr)
 			CloudScape->setQuality(ClientCfg.CloudQuality);
 	}
 
 	//---------------------------------------------------
 	if (ClientCfg.CloudUpdate != LastClientCfg.CloudUpdate)
 	{
-		if (CloudScape != NULL)
+		if (CloudScape != nullptr)
 			CloudScape->setNbCloudToUpdateIn80ms(ClientCfg.CloudUpdate);
 	}
 
@@ -269,7 +303,7 @@ void updateFromClientCfg()
 		{
 			nlassert(FXAA);
 			delete FXAA;
-			FXAA = NULL;
+			FXAA = nullptr;
 		}
 	}
 
@@ -299,17 +333,18 @@ void updateFromClientCfg()
 		// Don't reload Texture, will be done at next Game Start
 	}
 
+	//---------------------------------------------------
+	if (ClientCfg.GPUSkinning != LastClientCfg.GPUSkinning)
+	{
+		if (Scene)
+			Scene->enableGPUSkinning(ClientCfg.GPUSkinning && Driver->supportGPUSkinning());
+	}
+
 	// INTERFACE works
 
 
 	// INPUTS
 	//---------------------------------------------------
-	if (ClientCfg.CursorSpeed != LastClientCfg.CursorSpeed)
-		SetMouseSpeed (ClientCfg.CursorSpeed);
-
-	if (ClientCfg.CursorAcceleration != LastClientCfg.CursorAcceleration)
-		SetMouseAcceleration (ClientCfg.CursorAcceleration);
-
 	if (ClientCfg.HardwareCursor != LastClientCfg.HardwareCursor)
 	{
 		if (ClientCfg.HardwareCursor != IsMouseCursorHardware())
@@ -326,27 +361,39 @@ void updateFromClientCfg()
 	bool	mustReloadSoundMngrContinent= false;
 
 	// disable/enable sound?
-	if (ClientCfg.SoundOn != LastClientCfg.SoundOn)
+	if (ClientCfg.SoundOn != LastClientCfg.SoundOn || ClientCfg.DriverSound != LastClientCfg.DriverSound
+		|| ClientCfg.SoundDevice != LastClientCfg.SoundDevice)
 	{
+		// changing sound driver or output device
+		if (ClientCfg.DriverSound != LastClientCfg.DriverSound || ClientCfg.SoundDevice != LastClientCfg.SoundDevice)
+		{
+			if (SoundMngr)
+			{
+				nlwarning("Changing sound driver...");
+				delete SoundMngr;
+				SoundMngr = nullptr;
+			}
+		}
+
 		if (SoundMngr && !ClientCfg.SoundOn)
 		{
 			nlwarning("Deleting sound manager...");
 			delete SoundMngr;
-			SoundMngr = NULL;
+			SoundMngr = nullptr;
 		}
-		else if (SoundMngr == NULL && ClientCfg.SoundOn)
+		else if (SoundMngr == nullptr && ClientCfg.SoundOn)
 		{
 			nlwarning("Creating sound manager...");
 			SoundMngr = new CSoundManager();
 			try
 			{
-				SoundMngr->init(NULL);
+				SoundMngr->init(nullptr);
 			}
 			catch(const Exception &e)
 			{
 				nlwarning("init : Error when creating 'SoundMngr' : %s", e.what());
 				delete SoundMngr;
-				SoundMngr = NULL;
+				SoundMngr = nullptr;
 			}
 
 			// re-init with good SFX/Music Volume
@@ -354,12 +401,23 @@ void updateFromClientCfg()
 			{
 				SoundMngr->setSFXVolume(ClientCfg.SoundSFXVolume);
 				SoundMngr->setGameMusicVolume(ClientCfg.SoundGameMusicVolume);
+				// and the MP3 player's, which the interface only sets when its slider moves
+				CCDBNodeLeaf *mp3Volume = NLGUI::CDBManager::getInstance()->getDbProp("UI:SAVE:MP3_VOLUME", false);
+				if (mp3Volume)
+				{
+					float volume = mp3Volume->getValue32() / 255.f;
+					clamp(volume, 0.f, 1.f);
+					SoundMngr->setUserMusicVolume(volume);
+				}
 			}
 		}
 		else
 		{
 			nlwarning("Sound config error !");
 		}
+
+		// the configuration window tells which sound driver and device are in use
+		updateDriversInUseConfigUI();
 
 		mustReloadSoundMngrContinent= true;
 	}
@@ -368,7 +426,7 @@ void updateFromClientCfg()
 	if ( SoundMngr && LastClientCfg.SoundOn &&
 		(ClientCfg.UseEax != LastClientCfg.UseEax) )
 	{
-		SoundMngr->reset();
+		resetSoundManager();
 
 		mustReloadSoundMngrContinent= true;
 	}
@@ -377,7 +435,7 @@ void updateFromClientCfg()
 	if ( SoundMngr && LastClientCfg.SoundOn &&
 		(ClientCfg.SoundForceSoftwareBuffer != LastClientCfg.SoundForceSoftwareBuffer) )
 	{
-		SoundMngr->reset();
+		resetSoundManager();
 
 		mustReloadSoundMngrContinent= true;
 	}

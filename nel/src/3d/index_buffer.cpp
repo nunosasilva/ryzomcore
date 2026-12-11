@@ -29,6 +29,33 @@ using namespace NLMISC;
 
 namespace NL3D
 {
+
+// --------------------------------------------------
+
+bool CIndexBuffer::SerialOldPreferredMemory = false;
+
+// ***************************************************************************
+
+namespace /* anonymous */ {
+
+/** True when the indices of an index buffer are to be read from the driver, and may be:
+ * - The buffer is resident and has no local memory, so that its locks go to the driver.
+ *   The copy of the index buffer itself (_NonResidentIndexes) is then not the one that
+ *   is read and written, and it is freed for every usage but Immutable (see setLocation).
+ * - The driver side is in RAM, which a lock for reading needs.
+ * - The usage is not SmallStream or FullStream. Their indices are good for the frame
+ *   they were written in, and a driver may give every lock of such a buffer new memory.
+ * This is the condition that setLocation takes the indices back by.
+ * False for a buffer that is not resident, which has its indices in its own copy.
+ */
+inline bool indexesAreInDriver(const CIndexBuffer &ib)
+{
+	return ib.isResident() && !ib.getKeepLocalMemory() && ib.getLocation() == CIndexBuffer::RAMResident
+	    && ib.getBufferUsage() != CIndexBuffer::SmallStream && ib.getBufferUsage() != CIndexBuffer::FullStream;
+}
+
+} /* anonymous namespace */
+
 // ***************************************************************************
 // IIBDrvInfos
 // ***************************************************************************
@@ -53,11 +80,12 @@ CIndexBuffer::CIndexBuffer()
 	_NbIndexes = 0;
 	_InternalFlags = 0;
 	_LockCounter = 0;
-	_LockedBuffer = NULL;
-	_PreferredMemory = RAMPreferred;
+	_LockedBuffer = nullptr;
+	_BufferUsage = CpuReadWrite;
 	_Location = NotResident;
 	_ResidentSize = 0;
 	_KeepLocalMemory = false;
+	_DirtyTracking = false;
 	_Format = Indices32;
 }
 
@@ -72,11 +100,12 @@ CIndexBuffer::CIndexBuffer(const CIndexBuffer &vb) : CRefCount()
 	_Capacity = 0;
 	_NbIndexes = 0;
 	_LockCounter = 0;
-	_LockedBuffer = NULL;
-	_PreferredMemory = RAMPreferred;
+	_LockedBuffer = nullptr;
+	_BufferUsage = CpuReadWrite;
 	_Location = NotResident;
 	_ResidentSize = 0;
 	_KeepLocalMemory = false;
+	_DirtyTracking = false;
 	operator=(vb);
 }
 
@@ -91,11 +120,12 @@ CIndexBuffer::CIndexBuffer(const char *name)
 	_NbIndexes = 0;
 	_InternalFlags = 0;
 	_LockCounter = 0;
-	_LockedBuffer = NULL;
-	_PreferredMemory = RAMPreferred;
+	_LockedBuffer = nullptr;
+	_BufferUsage = CpuReadWrite;
 	_Location = NotResident;
 	_ResidentSize = 0;
 	_KeepLocalMemory = false;
+	_DirtyTracking = false;
 	_Name = name;
 }
 
@@ -110,7 +140,7 @@ CIndexBuffer::~CIndexBuffer()
 
 	// Single value
 	if (DrvInfos)
-		DrvInfos->IndexBufferPtr = NULL;	// Tell the driver info to not restore memory when it will die
+		DrvInfos->IndexBufferPtr = nullptr;	// Tell the driver info to not restore memory when it will die
 
 	// Must kill the drv mirror of this VB.
 	DrvInfos.kill();
@@ -125,9 +155,43 @@ CIndexBuffer	&CIndexBuffer::operator=(const CIndexBuffer &vb)
 	_InternalFlags = vb._InternalFlags;
 	_NbIndexes = vb._NbIndexes;
 	_Capacity = vb._Capacity;
-	_NonResidentIndexes = vb._NonResidentIndexes;
-	_PreferredMemory = vb._PreferredMemory;
+	if (indexesAreInDriver(vb))
+	{
+		// The source has its indices in the driver: they are read through a lock for reading,
+		// from the first index on. The lock is taken over the capacity, which is what the
+		// driver side was given (setLocation) and holds, and the capacity is copied: as from
+		// a source that is not resident, and as setLocation takes the indices back.
+		// A source that its user holds locked has the range of that lock, and no other can
+		// be taken: the indices it has are copied, and what is behind them is zero.
+		_NonResidentIndexes.clear();
+		_NonResidentIndexes.resize(vb._Capacity * vb.getIndexNumBytes(), 0);
+		const uint numIndexes = vb.isLocked() ? vb._NbIndexes : vb._Capacity;
+		if (numIndexes)
+		{
+			CIndexBufferRead iba;
+			if (vb.isLocked())
+				vb.lock(iba);
+			else
+				vb.lock(iba, 0, vb._Capacity);
+			memcpy(&(_NonResidentIndexes[0]), iba.getPtr(), numIndexes * vb.getIndexNumBytes());
+		}
+	}
+	else
+	{
+		_NonResidentIndexes = vb._NonResidentIndexes;
+
+		// A resident source that has neither a copy of its own nor indices that may be read
+		// (it is in AGP or VRAM and not Immutable, or of a stream usage)
+		if (vb.isResident() && !vb._KeepLocalMemory && vb._NbIndexes && vb._NonResidentIndexes.empty())
+		{
+			nlwarning("3D: the index buffer '%s' is copied without its indices: it is resident, and they are neither in a copy of its own nor in memory of the driver that may be read",
+			    vb._Name.c_str());
+		}
+	}
+	_BufferUsage = vb._BufferUsage;
 	_KeepLocalMemory = vb._KeepLocalMemory;
+	_DirtyTracking = false;
+	_DirtyRanges.clear();
 	_Format = vb._Format;
 
 	// Set touch flags
@@ -140,11 +204,11 @@ CIndexBuffer	&CIndexBuffer::operator=(const CIndexBuffer &vb)
 
 // ***************************************************************************
 
-void CIndexBuffer::setPreferredMemory (TPreferredMemory preferredMemory, bool keepLocalMemory)
+void CIndexBuffer::setBufferUsage (TBufferUsage usage, bool keepLocalMemory)
 {
-	if ((_PreferredMemory != preferredMemory) || (_KeepLocalMemory != keepLocalMemory))
+	if ((_BufferUsage != usage) || (_KeepLocalMemory != keepLocalMemory))
 	{
-		_PreferredMemory = preferredMemory;
+		_BufferUsage = usage;
 		_KeepLocalMemory = keepLocalMemory;
 
 		// Force non resident
@@ -228,7 +292,7 @@ void CIndexBuffer::setLocation (TLocation newLocation)
 		nlassert (DrvInfos);
 
 		// Current size of the buffer
-		const uint size = ((_PreferredMemory==RAMVolatile)||(_PreferredMemory==AGPVolatile))?_NbIndexes:_Capacity;
+		const uint size = ((_BufferUsage==SmallStream)||(_BufferUsage==FullStream))?_NbIndexes:_Capacity;
 
 		// The buffer must not be resident
 		if (_Location != NotResident)
@@ -242,7 +306,7 @@ void CIndexBuffer::setLocation (TLocation newLocation)
 		DrvInfos->unlock(0, 0);
 
 		// Reset the non resident container if not a static preferred memory and not put in RAM
-		if ((_PreferredMemory != StaticPreferred) && (_Location != RAMResident) && !_KeepLocalMemory)
+		if ((_BufferUsage != Immutable) && (_Location != RAMResident) && !_KeepLocalMemory)
 			contReset(_NonResidentIndexes);
 
 		// Clear touched flags
@@ -257,7 +321,7 @@ void CIndexBuffer::setLocation (TLocation newLocation)
 		_NonResidentIndexes.resize (_Capacity * getIndexNumBytes());
 
 		// If resident in RAM, backup the data in non resident memory
-		if ((_Location == RAMResident) && (_PreferredMemory != RAMVolatile) && (_PreferredMemory != AGPVolatile) && !_KeepLocalMemory)
+		if ((_Location == RAMResident) && (_BufferUsage != SmallStream) && (_BufferUsage != FullStream) && !_KeepLocalMemory)
 		{
 			// The driver must have setuped the driver info
 			nlassert (DrvInfos);
@@ -284,8 +348,11 @@ void CIndexBuffer::restoreNonResidentMemory()
 {
 	setLocation (NotResident);
 
+	_DirtyRanges.clear();
+	_DirtyTracking = false;
+
 	if (DrvInfos)
-		DrvInfos->IndexBufferPtr = NULL;	// Tell the driver info to not restore memory when it will die
+		DrvInfos->IndexBufferPtr = nullptr;	// Tell the driver info to not restore memory when it will die
 
 	// Must kill the drv mirror of this VB.
 	DrvInfos.kill();
@@ -293,12 +360,45 @@ void CIndexBuffer::restoreNonResidentMemory()
 
 
 // ***************************************************************************
+
+void CIndexBuffer::invalidateRange(uint first, uint last)
+{
+	if (!_DirtyTracking || first >= last) return;
+	uint indexBytes = getIndexNumBytes();
+	CDirtyRange r;
+	r.Begin = first * indexBytes;
+	r.End = last * indexBytes;
+	_DirtyRanges.push_back(r);
+}
+
+// ***************************************************************************
 void CIndexBuffer::buildSerialVector(std::vector<uint32> &dest) const
 {
 	dest.resize(getNumIndexes());
+
+	// The indices: the copy of this index buffer, or, when they are in the driver, what a
+	// lock gives, from the first index on
+	CIndexBufferRead iba;
+	const void *indexes;
+	if (indexesAreInDriver(*this))
+	{
+		if (!getNumIndexes())
+			return;
+		lock(iba);
+		indexes = iba.getPtr();
+	}
+	else
+	{
+		// A resident buffer may have neither a copy of its own nor indices that may be read
+		// (it is in AGP or VRAM and not Immutable, or of a stream usage): nothing to give
+		nlassertex(!_NonResidentIndexes.empty() || !getNumIndexes(),
+		    ("The index buffer '%s' has no indices to give: it is resident, and they are neither in a copy of its own nor in memory of the driver that may be read", _Name.c_str()));
+		indexes = &_NonResidentIndexes[0];
+	}
+
 	if (_Format == Indices16)
 	{
-		const uint16 *src = (const uint16 *) &_NonResidentIndexes[0];
+		const uint16 *src = (const uint16 *)indexes;
 		// convert to 32 bits
 		for(uint k = 0; k < getNumIndexes(); ++k)
 		{
@@ -308,7 +408,7 @@ void CIndexBuffer::buildSerialVector(std::vector<uint32> &dest) const
 	else
 	{
 		// direct copy
-		memcpy(&dest[0], &_NonResidentIndexes[0], sizeof(uint32) * getNumIndexes());
+		memcpy(&dest[0], indexes, sizeof(uint32) * getNumIndexes());
 	}
 }
 
@@ -342,12 +442,18 @@ void CIndexBuffer::serial(NLMISC::IStream &f)
 	 *	It can be loaded/called through CAsyncFileManager for instance
 	 * ***********************************************/
 
-	/** Version 2 : no more write only flags
+	/** Version 3 : TBufferUsage replaces TPreferredMemory
+	  * Version 2 : no more write only flags
 	  * Version 1 : index buffer
 	  * Version 0 : primitive block
 	  */
 
-	sint ver = f.serialVersion(2);
+	sint ver = f.serialVersion(SerialOldPreferredMemory ? 2 : 3);
+
+	// A resident index buffer that is read into leaves the driver first. At the end of
+	// the read it would take back the indices that the driver has, over the ones read.
+	if (f.isReading() && isResident())
+		restoreNonResidentMemory();
 
 	// Primitive block?
 	if (ver < 1)
@@ -392,7 +498,52 @@ void CIndexBuffer::serial(NLMISC::IStream &f)
 		}
 		f.serial(_NbIndexes, _Capacity);
 		f.serialCont(nonResidentIndexes);
-		f.serialEnum(_PreferredMemory);
+
+		if (ver >= 3)
+		{
+			// New TBufferUsage enum
+			f.serialEnum(_BufferUsage);
+		}
+		else
+		{
+			// Version 1-2: old TPreferredMemory enum
+			if (f.isReading())
+			{
+				sint32 oldPref;
+				f.serial(oldPref);
+				// Remap old enum values to new TBufferUsage
+				switch (oldPref)
+				{
+				case 0: _BufferUsage = CpuReadWrite; break;  // RAMPreferred
+				case 1: _BufferUsage = FullRewrite; break;    // AGPPreferred
+				case 2: _BufferUsage = Immutable; break;      // StaticPreferred
+				case 3: _BufferUsage = SmallStream; break;    // RAMVolatile
+				case 4: _BufferUsage = FullStream; break;     // AGPVolatile
+				default: _BufferUsage = CpuReadWrite; break;
+				}
+			}
+			else
+			{
+				// Write the old format (SerialOldPreferredMemory compatibility mode; the
+				// version byte above is 2 in that mode): TBufferUsage mapped back to
+				// TPreferredMemory.
+				nlassert(SerialOldPreferredMemory);
+				sint32 oldPref;
+				switch (_BufferUsage)
+				{
+				case CpuReadWrite: oldPref = 0; break;         // RAMPreferred
+				case FullRewrite:
+				case PartialWrite:
+				case UnsynchronizedWrite: oldPref = 1; break;  // AGPPreferred
+				case Immutable: oldPref = 2; break;            // StaticPreferred
+				case SmallStream: oldPref = 3; break;          // RAMVolatile
+				case FullStream: oldPref = 4; break;           // AGPVolatile
+				default: oldPref = 0; break;
+				}
+				f.serial(oldPref);
+			}
+		}
+
 		if (f.isReading())
 		{
 			restoreFromSerialVector(nonResidentIndexes);
@@ -402,7 +553,7 @@ void CIndexBuffer::serial(NLMISC::IStream &f)
 		{
 			uint i;
 			bool temp;
-			for (i=0; i<PreferredCount; i++)
+			for (i=0; i<5; i++) // Old PreferredCount was 5
 				f.serial(temp);
 		}
 	}

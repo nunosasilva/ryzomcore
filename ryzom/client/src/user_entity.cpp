@@ -3,7 +3,7 @@
 //
 // This source file has been modified by the following contributors:
 // Copyright (C) 2013  Laszlo KIS-ADAM (dfighter) <dfighter1985@gmail.com>
-// Copyright (C) 2013-2020  Jan BOON (Kaetemi) <jan.boon@kaetemi.be>
+// Copyright (C) 2013-2021  Jan BOON (Kaetemi) <jan.boon@kaetemi.be>
 //
 // This program is free software: you can redistribute it and/or modify
 // it under the terms of the GNU Affero General Public License as
@@ -77,6 +77,7 @@
 #include "game_share/inventories.h"
 #include "game_share/animal_type.h"
 #include "game_share/bot_chat_types.h"
+#include "game_share/chat_group.h"
 // Sound animation
 #include "nel/sound/sound_anim_manager.h"
 #include "nel/sound/sound_animation.h"
@@ -116,7 +117,10 @@ extern void beastOrder (const std::string &orderStr, const std::string &beastInd
 // Out game received position
 NLMISC::CVectorD	UserEntityInitPos;
 NLMISC::CVector		UserEntityInitFront;
-CUserEntity			*UserEntity = NULL;
+CUserEntity			*UserEntity = nullptr;
+
+// Whether the user light is on, saved with the interface of the character
+static const char *const s_UserLightDb = "UI:SAVE:PLAYER_LIGHT";
 
 uint32				CharFirstConnectedTime = 0;
 uint32				CharPlayedTime = 0;
@@ -151,6 +155,7 @@ CUserEntity::CUserEntity()
 
 	_FrontVelocity		= 0.0f;
 	_LateralVelocity	= 0.0f;
+	_FinalPacsSpeed		= 0.0;
 
 	_SpeedServerAdjust  = 1.0f;
 
@@ -175,7 +180,7 @@ CUserEntity::CUserEntity()
 	_PermanentDeath = false;
 	_FollowMode = false;
 
-	_CheckPrimitive = 0;
+	_CheckPrimitive = nullptr;
 	// The user is not in collision with someone else.
 	_ColOn = false;
 	// Collisions are not removed.
@@ -217,6 +222,15 @@ CUserEntity::~CUserEntity()
 		{
 			ICDBNode::CTextId textId;
 			node->removeObserver(&_InvisibleObs, textId);
+		}
+	}
+
+	{
+		CCDBNodeLeaf *node = NLGUI::CDBManager::getInstance()->getDbProp(s_UserLightDb, false);
+		if (node)
+		{
+			ICDBNode::CTextId textId;
+			node->removeObserver(&m_LightObs, textId);
 		}
 	}
 
@@ -278,7 +292,7 @@ bool CUserEntity::build(const CEntitySheet *sheet)	// virtual
 
 	// Cast the sheet in the right type.
 	_PlayerSheet = dynamic_cast<const CRaceStatsSheet *>(sheet);
-	if(_PlayerSheet == 0)
+	if(_PlayerSheet == nullptr)
 	{
 		pushDebugStr("User Sheet is not a valid '.race_stats'.");
 		return false;
@@ -292,7 +306,7 @@ bool CUserEntity::build(const CEntitySheet *sheet)	// virtual
 		if(nodeRoot)
 		{
 			_DBEntry = dynamic_cast<CCDBNodeBranch *>(nodeRoot->getNode(_Slot));
-			if(_DBEntry == 0)
+			if(_DBEntry == nullptr)
 				pushDebugStr("Cannot get a pointer on the DB entry.");
 		}
 	}
@@ -380,6 +394,12 @@ bool CUserEntity::build(const CEntitySheet *sheet)	// virtual
 		}
 	}
 
+	// Add observer on the saved state of the light
+	{
+		ICDBNode::CTextId textId;
+		NLGUI::CDBManager::getInstance()->getDbProp(s_UserLightDb)->addObserver(&m_LightObs, textId);
+	}
+
 	// Add an observer on skill points
 	for(uint i=0;i<EGSPD::CSPType::EndSPType;i++)
 	{
@@ -434,14 +454,11 @@ bool CUserEntity::build(const CEntitySheet *sheet)	// virtual
 
 //-----------------------------------------------
 // eyesHeight :
-// \todo GUIGUI : do it better in mount mode
+// The mount mode of the controls sets the height of the eyes on a mount (mountEyesHeight()).
 //-----------------------------------------------
 float CUserEntity::eyesHeight()
 {
-	if(!_OnMount)
-		return _EyesHeight * _CharacterScalePos;
-	else
-		return _EyesHeight * _CharacterScalePos;
+	return _EyesHeight * _CharacterScalePos;
 }// eyesHeight //
 
 
@@ -577,6 +594,9 @@ void CUserEntity::updateVisualPropertyVpa(const NLMISC::TGameCycle &gameCycle, c
 	}
 
 	updateVisualDisplay();
+
+	// The light that was left on is made now that there is a skeleton to carry it
+	updateLight();
 }// updateVisualPropertyVpa //
 
 //-----------------------------------------------
@@ -938,7 +958,7 @@ CVector CUserEntity::getVelocity() const
 {
 	static const CVector lateral(0,0,1);
 	static CVector velocity;
-	velocity = front() * _FrontVelocity + ( lateral ^ front()) * _LateralVelocity;
+	velocity =  front() * _FrontVelocity + ( lateral ^ front()) * _LateralVelocity;
 	velocity.normalize();
 	// User is Dead
 	if(isDead())
@@ -1006,6 +1026,9 @@ CVector CUserEntity::getVelocity() const
 //-----------------------------------------------
 double CUserEntity::speed() const	// virtual
 {
+	// In internal view the user moves PACS directly and the stage speed is never updated
+	if(UserControls.isInternalView())
+		return _FinalPacsSpeed;
 	return CPlayerCL::speed();
 //	return (double)getVelocity().norm();
 }// speed //
@@ -1024,7 +1047,7 @@ void CUserEntity::applyMotion(CEntityCL *target)
 	// Remove Positions in stages
 	_Stages.removePosWithNoMode();
 	// Remove Positions in stages for the mount.
-	CCharacterCL *mount = 0;
+	CCharacterCL *mount = nullptr;
 	if(parent() != CLFECOMMON::INVALID_SLOT)
 	{
 		mount = dynamic_cast<CCharacterCL *>(EntitiesMngr.entity(parent()));
@@ -1032,7 +1055,7 @@ void CUserEntity::applyMotion(CEntityCL *target)
 			mount->_Stages.removePosWithNoMode();
 	}
 	// NO PRIMITIVE -> NO MOVE
-	if(_Primitive == 0)
+	if(_Primitive == nullptr)
 		return;
 	// BAD CONNECTION -> NO MOVE
 	if(NetMngr.getConnectionQuality() == false)
@@ -1045,7 +1068,7 @@ void CUserEntity::applyMotion(CEntityCL *target)
 	if(_MoveToSlot != CLFECOMMON::INVALID_SLOT)
 	{
 		// Check the Target.
-		if(target == 0 || target == this)
+		if(target == nullptr || target == this)
 			return;
 		// Compute the vector between the user and the target.
 		CVectorD dir2targ = target->pos() - pos();
@@ -1116,7 +1139,7 @@ void CUserEntity::applyMotion(CEntityCL *target)
 	else if(follow())
 	{
 		// Check the Target.
-		if(target == 0 || target == this)
+		if(target == nullptr || target == this)
 			return;
 		// If the target is moving, orientate the user to the target.
 //		if(target->hasMoved())
@@ -1612,12 +1635,12 @@ void CUserEntity::moveToAction(CEntityCL *ent)
 	// Quartering
 	case CUserEntity::Quarter:
 		if((ent->properties()).harvestable())
-			CAHManager::getInstance()->runActionHandler("context_quartering", 0);
+			CAHManager::getInstance()->runActionHandler("context_quartering", nullptr);
 		break;
 	// Loot
 	case CUserEntity::Loot:
 		if((ent->properties()).lootable())
-			CAHManager::getInstance()->runActionHandler("context_loot", 0);
+			CAHManager::getInstance()->runActionHandler("context_loot", nullptr);
 		break;
 	// Pick Up
 	case CUserEntity::PickUp:
@@ -1628,15 +1651,15 @@ void CUserEntity::moveToAction(CEntityCL *ent)
 		break;
 	// Trade Item
 	case CUserEntity::TradeItem:
-		CAHManager::getInstance()->runActionHandler("context_trade_item", 0);
+		CAHManager::getInstance()->runActionHandler("context_trade_item", nullptr);
 		break;
 	// Trade Phrase
 	case CUserEntity::TradePhrase:
-		CAHManager::getInstance()->runActionHandler("context_trade_phrase", 0);
+		CAHManager::getInstance()->runActionHandler("context_trade_phrase", nullptr);
 		break;
 	// Trade Pact
 	case CUserEntity::TradePact:
-		CAHManager::getInstance()->runActionHandler("context_trade_pact", 0);
+		CAHManager::getInstance()->runActionHandler("context_trade_pact", nullptr);
 		break;
 	// Mission
 	case CUserEntity::Mission:
@@ -1647,38 +1670,38 @@ void CUserEntity::moveToAction(CEntityCL *ent)
 		break;
 	// Dynamic Mission
 	case CUserEntity::DynamicMission:
-		CAHManager::getInstance()->runActionHandler("context_dynamic_mission", 0);
+		CAHManager::getInstance()->runActionHandler("context_dynamic_mission", nullptr);
 		break;
 	// Static Mission
 	case CUserEntity::StaticMission:
-		CAHManager::getInstance()->runActionHandler("context_choose_mission", 0);
+		CAHManager::getInstance()->runActionHandler("context_choose_mission", nullptr);
 		break;
 	// Mission
 	case CUserEntity::MissionRing:
 		{
 			string param = toString("id=%d", _MoveToMissionId);
-			CAHManager::getInstance()->runActionHandler("mission_ring", 0, param);
+			CAHManager::getInstance()->runActionHandler("mission_ring", nullptr, param);
 		}
 		break;
 	// Create Guild
 	case CUserEntity::CreateGuild:
-		CAHManager::getInstance()->runActionHandler("context_create_guild", 0);
+		CAHManager::getInstance()->runActionHandler("context_create_guild", nullptr);
 		break;
 	// News
 	case CUserEntity::News:
-		CAHManager::getInstance()->runActionHandler("context_talk", 0);
+		CAHManager::getInstance()->runActionHandler("context_talk", nullptr);
 		break;
 	// Trade Teleport
 	case CUserEntity::TradeTeleport:
-		CAHManager::getInstance()->runActionHandler("context_trade_teleport", 0);
+		CAHManager::getInstance()->runActionHandler("context_trade_teleport", nullptr);
 		break;
 	// Trade Faction items
 	case CUserEntity::TradeFaction:
-		CAHManager::getInstance()->runActionHandler("context_trade_faction", 0);
+		CAHManager::getInstance()->runActionHandler("context_trade_faction", nullptr);
 		break;
 	// Trade Cosmetic
 	case CUserEntity::TradeCosmetic:
-		CAHManager::getInstance()->runActionHandler("context_trade_cosmetic", 0);
+		CAHManager::getInstance()->runActionHandler("context_trade_cosmetic", nullptr);
 		break;
 	// Talk
 	case CUserEntity::Talk:
@@ -1699,7 +1722,7 @@ void CUserEntity::moveToAction(CEntityCL *ent)
 		}
 	// WebPage
 	case CUserEntity::WebPage:
-		CAHManager::getInstance()->runActionHandler("context_web_page", 0);
+		CAHManager::getInstance()->runActionHandler("context_web_page", nullptr);
 		break;
 	// Outpost
 	case CUserEntity::Outpost:
@@ -1865,7 +1888,7 @@ void CUserEntity::checkPos()
 		}
 
 		// Create the Primitive used to check if the move will be accepted by the server
-		if(_CheckPrimitive == 0)
+		if(_CheckPrimitive == nullptr)
 		{
 			_Primitive->getGlobalPosition(_LastGPosSent, dynamicWI);
 			_Primitive->getGlobalPosition(_LastGPosValidated, dynamicWI);
@@ -2134,11 +2157,16 @@ void CUserEntity::updatePos(const TTime &t, CEntityCL *target)
 //-----------------------------------------------
 void CUserEntity::pacsFinalizeMove()	// virtual
 {
-	if(_Primitive == 0)
+	if(_Primitive == nullptr)
 		return;
 
+	// Previous final position (pacsPos() resets it on teleport and position correction)
+	CVectorD lastPacsPos = _FinalPacsPos;
 	// Get the global position
 	_FinalPacsPos = _Primitive->getFinalPosition(dynamicWI);
+	// Horizontal speed of this frame's move
+	if(DT > 0.f)
+		_FinalPacsSpeed = CVectorD(_FinalPacsPos.x - lastPacsPos.x, _FinalPacsPos.y - lastPacsPos.y, 0.0).norm() / DT;
 
 	// Get the global position
 	UGlobalPosition gPos;
@@ -2216,6 +2244,7 @@ void CUserEntity::applyBehaviour(const CBehaviourContext &behaviourContext)	// v
 			animState (MOVE, CAnimationStateSheet::FirstPersonAttack);
 			animIndex (MOVE, CAnimation::UnknownAnim);
 			animOffset(MOVE, 0.0);
+			_SoundId[MOVE] = NLSOUND::CSoundAnimationNoId;
 			_CurrentState = EAM->mState(_CurrentAutomaton, animState(MOVE));
 			if(_CurrentState && _CurrentAnimSet[MOVE])
 			{
@@ -2225,6 +2254,10 @@ void CUserEntity::applyBehaviour(const CBehaviourContext &behaviourContext)	// v
 					animIndex(MOVE, animStatePtr->chooseAnim(_AnimJobSpecialisation, people(), getGender(), 0.0));
 					if(animIndex(MOVE) != CAnimation::UnknownAnim)
 					{
+						// The sound of this animation: without this, the one of the animation set before is played with it
+						const ::CAnimation *anim = animStatePtr->getAnimation(animIndex(MOVE));
+						if(anim)
+							_SoundId[MOVE] = anim->soundId();
 						if(_PlayList)
 						{
 							_PlayList->setAnimation  (MOVE, animId(MOVE));
@@ -2278,8 +2311,10 @@ void CUserEntity::setDead()	// virtual
 	uint kamiFameIndex = CStaticFames::getInstance().getFactionIndex("kami");
 	if (pIM && kamiFameIndex != CStaticFames::INVALID_FACTION_INDEX)
 	{
-		CCDBNodeLeaf *pLeafKamiFame = NLGUI::CDBManager::getInstance()->getDbProp(toString("SERVER:FAME:PLAYER%d:VALUE", kamiFameIndex - 1), false);
-		if (pLeafKamiFame != NULL)
+		// the slot of a faction in the database is given by the fame table, as for the fame observers
+		uint kamiFameIndexInDatabase = CStaticFames::getInstance().getDatabaseIndex(kamiFameIndex);
+		CCDBNodeLeaf *pLeafKamiFame = NLGUI::CDBManager::getInstance()->getDbProp(toString("SERVER:FAME:PLAYER%u:VALUE", kamiFameIndexInDatabase), false);
+		if (pLeafKamiFame != nullptr)
 			kamiFame = pLeafKamiFame->getValue8();
 	}
 
@@ -2288,8 +2323,9 @@ void CUserEntity::setDead()	// virtual
 	uint karavanFameIndex = CStaticFames::getInstance().getFactionIndex("karavan");
 	if (pIM && karavanFameIndex != CStaticFames::INVALID_FACTION_INDEX)
 	{
-		CCDBNodeLeaf *pLeafKaravanFame = NLGUI::CDBManager::getInstance()->getDbProp(toString("SERVER:FAME:PLAYER%d:VALUE", karavanFameIndex - 1), false);
-		if (pLeafKaravanFame != NULL)
+		uint karavanFameIndexInDatabase = CStaticFames::getInstance().getDatabaseIndex(karavanFameIndex);
+		CCDBNodeLeaf *pLeafKaravanFame = NLGUI::CDBManager::getInstance()->getDbProp(toString("SERVER:FAME:PLAYER%u:VALUE", karavanFameIndexInDatabase), false);
+		if (pLeafKaravanFame != nullptr)
 			karavanFame = pLeafKaravanFame->getValue8();
 	}
 
@@ -2306,7 +2342,7 @@ void CUserEntity::setDead()	// virtual
 	//CInterfaceManager * pIM = CInterfaceManager::getInstance();
 	if( pIM )
 	{
-		CAHManager::getInstance()->runActionHandler("set",NULL,"dblink=UI:VARIABLES:DEATH_WARNING_WANTED|value=1");
+		CAHManager::getInstance()->runActionHandler("set", nullptr, "dblink=UI:VARIABLES:DEATH_WARNING_WANTED|value=1");
 	}
 }// setDead //
 
@@ -2439,7 +2475,7 @@ void CUserEntity::updateSound(const TTime &time)
 	H_AUTO_USE ( RZ_Client_Update_Sound );
 
 	// no sound manager, no need to update sound
-	if (SoundMngr == NULL)
+	if (SoundMngr == nullptr)
 		return;
 
 	if (!(StereoHMD && true)) // TODO: ClientCfg.Headphone
@@ -2460,8 +2496,8 @@ void CUserEntity::updateSound(const TTime &time)
 	static TTime	previousTime = 0;
 	static TTime	stepTime = 0;
 	static bool		leftRight = false;
-	static NLSOUND::CSoundAnimMarker	*leftStep = 0;
-	static NLSOUND::CSoundAnimMarker	*rightStep = 0;
+	static NLSOUND::CSoundAnimMarker	*leftStep = nullptr;
+	static NLSOUND::CSoundAnimMarker	*rightStep = nullptr;
 
 	// TODO : Remove when bug corrected:
 	if (_Gender == GSGENDER::unknown)
@@ -2474,7 +2510,7 @@ void CUserEntity::updateSound(const TTime &time)
 	computeAnim = computeAnim || (lastMode != _Run);
 
 	// Check the sound animation to find the time between to step
-	if(computeAnim && SoundMngr && _CurrentAnimSet[MOVE] != 0) // && _SoundId[MOVE] != NLSOUND::CSoundAnimationNoId)
+	if(computeAnim && SoundMngr && _CurrentAnimSet[MOVE] != nullptr) // && _SoundId[MOVE] != NLSOUND::CSoundAnimationNoId)
 	{
 		lastMode = _Run;
 		TAnimStateId mode = _Run ? CAnimationStateSheet::Run : CAnimationStateSheet::Walk;
@@ -2487,15 +2523,16 @@ void CUserEntity::updateSound(const TTime &time)
 				const ::CAnimation *anim = animStatePtr->getAnimation (animId);
 				if(anim)
 				{
-					// Select the sound ID
-					_SoundId[MOVE] = anim->soundId();
+					// The sound of the walk or run animation, only to find the steps: _SoundId[MOVE] stays
+					// the sound of the animation that is played (CCharacterCL::animEventsProcessing).
+					NLSOUND::TSoundAnimId stepSoundId = anim->soundId();
 
-					if (_SoundId[MOVE] != NLSOUND::CSoundAnimationNoId)
+					if (stepSoundId != NLSOUND::CSoundAnimationNoId)
 					{
 						// retrieve the anim
 						NLSOUND::CSoundAnimManager	*mgr = NLSOUND::CSoundAnimManager::instance();
 
-						string name = mgr->idToName(_SoundId[MOVE]);
+						string name = mgr->idToName(stepSoundId);
 
 						if (!name.empty())
 						{
@@ -2543,13 +2580,13 @@ void CUserEntity::updateSound(const TTime &time)
 				{
 					if (leftStep)
 						// TODO : find the correct cluster
-						leftStep->play(SoundMngr->getMixer(), NULL, _SoundContext);
+						leftStep->play(SoundMngr->getMixer(), nullptr, _SoundContext);
 				}
 				else
 				{
 					if (rightStep)
 						// TODO : find the correct cluster
-						rightStep->play(SoundMngr->getMixer(), NULL, _SoundContext);
+						rightStep->play(SoundMngr->getMixer(), nullptr, _SoundContext);
 
 					// recompute a new sound anim
 					computeAnim = true;
@@ -2650,7 +2687,7 @@ void CUserEntity::selection(const CLFECOMMON::TCLEntityId &slot)	// virtual
 
 	// Change the current selection so un color the current selection.
 	CEntityCL *sel = EntitiesMngr.entity(_Selection);
-	if(sel != NULL)
+	if(sel != nullptr)
 		sel->visualSelectionStop(); // Blink off == restore to normal
 
 	// Set the entity selected
@@ -2660,7 +2697,7 @@ void CUserEntity::selection(const CLFECOMMON::TCLEntityId &slot)	// virtual
 	if ( sel && sel->isForageSource() )
 		sel->buildInSceneInterface(); // remove focus on previous selected source
 	sel = EntitiesMngr.entity(_Selection);
-	if(sel != NULL)
+	if(sel != nullptr)
 	{
 		sel->visualSelectionStart();
 		if ( sel->isForageSource() )
@@ -2676,7 +2713,7 @@ void CUserEntity::selection(const CLFECOMMON::TCLEntityId &slot)	// virtual
 	// Get the new target UID, and set in Database
 	uint	tgtSlot= _Selection;
 	uint32	tgtEntityId= CLFECOMMON::INVALID_CLIENT_DATASET_INDEX;
-	CEntityCL *entity = NULL;
+	CEntityCL *entity = nullptr;
 	if (tgtSlot!=CLFECOMMON::INVALID_SLOT)
 	{
 		entity = EntitiesMngr.entity(tgtSlot);
@@ -2913,7 +2950,7 @@ void CUserEntity::assist(uint slot)
 		return;
 	// Check the target
 	CEntityCL *target = EntitiesMngr.entity(slot);
-	if(target == 0)
+	if(target == nullptr)
 		return;
 	// Check the new slot.
 	CLFECOMMON::TCLEntityId newSlot = target->targetSlot();
@@ -3109,6 +3146,7 @@ void CUserEntity::setAFK(bool b, string afkTxt)
 	// custom afk txt
 	ucstring ucstr; // TODO: UTF-8 (serial)
 	ucstr.fromUtf8( afkTxt );
+	ucstr = NLMISC::truncateUtf16(ucstr, CChatGroup::MaxClientTextLength); // what the server accepts
 	CBitMemStream outTxt;
 	static const string msgNameTxt = "STRING:AFK_TXT";
 	if( GenericMsgHeaderMngr.pushNameToStream(msgNameTxt,outTxt) )
@@ -3132,7 +3170,7 @@ void CUserEntity::rollDice(sint16 min, sint16 max, bool local)
 	if (local)
 	{
 		// no need to broadcast over network here
-		static NLMISC::CRandom* dice = (NLMISC::CRandom*)NULL;
+		static NLMISC::CRandom* dice = (NLMISC::CRandom*)nullptr;
 		if (!dice)
 		{
 			dice = new NLMISC::CRandom;
@@ -3280,8 +3318,10 @@ void CUserEntity::toggleCamera()
 	if(!UserEntity->forceIndoorFPV())
 	{
 		// Leave the 1st Person Mode -> Enter the 3rd Person View Mode
+		// The kept distance is below the minimum when the first person view was entered by zooming in:
+		// the third person view starts at the minimum then, as when zooming out (CView::increaseCameraDist).
 		if     (UserEntity->viewMode() == CUserEntity::FirstPV)
-			UserEntity->viewMode(CUserEntity::ThirdPV);
+			View.cameraDistance(std::max(ClientCfg.CameraDistance, ClientCfg.CameraDistMin));
 		// Leave the 3rd Person Mode -> Enter the 1st Person View Mode
 		else
 			UserEntity->viewMode(CUserEntity::FirstPV);
@@ -3325,7 +3365,7 @@ void CUserEntity::removeCheckPrimitive()
 {
 	if(PACS && _CheckPrimitive)
 		PACS->removePrimitive(_CheckPrimitive);
-	_CheckPrimitive = 0;
+	_CheckPrimitive = nullptr;
 }
 
 //---------------------------------------------------
@@ -3407,7 +3447,7 @@ bool CUserEntity::isBusy() const
 
 	// Check Bot chat.
 	CBotChatPage * currPage = CBotChatManager::getInstance()->getCurrPage();
-	if( currPage!= NULL )
+	if( currPage != nullptr)
 	{
 		return true;
 	}
@@ -3512,11 +3552,14 @@ void CUserEntity::updateVisualDisplay()
 	}
 }// updateVisualDisplay //
 
-void CUserEntity::lightOn()
+//---------------------------------------------------
+// onInstancesLoaded :
+// Body parts whose textures finished loading became the current ones, and are shown.
+//---------------------------------------------------
+void CUserEntity::onInstancesLoaded()	// virtual
 {
-	_LightOn = false;
-	light();
-}
+	updateVisualDisplay();
+}// onInstancesLoaded //
 
 //---------------------------------------------------
 // light:
@@ -3524,8 +3567,25 @@ void CUserEntity::lightOn()
 //---------------------------------------------------
 void CUserEntity::light()
 {
-	// Create the light
-	if(_Light.empty())
+	CCDBNodeLeaf *node = NLGUI::CDBManager::getInstance()->getDbProp(s_UserLightDb);
+	node->setValueBool(!node->getValueBool());
+	updateLight();
+
+	// said at the key press only: the state is applied again at every change of the equipment
+	if (_LightOn && !_Skeleton.empty() && _NameBoneId == -1)
+		nlwarning("UE:light: there is no Name Bone to stick the light.");
+} // light //
+
+//---------------------------------------------------
+// updateLight:
+// Give the user light its saved state.
+//---------------------------------------------------
+void CUserEntity::updateLight()
+{
+	const bool on = NLGUI::CDBManager::getInstance()->getDbProp(s_UserLightDb)->getValueBool();
+
+	// Create the light when it is on. Before the skeleton is there, it waits for it (updateVisualPropertyVpa).
+	if (on && _Light.empty())
 	{
 		// Check there is a skeleton and a bone to stick the light before to create it.
 		if(!_Skeleton.empty() && _NameBoneId!=-1)
@@ -3554,11 +3614,9 @@ void CUserEntity::light()
 				*/
 			}
 		}
-		else
-			nlwarning("UE:light: there is no skeleton or Name Bone to stick the light.");
 	}
 	// Turn On/Off the Light
-	_LightOn = !_LightOn;
+	_LightOn = on;
 	if(!_Light.empty())
 	{
 		if(_LightOn)
@@ -3566,7 +3624,7 @@ void CUserEntity::light()
 		else
 			_Light.hide();
 	}
-}// light //
+} // updateLight //
 
 //---------------------------------------------------
 // CSpeedFactor::init :
@@ -3732,7 +3790,7 @@ CEntityCL* CUserEntity::getMountEntity()
 	{
 		return EntitiesMngr.entities()[_Mount];
 	}
-	return NULL;
+	return nullptr;
 }
 
 /*
@@ -3752,7 +3810,7 @@ CCDBNodeBranch *CUserEntity::getBeastDBEntry( CLFECOMMON::TClientDataSetIndex ui
 		if ( pNodeLeaf && (pNodeLeaf->getValue32() == (sint32)uid) )
 			return (CCDBNodeBranch*)beastNode;
 	}
-	return NULL;
+	return nullptr;
 }
 
 
@@ -3847,6 +3905,12 @@ void CUserEntity::CInvisibleObserver::update(ICDBNode* node)
 }
 
 //---------------------------------------------------
+void CUserEntity::CLightObserver::update(ICDBNode * /* node */)
+{
+	UserEntity->updateLight();
+}
+
+//---------------------------------------------------
 void CUserEntity::CSkillPointsObserver::update(ICDBNode* node )
 {
 	if (FarTP.isFarTPInProgress() || IngameDbMngr.initInProgress()) // prevent from displaying at the beginning of a FarTP (due to RESET_BANK or CDB resetData())
@@ -3866,7 +3930,7 @@ void CUserEntity::CSkillPointsObserver::update(ICDBNode* node )
 			const string &spTitle = CI18N::get(toString("uiSkillPointsBold%d",SpType));
 
 			// run the popup
-			CAHManager::getInstance()->runActionHandler("message_popup", NULL, "text1="+deltaStr+"|text0="+spTitle);
+			CAHManager::getInstance()->runActionHandler("message_popup", nullptr, "text1="+deltaStr+"|text0="+spTitle);
 
 			// Context help
 			contextHelp ("skill_point");
@@ -4382,7 +4446,7 @@ void	CUserEntity::setR2CharMode(R2::TCharMode mode)
 		runVelocity(ClientCfg.DmRun);
 		View.setCameraDistanceMaxForDm();
 		CEntityCL *user = EntitiesMngr.entity(0);
-		NLPACS::UMovePrimitive* prim = user?user->getPrimitive():0;
+		NLPACS::UMovePrimitive* prim = user?user->getPrimitive():nullptr;
 		if (prim)
 		{
 			prim->setObstacle(false);
@@ -4396,7 +4460,7 @@ void	CUserEntity::setR2CharMode(R2::TCharMode mode)
 		runVelocity(ClientCfg.Run);
 		View.setCameraDistanceMaxForPlayer();
 		CEntityCL *user = EntitiesMngr.entity(0);
-		NLPACS::UMovePrimitive* prim = user?user->getPrimitive():0;
+		NLPACS::UMovePrimitive* prim = user?user->getPrimitive():nullptr;
 		if (prim)
 		{
 			prim->setObstacle(true);

@@ -28,6 +28,7 @@
 #include "frustum.h"
 #include "nel/misc/geom_ext.h"
 #include "nel/misc/matrix.h"
+#include "nel/misc/plane.h"
 #include "nel/misc/rgba.h"
 #include "nel/misc/rect.h"
 #include "nel/misc/bitmap.h"
@@ -66,6 +67,7 @@ class ULight;
 class UAnimationSet;
 class UWaterEnvMap;
 class CRenderTargetManager;
+class CDriverReport;
 
 typedef void (*emptyProc)(void);
 
@@ -145,7 +147,7 @@ public:
 	enum TStencilFunc { never = 0, less, lessequal, equal, notequal, greaterequal, greater, always};
 
 	// Existing drivers
-	enum TDriver { Direct3d = 0, OpenGl, OpenGlEs };
+	enum TDriver { Direct3d = 0, OpenGl, OpenGlEs, OpenGl3, OpenGlEs3 };
 
 public:
 	/// The EventServer of this driver. Init after setDisplay()!!
@@ -204,6 +206,12 @@ public:
 	/// Show or hide the NeL window
 	virtual void			showWindow(bool show = true)=0;
 
+	/// Whether the driver activates its window when it shows it, restores it or sets its mode (true by default). False
+	/// for a window on a virtual desktop that is not shown, as activating it switches the screen to that desktop (Windows).
+	/// Such a window stays in a window: a full screen mode still changes the display of the monitor. Its message boxes
+	/// (systemMessageBox) are not shown either: they go to the log, with the answer that changes nothing.
+	virtual void			setWindowActivation(bool activate)=0;
+
 	/* Pass in dialog box mode. After having called this method, you can use normal GUI.
 	 * In fullscreen under direct3d, the main 3d window is minimized.
 	 *
@@ -231,9 +239,55 @@ public:
 	virtual bool			activate(void)=0;
 	/// Return true if driver is still active. Return false else. If he user close the window, must return false.
 	virtual bool			isActive()=0;
+	/** Return true while the window is minimized (iconified) by the window system, whatever size getWindowSize
+	 *  reports then: with some drivers and window systems a minimized window keeps its size, with others it has
+	 *  no area. Return false when there is no window.
+	 *  The calling application may leave time to other applications when it is the case, as nothing of it is shown.
+	 *  The answer is for a window of the driver's own; for a window handed to the driver that is a part of another
+	 *  window, see IDriver::isWindowMinimized.
+	 */
+	virtual bool			isWindowMinimized() const = 0;
+	/** Restore the window when it is minimized, and ask the window system to bring it in front, as its task bar
+	 *  does: for an application that answers in its window to something it was asked while minimized (to
+	 *  confirm that it may close, for example). Nothing happens when the window is not minimized, when there
+	 *  is none, or when it is not the driver's own.
+	 */
+	virtual void			restoreWindow() = 0;
 
 	/// Return an OS dependent window handle. Under Win32, it is a HWND.
 	virtual nlWindow		getDisplay () = 0;
+	// @}
+
+
+
+	/// \name Picture of the minimized window
+	/** A window system may show a picture of a window where the user picks among the windows (the thumbnail of
+	 *  a taskbar, and the full-size preview shown from it). Of a minimized window it has the last picture from
+	 *  before the window was minimized, unless pictures of it are supplied. The driver supplies them out of
+	 *  the ordinary frames of the application, when the application asks for it
+	 *  (setMinimizedWindowPictureSupplied): the application goes on drawing its frames while its window is
+	 *  minimized, and has nothing else to do.
+	 *
+	 *  While the window system shows a picture of the minimized window, the driver is in its picture mode:
+	 *  getWindowSize gives the size the window had before it was minimized, also with a driver whose minimized
+	 *  window has no area, the frames are drawn as they are for the window when it is shown, and at the swap
+	 *  the driver reads the frame back and hands it to the window system. The mode is entered and left at the
+	 *  end of a frame (swapBuffers). isWindowMinimized goes on answering true. A minimized window nobody looks
+	 *  at is not in picture mode. See IDriver for the details, and for where no picture is supplied.
+	 */
+	// @{
+	/** The pictures of the minimized window are supplied by the driver, out of the frames the application
+	 *  draws (true), or left to the window system again (false, the state a driver starts in). To call once
+	 *  the display is set. An application that asks for it keeps drawing its frames while its window is
+	 *  minimized: the window system shows no picture of its own meanwhile.
+	 */
+	virtual void			setMinimizedWindowPictureSupplied(bool supplied) = 0;
+
+	/** Return true while the driver is in picture mode: the window is minimized, the window system shows a
+	 *  picture of it, and the frames the application draws are read back for it. The application may go by
+	 *  this for the rate of its frames; it changes at the end of a frame (swapBuffers) only.
+	 */
+	virtual bool			isMinimizedWindowPictureWanted() const = 0;
 	// @}
 
 
@@ -248,6 +302,12 @@ public:
 	virtual	void			clearBuffers(CRGBA col= CRGBA(255,255,255,255)) =0;
 	/// This swap the back and front buffer (ALL the buffer :) ).
 	virtual	void			swapBuffers() =0;
+	/** Non-blocking check whether the GPU is ready for the next frame.
+	 *  Returns true if we can render, false if the GPU is still processing
+	 *  previous frames. On platforms like Emscripten/WebGL, callers should
+	 *  skip the frame when this returns false to avoid blocking the browser.
+	 */
+	virtual bool			isFrameReady() =0;
 	// Finish all commands
 	virtual void            finish() = 0;
 	// Flush the command buffer then immediately returns
@@ -268,8 +328,10 @@ public:
 	// @{
 	virtual	bool			fogEnabled()=0;
 	virtual	void			enableFog(bool enable)=0;
-	/// $ fog parameters. fog must enabled to see result. start and end are in [0,1] range.
+	/// setup fog parameters. fog must enabled to see result. start and end are in [0,1] range.
 	virtual	void			setupFog(float start, float end, CRGBA color)=0;
+	/// setup fog mode and density. mode/density are orthogonal to start/end/color.
+	virtual	void			setupFogMode(uint mode = 0, float density = 1.f)=0;
 	// @}
 
 	/// \name Light support.
@@ -292,6 +354,12 @@ public:
 	virtual void			stencilFunc(TStencilFunc stencilFunc, int ref, uint mask) = 0;
 	virtual void			stencilOp(TStencilOp fail, TStencilOp zfail, TStencilOp zpass) = 0;
 	virtual void			stencilMask(uint mask) = 0;
+	// @}
+
+	/// \name Clip planes
+	// @{
+	virtual void			enableClipPlane(uint index, bool enable) = 0;
+	virtual void			setClipPlane(uint index, const NLMISC::CPlane &plane) = 0;
 	// @}
 
 	/// \name Scene gestion.
@@ -317,10 +385,14 @@ public:
 	/// Get the render target manager
 	virtual CRenderTargetManager	&getRenderTargetManager() =0;
 
-	/// Set a texture of specified size or of the size of the window as render target
-	virtual void					beginDefaultRenderTarget(uint32 width = 0, uint32 height = 0) =0;
+	/** Set a texture of specified size or of the size of the window as render target.
+	  * Returns false, and sets no render target, when that size has no area (the window is minimized, or resized
+	  * to nothing): there is no picture to apply an effect to then. The frame goes to the back buffer, and
+	  * endDefaultRenderTarget is not called for it.
+	  */
+	virtual bool					beginDefaultRenderTarget(uint32 width = 0, uint32 height = 0) =0;
 
-	/// Draw the render target to the back buffer
+	/// Draw the render target to the back buffer. Only after a beginDefaultRenderTarget that returned true
 	virtual void					endDefaultRenderTarget(UScene *scene) =0;
 
 
@@ -500,7 +572,7 @@ public:
 
 	/**
 	  * Get driver information.
-	  * get the nel name of the driver (ex: "Opengl 1.2 NeL Driver")
+	  * get the nel name of the driver (ex: "OpenGL 1.2 NeL Driver")
 	  */
 	virtual const char*		getDriverInformation () = 0;
 
@@ -544,6 +616,7 @@ public:
 	virtual void			getBuffer (CBitmap &bitmap) = 0;
 
 	/** get the ZBuffer (back buffer).
+	  * NB: the first row is the top one, like in the bitmap of getBuffer().
 	  *
 	  * \param zbuffer the returned array of Z. size of getWindowSize() .
 	  */
@@ -673,6 +746,10 @@ public:
 	 *	NB: this is done only on TextureFile
 	 */
 	virtual void			forceTextureResize(uint divisor)=0;
+
+	/** Return true if the driver supports monitor color properties (gamma, contrast, luminosity).
+	  */
+	virtual bool			supportMonitorColorProperties () const = 0;
 
 	/** Setup monitor color properties.
 	  *
@@ -808,6 +885,19 @@ public:
 	// check if bloom effect is supported
 	virtual bool				supportBloomEffect() const = 0;
 
+	// check if GPU skinning is supported (requires glsl3vi profile and large UBO arrays)
+	virtual bool				supportGPUSkinning() const = 0;
+
+	/// Return true if driver supports large UBO arrays (see IDriver::supportLargeUBOArrays).
+	virtual bool				supportLargeUBOArrays() const = 0;
+
+	/** What the driver tells of itself, for the user and for support (nel/3d/driver_report.h): what it draws through,
+	 * what the application gets with it and why not where a part of the rendering is missing or slower, what the
+	 * device can do, its limits, and what the driver chose for its display with the reason of each choice. Complete
+	 * once a display is set; after a display that was refused it says why. See IDriver::getDriverReport.
+	 */
+	virtual void getDriverReport(CDriverReport &report) = 0;
+
 	/// \name Bench
 	// @{
 
@@ -846,8 +936,8 @@ public:
 	/**
 	 *	This is the static function which build a UDriver, the root for all 3D functions.
 	 */
-	static	UDriver			*createDriver(uintptr_t windowIcon = 0, bool direct3d = false, emptyProc exitFunc = 0);
-	static	UDriver			*createDriver(uintptr_t windowIcon, TDriver driver, emptyProc exitFunc = 0);
+	static	UDriver			*createDriver(uintptr_t windowIcon = 0, bool direct3d = false, emptyProc exitFunc = nullptr);
+	static	UDriver			*createDriver(uintptr_t windowIcon, TDriver driver, emptyProc exitFunc = nullptr);
 
 	/**
 	 *	Purge static memory

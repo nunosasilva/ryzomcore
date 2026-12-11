@@ -137,18 +137,28 @@ CScene::CScene(bool bSmallScene) : LightTrav(bSmallScene)
 	AnimDetailTrav.Scene= this;
 	LoadBalancingTrav.Scene= this;
 	RenderTrav.Scene= this;
+	_WaterReflectionManager.setScene(this);
 
-	_ShapeBank = NULL;
+	_ShapeBank = nullptr;
 
-	Root= NULL;
-	RootCluster= NULL;
-	SonsOfAncestorSkeletonModelGroup= NULL;
-	_QuadGridClipManager= NULL;
+	Root = nullptr;
+	RootCluster = nullptr;
+	SonsOfAncestorSkeletonModelGroup = nullptr;
+	_QuadGridClipManager = nullptr;
 
 	_CurrentTime = 0 ;
 	_EllapsedTime = 0 ;
 	_RealTime = 0 ;
 	_FirstAnimateCall = true ;
+	nlctassert(UScene::AnimateAll == (1 << NumAnimateKinds) - 1);
+	for (uint kind = 0; kind < NumAnimateKinds; ++kind)
+	{
+		m_AnimateEllapsedTime[kind] = 0.f;
+		m_AnimateCurrentTime[kind] = 0.0;
+	}
+	m_AnimateFlags = UScene::AnimateAll;
+	m_LightmapTime = 0.0;
+	m_LightmapTimeOffset = 0.0;
 
 	_LightingSystemEnabled= false;
 	_CoarseMeshLightingUpdate= 50;
@@ -158,10 +168,13 @@ CScene::CScene(bool bSmallScene) : LightTrav(bSmallScene)
 	_GlobalWindPower= 0.2f;
 
 	// global manager (created in CDriverUser)
-	_LodCharacterManager= NULL;
-	_AsyncTextureManager= NULL;
+	_LodCharacterManager = nullptr;
+	_AsyncTextureManager = nullptr;
 
 	_NumRender = 0;
+	_FrameId = 0;
+	_LastRenderFrameId = 0;
+	m_FrameViewFrameId = std::numeric_limits<uint64>::max(); // no frame yet
 
 	_MaxSkeletonsInNotCLodForm= 20;
 
@@ -174,7 +187,7 @@ CScene::CScene(bool bSmallScene) : LightTrav(bSmallScene)
 	_CoarseMeshManager->setTextureFile (NL3D_SCENE_COARSE_MANAGER_TEXTURE);
 
 	// Update model list to NULL
-	_UpdateModelList= NULL;
+	_UpdateModelList = nullptr;
 
 	_FlareContext = 0;
 
@@ -184,26 +197,42 @@ CScene::CScene(bool bSmallScene) : LightTrav(bSmallScene)
 	_ShadowMapDistFadeEnd= NL3D_SCENE_DEFAULT_SHADOW_MAP_DIST_FADE_END;
 	_ShadowMapMaxCasterInScreen= NL3D_SCENE_DEFAULT_SHADOW_MAP_MAX_CASTER_IN_SCREEN;
 	_ShadowMapMaxCasterAround= NL3D_SCENE_DEFAULT_SHADOW_MAP_MAX_CASTER_AROUND;
-	_VisualCollisionManagerForShadow= NULL;
+	_VisualCollisionManagerForShadow = nullptr;
 
-	_WaterCallback = NULL;
-	_PolyDrawingCallback = NULL;
+	_GPUSkinningEnabled = true;
+
+	_WaterCallback = nullptr;
+	_PolyDrawingCallback = nullptr;
 	_IsRendering = false;
 
-	_FirstFlare = NULL;
+	_FirstFlare = nullptr;
 	_RenderedPart = UScene::RenderNothing;
 	//_WaterEnvMapRdr = NULL;
 	//_WaterEnvMap = new CTextureCube;
 
-	_WaterEnvMap = NULL;
+	_WaterEnvMap = nullptr;
+	_ForceWaterEnvMap = false;
+	m_WaterEnvMapUseFrameId = 0;
+	m_WaterEnvMapUpdateFrameId = 0;
+	m_WaterEnvMapShown = false;
 
 	_GlobalSystemTime= 0.0;
+	_DeltaSystemTimeBetweenRender = 0.020;
 
 	_RequestParticlesAnimate = false;
 }
 // ***************************************************************************
 void	CScene::release()
 {
+	// A render that did not end (an exception out of it) would keep the deletions below deferred until its end,
+	// which never comes: the loop below would take the same model again and again. The models deferred so far
+	// are still in _Models and are deleted with the others.
+	_IsRendering = false;
+	_ToDelete.clear();
+
+	// release water reflection targets and camera (before model deletion below)
+	_WaterReflectionManager.release();
+
 	// reset the _QuadGridClipManager, => unlink models, and delete clusters.
 	if( _QuadGridClipManager )
 		_QuadGridClipManager->reset();
@@ -233,49 +262,49 @@ void	CScene::release()
 	if(SonsOfAncestorSkeletonModelGroup)
 	{
 		deleteModel(SonsOfAncestorSkeletonModelGroup);
-		SonsOfAncestorSkeletonModelGroup= NULL;
+		SonsOfAncestorSkeletonModelGroup = nullptr;
 	}
 	if(RootCluster)
 	{
 		deleteModel(RootCluster);
-		RootCluster= NULL;
+		RootCluster = nullptr;
 	}
 	if(Root)
 	{
 		deleteModel(Root);
-		Root= NULL;
+		Root = nullptr;
 	}
 
 	// No models at all.
-	_UpdateModelList= NULL;
+	_UpdateModelList = nullptr;
 
 	// reset ptrs
-	_ShapeBank = NULL;
-	Root= NULL;
-	RootCluster= NULL;
-	SonsOfAncestorSkeletonModelGroup= NULL;
-	CurrentCamera= NULL;
-	_QuadGridClipManager= NULL;
-	ClipTrav.setQuadGridClipManager(NULL);
+	_ShapeBank = nullptr;
+	Root = nullptr;
+	RootCluster = nullptr;
+	SonsOfAncestorSkeletonModelGroup = nullptr;
+	CurrentCamera = nullptr;
+	_QuadGridClipManager = nullptr;
+	ClipTrav.setQuadGridClipManager(nullptr);
 
 	// DON'T reset the _LodCharacterManager, because it can be shared across scenes
 	/*
 	if(_LodCharacterManager)
 		_LodCharacterManager->reset();
 	*/
-	_LodCharacterManager= NULL;
+	_LodCharacterManager = nullptr;
 
 	// delete the coarseMeshManager
 	if(_CoarseMeshManager)
 	{
 		delete _CoarseMeshManager;
-		_CoarseMeshManager= NULL;
+		_CoarseMeshManager = nullptr;
 	}
 
 	if(_GlobalInstanceGroup)
 	{
 		delete _GlobalInstanceGroup;
-		_GlobalInstanceGroup = NULL;
+		_GlobalInstanceGroup = nullptr;
 	}
 
 	// delete the play list
@@ -390,12 +419,17 @@ void	CScene::endPartRender(bool keepTrav)
 	_NextRenderProfile= false;
 
 	IDriver *drv = getDriver();
-	drv->activeVertexProgram(NULL);
-	drv->activePixelProgram(NULL);
-	drv->activeGeometryProgram(NULL);
+	drv->activeVertexProgram(nullptr);
+	drv->activePixelProgram(nullptr);
+	drv->activeGeometryProgram(nullptr);
 
-	// Ensure nothing animates on subsequent renders
-	_EllapsedTime = 0.f;
+	// Ensure nothing animates on subsequent renders (but keep for stereo second eye)
+	if (!keepTrav)
+	{
+		_EllapsedTime = 0.f;
+		for (uint kind = 0; kind < NumAnimateKinds; ++kind)
+			m_AnimateEllapsedTime[kind] = 0.f;
+	}
 
 	/*
 	uint64 total = PSStatsRegisterPSModelObserver +
@@ -580,12 +614,20 @@ void	CScene::renderPart(UScene::TRenderPart rp, bool	doHrcPass, bool doTrav, boo
 	if (_RenderedPart == UScene::RenderNothing)
 	{
 		RenderTrav.clearWaterModelList();
+		_FirstFlare = nullptr;
 
-		if (doTrav)
+		// A scene that is never animated (the canopy scene of the client) has no frames of its
+		// own: every render that is not auxiliary begins one
+		if (_FirstAnimateCall && !isAuxiliaryRender())
+			++_FrameId;
+
+		// Update system time once per real frame
+		if (_FrameId != _LastRenderFrameId)
 		{
+			_LastRenderFrameId = _FrameId;
+
 			// update water envmap
 			//updateWaterEnvmap();
-			_FirstFlare = NULL;
 
 			double fNewGlobalSystemTime = NLMISC::CTime::ticksToSecond(NLMISC::CTime::getPerformanceTime());
 			if(_GlobalSystemTime==0)
@@ -626,6 +668,21 @@ void	CScene::renderPart(UScene::TRenderPart rp, bool	doHrcPass, bool doTrav, boo
 		else
 			HrcTrav._MovingObjects.clear();
 
+		// The camera the frame is seen from, taken at the frame's first render that knows it. A
+		// water reflection of this scene knows the camera it mirrors. Another auxiliary render
+		// (a reflection of another scene, an envmap face) sees this scene through a camera of its
+		// own, and the real one is not known here.
+		CCamera *frameCamera = nullptr;
+		if (_WaterReflectionManager.isRenderingReflection())
+			frameCamera = _WaterReflectionManager.getMirroredCamera();
+		else if (!isAuxiliaryRender())
+			frameCamera = CurrentCamera;
+		if (frameCamera && m_FrameViewFrameId != _FrameId)
+		{
+			m_FrameViewFrameId = _FrameId;
+			m_FrameViewMatrix = frameCamera->getWorldMatrix().inverted();
+		}
+
 		// Set Cam World Matrix for all trav that need it
 		ClipTrav.setCamMatrix(CurrentCamera->getWorldMatrix());
 		RenderTrav.setCamMatrix (CurrentCamera->getWorldMatrix());
@@ -640,14 +697,11 @@ void	CScene::renderPart(UScene::TRenderPart rp, bool	doHrcPass, bool doTrav, boo
 		// loadBalance
 		LoadBalancingTrav.traverse();
 
-		if (doTrav)
+		// Animate particles once per frame (_RequestParticlesAnimate is set in animate(), cleared after use)
+		if (_RequestParticlesAnimate)
 		{
-			//
-			if (_RequestParticlesAnimate)
-			{
-				_ParticleSystemManager.processAnimate(_EllapsedTime); // deals with permanently animated particle systems
-				_RequestParticlesAnimate = false;
-			}
+			_ParticleSystemManager.processAnimate(getEllapsedTime(UScene::AnimateParticles));
+			_RequestParticlesAnimate = false;
 		}
 
 		// Light
@@ -665,25 +719,18 @@ void	CScene::renderPart(UScene::TRenderPart rp, bool	doHrcPass, bool doTrav, boo
 	// render flare
 	if (rp & UScene::RenderFlare)
 	{
-		if (doTrav)
+		if (_FirstFlare)
 		{
-			if (_FirstFlare)
+			IDriver *drv = getDriver();
+			CFlareModel::updateOcclusionQueryBegin(drv);
+			CFlareModel	*currFlare = _FirstFlare;
+			do
 			{
-				IDriver *drv = getDriver();
-				CFlareModel::updateOcclusionQueryBegin(drv);
-				CFlareModel	*currFlare = _FirstFlare;
-				do
-				{
-					currFlare->updateOcclusionQuery(drv);
-					currFlare = currFlare->Next;
-				}
-				while(currFlare);
-				CFlareModel::updateOcclusionQueryEnd(drv);
+				currFlare->updateOcclusionQuery(drv);
+				currFlare = currFlare->Next;
 			}
-		}
-		else
-		{
-			_FirstFlare = NULL;
+			while(currFlare);
+			CFlareModel::updateOcclusionQueryEnd(drv);
 		}
 	}
 	_RenderedPart = (UScene::TRenderPart) (_RenderedPart | rp);
@@ -766,7 +813,7 @@ CTransformShape	*CScene::createInstance(const string &shapeName)
 		_ShapeBank->load( shapeName );
 		if (_ShapeBank->getPresentState( shapeName ) != CShapeBank::Present)
 		{
-			return NULL;
+			return nullptr;
 		}
 	}
 	// Then create a reference to the shape
@@ -777,10 +824,10 @@ CTransformShape	*CScene::createInstance(const string &shapeName)
 #if defined(__GNUC__) && __GNUC__ < 3
 	CMeshBase *pMB = pTShp ? (CMeshBase*)((IShape*)(pTShp->Shape)) : NULL;
 #else // not GNUC
-	CMeshBase *pMB = pTShp ? dynamic_cast<CMeshBase*>((IShape*)(pTShp->Shape)) : NULL;
+	CMeshBase *pMB = pTShp ? dynamic_cast<CMeshBase*>((IShape*)(pTShp->Shape)) : nullptr;
 #endif // not GNUC
 	CMeshBaseInstance *pMBI = dynamic_cast<CMeshBaseInstance*>( pTShp );
-	if( ( pMB != NULL ) && ( pMBI != NULL ) )
+	if( ( pMB != nullptr) && ( pMBI != nullptr) )
 	{
 		// Init lightmap information
 		pMBI->initAnimatedLightIndex (*this);
@@ -810,7 +857,7 @@ CTransformShape	*CScene::createInstance(const string &shapeName)
 	}
 
 	CLandscapeModel *pLM = dynamic_cast<CLandscapeModel*>( pTShp );
-	if( pLM != NULL )
+	if( pLM != nullptr)
 	{
 		// Init lightmap information
 		pLM->Landscape.initAnimatedLightIndex (*this);
@@ -826,22 +873,22 @@ void CScene::createInstanceAsync(const string &shapeName, CTransformShape **pIns
 	// We must attach a bank to the scene (a ShapeBank handle the shape caches and
 	// the creation/deletion of the instances)
 	nlassert( _ShapeBank != NULL );
-	*pInstance = NULL;
+	*pInstance = nullptr;
 	// Add the instance request
 	_WaitingInstances.insert(TWaitingInstancesMMap::value_type(shapeName,pInstance));
 	// If the shape is not present in the bank
 	if (_ShapeBank->getPresentState( shapeName ) != CShapeBank::Present)
 	{
 		// Load it from file asynchronously
-		_ShapeBank->loadAsync( toLowerAscii(shapeName), getDriver(), position, NULL, selectedTexture);
+		_ShapeBank->loadAsync( toLowerAscii(shapeName), getDriver(), position, nullptr, selectedTexture);
 	}
 }
 
 // ***************************************************************************
 void CScene::deleteInstance(CTransformShape *pTrfmShp)
 {
-	IShape *pShp = NULL;
-	if( pTrfmShp == NULL )
+	IShape *pShp = nullptr;
+	if( pTrfmShp == nullptr)
 		return;
 
 	pShp = pTrfmShp->Shape;
@@ -859,7 +906,16 @@ void CScene::deleteInstance(CTransformShape *pTrfmShp)
 // ***************************************************************************
 void CScene::animate( TGlobalAnimationTime atTime )
 {
+	animate(atTime, UScene::AnimateAll);
+}
+
+// ***************************************************************************
+void CScene::animate(TGlobalAnimationTime atTime, uint32 flags)
+{
+	++_FrameId;
+
 	// todo hulud remove
+	const bool firstCall = _FirstAnimateCall;
 	if (_FirstAnimateCall)
 	{
 		_InitTime = atTime;
@@ -867,6 +923,8 @@ void CScene::animate( TGlobalAnimationTime atTime )
 		// dummy value for first frame
 		_EllapsedTime = 0.01f ;
 		_FirstAnimateCall = false ;
+		// the animated lightmaps start at the time of the first call, named or not
+		m_LightmapTime = atTime;
 	}
 	else
 	{
@@ -877,9 +935,33 @@ void CScene::animate( TGlobalAnimationTime atTime )
 		_EllapsedTime = fabsf(_EllapsedTime);
 		_RealTime = atTime ;
 		_CurrentTime += _EllapsedTime;
+		// the animated lightmaps take the time given less the time they were left out: left out, they stand still and
+		// the offset grows with the time given
+		if (flags & UScene::AnimateLightmaps)
+			m_LightmapTime = atTime - m_LightmapTimeOffset;
+		else
+			m_LightmapTimeOffset = atTime - m_LightmapTime;
 	}
 
-	_LMAnimsAuto.animate( atTime );
+	// Each kind of animation takes the ellapsed time of this call, or stands still. A kind named again after it was
+	// left out takes the time since the last call, as the others do: the time it stood still is not made up (a
+	// particle system would leap ahead by all of it at once).
+	m_AnimateFlags = flags;
+	for (uint kind = 0; kind < NumAnimateKinds; ++kind)
+	{
+		if (flags & (1u << kind))
+		{
+			m_AnimateEllapsedTime[kind] = _EllapsedTime;
+			if (!firstCall)
+				m_AnimateCurrentTime[kind] += _EllapsedTime;
+		}
+		else
+		{
+			m_AnimateEllapsedTime[kind] = 0.f;
+		}
+	}
+
+	_LMAnimsAuto.animate(m_LightmapTime);
 
 	// Change PointLightFactors of all pointLights in registered Igs.
 	//----------------
@@ -1184,12 +1266,12 @@ CTransform	*CScene::createModel(const CClassId &idModel)
 	if(itModel==_RegModels.end())
 	{
 		nlstop;			// Warning, CScene::registerBasics () has not been called !
-		return NULL;
+		return nullptr;
 	}
 	else
 	{
 		CTransform	*m= (*itModel).Creator();
-		if(!m)	return NULL;
+		if(!m)	return nullptr;
 
 		// Set the owner for the model.
 		m->_OwnerScene= this;
@@ -1223,7 +1305,7 @@ CTransform	*CScene::createModel(const CClassId &idModel)
 // ***************************************************************************
 void	CScene::deleteModel(CTransform *model)
 {
-	if(model==NULL)
+	if(model == nullptr)
 		return;
 
 	// No model delete during the render
@@ -1448,7 +1530,7 @@ void			CScene::setShadowMapMaxCasterAround(uint num)
 CInstanceGroup *CScene::findCameraClusterSystemFromRay(CInstanceGroup *startClusterSystem,
 											   const NLMISC::CVector &startPos, NLMISC::CVector &endPos)
 {
-	CInstanceGroup	*resultCS= NULL;
+	CInstanceGroup	*resultCS = nullptr;
 
 	CClipTrav	&clipTrav= getClipTrav();
 
@@ -1510,7 +1592,7 @@ CInstanceGroup *CScene::findCameraClusterSystemFromRay(CInstanceGroup *startClus
 	// In this case, ensure the Camera position in a cluster
 	if(possibleClusterSystem.empty())
 	{
-		CCluster	*bestCluster= NULL;
+		CCluster	*bestCluster = nullptr;
 		float		shortDist= FLT_MAX;
 
 		for(i=0;i<vClusterVisited.size();i++)
@@ -1551,12 +1633,12 @@ CInstanceGroup *CScene::findCameraClusterSystemFromRay(CInstanceGroup *startClus
 	// **** From each possible clusterSystem, select the one that is the lower in hierarchy
 	// common case
 	if(possibleClusterSystem.empty())
-		resultCS= NULL;
+		resultCS = nullptr;
 	else if(possibleClusterSystem.size()==1)
 	{
 		// if it is the rootCluster set NULL (should have the same behavior but do like standard case)
 		if(possibleClusterSystem[0]==RootCluster->getClusterSystem())
-			resultCS= NULL;
+			resultCS = nullptr;
 		// set this cluster system
 		else
 			resultCS= possibleClusterSystem[0];
@@ -1565,7 +1647,7 @@ CInstanceGroup *CScene::findCameraClusterSystemFromRay(CInstanceGroup *startClus
 	else
 	{
 		// compute the hierarchy level of each cluster system, take the highest
-		CInstanceGroup	*highest= NULL;
+		CInstanceGroup	*highest = nullptr;
 		uint			highestLevel= 0;
 		for(i=0;i<possibleClusterSystem.size();i++)
 		{
@@ -1608,9 +1690,9 @@ void CScene::renderOcclusionTestMeshs()
 {
 	nlassert(RenderTrav.getDriver());
 	RenderTrav.getDriver()->setupViewport(RenderTrav.getViewport());
-	RenderTrav.getDriver()->activeVertexProgram(NULL);
-	RenderTrav.getDriver()->activePixelProgram(NULL);
-	RenderTrav.getDriver()->activeGeometryProgram(NULL);
+	RenderTrav.getDriver()->activeVertexProgram(nullptr);
+	RenderTrav.getDriver()->activePixelProgram(nullptr);
+	RenderTrav.getDriver()->activeGeometryProgram(nullptr);
 	IDriver::TPolygonMode oldPolygonMode = RenderTrav.getDriver()->getPolygonMode();
 	CMaterial m;
 	m.initUnlit();
@@ -1631,14 +1713,47 @@ void CScene::renderOcclusionTestMeshs()
 
 
 // ***************************************************************************
+bool CScene::isAuxiliaryRender()
+{
+	return CWaterReflectionManager::isAnyRenderingReflection() || CWaterEnvMap::isAnyRendering();
+}
+
+// ***************************************************************************
 void CScene::updateWaterEnvMaps(TGlobalAnimationTime time)
 {
 	IDriver *drv = getDriver();
 	nlassert(drv);
 	if (_WaterEnvMap)
 	{
-		_WaterEnvMap->update(time, *drv);
+		const bool recent = _WaterEnvMap->isRecent(time, *drv);
+		// Water shows the envmap: it used it in the last frame (or in this one, when the scene is
+		// animated after this call)
+		if (m_WaterEnvMapUseFrameId + 1 >= _FrameId)
+		{
+			// Its ticks, or all of it at once when it is older than they keep it
+			if (!recent)
+				_WaterEnvMap->invalidate();
+			_WaterEnvMap->update(time, *drv);
+			m_WaterEnvMapShown = true;
+		}
+		else
+		{
+			// No ticks while no water shows it. Water that comes into view shows it while it is as
+			// recent as the ticks keep it, and its own envmap until it is rendered again otherwise.
+			m_WaterEnvMapShown = recent;
+		}
+		m_WaterEnvMapUpdateFrameId = _FrameId;
 	}
+}
+
+// ***************************************************************************
+CWaterEnvMap *CScene::useWaterEnvMap()
+{
+	m_WaterEnvMapUseFrameId = _FrameId;
+	// As this frame's update left it (or the one before, when the scene was animated after the update)
+	if (_WaterEnvMap && m_WaterEnvMapShown && m_WaterEnvMapUpdateFrameId != 0 && m_WaterEnvMapUpdateFrameId + 1 >= _FrameId)
+		return _WaterEnvMap;
+	return nullptr;
 }
 
 

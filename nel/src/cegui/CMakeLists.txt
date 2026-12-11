@@ -1,17 +1,24 @@
 FILE(GLOB SRC *.cpp *.h)
 FILE(GLOB HEADERS ../../include/nel/cegui/*.h)
 
-ADD_LIBRARY(nelceguirenderer SHARED ${HEADERS} ${SRC} nelceguirenderer.def)
+# a module, as nothing links against it: it is loaded at run time by its decorated name (CLibrary), which is the name
+# CMake gives a module on every platform
+ADD_LIBRARY(nelceguirenderer MODULE ${HEADERS} ${SRC} nelceguirenderer.def)
 
-INCLUDE_DIRECTORIES(BEFORE ${FREETYPE_INCLUDE_DIRS})
-INCLUDE_DIRECTORIES(${LIBXML2_INCLUDE_DIR} ${CEGUI_INCLUDE_DIRS})
-TARGET_LINK_LIBRARIES(nelceguirenderer nelmisc nel3d ${CEGUI_LIBRARY})
+TARGET_INCLUDE_DIRECTORIES(nelceguirenderer BEFORE PRIVATE ${FREETYPE_INCLUDE_DIRS})
+TARGET_INCLUDE_DIRECTORIES(nelceguirenderer PRIVATE ${CEGUI_INCLUDE_DIRS})
+TARGET_LINK_LIBRARIES(nelceguirenderer NeL::misc NeL::3d LibXml2::LibXml2 ${CEGUI_LIBRARY})
 NL_DEFAULT_PROPS(nelceguirenderer "NeL, Library: CEGUI Renderer")
 NL_ADD_RUNTIME_FLAGS(nelceguirenderer)
 NL_ADD_LIB_SUFFIX(nelceguirenderer)
 
-ADD_DEFINITIONS(${LIBXML2_DEFINITIONS} -DNEL_CEGUIRENDERER_EXPORTS)
+TARGET_COMPILE_DEFINITIONS(nelceguirenderer PRIVATE NEL_CEGUIRENDERER_EXPORTS)
 
-IF((WITH_INSTALL_LIBRARIES AND WITH_STATIC) OR NOT WITH_STATIC)
-  INSTALL(TARGETS nelceguirenderer RUNTIME DESTINATION ${NL_BIN_PREFIX} LIBRARY DESTINATION ${NL_LIB_PREFIX} ARCHIVE DESTINATION ${NL_LIB_PREFIX} COMPONENT libraries)
+IF(WITH_INSTALL_LIBRARIES OR NOT WITH_STATIC)
+  # a module is installed as a LIBRARY on Windows too: next to the programs there, where the DLL was
+  IF(WIN32)
+    INSTALL(TARGETS nelceguirenderer LIBRARY DESTINATION ${NL_BIN_PREFIX} COMPONENT libraries)
+  ELSE()
+    INSTALL(TARGETS nelceguirenderer LIBRARY DESTINATION ${NL_LIB_PREFIX} COMPONENT libraries)
+  ENDIF()
 ENDIF()

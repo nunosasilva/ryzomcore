@@ -45,7 +45,7 @@ namespace NLGUI
 		prop = xmlGetProp(cur, (const xmlChar *) "selected");
 		if (!prop)
 		{
-			nlwarning((ownerId + " : Couldn't read 'selected' field").c_str());
+			nlwarning("%s", (ownerId + " : Couldn't read 'selected' field").c_str());
 			return false;
 		}
 		owner->relativeSInt64Read(CurrSelected, "selected", prop, "0");
@@ -268,8 +268,8 @@ namespace NLGUI
 	xmlNodePtr CViewBitmapCombo::serialize( xmlNodePtr parentNode, const char *type ) const
 	{
 		xmlNodePtr node = CViewBase::serialize( parentNode, type );
-		if( node == NULL )
-			return NULL;
+		if( node == nullptr)
+			return nullptr;
 
 		xmlSetProp( node, BAD_CAST "type", BAD_CAST "bitmap_combo" );
 
@@ -383,7 +383,7 @@ namespace NLGUI
 	//=======================================================================================
 	const std::string *CViewBitmapCombo::getTex(const TStringArray &array,uint index)
 	{
-		if (array.empty()) return NULL;
+		if (array.empty()) return nullptr;
 		return &array[index % array.size()];
 	}
 

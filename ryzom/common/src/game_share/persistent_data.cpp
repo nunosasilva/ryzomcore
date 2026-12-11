@@ -44,7 +44,7 @@
 using namespace NLMISC;
 using namespace std;
 
-CPdrTokenRegistry *CPdrTokenRegistry::_Instance = NULL;
+CPdrTokenRegistry *CPdrTokenRegistry::_Instance = nullptr;
 
 
 //-------------------------------------------------------------------------
@@ -282,9 +282,14 @@ uint16 CPersistentDataRecord::addString(const string& name)
 	}
 }
 
+// what lookupString() gives for a string table without entries
+static const NLMISC::CSString s_NoString;
+
 const NLMISC::CSString& CPersistentDataRecord::lookupString(uint32 idx) const
 {
-	// note that the string table size is never less than 1 as entry 0 is pre-set with the 'invalid string' value
+	// note that the string table size is never less than 1 as entry 0 is pre-set with the 'invalid string' value,
+	// except after fromBuffer() read a buffer that has no strings
+	BOMB_IF(_StringTable.empty(), "Attempting to access an empty string table", return s_NoString);
 	BOMB_IF(idx>=_StringTable.size(),"Attempting to access past end of string table",return lookupString(0));
 	return _StringTable[idx];
 }
@@ -342,7 +347,7 @@ void CPersistentDataRecord::skipData()
 
 CPDRLookupTbl* CPersistentDataRecord::getLookupTbl(uint32 id) const
 {
-	return (id>=_LookupTbls.size())? NULL: _LookupTbls[id];
+	return (id>=_LookupTbls.size()) ? nullptr : _LookupTbls[id];
 }
 
 void CPersistentDataRecord::setLookupTbl(uint32 id, CPDRLookupTbl* tbl)
@@ -353,7 +358,7 @@ void CPersistentDataRecord::setLookupTbl(uint32 id, CPDRLookupTbl* tbl)
 		// make sure the lookup table id is valid
 		nlassert(id<CPDRLookupTbl::getNumLookupTableClasses());
 		// grow the container
-		_LookupTbls.resize(CPDRLookupTbl::getNumLookupTableClasses(),NULL);
+		_LookupTbls.resize(CPDRLookupTbl::getNumLookupTableClasses(), nullptr);
 	}
 
 	// make sure we don't already have a lookup table allocated for this slot
@@ -762,6 +767,13 @@ bool CPersistentDataRecord::writeToBinFile(const std::string &fileName)
 		DROP(NLMISC::toString("Failed to write output file: %s", fileName.c_str()),return false);
 	}
 
+	// the file is written once it is closed: what the stream has buffered is written there
+	if (!f.close())
+	{
+		nlwarning("Failed to write output file: %s", fileName.c_str());
+		return false;
+	}
+
 	// rewind the read pointer 'cos it's at the end of file
 	rewind();
 
@@ -789,6 +801,13 @@ bool CPersistentDataRecord::writeToTxtFile(const std::string &fileName,TStringFo
 	catch(...)
 	{
 		DROP(NLMISC::toString("Failed to write output file: %s", fileName.c_str()), return false);
+	}
+
+	// the file is written once it is closed: what the stream has buffered is written there
+	if (!f.close())
+	{
+		nlwarning("Failed to write output file: %s", fileName.c_str());
+		return false;
 	}
 
 	// rewind the read pointer 'cos it's at the end of file
@@ -862,7 +881,8 @@ bool CPersistentDataRecord::fromBuffer(const char *src, uint32 bufferSize)
 
 	DROP_IF(version>0,"PDR ERROR: Wrong file format version!",clear();return false);
 	DROP_IF(totalSize!=bufferSize,"PDR ERROR: Invalid source data",clear();return false);
-	DROP_IF(totalSize!=offset+tokenCount*sizeof(TToken)+argCount*sizeof(uint32)+stringsSize,"PDR ERROR: Invalid source data",clear();return false);
+	// counted in 64 bits, a sum of counts from the buffer must not wrap around to the buffer size
+	DROP_IF((uint64)totalSize != (uint64)offset + (uint64)tokenCount * sizeof(TToken) + (uint64)argCount * sizeof(uint32) + stringsSize, "PDR ERROR: Invalid source data", clear(); return false);
 
 	// READ the tokens
 	{
@@ -878,9 +898,11 @@ bool CPersistentDataRecord::fromBuffer(const char *src, uint32 bufferSize)
 		READBUF(uint32,argCount,&_ArgTable[0]);
 	}
 
-	// READ the string table data
-	_StringTable.resize(stringCount);
+	// READ the string table data: each string takes at least its terminator, a count that does not fit
+	// in the string data is refused before the table is allocated
 	DROP_IF( (stringsSize==0) != (stringCount==0) , "PDR ERROR: Invalid string table parameters", clear(); return false);
+	DROP_IF(stringCount > stringsSize, "PDR ERROR: Invalid string table parameters", clear(); return false);
+	_StringTable.resize(stringCount);
 
 	if (stringCount!=0)
 	{
@@ -946,7 +968,7 @@ bool CPersistentDataRecord::fromXML(const std::string& s)
 	H_AUTO(CPersistentDataRecordFromXML);
 
 	// we need to treat our input data as a CSString - we static cast because CSStrings are not supposed
-	// to contain any data of their own - they are just a fonctionality wrapper round a std::string
+	// to contain any data of their own - they are just a functionality wrapper round a std::string
 	nlctassert(sizeof(string)==sizeof(CSString));
 	const CSString& buff= static_cast<const CSString&>(s);
 	uint32 len=(uint32)s.size();
@@ -1098,13 +1120,13 @@ bool CPersistentDataRecord::fromBuffer(NLMISC::IStream& stream)
 
 	// try with a CMemStream
 	CMemStream *memStream = dynamic_cast<CMemStream*>(&stream);
-	if (memStream != NULL)
+	if (memStream != nullptr)
 	{
 		return fromBuffer((const char *)(memStream->buffer()+memStream->getPos()), memStream->length()-memStream->getPos());
 	}
 	// try with a IFile
 	NLMISC::CIFile *fileStream = dynamic_cast<NLMISC::CIFile*>(&stream);
-	if (fileStream != NULL)
+	if (fileStream != nullptr)
 	{
 		return fromStream(*fileStream, fileStream->getFileSize());
 	}
@@ -1259,7 +1281,7 @@ uint32 CPDRLookupTbl::getNumLookupTableClasses()
 CPdrTokenRegistry* CPdrTokenRegistry::getInstance()
 {
 	// first time the method is called instantiate the singleton object
-	if (_Instance==NULL)
+	if (_Instance == nullptr)
 		_Instance= new CPdrTokenRegistry;
 
 	// return the pointer to our singleton
@@ -1270,7 +1292,7 @@ void CPdrTokenRegistry::releaseInstance()
 {
 	if( _Instance )
 		delete _Instance;
-	_Instance = NULL;
+	_Instance = nullptr;
 }
 
 

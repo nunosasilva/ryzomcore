@@ -56,7 +56,7 @@ public :
 private:
 	
 	/// Internal use
-	virtual void operator()(const NLMISC::CEvent& event);
+	virtual void operator()(const NLMISC::CEvent& event) NL_OVERRIDE;
 
 	/// moving mode
 	TMoveMode _Mode;
@@ -198,6 +198,17 @@ public:
 		_CurrentTime = time;
 	}
 
+	sint64 deltaTimeInMilliseconds() const
+	{
+		return _CurrentTime - _LastTime;
+	}
+
+	float deltaTimeInSeconds() const
+	{
+		return deltaTimeInMilliseconds() * 0.001f;
+	}
+
+
 	void changeControlMode()
 	{
 		_MouseFree = ! _MouseFree;
@@ -208,6 +219,9 @@ public:
 		else
 		{
 			_Scene->getDriver()->showCursor(false);
+			// the cursor moved freely meanwhile, so the next mouse event only puts it back in the middle
+			_CursorInit = false;
+			_Scene->getDriver()->setMousePos(0.5f, 0.5f);
 		}	
 	}
 		

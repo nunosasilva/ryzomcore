@@ -1,5 +1,5 @@
 // Ryzom - MMORPG Framework <http://dev.ryzom.com/projects/ryzom/>
-// Copyright (C) 2010-2019  Winch Gate Property Limited
+// Copyright (C) 2010-2022  Winch Gate Property Limited
 //
 // This source file has been modified by the following contributors:
 // Copyright (C) 2013  Laszlo KIS-ADAM (dfighter) <dfighter1985@gmail.com>
@@ -58,6 +58,12 @@
 #include "../ingame_database_manager.h"
 
 #include "nel/gui/lua_manager.h"
+
+namespace NLMISC
+{
+struct CParsedCommand;
+class CLog;
+}
 
 //the network database node
 extern CCDBSynchronised IngameDbMngr;
@@ -129,11 +135,14 @@ public:
 	/// Singleton method : Get the unique interface loader instance
 	static CInterfaceManager* getInstance();
 
+	/// Whether the instance exists, for code that must not create it
+	static bool hasInstance() { return _Instance != nullptr; }
+
 	/// Destroy singleton
 	static void destroy ();
 
 	/// Destructor
-	~CInterfaceManager();
+	~CInterfaceManager() NL_OVERRIDE;
 
 	/**
 	 * High level
@@ -228,15 +237,11 @@ public:
 	// Save config to default location, if verbose is true, display message in game sysinfo
 	bool saveConfig (bool verbose = false);
 	bool saveConfig (const std::string &filename);
-	// delete the user config (give the player ident fileName)
-	bool deletePlayerConfig (const std::string &playerFileIdent);
 
 	// Save keys to default location, if verbose is true, display message in game sysinfo
 	bool saveKeys (bool verbose = false);
 	// Save the keys config file
 	bool saveKeys (const std::string &filename);
-	// delete the user Keysconfig (give the player ident fileName)
-	bool deletePlayerKeys (const std::string &playerFileIdent);
 
 	// Log system (all chat/tell
 	void setLogState(bool state) { _LogState = state; }
@@ -252,8 +257,8 @@ public:
 		virtual bool cbIDStringReceived(std::string &inOut) = 0; // called when string or id is received (return true if valid the change)
 	};
 
-	void addServerString (const std::string &sTarget, uint32 id, IStringProcess *cb = NULL);
-	void addServerID (const std::string &sTarget, uint32 id, IStringProcess *cb = NULL);
+	void addServerString (const std::string &sTarget, uint32 id, IStringProcess *cb = nullptr);
+	void addServerID (const std::string &sTarget, uint32 id, IStringProcess *cb = nullptr);
 	void processServerIDString();
 
 	/// Control specific
@@ -280,7 +285,7 @@ public:
 
 
 	/// Handle The Event. return true if the interfaceManager catch it and if must not send to the Game Action Manager
-	bool handleEvent (const NLGUI::CEventDescriptor &eventDesc);
+	bool handleEvent (const NLGUI::CEventDescriptor &eventDesc) NL_OVERRIDE;
 
 	// InGame ContextMenu
 	void launchContextMenuInGame (const std::string &nameOfCM);
@@ -300,19 +305,21 @@ public:
 	void		  displaySystemInfo(const std::string &str, const std::string &Category = "SYS");
 	NLMISC::CRGBA getSystemInfoColor(const std::string &Category = "SYS");
 
-	void setupOptions();
+	void setupOptions() NL_OVERRIDE;
 
 	/** Open a MessageBox. this is a simple ModalWindow with a Ok button
 	 *	ui:interface:message_box must be defined in xml, with a "text" ViewText son
+	 *	The text is shown as it is written (a translated text has the case its language wants, and a
+	 *	name or a path has its own), unless another case mode is given.
 	 */
-	void	messageBox(const std::string &text, const std::string &masterGroup="ui:interface", TCaseMode caseMode = CaseFirstSentenceLetterUp);
+	void	messageBox(const std::string &text, const std::string &masterGroup="ui:interface", TCaseMode caseMode = CaseNormal);
 	/** Open a MessageBox. this is a simple ModalWindow with a Ok and a HELP button.
 	 *  The help button with open a browser on ryzom.com faq
 	 *	ui:interface:message_box_with_help must be defined in xml, with a "text" ViewText son
 	 */
 	void	messageBoxWithHelp(const std::string &text, const std::string &masterGroup="ui:interface",
 							   const std::string &ahOnOk = std::string(), const std::string &paramsOnOk= std::string(),
-							   TCaseMode caseMode = CaseFirstSentenceLetterUp);
+							   TCaseMode caseMode = CaseNormal);
 
 	/** Open a MessageBox with validation question. this is a simple ModalWindow with a Ok / Cancel button
 	 *	ui:interface:valid_message_box must be defined in xml, with a "text" ViewText son, and a "ok" button
@@ -383,6 +390,8 @@ public:
 	// @{
 	/// For debug: dump in the sysinfo and nlwarning state of lua. detail range from 0 to 2 (clamped).
 	void dumpLuaState(uint detail);
+	// display a string in SysInfo and nlinfo
+	void	dumpLuaString(const std::string &str);
 	// @}
 
 	// Get the list of InGame XML Interface files, with any AddOn ones
@@ -415,7 +424,7 @@ public:
 	bool	isItemCaracRequirementMet(CHARACTERISTICS::TCharacteristics type, sint32 value)
 	{
 		// carac requirement?
-		if( type < (int)CHARACTERISTICS::NUM_CHARACTERISTICS)
+		if( (uint)type < CHARACTERISTICS::NUM_CHARACTERISTICS) // unsigned: the enum may be signed and the value comes from the server
 			return value <= _CurrentPlayerCharac[type];
 		// no carac requirement => ok
 		else
@@ -425,7 +434,7 @@ public:
 	// get Player Carac
 	sint32	getCurrentPlayerCarac(CHARACTERISTICS::TCharacteristics type)
 	{
-		if( type < (int)CHARACTERISTICS::NUM_CHARACTERISTICS)
+		if( (uint)type < CHARACTERISTICS::NUM_CHARACTERISTICS)
 			return _CurrentPlayerCharac[type];
 		else
 			return 0;
@@ -447,8 +456,20 @@ public:
 	static char* getTimestampHuman(const char* format = "[%H:%M:%S] ");
 
 	/** Parses any tokens in the utf-8 string like $t$ or $g()$
+	 * For text that is shown or sent. A command line goes through parseCommandLineWithTokens().
 	 */
 	static bool parseTokens(std::string& ucstr);
+
+	/** Splits a command line the player wrote (without the '/') into its commands, as
+	 * NLMISC::ICommand::parseCommandLine does, and puts the values of its chat tokens into the
+	 * split commands: a value is text in an argument, never a part of the command line. An
+	 * argument that its tokens leave empty is dropped. The raw text of a command with values is
+	 * written again from its arguments. The commands are run with
+	 * NLMISC::ICommand::executeParsed.
+	 * False when a token has no value (the player is told), when the line cannot be read or a
+	 * token stands for the name of a command (the log says why); commands is then empty.
+	 */
+	static bool parseCommandLineWithTokens(const std::string &commandLine, std::vector<NLMISC::CParsedCommand> &commands, NLMISC::CLog &log);
 
 // ------------------------------------------------------------------------------------------------
 private:
@@ -476,14 +497,14 @@ private:
 		public:
 			CServerToLocalAutoCopy	&_Owner;
 			CLocalDBObserver(CServerToLocalAutoCopy	&owner) : _Owner(owner) {}
-			virtual void	update(NLMISC::ICDBNode *node)	{_Owner.onLocalChange(node);}
+			virtual void	update(NLMISC::ICDBNode *node) NL_OVERRIDE	{_Owner.onLocalChange(node);}
 		};
 		class CServerDBObserver : public NLMISC::ICDBNode::IPropertyObserver
 		{
 		public:
 			CServerToLocalAutoCopy	&_Owner;
 			CServerDBObserver(CServerToLocalAutoCopy	&owner) : _Owner(owner) {}
-			virtual void	update(NLMISC::ICDBNode *node)	{_Owner.onServerChange(node);}
+			virtual void	update(NLMISC::ICDBNode *node) NL_OVERRIDE	{_Owner.onServerChange(node);}
 		};
 
 		// A node here is a pair Server<->Local
@@ -494,8 +515,8 @@ private:
 			bool			InsertedInUpdateList;
 			CNode()
 			{
-				ServerNode= NULL;
-				LocalNode= NULL;
+				ServerNode = nullptr;
+				LocalNode = nullptr;
 				InsertedInUpdateList= false;
 			}
 		};
@@ -538,7 +559,7 @@ private:
 	class CDBLandmarkObs : public NLMISC::ICDBNode::IPropertyObserver
 	{
 	public:
-		virtual void update(NLMISC::ICDBNode *node);
+		virtual void update(NLMISC::ICDBNode *node) NL_OVERRIDE;
 	};
 
 	// EMOTES
@@ -551,7 +572,7 @@ private:
 		{
 		}
 
-		bool execute(const std::string &rawCommandString, const std::vector<std::string> &args, NLMISC::CLog &log, bool quiet, bool human=true);
+		bool execute(const std::string &rawCommandString, const std::vector<std::string> &args, NLMISC::CLog &log, bool quiet, bool human=true) NL_OVERRIDE;
 
 		uint32 Behaviour; // State id from list.emot
 		uint32 EmoteNb;
@@ -659,8 +680,6 @@ private:
 	// @{
 	// str= printable version of value at stack index
 	void	getLuaValueInfo(std::string &str, sint index);
-	// display a string in SysInfo and nlinfo
-	void	dumpLuaString(const std::string &str);
 	// dump printable version of pair key-index in top of stack. if value is a table, recurs (up to recursTableLevel times)
 	void	dumpLuaKeyValueInfo(uint recursTableLevel, uint tabLevel);
 	// @}

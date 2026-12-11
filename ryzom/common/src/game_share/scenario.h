@@ -1,6 +1,9 @@
 // Ryzom - MMORPG Framework <http://dev.ryzom.com/projects/ryzom/>
 // Copyright (C) 2010  Winch Gate Property Limited
 //
+// This source file has been modified by the following contributors:
+// Copyright (C) 2023  Jan BOON (Kaetemi) <jan.boon@kaetemi.be>
+//
 // This program is free software: you can redistribute it and/or modify
 // it under the terms of the GNU Affero General Public License as
 // published by the Free Software Foundation, either version 3 of the
@@ -32,14 +35,12 @@
 #include "game_share/r2_types.h"
 
 #include "r2_share_itf.h"
+#include "object.h"
 
 //#include "game_share/far_position.h"
 
 namespace R2
 {
-
-
-class CObject;
 class CInstanceMap;
 class CInstanceMap;
 class CIdMaker;
@@ -79,8 +80,8 @@ public:
 
 	void setMaxId(const std::string &eid, sint32 maxId);
 private:
-	/// Id to Object
-	std::map<std::string, CObject*> _Map;
+	/// Id to Object (TRefPtr detects deletion, sets to NULL if object is freed)
+	std::map<std::string, CObject::TRefPtr> _Map;
 
 	//:XXX: Must not be here
 	/// UserId -> maximum id used
@@ -138,8 +139,13 @@ public:
 
 	bool setNode( const std::string& instanceId, const std::string& attrName, CObject* value);
 
+	/// Whether setNode takes the value, without changing anything; a warning says why when it does not.
+	/// Refused: an unknown object, no value, a value of another kind, a tree beyond the reader's limits, and
+	/// an instance id that names a node outside the part of the tree the value replaces.
+	bool canSetNode(const std::string& instanceId, const std::string& attrName, const CObject* value) const;
+
 	bool insertNode(const std::string&  instanceId, const std::string & attrName, sint32 position,
-		const std::string& key, CObject* value);
+		const std::string& key, const CObject::TSmartPtr &value);
 
 	bool eraseNode(const std::string&  instanceId, const std::string & attrName, sint32 position);
 
@@ -197,24 +203,27 @@ private:
 
 	/// Palette used
 	// :XXX: useful?
-	CObject* _Palette;
+	CObject::TSmartPtr _Palette;
 
 /// list of chars
 	/// :XXX: useful?
 	uint32			_Mode;
 
 	// Runtime Data
-	CObject* _BasicBricks;
+	CObject::TSmartPtr _BasicBricks;
 
 
-	CObject* _HighLevel;
+	CObject::TSmartPtr _HighLevel;
 	CInstanceMap* _InstanceMap;
 	TScenarioSessionType _SessionType;
 	uint32 _InitialActIndex;
 	bool _Clean;
 
 
-	struct CHashKeyMD5Less : public std::binary_function<NLMISC::CHashKeyMD5, NLMISC::CHashKeyMD5, bool>
+	struct CHashKeyMD5Less 
+#ifndef NL_CPP17
+		: public std::binary_function<NLMISC::CHashKeyMD5, NLMISC::CHashKeyMD5, bool>
+#endif
 	{
 		bool operator()(const NLMISC::CHashKeyMD5& x, const NLMISC::CHashKeyMD5& y) const { return x.operator<(y); }
 	};
@@ -232,12 +241,15 @@ class CUserComponent
 public: //public type
 	enum TComponentType {Compressed, Dev} ;
 
+	/// Largest compressed or uncompressed body serial() accepts from a peer; a component is a Lua package
+	static const uint32 MaxUserComponentDataLength = 4 * 1024 * 1024;
+
 public://public functions
 	CUserComponent();
 
 	CUserComponent(const std::string &filename,
 		uint8* uncompressedData,  uint32 uncompressedDataLength,
-		uint8* compressedData = 0,  uint32 compressedDataLength = 0
+		uint8* compressedData = nullptr,  uint32 compressedDataLength = 0
 		);
 
 	~CUserComponent();
@@ -295,18 +307,31 @@ public:
 	typedef std::vector< std::pair<std::string, std::string> >  TValues;
 
 public:
-	static std::string AutoSaveSignature;
+	/// The signature of each buffer of the editor this process saved (save/r2_buffer_<character>.dat), by file name:
+	/// the editor reads its own copy back, and a client may play several characters one after the other
+	static std::map<std::string, std::string> AutoSaveSignatures;
 
 public:
 	TValues _Values;
-	CScenarioValidator(CScenarioValidatorLoadSuccededCallback* loadCb = 0 );
+	CScenarioValidator(CScenarioValidatorLoadSuccededCallback* loadCb = nullptr );
 	~CScenarioValidator();
 	bool setScenarioToSave(const std::string& filename, CObject* scenario, const CScenarioValidator::TValues& value, std::string& md5);
 	bool setScenarioToLoad(const std::string& filename, CScenarioValidator::TValues& values, std::string& md5, std::string& signature, bool checkMD5);
 
 	bool applySave(const std::string& signature);
 	void applyLoad(std::string& filename, std::string& body, CScenarioValidator::TValues& values);
+
+	/// The Rules of a header as one of the two words a header carries, "Mastered" or "Masterless", also from the
+	/// translated words older clients wrote and from an empty text (masterless); any other text as it is
+	static std::string normalizeRules(const std::string &rules);
+
+	/// For a file whose header has no Rules (a file of the first editors has no header): the Rules of the scenario
+	/// read last (setScenarioToLoad) from its body, as r2.Version.save writes them, "Mastered" when its AccessRules
+	/// is "strict" and "Masterless" otherwise
+	std::string getRulesOfBody() const;
+
 	std::string getBodyMd5() const { return _BodyMd5; }
+	std::string getFilename() const { return _Filename; }
 
 private:
 	std::string _HeaderBody;
@@ -342,7 +367,7 @@ public:
 
 public:
 	TValues _Values;
-	CUserComponentValidator(CUserComponentValidatorLoadSuccededCallback* loadCb = 0 );
+	CUserComponentValidator(CUserComponentValidatorLoadSuccededCallback* loadCb = nullptr );
 	~CUserComponentValidator();
 	bool setUserComponentToSave(const std::string& filename, const CUserComponentValidator::TValues& value, std::string& md5, const std::string &body);
 	bool setUserComponentToLoad(const std::string& filename, CUserComponentValidator::TValues& values, std::string& md5, std::string& signature, bool checkMD5);

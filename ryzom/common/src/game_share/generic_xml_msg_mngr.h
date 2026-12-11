@@ -27,6 +27,8 @@
 #include "nel/misc/i_xml.h"
 #include "nel/misc/entity_id.h"
 #include "nel/misc/bit_mem_stream.h"
+#include "nel/misc/string_view.h"
+#include "nel/misc/md5.h"
 
 #include <string>
 #include <vector>
@@ -100,9 +102,9 @@ public:
 
 	public:
 		/// Check if node id is valid
-		bool	isValid() const		{ return _Node != NULL; }
+		bool	isValid() const		{ return _Node != nullptr; }
 		/// Check if node has a stream and is ready for further decoding/encoding
-		bool	hasStream() const	{ return _BitMemStream != NULL; }
+		bool	hasStream() const	{ return _BitMemStream != nullptr; }
 		/// Set stream (if not yet has), and return true if node id hadn't a stream yet
 		bool	setStream(NLMISC::CBitMemStream &stream)
 		{
@@ -197,7 +199,7 @@ public:
 	/**
 	 * display
 	 */
-	void	xmlDisplay()	{ if (_Root != NULL) _Root->xmlDisplay(); }
+	void	xmlDisplay()	{ if (_Root != nullptr) _Root->xmlDisplay(); }
 
 	/**
 	 * associate a callback to a message.
@@ -270,7 +272,7 @@ public:
 	 */
 	CNodeId		getNodeId(NLMISC::CBitMemStream &strm)
 	{
-		CNode	*node = _Root == NULL ? NULL : _Root->select(strm);
+		CNode	*node = _Root == nullptr ? nullptr : _Root->select(strm);
 		return CNodeId(node, &strm);
 	}
 
@@ -280,7 +282,7 @@ public:
 	 */
 	CNodeId		getNodeId(NLMISC::CBitMemStream &strm, std::string &name)
 	{
-		CNode	*node = _Root == NULL ? NULL : _Root->select(strm, name);
+		CNode	*node = _Root == nullptr ? nullptr : _Root->select(strm, name);
 		return CNodeId(node, &strm);
 	}
 
@@ -289,8 +291,8 @@ public:
 	 */
 	CNodeId		getNodeId(const std::string &name)
 	{
-		CNode	*node = _Root == NULL ? NULL : _Root->select(name.c_str());
-		return CNodeId(node, NULL);
+		CNode	*node = _Root == nullptr ? nullptr : _Root->select(name.c_str());
+		return CNodeId(node, nullptr);
 	}
 
 	/**
@@ -298,10 +300,11 @@ public:
 	 */
 	CNodeId		getNodeId(const std::string &name, NLMISC::CBitMemStream &strm)
 	{
-		CNode	*node = _Root == NULL ? NULL : _Root->select(name.c_str(), strm);
-		return CNodeId(node, NULL);
+		CNode	*node = _Root == nullptr ? nullptr : _Root->select(name.c_str(), strm);
+		return CNodeId(node, nullptr);
 	}
 
+	// clang-format off
 	/**
 	 * Get the message node name
 	 */
@@ -328,6 +331,98 @@ public:
 	bool					nodeUsesCycle(CNodeId &nodeId)				{ return nodeId._Node->UseCycle; }
 
 	/**
+	 * The signature of a msg.xml, which the frontend sends to its clients for them to compare with that of their own
+	 * file: the MD5 of the file without what declares the stream classes (see removeStreamClasses), so that a
+	 * frontend can declare a class, or move a message to one, without the files of its clients having to follow. A
+	 * file that has nothing of the kind has the signature it always had, the MD5 of the whole file.
+	 * removeCarriageReturns: of the file without its carriage returns as well (a client compares with both).
+	 * The hash is all zero if the file cannot be read.
+	 * A file can name the signature of what it says (see findDeployedSignature): that one is given then, for both
+	 * forms, so that the layout of the file can change without its signature.
+	 */
+	static NLMISC::CHashKeyMD5	getSignature(const std::string &filename, bool removeCarriageReturns);
+
+	/**
+	 * The signature of a database.xml, compared at the same place as that of msg.xml: the MD5 of the file, or of
+	 * the file without its carriage returns; or the one the file names for what it says, as for msg.xml. The hash
+	 * is all zero if the file cannot be read.
+	 */
+	static NLMISC::CHashKeyMD5	getDatabaseSignature(const std::string &filename, bool removeCarriageReturns);
+
+	/**
+	 * The hash of what a msg.xml or database.xml says, whatever its layout: the MD5 of its elements in their order,
+	 * each with its name, its attributes in their order with their values, and its text (CDATA too) with every run
+	 * of white space as one space and none at its ends. The comments, the indentation, the line ends, the spaces
+	 * that align attributes and the way a tag is closed do not count; nor do processing instructions, namespace
+	 * prefixes and declarations, and references in a text to entities of a document type, none of which these
+	 * files have. White space inside the value of an attribute does count. skipStreamClasses: the stream_class
+	 * elements and the stream attributes of a msg.xml do not count either, as its signature leaves them out.
+	 * The hash is all zero if the text is not well-formed XML.
+	 */
+	static NLMISC::CHashKeyMD5	getContentHash(const std::vector<uint8> &text, bool skipStreamClasses);
+
+	/**
+	 * The signature a file names for its content as it is deployed. The clients and frontends that are out compare
+	 * the MD5 of the bytes of msg.xml and database.xml, so the same messages in another layout would not match
+	 * them: those of a release once the file is laid out again, or those of a game that keeps the files in a
+	 * layout of its own. A file names the MD5 that what it says has there, in a comment,
+	 *     <!-- deployed_signature content="<content hash>" md5="<MD5 of the deployed file>" ... -->
+	 * both as 32 hexadecimal digits (getContentHash; for a msg.xml without its stream classes, and the MD5 of the
+	 * file without them). deployed is set, and true returned, when such a comment names `content` (the text is
+	 * searched for it as bytes). A file whose content changed since has another content hash, and no signature
+	 * but that of its bytes: with a change of what the file says, take the comment out, or have it written again
+	 * with the MD5 of the new file. Never the new content hash beside the old MD5, which is that of files that say
+	 * something else.
+	 */
+	static bool					findDeployedSignature(const std::vector<uint8> &text, const NLMISC::CHashKeyMD5 &content, NLMISC::CHashKeyMD5 &deployed);
+
+	/**
+	 * Remove from the text of a msg.xml what declares the stream classes: the lines of the `stream_class` elements,
+	 * the comment in front of them (from a line that starts with `<!-- stream_class` to the line that ends it), and
+	 * the `stream` attributes of the nodes, each with the one space in front of it. What is left is the file as it
+	 * was before, byte for byte, provided they were written that way: each element on a line of its own, each
+	 * attribute after one space.
+	 */
+	static void					removeStreamClasses(std::vector<uint8> &text);
+
+	/**
+	 * Check that a msg.xml declares its stream classes the way removeStreamClasses takes them out. Returns what is
+	 * not written that way, one line of text per fault (none if the file cannot be read): a `stream_class` element,
+	 * a `stream` attribute, or a comment that speaks of `stream_class`, that would stay in the signature, which
+	 * clients without it would then not match; a line that would be left out of the signature with something else
+	 * on it. A file that names the signature of what it says (findDeployedSignature) has nothing to report: its
+	 * bytes do not make its signature.
+	 */
+	static std::vector<std::string>	checkStreamClassesText(const std::string &filename);
+
+	/**
+	 * Get the class of the message node, which says on which stream of protocol level ryzomcore/4.2 the frontend
+	 * sends the message: an index in getStreamClasses(), or CLFECOMMON::NoStreamClass for a message that goes by
+	 * impulse. See game_share/stream_record.h.
+	 */
+	uint8					getNodeStreamClass(CNodeId &nodeId)			{ return nodeId._Node->StreamClass; }
+
+	/**
+	 * The classes the file declares (its `stream_class` elements), by name, in the order of their streams
+	 */
+	const std::vector<std::string>	&getStreamClasses() const			{ return _StreamClasses; }
+
+	/**
+	 * For each of those classes, the bytes above which a message of the class is left out instead of sent (its
+	 * `drop_above` attribute), or 0 for a class of which no message can be left out. The messages of such a class do
+	 * not depend on each other (chat lines); in the others a message that is missing leaves the client without
+	 * something for good.
+	 */
+	const std::vector<uint32>	&getStreamClassDropAbove() const			{ return _StreamClassDropAbove; }
+
+	/**
+	 * The file declares a class twice, without a name or with a `drop_above` that is no number, declares more classes
+	 * than a client allows streams, or has a `stream` attribute that names no class (each fault was logged). The
+	 * frontend stops on that.
+	 */
+	bool					hasStreamClassError() const					{ return _StreamClassError; }
+
+	/**
 	 * Set node user data
 	 */
 	void					setNodeUserData(CNodeId &nodeId, const uint64 &data, uint index=0)	{ nodeId._Node->UserData[index] = data; }
@@ -336,6 +431,7 @@ public:
 	 * Set node user data
 	 */
 	const uint64			&getNodeUserData(CNodeId &nodeId, uint index=0)			{ return nodeId._Node->UserData[index]; }
+	// clang-format on
 
 protected:
 	/**
@@ -347,8 +443,9 @@ protected:
 	class CNode
 	{
 	public:
+		// clang-format off
 		typedef std::vector<CNode*>					TNodes;
-		typedef std::map<std::string, CNode*>		TNodesByName;
+		typedef std::map<std::string, CNode*, NL_SV_LESS> TNodesByName;
 
 		TNodes				Nodes;
 		TNodesByName		NodesByName;
@@ -361,9 +458,13 @@ protected:
 		TMessageFormat		Format;
 		uint				NbBits;
 		TMsgHeaderCallback	Callback;
+		/// The class of the `stream` attribute of the node, or else that of the branch it is in (an index in
+		/// streamClasses, or CLFECOMMON::NoStreamClass)
+		uint8				StreamClass;
+		// clang-format on
 
-		/// Constructor
-		CNode(xmlNodePtr xmlNode, uint32 value);
+		/// Constructor (streamClassError is set if a `stream` attribute in the node or below names no class)
+		CNode(xmlNodePtr xmlNode, uint32 value, uint8 parentStreamClass, const std::vector<std::string> &streamClasses, bool &streamClassError);
 
 		/// Destructor
 		~CNode();
@@ -372,62 +473,65 @@ protected:
 		CNode	*select(const char *name)
 		{
 			CNode					*node = this;
-			std::string				sub;
+			ptrdiff_t				nameIdx = 0;
+			ptrdiff_t				subIdx;
 			TNodesByName::iterator	it;
 
 			for(;;)
 			{
-				sub.resize(0);
-				while (*name != '\0' && *name != ':')
-					sub += *name++;
-				it = node->NodesByName.find(sub);
+				subIdx = nameIdx;
+				while (name[nameIdx] != '\0' && name[nameIdx] != ':')
+					++nameIdx;
+				
+				it = node->NodesByName.find(nlsvf(NLMISC::CStringView(&name[subIdx], nameIdx - subIdx)));
 				if (it == node->NodesByName.end())
 				{
-					nlwarning("Couldn't select node '%s', not found in parent '%s'", sub.c_str(), node->Name.c_str());
-					return NULL;
+					nlwarning("Couldn't select node '%s', not found in parent '%s'", nlsvc(NLMISC::CStringView(&name[subIdx], nameIdx - subIdx)), node->Name.c_str());
+					return nullptr;
 				}
 				node = (*it).second;
-				if (*name == '\0')
+				if (name[nameIdx] == '\0')
 					return node;
-				++name;
+				++nameIdx;
 			}
-			return NULL;
+			return nullptr;
 		}
 
 		/// select node using name, and write bits in stream
 		CNode	*select(const char *name, NLMISC::CBitMemStream &strm)
 		{
 			CNode					*node = this;
-			std::string				sub;
+			ptrdiff_t				nameIdx = 0;
+			ptrdiff_t				subIdx;
 			TNodesByName::iterator	it;
 
 			for(;;)
 			{
-				sub.resize(0);
-				while (*name != '\0' && *name != ':')
-					sub += *name++;
+				subIdx = nameIdx;
+				while (name[nameIdx] != '\0' && name[nameIdx] != ':')
+					++nameIdx;
 
 				if (node->NbBits == 0)
 				{
-					nlwarning("Couldn't select node '%s', parent '%s' has no bit per child", sub.c_str(), node->Name.c_str());
-					return 0;
+					nlwarning("Couldn't select node '%s', parent '%s' has no bit per child", nlsvc(NLMISC::CStringView(&name[subIdx], nameIdx - subIdx)), node->Name.c_str());
+					return nullptr;
 				}
 
-				it = node->NodesByName.find(sub);
+				it = node->NodesByName.find(nlsvf(NLMISC::CStringView(&name[subIdx], nameIdx - subIdx)));
 				if (it == node->NodesByName.end())
 				{
-					nlwarning("Couldn't select node '%s', not found in parent '%s'", sub.c_str(), node->Name.c_str());
-					return NULL;
+					nlwarning("Couldn't select node '%s', not found in parent '%s'", nlsvc(NLMISC::CStringView(&name[subIdx], nameIdx - subIdx)), node->Name.c_str());
+					return nullptr;
 				}
 
 				strm.serialAndLog2((*it).second->Value, node->NbBits);
 
 				node = (*it).second;
-				if (*name == '\0')
+				if (name[nameIdx] == '\0')
 					return node;
-				++name;
+				++nameIdx;
 			}
-			return NULL;
+			return nullptr;
 		}
 
 		/// select node using bits stream
@@ -435,14 +539,14 @@ protected:
 		{
 			CNode	*node = this;
 
-			while (node != NULL && node->NbBits != 0)
+			while (node != nullptr && node->NbBits != 0)
 			{
 				uint32	index = 0;
 				strm.serialAndLog2(index, node->NbBits);
 				if (index >= node->Nodes.size())
 				{
 					nlwarning("Couldn't select node from stream, invalid index %d in parent '%s'", index, node->Name.c_str());
-					return NULL;
+					return nullptr;
 				}
 				node = node->Nodes[index];
 			}
@@ -458,14 +562,14 @@ protected:
 			str.resize(0);
 			bool	first = true;
 
-			while (node != NULL && node->NbBits != 0)
+			while (node != nullptr && node->NbBits != 0)
 			{
 				uint32	index = 0;
 				strm.serialAndLog2(index, node->NbBits);
 				if (index >= node->Nodes.size())
 				{
 					nlwarning("Couldn't select node from stream, invalid index %d in parent '%s'", index, node->Name.c_str());
-					return NULL;
+					return nullptr;
 				}
 				node = node->Nodes[index];
 
@@ -494,8 +598,13 @@ protected:
 	};
 
 protected:
+	// clang-format off
 	CNode	*_Root;
 
+	std::vector<std::string>	_StreamClasses;
+	std::vector<uint32>	_StreamClassDropAbove;
+	bool	_StreamClassError;
+	// clang-format on
 };
 
 

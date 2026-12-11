@@ -1,6 +1,9 @@
 // Ryzom - MMORPG Framework <http://dev.ryzom.com/projects/ryzom/>
 // Copyright (C) 2010  Winch Gate Property Limited
 //
+// This source file has been modified by the following contributors:
+// Copyright (C) 2023  Jan BOON (Kaetemi) <jan.boon@kaetemi.be>
+//
 // This program is free software: you can redistribute it and/or modify
 // it under the terms of the GNU Affero General Public License as
 // published by the Free Software Foundation, either version 3 of the
@@ -46,7 +49,9 @@ public:
 	
 private:
 	struct TFindParameter
+#ifndef NL_CPP17
 	: public std::unary_function<TProfileParameter, bool>
+#endif
 	{
 		std::string _Value;
 		TFindParameter(std::string const& value)
@@ -104,21 +109,22 @@ class CProfileInState
 #endif
 {
 public:
-#ifdef NL_DEBUG
 	CProfileInState()
+	    : _MoveProfile(NULL)
+	    , _ActivityProfile(NULL)
 	{
-		_MoveProfile.setData( this );
-		_ActivityProfile.setData( this );
 	}
-#endif
 	void setMoveProfile(IAIProfileFactory* profile) { _MoveProfile = profile; }
 	IAIProfileFactory* moveProfile() const { return _MoveProfile; }
 	void setActivityProfile(IAIProfileFactory* profile) { _ActivityProfile = profile; }
 	IAIProfileFactory* activityProfile() const { return _ActivityProfile; }
 	
 private:
-	NLMISC::CDbgPtr<IAIProfileFactory> _MoveProfile;
-	NLMISC::CDbgPtr<IAIProfileFactory> _ActivityProfile;
+	// The profile factories are static objects, which live until the process exits, while the states are
+	// only released by the tick release of the service, which several exits skip. Plain pointers: a CDbgPtr
+	// left behind would make the destructor of the factory assert in debug builds.
+	IAIProfileFactory *_MoveProfile;
+	IAIProfileFactory *_ActivityProfile;
 };
 
 /****************************************************************************/

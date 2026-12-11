@@ -158,19 +158,19 @@ public:
 
 public:
 	CGroupMap(const TCtorParam &param);
-	virtual ~CGroupMap();
+	virtual ~CGroupMap() NL_OVERRIDE;
 	// Add a decoration to the map. The map will call the 'onAdd' method. When this object is destroyed, it will call the 'onRemove' method
 	void addDeco(IDeco *deco);
 	// Remove a decoration from the map. This will also call the 'onRemove' method. It is up to the owner to delete it.
 	void removeDeco(IDeco *deco);
 
-	virtual void setActive (bool state);
-	virtual void updateCoords();
-	virtual	void checkCoords();
-	virtual void draw ();
-	virtual bool handleEvent (const NLGUI::CEventDescriptor &event);
-	virtual bool parse(xmlNodePtr cur, CInterfaceGroup * parentGroup);
-	virtual bool getCtrlsUnder (sint32 x, sint32 y, sint32 clipX, sint32 clipY, sint32 clipW, sint32 clipH, std::vector<CCtrlBase*> &vICL);
+	virtual void setActive (bool state) NL_OVERRIDE;
+	virtual void updateCoords() NL_OVERRIDE;
+	virtual	void checkCoords() NL_OVERRIDE;
+	virtual void draw () NL_OVERRIDE;
+	virtual bool handleEvent (const NLGUI::CEventDescriptor &event) NL_OVERRIDE;
+	virtual bool parse(xmlNodePtr cur, CInterfaceGroup * parentGroup) NL_OVERRIDE;
+	virtual bool getCtrlsUnder (sint32 x, sint32 y, sint32 clipX, sint32 clipY, sint32 clipW, sint32 clipH, std::vector<CCtrlBase*> &vICL) NL_OVERRIDE;
 
 	// Name of the map as filled in the ryzom.world file
 	std::string getMap() const;
@@ -290,9 +290,9 @@ public:
 
 
 	// From CInterfaceElement : scale and offset must persist between virtual desktops
-	virtual bool wantSerialConfig() const { return true; }
+	virtual bool wantSerialConfig() const NL_OVERRIDE { return true; }
 	// From CInterfaceElement
-	virtual void serialConfig(NLMISC::IStream &f);
+	virtual void serialConfig(NLMISC::IStream &f) NL_OVERRIDE;
 
 
 	// Server set all valid respawn points
@@ -335,9 +335,9 @@ private:
 		{
 		public:
 			CPolyButton();
-			virtual bool handleEvent (const NLGUI::CEventDescriptor &event);
-			virtual void updateCoords();
-			virtual void draw () {}
+			virtual bool handleEvent (const NLGUI::CEventDescriptor &event) NL_OVERRIDE;
+			virtual void updateCoords() NL_OVERRIDE;
+			virtual void draw () NL_OVERRIDE {}
 			void drawPolyButton();
 			bool build(const NLLIGO::CPrimZone &concavePoly, CGroupMap *pMap, const std::string &sID);
 			bool contains(const NLMISC::CVector2f &pos);
@@ -360,12 +360,12 @@ private:
 				bool					   HandleEvents;
 				bool					   SearchMatch;
 			public:
-				virtual bool handleEvent (const NLGUI::CEventDescriptor& event)
+				virtual bool handleEvent (const NLGUI::CEventDescriptor& event) NL_OVERRIDE
 				{
 					if (!HandleEvents) return false;
 					return CCtrlButton::handleEvent(event);
 				}
-				virtual	bool		isCapturable() const
+				virtual	bool		isCapturable() const NL_OVERRIDE
 				{
 					return HandleEvents;
 				}
@@ -573,6 +573,13 @@ private:
 			CLandMarkOptions Options;
 		};
 		std::vector<SMatchedLandmark> _MatchedLandmarks;
+		// clang-format off
+		// a search result picked on another map of the continent, shown from checkCoords: switching the map rebuilds
+		// the result list, and the button of the click with it
+		SMap				*m_SearchTargetMap;
+		NLMISC::CVector2f	m_SearchTargetPos;
+		std::string			m_SearchTargetName;
+		// clang-format on
 
 	//////////////////////
 	// Respawn handling //
@@ -616,6 +623,8 @@ private:
 	void updateLandMarkList(TLandMarkButtonVect &lm);
 	void updateLandMarkTextList(TLandMarkTextVect &lm);
 	void updateMatchedLandmarks();
+	// point the compass to a search result
+	void showSearchTarget(const std::string &name, const NLMISC::CVector2f &pos);
 	//
 	void removeLandMarks(TLandMarkButtonVect &lm);
 	/** create landmarks from the continent (and remove previous ones)

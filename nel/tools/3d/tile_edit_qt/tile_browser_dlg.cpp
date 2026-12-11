@@ -15,6 +15,7 @@
 // along with this program.  If not, see <http://www.gnu.org/licenses/>.
 
 #include "common.h"
+#include <algorithm>
 
 #include "tile_browser_dlg.h"
 #include "tile_rotation_dlg.h"
@@ -76,7 +77,15 @@ void CTile_browser_dlg::initDialog(const int& tileSetIndex)
 
 	//Layout
     QHBoxLayout *mainLayout = new QHBoxLayout;
-	mainLayout->addWidget(ui.buttonFrame);
+	// the controls scroll when the screen is lower than they are
+	QScrollArea *buttonScrollArea = new QScrollArea;
+	buttonScrollArea->setFrameShape(QFrame::NoFrame);
+	buttonScrollArea->setHorizontalScrollBarPolicy(Qt::ScrollBarAlwaysOff);
+	buttonScrollArea->setWidgetResizable(true);
+	buttonScrollArea->setWidget(ui.buttonFrame);
+	buttonScrollArea->setMinimumWidth(ui.buttonFrame->minimumWidth() + buttonScrollArea->verticalScrollBar()->sizeHint().width());
+	buttonScrollArea->setMaximumWidth(ui.buttonFrame->maximumWidth() + buttonScrollArea->verticalScrollBar()->sizeHint().width());
+	mainLayout->addWidget(buttonScrollArea);
     mainLayout->addWidget(ui.tileBrowserListView);
     setLayout(mainLayout);
 
@@ -85,6 +94,23 @@ void CTile_browser_dlg::initDialog(const int& tileSetIndex)
 	int height = settings.value("browser/height").toInt();
 	if (width > 0 && height > 0)
 		this->resize(width, height);
+
+	// the designed or saved size fits the screen the dialog opens on, with a frame like the one of its parent
+#if QT_VERSION >= QT_VERSION_CHECK(5, 14, 0)
+	QScreen *screen = this->screen();
+#else
+	QScreen *screen = QGuiApplication::primaryScreen();
+#endif
+	if (screen)
+	{
+		QSize frame(0, 0);
+		if (parentWidget())
+		{
+			QWidget *parentWindow = parentWidget()->window();
+			frame = parentWindow->frameGeometry().size() - parentWindow->geometry().size();
+		}
+		this->resize(this->size().boundedTo(screen->availableGeometry().size() - frame));
+	}
 
 	if ( settings.contains("browser/TileType") )
 		tileTypeButtonGroup->button(settings.value("browser/TileType").toInt())->setChecked(true);
@@ -212,7 +238,7 @@ void CTile_browser_dlg::on_actionAddTile_triggered(bool checked)
 	QString selectedFilter;
 	QStringList fileNames = QFileDialog::getOpenFileNames(this, "Choose Bitmap", QString(tileBankBrowser.getAbsPath().c_str()) , "All supported files (*.png;*.tga);;PNG Bitmap (*.png);;Targa Bitmap(*.tga);;All Files (*.*);;", &selectedFilter, options);
 
-	qSort(fileNames.begin(), fileNames.end());
+	std::sort(fileNames.begin(), fileNames.end());
 
 	if (!fileNames.isEmpty())
 	{
@@ -403,7 +429,7 @@ void CTile_browser_dlg::on_batchLoadPushButton_clicked()
 
 	if (!fileName.isEmpty())
 	{
-		QRegExp rx("\\d{2}$");
+		QRegularExpression rx("\\d{2}\\z", QRegularExpression::UseUnicodePropertiesOption);
 		baseName = baseName.remove(rx);
 	
 		

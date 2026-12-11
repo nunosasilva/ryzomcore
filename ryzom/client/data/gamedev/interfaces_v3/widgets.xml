@@ -8,15 +8,15 @@
     <template name="bc_border_text" keep="true" posref="TM TM" posparent="parent" x="0" y="-20" w="-4">
         <group id="#id" posref="#posref" x="#x" y="#y" posparent="#posparent" child_resize_h="true" sizeref="w" w="#w">
             <!--
-                <group id="text" posref="TL TL" x="4" y="-4" child_resize_h="true" sizeref="w" w="-8">
-                        <view type="bitmap" id="bg" sizeref="hw" h="0" w="0" scale="true" texture="W_box_blank.tga"/>
-                        <view type="text_id_formated" format="$t" id="text" textid="#text_id" multi_line="true" fontsize="12" shadow="true" global_color="false"/>
-                </group>
-        -->
+            <group id="text" posref="TL TL" x="4" y="-4" child_resize_h="true" sizeref="w" w="-8">
+                <view type="bitmap" id="bg" sizeref="hw" h="0" w="0" scale="true" texture="W_box_blank.tga"/>
+                <view type="text_id_formated" format="$t" id="text" textid="#text_id" multi_line="true" fontsize="12" shadow="true" global_color="false"/>
+            </group>
+            -->
             <!-- the border -->
             <!--
-                <instance template="thin_bc_border" posparent="text"/>
-                -->
+            <instance template="thin_bc_border" posparent="text"/>
+            -->
         </group>
     </template>
     <template name="bc_border_text2" keep="true" posref="TM TM" posparent="parent" x="0" y="0" w="-4">
@@ -76,6 +76,7 @@
     </template>
     <template name="in_scene_user_info" id="" keep="true">
         <group id="#id" type="in_scene_user_info" header_active="false" options="no_bordure" openable="false" savable="false" resizer="true" movable="false" right_button="false" opened="true" child_resize_w="true" child_resize_h="true" w="0" h="0" win_priority="%win_priority_world_space" posref="BL BM" use_cursor="false">
+
             <group id="right" child_resize_w="true" child_resize_h="true" w="0" x="38" h="158" posref="TL TL" child_resize_hmargin="7">
                 <view type="text" id="info0" posref="TL TL" x="0" y="-7" fontsize="14" shadow="true" hardtext="" color="255 255 255 255" global_color="true" />
                 <view type="text" id="info1" posref="BL TL" posparent="info0" x="0" fontsize="12" shadow="true" hardtext="" color="255 255 255 255" global_color="true" />
@@ -84,18 +85,21 @@
                 <view type="bitmap" id="target" posref="TR TL" posparent="info0" x="4" texture="target.tga" global_color="false" />
                 <view type="bitmap" id="invisible_logo" posref="TR TL" posparent="target" x="2" y="3" scale="true" w="20" h="20" texture="ico_fear.tga" active="false" global_color="false" />
                 <view type="bitmap" id="mission_target" posref="TR TL" posparent="invisible_logo" x="2" y="4" texture="target_mission.tga" global_color="false" />
+
                 <view type="bitmap" id="win_top" posparent="info2" posref="BL TL" y="-8" texture="Infos_top.tga" global_color="true" />
                 <view type="bitmap" id="win_mid" posparent="win_top" posref="BL TL" scale="true" w="70" h="1" texture="Infos_mid.tga" global_color="true" />
                 <view type="bitmap" id="win_bot" posparent="win_mid" posref="BL TL" texture="Infos_bot.tga" global_color="true" />
                 <view type="bitmap" id="win_jauge_mid" posparent="win_bot" posref="TL ML" x="0" y="-2" scale="true" w="128" h="24" texture="Bg_jauge_mid.tga" global_color="true" />
                 <view type="bitmap" id="win_jauge_top" posparent="win_jauge_mid" posref="TL BL" texture="Bg_jauge_top.tga" global_color="true" />
                 <view type="bitmap" id="win_jauge_bot" posparent="win_jauge_mid" posref="BL TL" texture="Bg_jauge_bot.tga" global_color="true" />
+
                 <view type="bitmap" id="bar0" posparent="win_jauge_top" posref="TL TL" x="3" y="-3" scale="true" w="64" h="4" texture="Jauge_fill.tga" color="128 128 128 255" global_color="false" />
                 <view type="bitmap" id="bar1" posparent="bar0" posref="BL TL" x="0" y="-2" scale="true" w="120" h="4" texture="Jauge_fill.tga" color="128 128 128 255" global_color="false" />
                 <view type="bitmap" id="bar2" posparent="bar1" posref="BL TL" x="0" y="-2" scale="true" w="112" h="4" texture="Jauge_fill.tga" color="128 128 128 255" global_color="false" />
                 <view type="bitmap" id="bar3" posparent="bar2" posref="BL TL" x="0" y="-2" scale="true" w="30" h="4" texture="Jauge_fill.tga" color="128 128 128 255" global_color="false" />
                 <view type="bitmap" id="bar4" posparent="bar3" posref="BL TL" x="0" y="-2" scale="true" w="0" h="4" texture="Jauge_fill.tga" color="128 128 128 255" global_color="false" />
             </group>
+
             <ctrl type="sheet" id="guild_logo" posref="TL TR" posparent="right" x="-4" y="-7" slot="false" nature="guild_flag" value="UI:TEMP:GUILD_SHEET" dragable="false" color="255 255 255 255" />
             <view type="bitmap" id="npc_mission_logo" posref="TL TL" slot="false" x="0" color="255 255 255 255" render_layer="1" texture="" global_color="false" />
             <view type="bitmap" id="npc_mission_logo_over" posref="TL TL" slot="false" x="0" color="255 255 255 255" render_layer="2" texture="" global_color="false" />
@@ -104,18 +108,20 @@
                 <view type="bitmap" id="rp_logo_3" posref="TL TL" x="0" w="24" h="24" scale="true" slot="false" color="255 255 255 255" render_layer="1" texture="" active="false" global_color="false" />
                 <view type="bitmap" id="rp_logo_4" posref="TR TL" x="0" w="24" h="24" scale="true" slot="false" posparent="rp_logo_3" color="255 255 255 255" render_layer="1" texture="" active="false" global_color="false" />
             </group>
+
             <group id="right_pvp" posref="BL TL" posparent="right_rp" x="-2" child_resize_w="true" child_resize_h="true" child_resize_wmargin="4"  child_resize_hmargin="4">
                 <group id="top_pvp" posref="TL TL" w="0" h="0" child_resize_w="true" child_resize_h="true" child_resize_wmargin="4" child_resize_hmargin="4">
                     <view type="bitmap" id="pvp_faction_logo" posref="TL TL" active="false" texture="blank.tga" global_color="false" />
                     <view type="bitmap" id="pvp_faction_logo2" posref="TR TL" x="-4" posparent="pvp_faction_logo" active="false" texture="blank.tga" global_color="false" />
                     <view type="bitmap" id="rp_logo_1" posref="TL TL" x="2" y="-2" w="24" h="24" scale="true" slot="false" color="255 255 255 255" render_layer="1" texture="" active="false" global_color="false" />
                     <view type="bitmap" id="rp_logo_2" posref="TR TL" w="24" h="24" scale="true" slot="false" posparent="rp_logo_1" color="255 255 255 255" render_layer="1" texture="" active="false" global_color="false" />
-                </group>
+                 </group>
                 <group id="bottom_pvp" posref="BL TL" posparent="top_pvp" child_resize_w="true" child_resize_h="true" child_resize_wmargin="4" child_resize_hmargin="4">
                     <view type="bitmap" id="pvp_outpost_logo" posref="TL TL" x="2" y="-2" active="false" texture="building_state_24x24.tga" global_color="false" />
                     <view type="bitmap" id="pvp_duel_logo" posref="TR TL" posparent="pvp_outpost_logo" active="false"  texture="pvp_duel.tga" global_color="false" />
-                </group>
+                 </group>
             </group>
+
         </group>
     </template>
     <!-- prototype for fast cloning -->
@@ -346,16 +352,16 @@
     <!-- *  ITEM MENU * -->
     <!-- ************** -->
     <proc id="move_to_bag">
-        <action handler="move_item" params="to=lists|nblist=1|listsheet0=ui:interface:inventory:content:bag:iil:bag_icons" />
+        <action handler="move_item" params="to=lists|nblist=1| listsheet0=ui:interface:inventory:content:bag:iil:bag_icons" />
     </proc>
     <proc id="move_to_pa">
-        <action handler="move_item" params="to=lists|nblist=1|listsheet0=ui:interface:inventory:content:pa@0:iil:bag_icons" />
+        <action handler="move_item" params="to=lists|nblist=1| listsheet0=ui:interface:inventory:content:pa@0:iil:bag_icons" />
     </proc>
     <proc id="move_to_room">
-        <action handler="move_item" params="to=lists|nblist=1|listsheet0=ui:interface:inventory:content:room:iil:bag_icons" />
+        <action handler="move_item" params="to=lists|nblist=1| listsheet0=ui:interface:inventory:content:room:iil:bag_icons" />
     </proc>
     <proc id="move_to_guild">
-        <action handler="move_item" params="to=lists|nblist=1|listsheet0=ui:interface:inventory:content:guild:iil:bag_icons" />
+        <action handler="move_item" params="to=lists|nblist=1| listsheet0=ui:interface:inventory:content:guild:iil:bag_icons" />
     </proc>
     <proc id="move_to_guild2">
         <action handler="move_item" params="to=lists|nblist=1|listsheet0=ui:interface:inventory:content:guild2:iil:bag_icons" />
@@ -405,6 +411,7 @@
         <action id="item_group" name="uimGroup" icon="r2_toolbar_customize_look_small.tga"/>
         <!-- Will be activated and populated in code -->
         <group type="menu" id="item_group_menu" extends="base_menu"></group>
+
     </group>
     <group type="menu" id="item_menu_in_trade" extends="base_menu">
         <action id="item_chat_link" name="uiChatLinkMenuItem" icon="ico_range.tga">
@@ -479,19 +486,9 @@
     </group>
 
     <group type="modal" id="hotbar_choose" options="skin_modal" x="0" y="0" w="194" posref="BL TL" child_resize_h="true" exit_click_out="true" exit_click_l="true">
-        <group type="list_sheet_filter_hotbar_slot" id="list" posref="TL TL" value="%bag" wspace="2" hspace="2" array="false" x="2" y="0" w="194"
-            child_resize_h="true"
-            display_empty_slot="true"
-            onclick_l="inv_drop"
-            params_l="src=ctrl_launch_modal"
-            onclick_r="open_help_auto"
-            lmargin="10" rmargin="6"
-            tmargin="10" bmargin="6"
-            column_max="4"
-            rowmax="6"
-		    maxitem="%max_bag_invslot" >
+        <group type="list_sheet_filter_hotbar_slot" id="list" posref="TL TL" value="%bag" wspace="2" hspace="2" array="false" x="2" y="0" w="194" child_resize_h="true" display_empty_slot="true" onclick_l="inv_drop" params_l="src=ctrl_launch_modal" onclick_r="open_help_auto" lmargin="10" rmargin="6" tmargin="10" bmargin="6" column_max="4" rowmax="6" maxitem="%max_bag_invslot" >
             <!-- the scroll -->
-		    <ctrl style="skin_scroll" id="scroll_row" posref="TL TL" />
+            <ctrl style="skin_scroll" id="scroll_row" posref="TL TL" />
         </group>
     </group>
     <!-- the player buy an item from a bot -->
@@ -552,12 +549,12 @@
         </group>
     </template>
     <template name="elyps" posparent="parent" x="0" y="0" w="110" h="16" posref="TL TL" id="" tooltip="uittPlayerElyps" active="true">
-    <group id="#id" posparent="#posparent" posref="#posref" w="#w" h="#h" x="#x" y="#y" active="#active">
-        <view type="bitmap" id="icone" posref="TL TL" texture="points_atys_24.tga" scale="true" w="16" h="16" global_color="false" />
-        <instance template="box_widget" id="box1" posref="TL TL" sizeref="w" w="-18" h="16" x="18" />
-        <view type="text_number" id="val1" posparent="box1" posref="MR MR" x="-3" y="0" color="135 243 28 255" shadow="true" fontsize="10" value="#value" global_color="false" positive="true" format="true" />
-        <ctrl type="tooltip" id="tt" posparent="box1" posref="TL TL" sizeref="wh" w="0" h="0" tooltip="#tooltip" />
-    </group>
+        <group id="#id" posparent="#posparent" posref="#posref" w="#w" h="#h" x="#x" y="#y" active="#active">
+            <view type="bitmap" id="icone" posref="TL TL" texture="points_atys_24.tga" scale="true" w="16" h="16" global_color="false" />
+            <instance template="box_widget" id="box1" posref="TL TL" sizeref="w" w="-18" h="16" x="18" />
+            <view type="text_number" id="val1" posparent="box1" posref="MR MR" x="-3" y="0" color="135 243 28 255" shadow="true" fontsize="10" value="#value" global_color="false" positive="true" format="true" />
+            <ctrl type="tooltip" id="tt" posparent="box1" posref="TL TL" sizeref="wh" w="0" h="0" tooltip="#tooltip" />
+        </group>
     </template>
     <!-- ********************* -->
     <!-- *     SKILL POINTS  * -->
@@ -575,6 +572,7 @@
             <view type="text_number" id="sp_value" posref="MR ML" posparent="sp_text" x="4" y="0" color="255 255 255 255" shadow="true" fontsize="#fontsize_number" value="#value" global_color="false" />
         </group>
     </template>
+
     <!-- ********************* -->
     <!-- *   FACTION POINTS  * -->
     <!-- ********************* -->
@@ -922,9 +920,11 @@
             <view type="bitmap" id="midcolor" sizeref="wh" posref="MM MM" h="-4" w="-4" scale="true" global_color="false" texture="blank.tga" />
         </group>
     </template>
+
     <!-- Define varaibles for the list sheet of the root brick selection modal-->
     <!--<define id="phrase_brick_selection_max" value_from_code="getPhraseBrickSelectionMax()" />-->
     <variable entry="UI:VARIABLES:CRYSTALBRICKS:$i:SHEET" type="sint32" value="0" size="64" />
+
     <!-- Over Text used for buttons or controls -->
     <group id="context_help" posref="BL BL" child_resize_w="true" child_resize_wmargin="12" child_resize_h="true" child_resize_hmargin="9">
         <instance template="context_help_border"/>
@@ -978,7 +978,9 @@
         <view type="text" id="text" posref="TL TL" y="-6" x="5" color="255 255 255 255" global_color="false" fontsize="10" shadow="true" multi_line="true" multi_line_space="1" line_maxw="300" multi_line_maxw_only="true" />
         <!-- For Cristallized Phrase -->
         <instance template="template_info_list_brick" type="list_sheet_compo_brick" id="list_brick" brickdb="UI:VARIABLES:CRYSTALBRICKS" posparent="text" xcost="230" line_maxw="185" multi_line_maxw_only="true" param_deltax="13" sizeref="none" child_resize_w="true" child_resize_wmargin="13" global_color="false" tx_normal="blank2.tga" />
+
     </group>
+
     <!-- Over Text used for SingleLine TextView that are clamped (group_tree, keys interface....) -->
     <group id="over_extend_view_text" child_resize_w="true" child_resize_h="true" child_resize_wmargin="4" child_resize_hmargin="4" posref="BL BL">
         <!-- System, don'change the ids, nor the posref -->
@@ -1205,20 +1207,14 @@
     <!-- **************** -->
     <!-- *  MESSAGE BOX * -->
     <!-- **************** -->
-    <group type="modal" id="chat_link_tell" active="false" exit_click_out="true" posref="MM MR" w="260" child_resize_h="true"
-        child_resize_hmargin="14" options="skin_modal"
-        on_active="set_keyboard_focus" on_active_params="target=ui:interface:chat_link_tell:receiver:eb|select_all=false"
-        on_deactive="chat_link_tell" on_deactive_params="cancel">
-        <view type="text" id="text" posref="TL TL" x="8" y="-8" color="255 255 255 255" global_color="false" fontsize="12" shadow="true"
-            hardtext="uiTellCmdDest" />
-        <instance template="edit_box_widget" id="receiver" posref="TL TL" x="6" y="-24" child_resize_h="true" w="248"
-            onenter="chat_link_tell" onchange="" max_num_chars="255" entry_type="playername" max_historic="0" enter_loose_focus="false"
-            enter_recover_focus="false" />
+    <group type="modal" id="chat_link_tell" active="false" exit_click_out="true" posref="MM MR" w="260" child_resize_h="true" child_resize_hmargin="14" options="skin_modal" on_active="set_keyboard_focus" on_active_params="target=ui:interface:chat_link_tell:receiver:eb|select_all=false" on_deactive="chat_link_tell" on_deactive_params="cancel">
+        <view type="text" id="text" posref="TL TL" x="8" y="-8" color="255 255 255 255" global_color="false" fontsize="12" shadow="true" hardtext="uiTellCmdDest" />
+        <instance template="edit_box_widget" id="receiver" posref="TL TL" x="6" y="-24" child_resize_h="true" w="248" onenter="chat_link_tell" onchange="" max_num_chars="255" entry_type="playername" max_historic="0" enter_loose_focus="false" enter_recover_focus="false" />
         <instance template="button_ok_cancel" posparent="receiver" posref="BR TR" onclick_ok="chat_link_tell" onclick_cancel="leave_modal" />
     </group>
     <!-- Simple Message Box with just a OK button -->
     <group type="modal" id="message_box" exit_click_out="true" posref="MM MM" w="250" child_resize_h="true" child_resize_hmargin="46" on_enter="leave_modal" options="skin_modal">
-        <view type="text" id="text" posref="TL TL" line_maxw="234" x="8" y="-12" w="0" h="0" color="255 255 255 255" fontsize="12" shadow="true" multi_line="true" multi_line_space="0" case_mode="%case_first_sentence_letter_up" />
+        <view type="text" id="text" posref="TL TL" line_maxw="234" x="8" y="-12" w="0" h="0" color="255 255 255 255" fontsize="12" shadow="true" multi_line="true" multi_line_space="0" case_mode="%case_normal" />
         <ctrl style="button_ok" posref="BM BM" x="0" y="8" onclick_l="leave_modal" hardtext="uittOK" avoid_resize_parent="true" />
     </group>
     <!-- Message Box with just a OK/Browse Faq button -->
@@ -1235,7 +1231,7 @@
         <action handler="" params="" />
     </proc>
     <group type="modal" id="message_box_with_help" exit_click_out="false" posref="MM MM" w="250" child_resize_h="true" child_resize_hmargin="46" on_enter="proc" on_enter_params="proc_message_box_with_help_ok" on_deactive="proc" on_deactive_params="proc_message_box_with_help_ok" escapable="true" options="skin_modal">
-        <view type="text" id="text" posref="TL TL" line_maxw="234" x="8" y="-12" w="0" h="0" color="255 255 255 255" fontsize="12" shadow="true" multi_line="true" multi_line_space="0" case_mode="%case_first_sentence_letter_up" />
+        <view type="text" id="text" posref="TL TL" line_maxw="234" x="8" y="-12" w="0" h="0" color="255 255 255 255" fontsize="12" shadow="true" multi_line="true" multi_line_space="0" case_mode="%case_normal" />
         <ctrl style="button_ok" id="ok" posref="BM BL" x="2" y="8" onclick_l="proc" params_l="proc_message_box_with_help_ok" hardtext="uittOK" avoid_resize_parent="true" />
         <ctrl style="button_ok" id="browse_faq" posref="BM BR" x="-2" y="8" onclick_l="proc" params_l="proc_browse_faq" hardtext="uittBrowseFaq" avoid_resize_parent="true" />
     </group>
@@ -1256,7 +1252,7 @@
         <group id="icon_group" posref="TL TL" x="4" y="-8" w="24" h="24">
             <view type="bitmap" id="icon" posref="MM MM" texture="" global_color="false" />
         </group>
-        <view type="text" id="text" posref="TL TL" line_maxw="270" x="32" y="-12" w="0" h="0" color="255 255 255 255" fontsize="12" shadow="true" multi_line_space="0" multi_line="true" case_mode="%case_first_sentence_letter_up" />
+        <view type="text" id="text" posref="TL TL" line_maxw="270" x="32" y="-12" w="0" h="0" color="255 255 255 255" fontsize="12" shadow="true" multi_line_space="0" multi_line="true" case_mode="%case_normal" />
         <instance template="button_ok_cancel" posref="BM BM" x="0" y="8" onclick_ok="proc" onclick_ok_param="proc_valid_message_box_ok" onclick_cancel="proc" onclick_cancel_param="proc_valid_message_box_cancel" avoid_resize_parent="true" />
     </group>
     <!-- common Style for Message Box For Important Proposal feature (join PVP etc...) -->
@@ -1426,15 +1422,23 @@
                                 <light id="lgt" pos="0.0 25.3 2.48" color="255 255 255" near="1.0" far="4.0" />
                             </scene3d>
                         </group>
+
                         <!-- Item preview 3D window -->
+
                         <group id="item_preview" posref="TL TL" sizeref="w" w="200" h="300" x="0" y="-60">
+
                             <scene3d id="scene_item_preview" sizeref="wh" w="-2" h="-2" posref="TL TL" x="1" curcam="cam_item_preview" user_interaction="true" ambient="128 96 64" sun_ambient="70 70 70" sun_diffuse="255 255 196" sun_specular="0 0 0" sun_direction="-1.0 1.0 -1.0" rotz_factor="0.017" roty_factor="0.005" dist_factor="0.2" camz="10" dist_limit_min="20.0" dist_limit_max="80.0">
+
                                 <character3d id="char" dblink="UI:TEMP:ITEM_PREVIEW:#index" pos="0.0 0.0 -1.8" rot="0.0 0.0 -60.0" anim="1" />
                                 <camera id="cam_item_preview" fov="5" pos="0.0 -40.0 0.0" target="0.0 0.0 -0.85" roll="0" />
+
                                 <light id="back" pos="0.0 28.2 1.6" color="96 64 32" near="1.0" far="4.0" />
                                 <light id="lgt" pos="0.0 25.3 2.48" color="255 255 255" near="1.0" far="4.0" />
+
                             </scene3d>
+
                         </group>
+
                     </group>
                     <ctrl style="skin_scroll" id="sv" posref="TL TL" x="4" y="-4" target_stepy="14" target="text_list" />
                 </group>
@@ -1494,7 +1498,6 @@
             <!-- uses identity(x,@branch) to add an observer on branch -->
         </group>
     </template>
-
     <template name="tguildinv_nbslots_bulk_weight" id="" inv_branch_nb="500" inv_branch="" inv_bulk_max="" posparent="parent" posref="TL TL" x="0" y="0" selected_chest="">
         <group id="#id" sizeref="w" h="16" posref="#posref">
             <group id="bulk_weight" child_resize_w="true" child_resize_wmargin="4" h="16" posref="BR BR" posparent="#posparent">
@@ -1511,8 +1514,8 @@
             <ctrl type="tooltip" id="slots_tt" posparent="slots_nb" sizeref="wh" tooltip="uittInvSlots" />
             <link expr="identity(getGuildInvSlotCounts('#inv_branch', mul(%max_guild_invslot, @#selected_chest), #inv_branch_nb),@#inv_branch)" target="slots_nb:hardtext" />
             <group type="combo_box" id="chest" active="true" child_resize_w="true" child_resize_wmargin="2" h="16" posparent="slots_nb" posref="ML MR" x="-5" linked_to_db="false" on_change="lua" on_change_params="updateChest()">
-				<instance template="combo_box_def1" />
-			</group>
+                <instance template="combo_box_def1" />
+            </group>
             <!-- uses identity(x,@branch) to add an observer on branch -->
         </group>
     </template>
@@ -1576,10 +1579,7 @@
                 tx_normal="w_button_filter_off.tga" tx_pushed="w_button_filter_on.tga" tx_over="" tooltip="uittInventorySearch"
                 onclick_l="inv_search_button" params_l="inv_query_eb" />
             <view type="bitmap" id="bit_inv_search" posref="MM MM" posparent="but_inv_search" texture="w_help_1.tga" global_color="false" color="255 255 255 150" />
-            <instance template="edit_box_widget" id="inv_query_eb" active="false" posref="TR BR" posparent="but_detail" x="0" y="8" w="100" render_layer="9"
-                clear_on_escape="true" enter_recover_focus="false" max_num_chars="20" max_historic="0"
-                onenter="inv_set_search" onchange="inv_set_search"
-                on_focus_lost="inv_search_unfocus" on_focus_lost_params="but_inv_search"/>
+            <instance template="edit_box_widget" id="inv_query_eb" active="false" posref="TR BR" posparent="but_detail" x="0" y="8" w="100" render_layer="9" clear_on_escape="true" enter_recover_focus="false" max_num_chars="20" max_historic="0" onenter="inv_set_search" onchange="inv_set_search" on_focus_lost="inv_search_unfocus" on_focus_lost_params="but_inv_search" />
         </group>
     </template>
     <!-- Link to trig brick action message. don't play when 0 (avoid flying text at startup) -->
@@ -1659,6 +1659,7 @@
             </group>
         </group>
     </template>
+
     <!-- html browsing context -->
     <template name="webig_html" id="html" keep="true" home="" browse_redo="" browse_undo="" browse_refresh="" bg_color="0 0 0 255">
         <group id="#id" type="webig_html" posref="TL TL" home="#home" title_prefix="" sizeref="wh" x="0" y="0" w="0" h="0" background_color="#bg_color" error_color="255 240 48 255" link_color="240 155 100 255" text_color="210 210 210 255" h1_color="255 255 255 255" h2_color="255 255 255 255" h3_color="255 255 255 255" h4_color="255 255 255 255" h5_color="255 255 255 255" h6_color="255 255 255 255" text_font_size="10" h1_font_size="20" h2_font_size="18" h3_font_size="16" h4_font_size="14" h5_font_size="12" h6_font_size="12" paragraph_begin_space="12" multi_line_space_factor="0.25" td_begin_space="0" li_begin_space="4" ul_begin_space="12" li_indent="-10" ul_indent="30" checkbox_bitmap_normal="w_slot_on.tga" checkbox_bitmap_pushed="w_opacity_on.tga" checkbox_bitmap_over="" background_bitmap_view="background_bitmap" browse_next_time="false" form_text_area_group="edit_box_widget_multiline" browse_refresh="#browse_refresh" browse_undo="#browse_undo" browse_redo="#browse_redo">
@@ -1687,17 +1688,20 @@
                 <ctrl style="text_button_header" id="browse_refresh" button_type="push_button" posparent="browse_undo" posref="ML MR" x="-4" y="0" hardtext="uiBrowseRefresh" tooltip="uittBrowseRefresh" onclick_l="lua" params_l="WebBrowser:onClickRefresh()" frozen="true" />
                 <ctrl style="text_button_header" id="browse_home" button_type="push_button" posparent="browse_refresh" posref="ML MR" x="-4" y="0" hardtext="uiBrowseHome" tooltip="uittBrowseHome" onclick_l="lua" params_l="WebBrowser:onClickHome()" />
             </group>
+
             <group id="content" x="0" y="0" w="0" h="0" posref="TL TL">
                 <instance template="webig_html" home="#home" browse_redo="#browse_redo" browse_undo="#browse_undo" browse_refresh="#browse_refresh" />
             </group>
         </group>
     </template>
+
     <!-- html <hr> element -->
     <template name="html_hr" keep="true">
         <group id="sep_gr" posref="ML ML" sizeref="w" w="0" h="0" child_resize_h="true" child_resize_hmargin="12">
             <view type="bitmap" id="hr" posref="MM MM" sizeref="w" w="-2" h="2" inherit_gc_alpha="true" scale="true" texture="blank.tga" global_color="false" />
         </group>
     </template>
+
     <template name="html_form_select_box_menu_widget" keep="true" id="sb">
         <group type="menu" id="#id" posref="BL TL" x="0" y="0" mouse_pos="false" space="2" shadow="false" color="255 255 255 128" color_over="255 255 255 255" color_grayed="0 0 0 255" fontsize="12" highlight_over="255 255 255 128" force_inside_screen="false"></group>
     </template>

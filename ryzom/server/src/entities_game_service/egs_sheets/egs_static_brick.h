@@ -84,7 +84,9 @@ public:
 };
 
 // add params to brick (input for code generator)
-void addParam(const std::string &paramStr, std::vector<TBrickParam::IIdPtr> &params);
+// A property the server does not know, or one with the wrong arguments, is reported with sheetName and left out:
+// it returns false then.
+bool addParam(const std::string &paramStr, std::vector<TBrickParam::IIdPtr> &params, const std::string &sheetName);
 
 /**
  * Faber class for sabrina bricks (for bricks are faber plan mandatory)
@@ -333,6 +335,7 @@ typedef NLMISC::CSmartPtr<CFaber> CFaberPtr;
 class CStaticBrick
 {
 public:	
+	// clang-format off
 	// Target Restrictions
 	TARGET::TTargetRestriction TargetRestriction;
 
@@ -375,8 +378,11 @@ public:
 	/// localisation forced by this brick if any,a phrase cannot have more than one brick setting the localisation (unless they set the same one)
 	SLOT_EQUIPMENT::TSlotEquipment	ForcedLocalisation;
 
-	/// mandatory families
-	std::set<BRICK_FAMILIES::TBrickFamily>	MandatoryFamilies;
+	/// mandatory families, in the order of the sheet: a phrase with this root brick holds one brick for each of them,
+	/// in that order (a double spell has one family twice)
+	std::vector<BRICK_FAMILIES::TBrickFamily>	MandatoryFamilies;
+	/// parameter families, in the order of the sheet: in a phrase this brick is followed by one brick for each of them
+	std::vector<BRICK_FAMILIES::TBrickFamily>	ParameterFamilies;
 	/// optional families
 	std::set<BRICK_FAMILIES::TBrickFamily>	OptionalFamilies;
 	/// credit families
@@ -422,7 +428,12 @@ public:
 	sint32									MinFameValue;
 	/// when false the brick can't be used when player has no item in hand
 	bool									UsableWithEmptyHands;
-	
+	/// a property of the sheet was left out (reported at load): without it the brick would cost nothing or work
+	/// with default values, so what holds it is refused when it is to be used: phrases, item enchantments and consumable
+	/// effects (CPhraseManager::refusesBrokenBricks)
+	bool									HasBadProperty;
+	// clang-format on
+
 public:	
 	/// Constructor
 	CStaticBrick();
@@ -440,7 +451,7 @@ public:
 	void readStaticBrick ( const NLGEORGES::UFormElm &root, const NLMISC::CSheetId &sheetId );
 		
 	// return the version of this class, increments this value when the content of this class has changed
-	inline static uint getVersion () { return 34 + ( SKILLS::NUM_SKILLS << 16 ); } 
+	inline static uint getVersion() { return 35 + (SKILLS::NUM_SKILLS << 16); }
 
 	/// called when the sheet is removed
 	void removed() {}

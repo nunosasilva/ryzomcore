@@ -7,7 +7,7 @@
 # Python port of game data build pipeline.
 # Install to client patch
 # 
-# NeL - MMORPG Framework <http://dev.ryzom.com/projects/nel/>
+# NeL - MMORPG Framework <https://wiki.ryzom.dev/>
 # Copyright (C) 2009-2014  by authors
 #
 # This program is free software: you can redistribute it and/or modify
@@ -24,7 +24,7 @@
 # along with this program.  If not, see <http://www.gnu.org/licenses/>.
 # 
 
-import time, sys, os, shutil, subprocess, distutils.dir_util, argparse
+import time, sys, os, shutil, subprocess, argparse
 sys.path.append("configuration")
 
 parser = argparse.ArgumentParser(description='Ryzom Core - Build Gamedata - Client Patch')
@@ -35,7 +35,7 @@ if os.path.isfile("log.log"):
 	os.remove("log.log")
 log = open("log.log", "w")
 from scripts import *
-from buildsite import *
+from buildsite_local import *
 from tools import *
 
 sys.path.append(WorkspaceDirectory)
@@ -56,9 +56,9 @@ PatchGen = findTool(log, ToolDirectories, PatchGenTool, ToolSuffix)
 printLog(log, "")
 
 # Find **** HARDCODED **** WINDOWS **** tools ... TODO: fix patch_gen tool !!!
-Lzma = findFileMultiDir(log, ToolDirectories + WindowsExeDllCfgDirectories, "lzma.exe")
+Lzma = findFileMultiDir(log, ToolDirectories + ExeDllCfgDirectories, "lzma.exe")
 printLog(log, "LZMA " + Lzma)
-XDelta = findFileMultiDir(log, ToolDirectories + WindowsExeDllCfgDirectories, "xdelta.exe")
+XDelta = findFileMultiDir(log, ToolDirectories + ExeDllCfgDirectories, "xdelta.exe")
 printLog(log, "XDELTA " + XDelta)
 printLog(log, "")
 
@@ -82,8 +82,8 @@ else:
 		printLog(log, "")
 		printLog(log, ">>> Rewrite " + ProductName + ".xml <<<") # because we know better.
 		shutil.move(productXml, productXml + ".old")
-		oldCfg = open(productXml + ".old", "r")
-		cfg = open(productXml, "w")
+		oldCfg = open(productXml + ".old", "r", encoding="utf-8", errors="surrogateescape")
+		cfg = open(productXml, "w", encoding="utf-8", errors="surrogateescape")
 		inCategories = 0
 		for line in oldCfg:
 			if not inCategories:

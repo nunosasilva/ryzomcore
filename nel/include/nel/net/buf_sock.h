@@ -2,7 +2,7 @@
 // Copyright (C) 2010  Winch Gate Property Limited
 //
 // This source file has been modified by the following contributors:
-// Copyright (C) 2014  Jan BOON (Kaetemi) <jan.boon@kaetemi.be>
+// Copyright (C) 2014-2023  Jan BOON (Kaetemi) <jan.boon@kaetemi.be>
 //
 // This program is free software: you can redistribute it and/or modify
 // it under the terms of the GNU Affero General Public License as
@@ -82,7 +82,7 @@ protected:
 	/** Constructor
 	 * \param sock To provide an external socket. Set it to NULL to create it internally.
 	 */
-	CBufSock( CTcpSock *sock=NULL );
+	CBufSock( CTcpSock *sock = nullptr);
 
 	///@name Sending data
 	//@{
@@ -107,7 +107,7 @@ protected:
 	 * \returns False if an error has occurred (e.g. the remote host is disconnected).
 	 * To retrieve the reason of the error, call CSock::getLastError() and/or CSock::errorString()
 	 */
-	bool	flush( uint *nbBytesRemaining=NULL );
+	bool	flush( uint *nbBytesRemaining = nullptr);
 
 	//@}
 
@@ -225,7 +225,7 @@ protected:
 
 
 	/// Connects to the specified addr; set connectedstate to true if no connection advertising is needed
-	void connect( const CInetAddress& addr, bool nodelay, bool connectedstate );
+	void connect(const CInetHost &addr, bool nodelay, bool connectedstate);
 
 	/// Disconnects; set connectedstate to false if no disconnection advertising is needed
 	void disconnect( bool connectedstate );
@@ -281,7 +281,7 @@ protected:
      * \param sock To provide an external socket. Set it to NULL to create it internally.
      * \maxExpectedBlockSize Default value: receiving limited to 10 M per block)
      */
-	CNonBlockingBufSock( CTcpSock *sock=NULL, uint32 maxExpectedBlockSize=10485760 );
+	CNonBlockingBufSock( CTcpSock *sock = nullptr, uint32 maxExpectedBlockSize=10485760 );
 
 	/** Call this method after connecting (for a client connection) to set the non-blocking mode.
 	 * For a server connection, call it as soon as the object is constructed
@@ -365,7 +365,7 @@ protected:
 	}
 
 	/// Returns "SRV " (server)
-	virtual std::string			typeStr() const { return "SRV "; }
+	virtual std::string			typeStr() const NL_OVERRIDE { return "SRV "; }
 
 	/// Fill the sockid and the event type byte at the end of the buffer
 	void						fillSockIdAndEventType( TSockId sockId )

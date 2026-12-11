@@ -33,10 +33,34 @@
 #include "nel/misc/sstring.h"
 
 #include <list>
+#include <string>
+#include <vector>
+#include <algorithm>
 
 //-------------------------------------------------------------------------------------------------
 // UTILITY FUNCTIONS
 //-------------------------------------------------------------------------------------------------
+
+//-----------------------------------------------------------------------------
+/** True when an account holds one of the privileges of a list. Both are names between colons, as the
+ *	privilege columns of an account and the privilege variables of the services have them (":GM:",
+ *	":GM:SGM:"). A name of the account counts when it is a whole name of the list, never when it is a part
+ *	of one: "G" is not in ":GM:SGM:". The case counts. Without a name on either side the answer is false.
+ *	To test for one privilege, give it as the list: hasPrivilegeOfList(privileges, ":DEV:").
+ */
+inline bool hasPrivilegeOfList(const std::string &accountPrivileges, const std::string &privilegeList)
+{
+	std::vector<std::string> held;
+	NLMISC::explode(accountPrivileges, std::string(":"), held, true);
+	std::vector<std::string> listed;
+	NLMISC::explode(privilegeList, std::string(":"), listed, true);
+	for (uint i = 0; i < held.size(); ++i)
+	{
+		if (std::find(listed.begin(), listed.end(), held[i]) != listed.end())
+			return true;
+	}
+	return false;
+}
 
 //-----------------------------------------------------------------------------
 inline std::string capitalize(const std::string & s)
@@ -60,6 +84,17 @@ inline ucstring capitalize(const ucstring & s)
 	return ucstring::makeFromUtf8(capitalize(s.toUtf8()));
 }
 
+inline std::string capitalizeFirst(const std::string &s)
+{
+	if (s.empty())
+		return s;
+
+	std::string res;
+	res.reserve(4);
+	ptrdiff_t i = 0;
+	NLMISC::appendToUpper(res, s, i);
+	return res + s.substr(i);
+}
 
 //-------------------------------------------------------------------------------------------------
 // HANDY MACROS - For forcing the pre-preprocessor to evaluate concatenation operations nicely
@@ -115,8 +150,9 @@ inline ucstring capitalize(const ucstring & s)
 #define ON_BOMB
 
 // info and warning macros
-#define INFO(msg) nlinfo((NLMISC::CSString()<<msg).c_str());
-#define WARN(msg) nlwarning((NLMISC::CSString()<<msg).c_str());
+// The message is built with <<, and is logged as text: it is not a printf format, a % in it is a %.
+#define INFO(msg) nlinfo("%s", (NLMISC::CSString()<<msg).c_str());
+#define WARN(msg) nlwarning("%s", (NLMISC::CSString()<<msg).c_str());
 
 // unconditional abort macros
 #define STOP(msg) { WARN(msg) DEBUG_STOP }
@@ -327,7 +363,7 @@ inline ucstring capitalize(const ucstring & s)
 	class __CCallStackEntry##__LINE__: public ICallStackEntry\
 	{\
 	public:\
-		virtual void displayEntry(NLMISC::CLog& log) const\
+		virtual void displayEntry(NLMISC::CLog& log) const NL_OVERRIDE\
 		{\
 			log.displayNL(">>" __FILE__ ":%d", __LINE__);\
 		}\
@@ -338,7 +374,7 @@ inline ucstring capitalize(const ucstring & s)
 	class __CCallStackEntry##__LINE__: public ICallStackEntry\
 	{\
 	public:\
-		virtual void displayEntry(NLMISC::CLog& log) const\
+		virtual void displayEntry(NLMISC::CLog& log) const NL_OVERRIDE\
 		{\
 			log.displayNL(">>" __FILE__ ":%d: %s", __LINE__,msg);\
 		}\
@@ -352,7 +388,7 @@ inline ucstring capitalize(const ucstring & s)
 		__TraceVal_##var(const type& var): _Val(var) \
 		{\
 		}\
-		virtual void displayEntry(NLMISC::CLog& log) const\
+		virtual void displayEntry(NLMISC::CLog& log) const NL_OVERRIDE\
 		{\
 			log.displayNL(">>" __FILE__ ":%d: %s=[%s]", __LINE__, #var, NLMISC::toString(_Val).c_str());\
 		}\
@@ -367,7 +403,7 @@ inline ucstring capitalize(const ucstring & s)
 		__TraceVar_##var(const type& var): _Var(var) \
 		{\
 		}\
-		virtual void displayEntry(NLMISC::CLog& log) const\
+		virtual void displayEntry(NLMISC::CLog& log) const NL_OVERRIDE\
 		{\
 			log.displayNL(">>" __FILE__ ":%d: %s=>[%s]", __LINE__, #var, NLMISC::toString(_Var).c_str());\
 		}\
@@ -441,7 +477,7 @@ inline void CCallStackSingleton::display(NLMISC::CLog *log)
 
 inline ICallStackEntry*& CCallStackSingleton::topStackEntry()
 {
-	static ICallStackEntry* stackEntry=NULL;
+	static ICallStackEntry* stackEntry = nullptr;
 	return stackEntry;
 }
 

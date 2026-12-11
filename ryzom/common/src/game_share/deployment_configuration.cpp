@@ -3,7 +3,7 @@
 //
 // This source file has been modified by the following contributors:
 // Copyright (C) 2012  Matt RAYKOWSKI (sfb) <matt.raykowski@gmail.com>
-// Copyright (C) 2015  Jan BOON (Kaetemi) <jan.boon@kaetemi.be>
+// Copyright (C) 2015-2021  Jan BOON (Kaetemi) <jan.boon@kaetemi.be>
 //
 // This program is free software: you can redistribute it and/or modify
 // it under the terms of the GNU Affero General Public License as
@@ -240,23 +240,23 @@ namespace DEPCFG
 	class CDeploymentConfigurationImplementation: public CSingleton<CDeploymentConfigurationImplementation>, public CDeploymentConfiguration
 	{
 	public:
-		bool read(const NLMISC::CSString& fileName);
-		void write(const NLMISC::CSString& fileName);
-		void serial(NLMISC::IStream& stream);
+		bool read(const NLMISC::CSString& fileName) NL_OVERRIDE;
+		void write(const NLMISC::CSString& fileName) NL_OVERRIDE;
+		void serial(NLMISC::IStream& stream) NL_OVERRIDE;
 
-		void getHostNames(THostNames& result) const;
-		void getDomainNames(TDomainNames& result) const;
-		void getShardNames(const TDomainName& domainName,TShardNames& result) const;
-		void getAppNames(const THostName& hostName,const TDomainName& domainName,TAppNames& result) const;
-		void getAppNames(const THostName& hostName,const TDomainName& domainName,const TShardName& shardName,TAppNames& result) const;
+		void getHostNames(THostNames& result) const NL_OVERRIDE;
+		void getDomainNames(TDomainNames& result) const NL_OVERRIDE;
+		void getShardNames(const TDomainName& domainName,TShardNames& result) const NL_OVERRIDE;
+		void getAppNames(const THostName& hostName,const TDomainName& domainName,TAppNames& result) const NL_OVERRIDE;
+		void getAppNames(const THostName& hostName,const TDomainName& domainName,const TShardName& shardName,TAppNames& result) const NL_OVERRIDE;
 
-		void getHost(const THostName& hostName,SHostDescription& result) const;
-		void getDomain(const TDomainName& domainName, SDomainDescription& result) const;
-		void getShard(const TDomainName& domainName,const TShardName& shardName,SShardDescription& result) const;
-		void getApp(const TDomainName& domainName,const TAppName& appName,SAppDescription& result) const;
+		void getHost(const THostName& hostName,SHostDescription& result) const NL_OVERRIDE;
+		void getDomain(const TDomainName& domainName, SDomainDescription& result) const NL_OVERRIDE;
+		void getShard(const TDomainName& domainName,const TShardName& shardName,SShardDescription& result) const NL_OVERRIDE;
+		void getApp(const TDomainName& domainName,const TAppName& appName,SAppDescription& result) const NL_OVERRIDE;
 
-		void dumpInfoBlocks(NLMISC::CLog& log) const;
-		void dumpDomains(NLMISC::CLog& log) const;
+		void dumpInfoBlocks(NLMISC::CLog& log) const NL_OVERRIDE;
+		void dumpDomains(NLMISC::CLog& log) const NL_OVERRIDE;
 
 	private:
 		CInfoContainer _InfoContainer;
@@ -585,7 +585,7 @@ namespace DEPCFG
 	void CInfoContainer::clear()
 	{
 		_InfoBlocks.clear();
-		_CurrentInfoBlock= NULL;
+		_CurrentInfoBlock = nullptr;
 		_ExeRecords.clear();
 		_DomainExes.clear();
 	}
@@ -630,11 +630,17 @@ namespace DEPCFG
 		NLMISC::CVectorSString lines;
 		fileContents.splitLines(lines);
 
+		// get hostname
+		std::string hostName = NLNET::IService::getInstance()->getHostName();
+
 		// process the lines one by one
 		for (uint32 i=0;i<lines.size();++i)
 		{
 			// setup a context string to pre-pend to error messages
 			NLMISC::CSString context= NLMISC::toString("%s:%u: ",fileName.c_str(),i);
+
+			// replace hostname macro
+			lines[i] = lines[i].replace("NL_HOSTNAME", hostName.c_str());
 
 			// remove comments and encapsulating blanks
 			NLMISC::CSString line= lines[i].splitToLineComment().strip();
@@ -1192,7 +1198,7 @@ namespace DEPCFG
 	CInfoBlock* CInfoContainer::getInfoBlock(const NLMISC::CSString& name)
 	{
 		TInfoBlocks::iterator it= _InfoBlocks.find(name);
-		return (it==_InfoBlocks.end())? NULL: it->second;
+		return (it==_InfoBlocks.end()) ? nullptr : it->second;
 	}
 
 	void CInfoContainer::addExe(const SExeRecord& exeRecord,uint32& errors)
@@ -1251,7 +1257,7 @@ namespace DEPCFG
 		{
 		public:
 			NLMISC::CSString Data;
-			void doDisplay( const CLog::TDisplayInfo& args, const char *message)
+			void doDisplay( const CLog::TDisplayInfo& args, const char *message) NL_OVERRIDE
 			{
 				Data += message;
 			}

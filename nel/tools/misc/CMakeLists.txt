@@ -1,6 +1,12 @@
 # always compile crash report
-IF(WITH_QT OR WITH_QT5)
+IF(WITH_QT5 OR WITH_QT6)
   ADD_SUBDIRECTORY(crash_report)
+ENDIF()
+
+# the MCP front of control endpoints: with the tools, and beside a client that has its endpoint (any build that
+# is not final, or a final one with WITH_RYZOM_CLIENT_CTRL)
+IF(WITH_NEL_TOOLS OR (WITH_RYZOM_CLIENT AND (NOT FINAL_VERSION OR WITH_RYZOM_CLIENT_CTRL)))
+  ADD_SUBDIRECTORY(nel_mcp)
 ENDIF()
 
 IF(WITH_NEL_TOOLS)
@@ -13,9 +19,9 @@ IF(WITH_NEL_TOOLS)
   ADD_SUBDIRECTORY(xml_packer)
   ADD_SUBDIRECTORY(utf_generator)
 
-  IF(WITH_QT OR WITH_QT5)
-    ADD_SUBDIRECTORY(words_dic_qt)
+  IF(WITH_QT5 OR WITH_QT6)
     ADD_SUBDIRECTORY(message_box_qt)
+    ADD_SUBDIRECTORY(words_dic_qt)
   ENDIF()
 
   IF(WIN32)

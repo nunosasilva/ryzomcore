@@ -50,7 +50,9 @@ void		CTransformShape::registerBasic()
 CTransformShape::CTransformShape()
 {
 	_NumTrianglesAfterLoadBalancing= 100;
-	_CurrentLightContribution= NULL;
+	_FaceCount = 0;
+	m_FaceCounted = false;
+	_CurrentLightContribution = nullptr;
 	_CurrentUseLocalAttenuation= false;
 	_DistMax = -1.f;
 	// By default all transformShape are LoadBalancable
@@ -112,14 +114,14 @@ uint		CTransformShape::getNumMaterial () const
 // ***************************************************************************
 const CMaterial *CTransformShape::getMaterial (uint /* materialId */) const
 {
-	return NULL;
+	return nullptr;
 }
 
 
 // ***************************************************************************
 CMaterial *CTransformShape::getMaterial (uint /* materialId */)
 {
-	return NULL;
+	return nullptr;
 }
 
 // ***************************************************************************
@@ -187,7 +189,7 @@ void	CTransformShape::traverseRender()
 			_CurrentUseLocalAttenuation= false;
 
 		// the std case is to take my model lightContribution
-		if(_AncestorSkeletonModel==NULL)
+		if(_AncestorSkeletonModel == nullptr)
 			_CurrentLightContribution= &getLightContribution();
 		// but if skinned/sticked (directly or not) to a skeleton, take its.
 		else
@@ -197,7 +199,7 @@ void	CTransformShape::traverseRender()
 	else
 	{
 		// setting NULL will disable all lights
-		_CurrentLightContribution= NULL;
+		_CurrentLightContribution = nullptr;
 		_CurrentUseLocalAttenuation= false;
 	}
 
@@ -211,7 +213,7 @@ void	CTransformShape::traverseRender()
 
 		// shape must be rendered in a CMeshBlockManager ??
 		float polygonCount = 0.f;
-		IMeshGeom	*meshGeom= NULL;
+		IMeshGeom	*meshGeom = nullptr;
 		// true only if in pass opaque
 		if( currentPassOpaque )
 			meshGeom= Shape->supportMeshBlockRendering(this, polygonCount);
@@ -286,12 +288,20 @@ void	CTransformShape::traverseLoadBalancingPass0()
 	}
 
 
-	// Then compute distance from camera.
-	float	modelDist= ( loadTrav.CamPos - *modelPos).norm();
+	// Blend of Euclidean distance and camera-plane distance.
+	// Euclidean alone penalizes characters at screen edges equally to those far ahead.
+	// Plane distance alone over-prioritizes off-screen-adjacent characters.
+	// 50/50 blend is a practical compromise.
+	CVector toModel = *modelPos - loadTrav.CamPos;
+	float euclidean = toModel.norm();
+	float plane = toModel * loadTrav.CamLook; // dot product = signed distance along view axis
+	if (plane < 0.01f) plane = 0.01f;
+	float modelDist = (euclidean + plane) * 0.5f;
 
 
 	// Get the number of triangles this model use now.
 	_FaceCount= getNumTriangles(modelDist);
+	m_FaceCounted = true;
 	_LoadBalancingGroup->addNbFacesPass0(_FaceCount);
 }
 
@@ -299,20 +309,27 @@ void	CTransformShape::traverseLoadBalancingPass0()
 // ***************************************************************************
 void	CTransformShape::traverseLoadBalancingPass1()
 {
-	// Show more polygons for upscaled shapes to preserve visual quality
-	float factor = 1.0f;
+	// A new model may be seen first by a pass that does not count (a water
+	// reflection, the second eye). It keeps its initial budget until pass 0
+	// counts it: a budget of zero faces puts a particle system at its
+	// farthest LOD.
+	if (!m_FaceCounted)
+		return;
+
+	// Show more polygons for upscaled shapes to preserve visual quality. The
+	// count stays as it is, this pass may run several times for each pass 0.
+	float faceCount = _FaceCount;
 	if (getTransformMode() == RotEuler || getTransformMode() == RotQuat)
 	{
-		factor = std::max(1.0f, std::max(getScale().x, std::max(getScale().y, getScale().z)));
+		float factor = std::max(1.0f, std::max(getScale().x, std::max(getScale().y, getScale().z)));
 		if (factor > 1)
 		{
-			_FaceCount = factor * std::max(_FaceCount, factor * 200.0f);
+			faceCount = factor * std::max(faceCount, factor * 200.0f);
 		}
 	}
 
 	// Set the result into the instance.
-	_NumTrianglesAfterLoadBalancing= _LoadBalancingGroup->computeModelNbFace(_FaceCount);
-
+	_NumTrianglesAfterLoadBalancing = _LoadBalancingGroup->computeModelNbFace(faceCount);
 }
 
 // ***************************************************************************

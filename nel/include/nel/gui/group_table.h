@@ -1,5 +1,5 @@
 // Ryzom - MMORPG Framework <http://dev.ryzom.com/projects/ryzom/>
-// Copyright (C) 2010-2019  Winch Gate Property Limited
+// Copyright (C) 2010-2021  Winch Gate Property Limited
 //
 // This source file has been modified by the following contributors:
 // Copyright (C) 2013  Laszlo KIS-ADAM (dfighter) <dfighter1985@gmail.com>
@@ -45,7 +45,7 @@ namespace NLGUI
         DECLARE_UI_CLASS( CGroupCell )
 
 		CGroupCell(const TCtorParam &param);
-		~CGroupCell();
+		~CGroupCell() NL_OVERRIDE;
 
 		enum TAlign
 		{
@@ -62,13 +62,13 @@ namespace NLGUI
 		};
 
 		/// \from CInterfaceElement
-		virtual void draw();
-		virtual sint32 getMaxUsedW() const;
-		virtual sint32 getMinUsedW() const;
+		virtual void draw() NL_OVERRIDE;
+		virtual sint32 getMaxUsedW() const NL_OVERRIDE;
+		virtual sint32 getMinUsedW() const NL_OVERRIDE;
 
-		std::string getProperty( const std::string &name ) const;
-		void setProperty( const std::string &name, const std::string &value );
-		xmlNodePtr serialize( xmlNodePtr parentNode, const char *type ) const;
+		std::string getProperty( const std::string &name ) const NL_OVERRIDE;
+		void setProperty( const std::string &name, const std::string &value ) NL_OVERRIDE;
+		xmlNodePtr serialize( xmlNodePtr parentNode, const char *type ) const NL_OVERRIDE;
 
 		// to be called by CGroupTable
 		bool parseCell (xmlNodePtr cur, CInterfaceGroup * parentGroup, uint columnIndex, uint rowIndex);
@@ -84,6 +84,18 @@ namespace NLGUI
 
 		// The Width you want in pixel. This is the <td width="100"> parameter
 		sint32	WidthWanted;
+
+		// The largest colspan and rowspan, the limits of HTML; a span of a cell also never makes its table wider
+		// than MaxColSpan columns. The table has a column for every column a span covers: a page's spans would size
+		// it at will.
+		enum
+		{
+			MaxColSpan = 1000,
+			MaxRowSpan = 65534
+		};
+
+		// span (of the colspan or rowspan named name) within 1..maxSpan: a larger one is refused with a warning
+		static sint32 limitSpan(sint32 span, sint32 maxSpan, const char *name);
 
 		sint32 ColSpan;
 		sint32 RowSpan;
@@ -118,7 +130,7 @@ namespace NLGUI
 		uint32 getPaddingLeftRight() const { return PaddingLeft + PaddingRight; };
 		uint32 getPaddingTopBottom() const { return PaddingTop + PaddingBottom; };
 
-		virtual void updateCoords();
+		virtual void updateCoords() NL_OVERRIDE;
 
 		static void setDebugUICell( bool d ){ DebugUICell = d; }
 		static bool getDebugUICell(){ return DebugUICell; }
@@ -140,7 +152,7 @@ namespace NLGUI
 		CGroupTable(const TCtorParam &param);
 
 		// dtor
-		~CGroupTable();
+		~CGroupTable() NL_OVERRIDE;
 
 		// Add a cell in the table
 		void addChild (CGroupCell* child);
@@ -169,25 +181,25 @@ namespace NLGUI
 		void setTextureScale(bool scaled);
 
 		std::string getProperties( const std::string &name ) const;
-		void setProperty( const std::string &name, const std::string &value );
-		xmlNodePtr serialize( xmlNodePtr parentNode, const char *type ) const;
+		void setProperty( const std::string &name, const std::string &value ) NL_OVERRIDE;
+		xmlNodePtr serialize( xmlNodePtr parentNode, const char *type ) const NL_OVERRIDE;
 
 	protected:
 
 		/// \from CInterfaceElement
-		void onInvalidateContent();
-		sint32	getMaxUsedW() const;
-		sint32	getMinUsedW() const;
-		void draw ();
+		void onInvalidateContent() NL_OVERRIDE;
+		sint32	getMaxUsedW() const NL_OVERRIDE;
+		sint32	getMinUsedW() const NL_OVERRIDE;
+		void draw () NL_OVERRIDE;
 
 		/**
 		 * init  or reset the children element coords. Orverloaded from CInterfaceGroup because we begin with the last inserted element here
 		 */
-		virtual void updateCoords();
+		virtual void updateCoords() NL_OVERRIDE;
 
-		virtual void checkCoords();
+		virtual void checkCoords() NL_OVERRIDE;
 
-		virtual bool parse (xmlNodePtr cur, CInterfaceGroup * parentGroup);
+		virtual bool parse (xmlNodePtr cur, CInterfaceGroup * parentGroup) NL_OVERRIDE;
 
 		// Content validated
 		bool	_ContentValidated;

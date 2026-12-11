@@ -42,12 +42,21 @@ CMovePrimitive::CMovePrimitive (CMoveContainer* container, uint8 firstWorldImage
 	_FirstWorldImage=firstWorldImage;
 	_NumWorldImage=numWorldImage;
 
+	// A box until setPrimitiveType says otherwise, of no size until setSize or setRadius and setHeight
+	_Length[0]=0;
+	_Length[1]=0;
+	_Height=0;
+	_IterationCount=0;
+
+	// No user tag until the owner sets one
+	UserData=0;
+
 	_CollisionMask=0xffffffff;
 	_OcclusionMask=0xffffffff;
 	_Attenuation=1;
 	_Container=container;
 	_StaticFlags=0;
-	_RootOTInfo=NULL;
+	_RootOTInfo = nullptr;
 	_LastTestTime=0xffffffff;
 
 	// Ptr table alloc
@@ -78,7 +87,7 @@ CMovePrimitive::~CMovePrimitive ()
 void CMovePrimitive::removeCollisionOTInfo (CCollisionOTInfo *toRemove)
 {
 	// Should be ok
-	CCollisionOTInfo	*previousElement=NULL;
+	CCollisionOTInfo	*previousElement = nullptr;
 	CCollisionOTInfo	*element=_RootOTInfo;
 	nlassert (element);
 
@@ -131,7 +140,7 @@ void CMovePrimitive::removeCollisionOTInfo ()
 	}
 
 	// Relink element because we keep it
-	_RootOTInfo=NULL;
+	_RootOTInfo = nullptr;
 }
 
 // ***************************************************************************

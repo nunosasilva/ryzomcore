@@ -2,7 +2,7 @@
 // Copyright (C) 2010  Winch Gate Property Limited
 //
 // This source file has been modified by the following contributors:
-// Copyright (C) 2014  Jan BOON (Kaetemi) <jan.boon@kaetemi.be>
+// Copyright (C) 2014-2021  Jan BOON (Kaetemi) <jan.boon@kaetemi.be>
 //
 // This program is free software: you can redistribute it and/or modify
 // it under the terms of the GNU Affero General Public License as
@@ -333,7 +333,7 @@ void CInputOutputService::init()
 	CStringManager::CParameterTraits::init();
 
 	setVersion (RYZOM_PRODUCT_VERSION);
-
+	
 	IOS = this;
 	setUpdateTimeout(100);
 
@@ -713,8 +713,7 @@ void CInputOutputService::addCharacterName( const TDataSetRow& chId, const ucstr
 				chId.getIndex());
 		else
 			nldebug("IOS: addCharacterName Adding name '%s' translated as '%s' for entity %s:%x",
-				ucname.toUtf8().c_str(),
-				charInfos->Name.toUtf8().c_str(),
+				ucname.toUtf8().c_str(), charInfos->Name.toUtf8().c_str(),
 				TheDataset.getEntityId(chId).toString().c_str(),
 				chId.getIndex());
 	}

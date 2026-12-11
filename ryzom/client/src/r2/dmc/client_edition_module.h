@@ -143,7 +143,9 @@ We send a message to the Server. If the node modification is accepted by the ser
 ( so the client can apply the message with _ServerAnswerForseener backuped message). The server forward the message to other client connected to edition.
 
 - setMute
-Because multiEdition is disable, most of the time the server answer is not listen. We use the setMute function to not listen server result.
+With instant feedback (CDynamicMapClient::setInstantFeedBackFlag) the editor shows its own edits when they are made, and
+setMute keeps the answer of the server from applying them a second time (onOwnNode(Set|Inserted|Erased|Moved)). The edits of
+the other editors (onNode(Set|Inserted|Erased|Moved)) are always applied, and reach the undo history too.
 
 
   Heavy modifications:
@@ -409,7 +411,7 @@ XII) Property accessor
 
 	CObject* getPropertyList(CObject* component) const;
 
-	CObject* getPaletteElement(const std::string& key)const;
+	const CObject::TSmartPtr& getPaletteElement(const std::string& key)const;
 
 	CObject* newComponent(const std::string& type) const;
 
@@ -431,7 +433,7 @@ public:
 public:
 	CClientEditionModule();
 
-	virtual ~CClientEditionModule();
+	virtual ~CClientEditionModule() NL_OVERRIDE;
 
 	void init(NLNET::IModuleSocket* clientGW, CDynamicMapClient* client);
 
@@ -447,17 +449,17 @@ public:
 
 	//  Module API
 	// empty function needded by CModuleBase api
-	virtual void onServiceUp(const std::string &/* serviceName */, NLNET::TServiceId /* serviceId */) { }
-	virtual void onServiceDown(const std::string &/* serviceName */, NLNET::TServiceId /* serviceId */) {}
-	virtual void onModuleUpdate() {}
-	virtual void onApplicationExit() { }
-	virtual void onModuleSecurityChange(NLNET::IModuleProxy *moduleProxy);
-	virtual void onModuleSocketEvent(NLNET::IModuleSocket * /* moduleSocket */, TModuleSocketEvent /* eventType */) {}
-	virtual bool isImmediateDispatchingSupported() const { return false; }
+	virtual void onServiceUp(const std::string &/* serviceName */, NLNET::TServiceId /* serviceId */) NL_OVERRIDE { }
+	virtual void onServiceDown(const std::string &/* serviceName */, NLNET::TServiceId /* serviceId */) NL_OVERRIDE {}
+	virtual void onModuleUpdate() NL_OVERRIDE {}
+	virtual void onApplicationExit() NL_OVERRIDE { }
+	virtual void onModuleSecurityChange(NLNET::IModuleProxy *moduleProxy) NL_OVERRIDE;
+	virtual void onModuleSocketEvent(NLNET::IModuleSocket * /* moduleSocket */, TModuleSocketEvent /* eventType */) NL_OVERRIDE {}
+	virtual bool isImmediateDispatchingSupported() const NL_OVERRIDE { return false; }
 
 
-	virtual void onModuleUp(NLNET::IModuleProxy *moduleProxy);
-	virtual void onModuleDown(NLNET::IModuleProxy *moduleProxy);
+	virtual void onModuleUp(NLNET::IModuleProxy *moduleProxy) NL_OVERRIDE;
+	virtual void onModuleDown(NLNET::IModuleProxy *moduleProxy) NL_OVERRIDE;
 
 
 
@@ -534,36 +536,33 @@ public:
 		\param ok If false remove the action from the queue, if true execute the action hold in a buffer.
 		\param messageId The unique message id that enable to execute the buffered message.
 	*/
-	virtual void ackMsg(NLNET::IModuleProxy *sender, uint32 messageId, bool ok);
+	virtual void ackMsg(NLNET::IModuleProxy *sender, uint32 messageId, bool ok) NL_OVERRIDE;
 	/*! Server answer from a requestUploadScenario \see requestUploadScenario.
 		Broadcast to all co-editor that a scenario has been uploaded.
 		\param hlScenario The edition scenario (compressed)
 	*/
-	virtual void onScenarioUploaded(NLNET::IModuleProxy *sender, const R2::CObjectSerializerClient &hlScenario) ;
-	/*! Server answer from a requestSetNode.
-		Broadcast to all co-editor when a node is set
+	virtual void onScenarioUploaded(NLNET::IModuleProxy *sender, const R2::CObjectSerializerClient &hlScenario) NL_OVERRIDE ;
+	/*! Another editor of the session set a node: the server sends the edit to every editor but the one that made it.
+		Applied whether the client is mute or not.
 		Same options than requestSetNode
 		\see requestSetNode
 	*/
-	virtual void onNodeSet(NLNET::IModuleProxy *sender, const std::string &instanceId, const std::string &attrName, const R2::CObjectSerializerClient &value);
-	/*! Server answer from a requestInsertNode.
-		Broadcast to all co-editor when a node is insert
+	virtual void onNodeSet(NLNET::IModuleProxy *sender, const std::string &instanceId, const std::string &attrName, const R2::CObjectSerializerClient &value) NL_OVERRIDE;
+	/*! Another editor of the session inserted a node (see onNodeSet).
 		Same options than requestInsertNode
 		\see requestInsertNode
 	*/
-	virtual void onNodeInserted(NLNET::IModuleProxy *sender, const std::string &instanceId, const std::string &attrName, sint32 position, const std::string &key, const R2::CObjectSerializerClient &value);
-	/*! Server answer from a requestEraseNode
-		Broadcast to all co-editor when a node is erased
+	virtual void onNodeInserted(NLNET::IModuleProxy *sender, const std::string &instanceId, const std::string &attrName, sint32 position, const std::string &key, const R2::CObjectSerializerClient &value) NL_OVERRIDE;
+	/*! Another editor of the session erased a node (see onNodeSet).
 		Same options than requestEraseNode
 		\see requestEraseNode
 	*/
-	virtual void onNodeErased(NLNET::IModuleProxy *sender, const std::string &instanceId, const std::string &attrName, sint32 position);
-	/*! Server answer from a requestMoveNode
-		Broadcast to all co-editor when a node is moved
+	virtual void onNodeErased(NLNET::IModuleProxy *sender, const std::string &instanceId, const std::string &attrName, sint32 position) NL_OVERRIDE;
+	/*! Another editor of the session moved a node (see onNodeSet).
 		Same options than requestMoveNode
 		\see requestMoveNode
 	*/
-	virtual void onNodeMoved(NLNET::IModuleProxy *sender, const std::string &instanceId1, const std::string &attrName1, sint32 position1, const std::string &instanceId2, const std::string &attrName2, sint32 position2);
+	virtual void onNodeMoved(NLNET::IModuleProxy *sender, const std::string &instanceId1, const std::string &attrName1, sint32 position1, const std::string &instanceId2, const std::string &attrName2, sint32 position2) NL_OVERRIDE;
 	//! }
 
 
@@ -583,7 +582,7 @@ public:
 		\param nbPacket The number of packet that will be send
 		\param size The size of the data that will be send.
 	*/
-	virtual void multiPartMsgHead(NLNET::IModuleProxy *sender,  const std::string& msgName, uint32 nbPacket, uint32 size);
+	virtual void multiPartMsgHead(NLNET::IModuleProxy *sender,  const std::string& msgName, uint32 nbPacket, uint32 size) NL_OVERRIDE;
 
 	/*! Answer from Dss to sendMsgToDss (this message always follow multiPartMsgHead)
 		This call back when each chunk of data is received.
@@ -593,7 +592,7 @@ public:
 		\see multiPartMsgHead
 		\see sendMsgToDss
 	*/
-	virtual void multiPartMsgBody(NLNET::IModuleProxy *sender, uint32 packetId, uint32 packetSize);
+	virtual void multiPartMsgBody(NLNET::IModuleProxy *sender, uint32 packetId, uint32 packetSize) NL_OVERRIDE;
 
 	/*! Answer from Dss to sendMsgToDss (this message always follow multiPartMsgHead and multiPartMsgBody)
 		This call back when each chunk of data is received.
@@ -601,12 +600,21 @@ public:
 		\see multiPartMsgBody
 		\see sendMsgToDss
 	*/
-	virtual void multiPartMsgFoot(NLNET::IModuleProxy *sender);
+	virtual void multiPartMsgFoot(NLNET::IModuleProxy *sender) NL_OVERRIDE;
 
-	/*! setMute Mode. When mute is true then client do not apply scenario update messages. It is not necessary when ther is only on editor
-	\param mute If true the client do not apply onNode(Set|Inset|Moved)
+	/*! setMute Mode. When mute is true the client does not apply the answers of the server to its own edits, which the
+		editor showed when they were made (instant feedback). The edits of the other editors are applied either way.
+	\param mute If true the client do not apply onOwnNode(Set|Inserted|Erased|Moved)
 	*/
 	void setMute(bool mute);
+
+	/*! The server accepted an edit of this editor (see CServerAnswerForseener): it is applied now, unless the client
+		is mute.
+	*/
+	void onOwnNodeSet(const std::string &instanceId, const std::string &attrName, const R2::CObject *value);
+	void onOwnNodeInserted(const std::string &instanceId, const std::string &attrName, sint32 position, const std::string &key, const R2::CObject *value);
+	void onOwnNodeErased(const std::string &instanceId, const std::string &attrName, sint32 position);
+	void onOwnNodeMoved(const std::string &instanceId1, const std::string &attrName1, sint32 position1, const std::string &instanceId2, const std::string &attrName2, sint32 position2);
 	//! }
 
 	/////////////////////////////////////////////////////
@@ -620,15 +628,18 @@ public:
 		\param startAct The start act. In edition we start test from the current Act.
 		\param errorReason If the session owner was unable to start the session ( error in translation) a description message is send.
 	*/
-	void startScenario(class NLNET::IModuleProxy * proxy, bool ok, uint32 startAct, const std::string & errorReason);
+	void startScenario(class NLNET::IModuleProxy * proxy, bool ok, uint32 startAct, const std::string & errorReason) NL_OVERRIDE;
 	/*! This message appears short after requestStartScenario: the main animator will upload data and the other will draw a waiting screen
 		When this message hapends the editor change is Gui. If the player is the session owner he will upload data.
 		\param charId The id of the player that has "clicked" on a go start button
 		\see requestStartScenario
 	*/
-	void startingScenario(class NLNET::IModuleProxy * proxy, uint32 charId);
+	void startingScenario(class NLNET::IModuleProxy * proxy, uint32 charId) NL_OVERRIDE;
 	//! The User ask the dss to start an animation/test scenario (the user click on the "Go Test" button)
 	bool requestStartScenario();
+	/// The header of the scenario the editor shows, with the changes made since it was loaded or started: the one a
+	/// save of it would write (r2.Version.save with headerOnly, which writes nothing). False when it could not be made.
+	bool makeCurrentScenarioHeader(TScenarioHeader &header);
 	//!}
 
 	/////////////////////////////////////////////////////
@@ -702,7 +713,7 @@ public:
 		This description is used to build the menu in the trigger selecter of DM anim bar.
 		\param userTriggerDescriptions The description of triggers that can be launched by clients
 	*/
-	virtual void updateUserTriggerDescriptions(NLNET::IModuleProxy *sender,  const TUserTriggerDescriptions &userTriggerDescriptions);
+	virtual void updateUserTriggerDescriptions(NLNET::IModuleProxy *sender,  const TUserTriggerDescriptions &userTriggerDescriptions) NL_OVERRIDE;
 
 	/*!
 		Returns the descriptions of differents User trigger that can be launch by DM
@@ -752,13 +763,13 @@ public:
 	This list is shown on the own left of the scenn near the DM Action bar.
 	\param botId The updated list of id of npc controlled
 	*/
-	void updateIncarningList(NLNET::IModuleProxy *sender, const std::vector<uint32> & botId);
+	void updateIncarningList(NLNET::IModuleProxy *sender, const std::vector<uint32> & botId) NL_OVERRIDE;
 
 	/*! Called by Dss at start when a npc talk is controlled. It synchronized the list of controle bot.
 	This list is shown on the own left of the scenn near the DM Action bar.
 	\param botId The updated list of id of npc controlled
 	*/
-	void updateTalkingAsList(NLNET::IModuleProxy *sender, const std::vector<uint32> & botId);
+	void updateTalkingAsList(NLNET::IModuleProxy *sender, const std::vector<uint32> & botId) NL_OVERRIDE;
 
 	/*! Gets the list of Incarning Bot (this list is updated by updateIncarningList called by server)
 	\see updateIncarningList
@@ -826,13 +837,13 @@ public:
 		\param cb The functor that is called when the file is loaded.(can be null)
 		\see CScenarioValidatorLoadSuccededCallback
 	*/
-	virtual bool addToLoadList( const std::string& filename, CScenarioValidatorLoadSuccededCallback* cb=0);
+	virtual bool addToLoadList( const std::string& filename, CScenarioValidatorLoadSuccededCallback* cb=nullptr);
 
 	/*! DSS message that indicates if the loading of the scenario was allowed or not by the server
 		\param md5 The md5 of the file that we wanted to load.
 		\param ok If true the server has allowed the loading of the file otherwise the server has refused ( maybe the file was manually changed).
 	*/
-	virtual void loadScenarioFileAccepted(NLNET::IModuleProxy *senderModuleProxy, const std::string& md5, bool ok);
+	virtual void loadScenarioFileAccepted(NLNET::IModuleProxy *senderModuleProxy, const std::string& md5, bool ok) NL_OVERRIDE;
 
 
 	/*! DSS message that indicates if the save of the scenario was allowed or not by the server
@@ -840,7 +851,7 @@ public:
 		\param signature The signature of the file. This value must be added to the file in order to be sure that the file was not manually generated/
 		\param ok If true the server has allowed the save of the file otherwise the server has refused ( maybe try to save the scenario with LD specific options).
 	*/
-	virtual void saveScenarioFileAccepted(NLNET::IModuleProxy *senderModuleProxy, const std::string& md5, const std::string& signature, bool ok);
+	virtual void saveScenarioFileAccepted(NLNET::IModuleProxy *senderModuleProxy, const std::string& md5, const std::string& signature, bool ok) NL_OVERRIDE;
 
 
 
@@ -848,9 +859,11 @@ public:
 		User Component load/save mehods
 	*/
 	virtual void addToUserComponentSaveList(const std::string& filename, const std::vector< std::pair < std::string, std::string> >& values, std::string &body);
-	virtual void saveUserComponentFileAccepted(NLNET::IModuleProxy *senderModuleProxy, const std::string& md5, const std::string& signature, bool ok);
-	virtual void loadUserComponentFileAccepted(NLNET::IModuleProxy *senderModuleProxy, const std::string& md5, bool ok);
-	virtual bool addToUserComponentLoadList( const std::string& filename, CUserComponentValidatorLoadSuccededCallback* cb=0);
+	virtual void saveUserComponentFileAccepted(NLNET::IModuleProxy *senderModuleProxy, const std::string& md5, const std::string& signature, bool ok) NL_OVERRIDE;
+	virtual void loadUserComponentFileAccepted(NLNET::IModuleProxy *senderModuleProxy, const std::string& md5, bool ok) NL_OVERRIDE;
+	virtual bool addToUserComponentLoadList( const std::string& filename, CUserComponentValidatorLoadSuccededCallback* cb=nullptr);
+	/// Tells the scripts that the load of a user component file ended without the file (r2.onUserComponentLoadEnded)
+	void userComponentLoadEnded(const std::string &filename, const std::string &messageId);
 	/*!
 	*/
 	void loadScenarioSucceded(const std::string& filename, const std::string& body, const CScenarioValidator::TValues& values);
@@ -863,10 +876,10 @@ public:
 
 
 
-	virtual bool onProcessModuleMessage(NLNET::IModuleProxy *senderModuleProxy, const NLNET::CMessage &message);
+	virtual bool onProcessModuleMessage(NLNET::IModuleProxy *senderModuleProxy, const NLNET::CMessage &message) NL_OVERRIDE;
 
 
-	virtual void scheduleStartAct(NLNET::IModuleProxy *sender, uint32 errorId, uint32 actId, uint32 nbSeconds);
+	virtual void scheduleStartAct(NLNET::IModuleProxy *sender, uint32 errorId, uint32 actId, uint32 nbSeconds) NL_OVERRIDE;
 
 
 
@@ -880,7 +893,7 @@ public:
 
 	std::string getCharacterRingAccess() const;
 
-	virtual void onRingAccessUpdated(NLNET::IModuleProxy *sender, const std::string &ringAccess) ;
+	virtual void onRingAccessUpdated(NLNET::IModuleProxy *sender, const std::string &ringAccess) NL_OVERRIDE ;
 
 
 	void requestStopAct();
@@ -941,7 +954,7 @@ public:
 
 
 	/*!
-	Get the list of all property of an object. Mainly used for debug fonction (to dump an object)
+	Get the list of all property of an object. Mainly used for debug function (to dump an object)
 	\param component The object.
 	\return the list of property (an ObjectTable)
 	*/
@@ -953,7 +966,7 @@ public:
 	\param key The name of the palette element.
 	\return The palette element that is identified by its name
 	*/
-	CObject* getPaletteElement(const std::string& key)const;
+	const CObject::TSmartPtr& getPaletteElement(const std::string& key)const;
 
 	/*!
 	Create a new component by its class. Components are mainly defined in lua in the file r2_components.lua
@@ -1019,11 +1032,13 @@ public:
 
 	CUserComponent* getUserComponentByFilename(const std::string& filename) const;
 
-	virtual void onUserComponentRegistered(NLNET::IModuleProxy *senderModuleProxy, const NLMISC::CHashKeyMD5 & md5);
+	virtual void onUserComponentRegistered(NLNET::IModuleProxy *senderModuleProxy, const NLMISC::CHashKeyMD5 & md5) NL_OVERRIDE;
 
-	virtual void onUserComponentUploading(NLNET::IModuleProxy *senderModuleProxy, const NLMISC::CHashKeyMD5 & md5);
+	virtual void onUserComponentUploading(NLNET::IModuleProxy *senderModuleProxy, const NLMISC::CHashKeyMD5 & md5) NL_OVERRIDE;
 
+#if 0 // not built: a component is never downloaded from the server and run, see the .cpp
 	virtual void onUserComponentDownloaded(NLNET::IModuleProxy *senderModuleProxy, CUserComponent* component);
+#endif
 
 	std::string getUserComponentExtension() const {  return ".lua"; }
 
@@ -1036,29 +1051,29 @@ public:
 
 // End of Test or Animation mode
 	// Reconnect if sessionType was Edition
-	void onTestModeDisconnected(NLNET::IModuleProxy *moduleProxy, TSessionId sessionId, uint32 lastAct, TScenarioSessionType sessionType);
+	void onTestModeDisconnected(NLNET::IModuleProxy *moduleProxy, TSessionId sessionId, uint32 lastAct, TScenarioSessionType sessionType) NL_OVERRIDE;
 
 	// Update the user quota (static quota and dynamic quota)
-	virtual void onQuotaUpdated(NLNET::IModuleProxy *senderModuleProxy, uint32 maxNpcs, uint32 maxStaticObjects);
+	virtual void onQuotaUpdated(NLNET::IModuleProxy *senderModuleProxy, uint32 maxNpcs, uint32 maxStaticObjects) NL_OVERRIDE;
 
 	// The player mode has changed (he must chagnge its speed)
-	virtual void onCharModeUpdated(NLNET::IModuleProxy *senderModuleProxy, R2::TCharMode mode);
+	virtual void onCharModeUpdated(NLNET::IModuleProxy *senderModuleProxy, R2::TCharMode mode) NL_OVERRIDE;
 
-	virtual void onDisconnected(NLNET::IModuleProxy *sender);
+	virtual void onDisconnected(NLNET::IModuleProxy *sender) NL_OVERRIDE;
 
-	virtual void onKicked(NLNET::IModuleProxy *sender, uint32 timeBeforeDisconnection, bool mustKick);
+	virtual void onKicked(NLNET::IModuleProxy *sender, uint32 timeBeforeDisconnection, bool mustKick) NL_OVERRIDE;
 
-	virtual void onAnimationModePlayConnected(NLNET::IModuleProxy *senderModuleProxy);
+	virtual void onAnimationModePlayConnected(NLNET::IModuleProxy *senderModuleProxy) NL_OVERRIDE;
 
-	virtual void updateMissionItemsDescription(NLNET::IModuleProxy *sender, TSessionId sessionId, const std::vector<R2::TMissionItem> &missionItem);
+	virtual void updateMissionItemsDescription(NLNET::IModuleProxy *sender, TSessionId sessionId, const std::vector<R2::TMissionItem> &missionItem) NL_OVERRIDE;
 
-	virtual void updateActPositionDescriptions(NLNET::IModuleProxy *sender, const TActPositionDescriptions &actPositionDescriptions);
+	virtual void updateActPositionDescriptions(NLNET::IModuleProxy *sender, const TActPositionDescriptions &actPositionDescriptions) NL_OVERRIDE;
 
 
 
-	virtual void updateScenarioHeader(NLNET::IModuleProxy *sender,  const TScenarioHeaderSerializer &scenarioHeader);
+	virtual void updateScenarioHeader(NLNET::IModuleProxy *sender,  const TScenarioHeaderSerializer &scenarioHeader) NL_OVERRIDE;
 
-	virtual void onCurrentActIndexUpdated(NLNET::IModuleProxy *sender,  uint32 currentActIndex);
+	virtual void onCurrentActIndexUpdated(NLNET::IModuleProxy *sender,  uint32 currentActIndex) NL_OVERRIDE;
 
 
 
@@ -1066,9 +1081,9 @@ public:
 	//// Divers
 	/////////////////////////////////////////////////////
 
-	virtual void systemMsg(NLNET::IModuleProxy *sender,  const std::string& msgType, const std::string& who, const std::string& msg);
+	virtual void systemMsg(NLNET::IModuleProxy *sender,  const std::string& msgType, const std::string& who, const std::string& msg) NL_OVERRIDE;
 	// Simulate local a tp
-	virtual void onTpPositionSimulated(NLNET::IModuleProxy *sender,  TSessionId sessionId, uint64 characterId64, sint32 x, sint32 y, sint32 z, uint8 scenarioSeason);
+	virtual void onTpPositionSimulated(NLNET::IModuleProxy *sender,  TSessionId sessionId, uint64 characterId64, sint32 x, sint32 y, sint32 z, uint8 scenarioSeason) NL_OVERRIDE;
 
 	// Verify if the "crypted" charId (xox on bit rotated) is the same user that the current user.
 	bool hasCharacterSameCharacterIdMd5(const std::string & charIdMd5) const;
@@ -1079,7 +1094,7 @@ public:
 
 	void setScenarioUpToDate(bool state) { _ScenarioUpToDate = state; }
 
-	bool isServerEditionModuleUp() const {return _ServerEditionProxy != NULL; }
+	bool isServerEditionModuleUp() const {return _ServerEditionProxy != nullptr; }
 	/////////////////////////////////////////////////////
 	//// Getter
 	/////////////////////////////////////////////////////
@@ -1187,6 +1202,16 @@ private:
 
 	std::string _RingAccess;
 	bool _Mute;
+	// the buffer of the scenario was written since the last requestStartScenario, so a test may read it back
+	bool m_TestBufferSaved;
+	// the last requestStartScenario did not write the buffer, as the scenario may not be saved: the test starts the
+	// scenario the editor shows
+	bool m_TestBufferProtected;
+	// the header that such a start sends: the one its save would have written
+	TScenarioHeader m_ProtectedHeader;
+	// the header of the values the last r2.Version.save made without writing them (r2.Version.ProtectedHeader),
+	// after the md5 of the body of the scenario of the editor
+	void makeHeaderFromSaveValues(TScenarioHeader &header);
 
 	bool _MustStartScenario;
 	bool _ScenarioUpToDate;
@@ -1211,7 +1236,7 @@ private:
 	public:
 		CLoadAnimationSucceded(CClientEditionModule* module):_Module(module){}
 
-		virtual void doOperation(const std::string& filename,const std::string& body,const CScenarioValidator::TValues& values);
+		virtual void doOperation(const std::string& filename,const std::string& body,const CScenarioValidator::TValues& values) NL_OVERRIDE;
 	private:
 
 		CClientEditionModule* _Module;
@@ -1222,7 +1247,7 @@ private:
 	public:
 		CLoadScenarioSucceded(CClientEditionModule* module):_Module(module){}
 
-		virtual void doOperation(const std::string& filename,const std::string& body,const CScenarioValidator::TValues& values);
+		virtual void doOperation(const std::string& filename,const std::string& body,const CScenarioValidator::TValues& values) NL_OVERRIDE;
 
 	private:
 
@@ -1236,7 +1261,7 @@ private:
 	public:
 		CLoadUserComponentSucceeded(CClientEditionModule* module):_Module(module){}
 
-		virtual void doOperation(const std::string& filename,const std::string& body,const CUserComponentValidator::TValues& values);
+		virtual void doOperation(const std::string& filename,const std::string& body,const CUserComponentValidator::TValues& values) NL_OVERRIDE;
 
 	private:
 

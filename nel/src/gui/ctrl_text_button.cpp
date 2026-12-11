@@ -3,7 +3,7 @@
 //
 // This source file has been modified by the following contributors:
 // Copyright (C) 2013-2014  Laszlo KIS-ADAM (dfighter) <dfighter1985@gmail.com>
-// Copyright (C) 2020  Jan BOON (Kaetemi) <jan.boon@kaetemi.be>
+// Copyright (C) 2020-2022  Jan BOON (Kaetemi) <jan.boon@kaetemi.be>
 //
 // This program is free software: you can redistribute it and/or modify
 // it under the terms of the GNU Affero General Public License as
@@ -54,7 +54,7 @@ namespace NLGUI
 		_TextX= 0;
 		_TextY= 0;
 		_Setuped= false;
-		_ViewText= NULL;
+		_ViewText = nullptr;
 		_IsViewTextId= false;
 		_TextColorNormal= CRGBA(255, 255, 255, 255);
 		_TextColorPushed= CRGBA(255, 255, 255, 255);
@@ -73,17 +73,17 @@ namespace NLGUI
 
 	CCtrlTextButton::~CCtrlTextButton()
 	{
-		if( _ViewText != NULL )
+		if( _ViewText != nullptr)
 		{
 			delete _ViewText;
-			_ViewText = NULL;
+			_ViewText = nullptr;
 		}
 	}
 
 	std::string CCtrlTextButton::getProperty( const std::string &name ) const
 	{
 		std::string prop;
-		if( _ViewText != NULL )
+		if( _ViewText != nullptr)
 			prop = _ViewText->getTextProperty( name );
 
 		if( !prop.empty() )
@@ -136,8 +136,8 @@ namespace NLGUI
 		else
 		if( name == "hardtext" )
 		{
-			if( _ViewText != NULL )
-				return _ViewText->getText();
+			if( _ViewText != nullptr)
+				return _ViewText->getHardText();
 			else
 				return std::string( "" );
 		}
@@ -154,7 +154,7 @@ namespace NLGUI
 		else
 		if( name == "text_underlined" )
 		{
-			if( _ViewText != NULL )
+			if( _ViewText != nullptr)
 				return toString( _ViewText->getUnderlined() );
 			else
 				return std::string( "" );
@@ -234,7 +234,7 @@ namespace NLGUI
 
 	void CCtrlTextButton::setProperty( const std::string &name, const std::string &value )
 	{
-		if( _ViewText != NULL )
+		if( _ViewText != nullptr)
 		{
 			if( _ViewText->setTextProperty( name, value ) )
 			{
@@ -316,7 +316,7 @@ namespace NLGUI
 		else
 		if( name == "hardtext" )
 		{
-			if( _ViewText != NULL )
+			if( _ViewText != nullptr)
 				_ViewText->setHardText( value );
 			return;
 		}
@@ -340,7 +340,7 @@ namespace NLGUI
 		if( name == "text_underlined" )
 		{
 			bool b;
-			if( _ViewText != NULL )
+			if( _ViewText != nullptr)
 				if( fromString( value, b ) )
 					_ViewText->setUnderlined( b );
 
@@ -454,8 +454,8 @@ namespace NLGUI
 	xmlNodePtr CCtrlTextButton::serialize( xmlNodePtr parentNode, const char *type ) const
 	{
 		xmlNodePtr node = CCtrlBaseButton::serialize( parentNode, type );
-		if( node == NULL )
-			return NULL;
+		if( node == nullptr)
+			return nullptr;
 
 		xmlSetProp( node, BAD_CAST "type", BAD_CAST "text_button" );
 		
@@ -488,7 +488,7 @@ namespace NLGUI
 		xmlNewProp( node, BAD_CAST "wmargin", BAD_CAST toString( _WMargin ).c_str() );
 		xmlNewProp( node, BAD_CAST "wmin", BAD_CAST toString( _WMin ).c_str() );
 		xmlNewProp( node, BAD_CAST "hmin", BAD_CAST toString( _HMin ).c_str() );
-		xmlNewProp( node, BAD_CAST "hardtext", BAD_CAST _ViewText->getText().c_str() );
+		xmlNewProp( node, BAD_CAST "hardtext", BAD_CAST _ViewText->getHardText().c_str() );
 		xmlNewProp( node, BAD_CAST "text_y", BAD_CAST toString( _TextY ).c_str() );
 		xmlNewProp( node, BAD_CAST "text_x", BAD_CAST toString( _TextX ).c_str() );
 		xmlNewProp( node, BAD_CAST "text_underlined", BAD_CAST toString( _ViewText->getUnderlined() ).c_str() );
@@ -516,7 +516,7 @@ namespace NLGUI
 		xmlNewProp( node, BAD_CAST "force_text_over", BAD_CAST toString( _ForceTextOver ).c_str() );
 		xmlNewProp( node, BAD_CAST "text_header_color", BAD_CAST toString( _TextHeaderColor ).c_str() );
 
-		if( _ViewText != NULL )
+		if( _ViewText != nullptr)
 			_ViewText->serializeTextOptions( node );
 
 		return node;
@@ -534,7 +534,7 @@ namespace NLGUI
 		if (! CCtrlBaseButton::parse(cur,parentGroup) )
 		{
 			string tmp = "cannot parse view:"+getId()+", parent:"+parentGroup->getId();
-			nlinfo(tmp.c_str());
+			nlinfo("%s", tmp.c_str());
 			return false;
 		}
 
@@ -655,7 +655,7 @@ namespace NLGUI
 		{
 			char *seekPtr = prop.getDatas();
 			seekPtr = strtok(seekPtr," \t");
-			if (seekPtr == NULL)
+			if (seekPtr == nullptr)
 			{
 				// mean that there s a bad formated posref (missing space or tab)
 				nlwarning("bad 'text_pos_ref' formatting");
@@ -769,7 +769,7 @@ namespace NLGUI
 	// ***************************************************************************
 	void CCtrlTextButton::draw ()
 	{
-		CViewRenderer::CTextureId *pTxId = NULL;
+		CViewRenderer::CTextureId *pTxId = nullptr;
 		CRGBA  color;
 
 		CViewRenderer &rVR = *CViewRenderer::getInstance();
@@ -866,7 +866,7 @@ namespace NLGUI
 		if( ( !editorMode && _Over && (_OverWhenPushed || !(_Pushed ||  capturePointerLeft == this ) ) ) 
 		)
 		{
-			if( !editorMode && (lastOver == false) && (_AHOnOver != NULL) )
+			if( !editorMode && (lastOver == false) && (_AHOnOver != nullptr) )
 				CAHManager::getInstance()->runActionHandler (_AHOnOver, this, _AHOverParams);
 
 			// the pointer is over the button.
@@ -899,7 +899,7 @@ namespace NLGUI
 			}
 		}
 		// Setup ViewText color
-		if( _ViewText != NULL )
+		if( _ViewText != nullptr)
 		{
 			if ( pTxId==_TextureIdNormal || editorMode )
 			{
@@ -935,7 +935,7 @@ namespace NLGUI
 	// ***************************************************************************
 	void CCtrlTextButton::checkCoords()
 	{
-		if( _ViewText != NULL )
+		if( _ViewText != nullptr)
 			_ViewText->checkCoords();
 
 		CCtrlBaseButton::checkCoords();
@@ -980,7 +980,7 @@ namespace NLGUI
 	{
 		_Setuped= true;
 
-		if( _ViewText == NULL )
+		if( _ViewText == nullptr)
 		{
 			CViewBase *v = CInterfaceFactory::createClass( "text" );
 			nlassert( v != NULL );
@@ -1063,23 +1063,6 @@ namespace NLGUI
 			return _ViewText->isLocalized();
 		return true;
 	}
-
-#ifdef RYZOM_LUA_UCSTRING
-	// ***************************************************************************
-	void CCtrlTextButton::setTextAsUtf16 (const ucstring &text)
-	{
-		if (_ViewText && !_IsViewTextId)
-			_ViewText->setText(text.toUtf8());
-	}
-
-	// ***************************************************************************
-	ucstring CCtrlTextButton::getTextAsUtf16 () const
-	{
-		if (_ViewText && !_IsViewTextId)
-			return CUtfStringView(_ViewText->getText()).toUtf16();
-		return ucstring("");
-	}
-#endif
 
 	// ***************************************************************************
 	void CCtrlTextButton::setHardText (const std::string &text)
@@ -1189,7 +1172,7 @@ namespace NLGUI
 	{
 		CInterfaceElement::moveBy( x, y );
 
-		if( _ViewText != NULL )
+		if( _ViewText != nullptr)
 			_ViewText->updateCoords();
 	}
 }

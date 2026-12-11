@@ -25,6 +25,7 @@
 #include "nel/misc/smart_ptr.h"
 #include "nel/misc/rgba.h"
 #include "nel/misc/matrix.h"
+#include "nel/misc/plane.h"
 #include "nel/misc/stream.h"
 #include "nel/misc/uv.h"
 #include "nel/misc/hierarchical_timer.h"
@@ -38,6 +39,8 @@
 #include "nel/3d/material.h"
 #include "nel/misc/mutex.h"
 #include "nel/3d/primitive_profile.h"
+#include "nel/3d/uniform_buffer.h"
+#include "nel/3d/driver_report.h"
 
 #include <vector>
 #include <list>
@@ -162,9 +165,21 @@ public:
 
 	enum TProgram
 	{
-		VertexProgram = 0,
-		PixelProgram = 1,
-		GeometryProgram = 2
+		ShaderProgram = 0, // Monolithic shader program, must contain a matching VP/PP pair at minimum.
+		// Monolithic shaders only support UBOs, not individual uniforms. The driver light
+		// list is split between per-vertex lights (VP) and per-pixel lights (PP). With
+		// individual uniforms on separate shader objects, each stage has its own namespace,
+		// so the VP and PP declare their light slots independently with separate numbering
+		// (light0..N in VP, ppLight0..N in PP). UBOs make this unnecessary — both stages
+		// just share the full light table and a split index. This is simpler in general
+		// and essential for monolithic programs sharing one namespace, as well as for
+		// modern APIs (Vulkan, Metal, D3D12) which don't have individual uniforms.
+
+		VertexProgram = 1,
+		PixelProgram = 2,
+		// GeometryProgram = 3,
+
+		ProgramNb
 	};
 
 protected:
@@ -174,16 +189,20 @@ protected:
 	TVBDrvInfoPtrList					_VBDrvInfos;
 	TIBDrvInfoPtrList					_IBDrvInfos;
 	TGPUPrgDrvInfoPtrList				_GPUPrgDrvInfos;
+	TUBDrvInfoPtrList					_UBDrvInfos;
 
 	TPolygonMode			_PolygonMode;
 
 	uint					_ResetCounter;
 
+	// see setWindowActivation()
+	bool					_WindowActivation;
+
 public:
 							IDriver();
 	virtual					~IDriver();
 
-	virtual bool			init(uintptr_t windowIcon = 0, emptyProc exitFunc = 0) = 0;
+	virtual bool			init(uintptr_t windowIcon = 0, emptyProc exitFunc = nullptr) = 0;
 
 	/// Deriver should calls IDriver::release() first, to destroy all driver components (textures, shaders, VBuffers).
 	virtual bool			release();
@@ -197,6 +216,24 @@ public:
 
 	/// Return true if driver is still active. Return false else. If he user close the window, must return false.
 	virtual bool			isActive() = 0;
+
+	/** Return true while the window of the driver is minimized (iconified) by the window system, whatever size
+	 *  getWindowSize reports then: with some drivers and window systems a minimized window keeps its size, with
+	 *  others it has no area. Return false when there is no window.
+	 *  The calling application may leave time to other applications when it is the case, as nothing of it is shown.
+	 *  The answer is for a window of the driver's own. For a window the application handed to the driver that is
+	 *  a part of another window, it depends on the window system: a child window is not itself minimized where
+	 *  the state belongs to the top-level window (the answer is false while that one is minimized), and where the
+	 *  driver asks the window that holds its view the answer is that window's. Where the state is followed from
+	 *  the events of the window, it is up to date as far as the application pumps the events of the driver.
+	 */
+	virtual bool			isWindowMinimized() const = 0;
+
+	/** Restore the window when it is minimized, and ask the window system to bring it in front, as its task bar
+	 *  does. Nothing happens when the window is not minimized, when there is none, or when it is not the
+	 *  driver's own.
+	 */
+	virtual void			restoreWindow() = 0;
 
 
 
@@ -241,6 +278,12 @@ public:
 	/// Show or hide the NeL window
 	virtual void			showWindow(bool show) = 0;
 
+	/// Whether the driver activates its window when it shows it, restores it or sets its mode (true by default). False
+	/// for a window on a virtual desktop that is not shown, as activating it switches the screen to that desktop. Such
+	/// a window stays in a window: a full screen mode still changes the display of the monitor.
+	void					setWindowActivation(bool activate) { _WindowActivation = activate; }
+	bool					getWindowActivation() const { return _WindowActivation; }
+
 	/// return the current screen mode (if we are in windowed, return the screen mode behind the window)
 	virtual bool			getCurrentScreenMode(GfxMode &mode) = 0;
 
@@ -251,6 +294,9 @@ public:
 	// Return is the associated window information. (Implementation dependent)
 	// Must be a HWND for Windows (WIN32).
 	virtual nlWindow		getDisplay() = 0;
+
+	/// Return true if the driver supports monitor color properties (gamma, contrast, luminosity)
+	virtual bool			supportMonitorColorProperties() const = 0;
 
 	/// Setup monitor color properties. Return false if setup failed
 	virtual bool			setMonitorColorProperties(const CMonitorColorProperties &properties) = 0;
@@ -289,6 +335,55 @@ public:
 
 
 
+	/// \name Picture of the minimized window
+	/** A window system may show a picture of a window where the user picks among the windows (the thumbnail of
+	 *  a taskbar, and the full-size preview shown from it). Of a minimized window it has the last picture from
+	 *  before the window was minimized, as nothing of the window is shown, unless pictures of it are supplied.
+	 *  The driver supplies them out of the ordinary frames of the application, when the application asks for
+	 *  it (setMinimizedWindowPictureSupplied): the application goes on drawing its frames while its window is
+	 *  minimized, and has nothing else to do.
+	 *
+	 *  When the window system asks for a picture of the minimized window, the driver enters its picture mode
+	 *  at the end of the frame (swapBuffers), and stays in it for as long as pictures are asked for, and half
+	 *  a second more. In picture mode the frames are drawn so that the driver can read them back: getWindowSize
+	 *  gives the size the window had before it was minimized, also with a driver whose minimized window has
+	 *  no area, and what is drawn into the frame buffer of the window is kept by the driver. Whatever goes by
+	 *  the size of the window (the viewports, the texts, an interface, the render targets of the effects) is
+	 *  drawn as it is for the window when it is shown. At the swap the driver reads the frame back and hands
+	 *  it to the window system, scaled down to what was asked for. isWindowMinimized goes on answering true.
+	 *
+	 *  The driver has the window system ask again a tenth of a second after a picture, and it only asks while
+	 *  it shows the picture: a minimized window nobody looks at is not in picture mode, and its frames are
+	 *  what they are without this (with some drivers nothing is drawn of them). A request the window system
+	 *  makes by itself is answered with the next frame drawn in picture mode, a tenth of a second after the
+	 *  last picture at the earliest.
+	 *
+	 *  No picture is supplied where the window system has none of this, while the driver has no window, and
+	 *  as long as the application has not asked for it. A window the application handed to the driver is
+	 *  supplied like one the driver made, as far as the messages of that window reach the driver
+	 *  (getWindowProc). No picture is supplied either where the driver cannot read the frames back: without
+	 *  frame buffer objects (OpenGL), with a back buffer that cannot be locked, which is the case with
+	 *  multisampling, and of a fullscreen window, whose device is lost while it is minimized (Direct3D). The
+	 *  window then keeps the pictures of the window system; this is said once in the log, except for the
+	 *  fullscreen window, which is never supplied.
+	 */
+	// @{
+	/** The pictures of the minimized window are supplied by the driver, out of the frames the application
+	 *  draws (true), or left to the window system again (false, the state a driver starts in). To call once
+	 *  the display is set. An application that asks for it keeps drawing its frames while its window is
+	 *  minimized: the window system shows no picture of its own meanwhile.
+	 */
+	virtual void			setMinimizedWindowPictureSupplied(bool supplied) = 0;
+
+	/** Return true while the driver is in picture mode: the window is minimized, the window system shows a
+	 *  picture of it, and the frames the application draws are read back for it. The application may go by
+	 *  this for the rate of its frames; it changes at the end of a frame (swapBuffers) only.
+	 */
+	virtual bool			isMinimizedWindowPictureWanted() const = 0;
+	// @}
+
+
+
 	/// \name Framebuffer operations
 	// @{
 	/// Clear the current target surface pixels. The function ignores the viewport settings but uses the scissor.
@@ -298,7 +393,7 @@ public:
 	virtual bool			clearZBuffer(float zval=1) = 0;
 
 	/// Clear the current target surface stencil buffer. The function ignores the viewport settings but uses the scissor.
-	virtual bool			clearStencilBuffer(float stencilval=0) = 0;
+	virtual bool			clearStencilBuffer(sint stencilval=0) = 0;
 
 	/// Set the color mask filter through where the operation done will pass
 	virtual void			setColorMask(bool bRed, bool bGreen, bool bBlue, bool bAlpha) = 0;
@@ -315,6 +410,7 @@ public:
 	virtual void			getBuffer(CBitmap &bitmap) = 0;
 
 	/** get the ZBuffer (back buffer).
+	  * NB: the first row is the top one, like in the bitmap of getBuffer().
 	  *
 	  * \param zbuffer the returned array of Z. size of getWindowSize() .
 	  */
@@ -487,8 +583,17 @@ public:
 	virtual void			endMaterialMultiPass() = 0;
 	// @}
 
-	// Does the driver support the per-pixel lighting shader ?
+	// Does the driver support the per-pixel lighting shader ? (legacy fixed-function technique)
 	virtual bool supportPerPixelLighting(bool specular) const = 0;
+
+	/// Does the driver's builtin VP/PP support per-pixel lighting features?
+	/// When true, user shader programs may use the following CProgramFeatures:
+	///   - InputsWorldSpaceNormal:    Request world-space normal at varying location 2.
+	///   - InputsWorldSpacePosition:  Request PZB-relative world-space position at varying location 0.
+	///   - OutputsWorldSpacePosition: Indicate that a user VP outputs world-space position at location 0.
+	/// These enable GLSL per-pixel lighting in user PPs (light direction, attenuation, etc.).
+	/// The builtin PP adapts fog to use world-space distance when position is in world space.
+	virtual bool supportWorldSpacePPL() const = 0;
 	// @}
 
 
@@ -555,7 +660,7 @@ public:
 	 */
 	virtual	bool			supportVertexBufferHard() const = 0;
 
-	/** return true if volatile vertex buffer are supported. (e.g a vertex buffer which can be created with the flag CVertexBuffer::AGPVolatile or CVertexBuffer::RAMVolatile)
+	/** return true if volatile vertex buffer are supported. (e.g. FullStream or SmallStream usage)
 	 *  If these are not supported, a RAM vb is created instead (transparent to user)
      */
 	virtual bool			supportVolatileVertexBuffer() const = 0;
@@ -568,6 +673,16 @@ public:
 	/** return true if driver support VertexBufferHard, but vbHard->unlock() are slow (ATI-openGL).
 	 */
 	virtual	bool			slowUnlockVertexBufferHard() const = 0;
+
+	/** return true if the driver pipelines multiple frames with fence-based sync,
+	 *  enabling UnsynchronizedWrite buffers with caller-managed deferred freeing.
+	 */
+	virtual bool			isTripleBufferPipelined() const { return false; }
+
+	/** return the counter value of the oldest frame whose GPU work is still in flight.
+	 *  Vertices stamped with a frame counter < this value are safe to reuse.
+	 */
+	virtual uint64			getSwapBufferInFlight() const { return 0; }
 	// @}
 
 
@@ -580,7 +695,7 @@ public:
 	bool					getStaticMemoryToVRAM() const { return _StaticMemoryToVRAM; }
 
 	/* Set to true if static vertex and index buffers must by allocated in VRAM, false in AGP.
-	 * Default is false.
+	 * Default is true.
 	 */
 	void					setStaticMemoryToVRAM(bool staticMemoryToVRAM);
 
@@ -740,6 +855,14 @@ public:
 	/// Swap the back and front buffers.
 	virtual bool			swapBuffers() = 0;
 
+	/** Non-blocking check whether the GPU is ready for the next frame.
+	 *  Returns true if we can render, false if the GPU is still processing
+	 *  previous frames. On Emscripten/WebGL, callers should skip the frame
+	 *  to avoid blocking the browser's event loop.
+	 *  Default implementation returns true (always ready).
+	 */
+	virtual bool			isFrameReady() { return true; }
+
 	/** set the number of VBL wait when a swapBuffers() is issued. 0 means no synchronisation to the VBL
 	 *	Default is 1. Values >1 may be clamped to 1 by the driver.
 	 */
@@ -752,6 +875,7 @@ public:
 
 
 
+	// clang-format off
 	/// \name Profiling.
 	// @{
 	/** Get the number of primitives rendered from the last swapBuffers() call.
@@ -773,6 +897,11 @@ public:
 	/** Get the number of matrix setuped from the last swapBuffers() call.
 	 */
 	virtual	uint32			profileSetupedModelMatrix() const = 0;
+
+	/** Get the number of lights set up in the light slots of the driver (light parameters given to the graphics
+	 *	API) from the last swapBuffers() call. 0 for a driver that does not count them.
+	 */
+	virtual	uint32			profileSetupedLights() const { return 0; }
 
 	/** Enable the sum of texture memory used since last swapBuffers() call. To retrieve the memory used call getUsedTextureMemory().
 	 */
@@ -811,19 +940,26 @@ public:
 	 */
 	void					profileTextureUsage(std::vector<std::string> &result);
 	// @}
+	// clang-format on
 
 
 
 	/// \name Fog support.
 	// @{
+	enum TFogMode { FogLinear = 0, FogExp, FogExp2 };
+
 	virtual	bool			fogEnabled() = 0;
 	virtual	void			enableFog(bool enable = true) = 0;
 	/// setup fog parameters. fog must enabled to see result. start and end are distance values.
 	virtual	void			setupFog(float start, float end, NLMISC::CRGBA color) = 0;
+	/// setup fog mode and density. mode/density are orthogonal to start/end/color.
+	virtual	void			setupFogMode(TFogMode mode = FogLinear, float density = 1.f) = 0;
 	/// Get.
 	virtual	float			getFogStart() const = 0;
 	virtual	float			getFogEnd() const = 0;
 	virtual	NLMISC::CRGBA	getFogColor() const = 0;
+	virtual	TFogMode		getFogMode() const = 0;
+	virtual	float			getFogDensity() const = 0;
 	// @}
 
 
@@ -859,7 +995,7 @@ public:
 
 	/**
 	  * Get driver information.
-	  * get the nel name of the driver (ex: "Opengl 1.2 NeL Driver")
+	  * get the nel name of the driver (ex: "OpenGL 1.2 NeL Driver")
 	  */
 	virtual const char		*getDriverInformation() = 0;
 
@@ -1079,6 +1215,72 @@ public:
 	// @}
 
 
+	// clang-format off
+	/** \name Light Table
+	  *
+	  * The light table is a resizable array of CLight entries in the driver,
+	  * populated once per frame. Each unique scene light (sun, point lights)
+	  * is uploaded once via setLightTableEntry(). Per-object rendering then
+	  * references lights by table index + influence factor through setLights(),
+	  * rather than uploading fully modulated CLight data per draw call.
+	  *
+	  * Two modes:
+	  * - **Table mode** (scene rendering): enableLightTableMode(true). Lights
+	  *   are set up via setLightTableEntry() and selected per object via
+	  *   setLights(). The legacy setLight()/enableLight() calls are not used.
+	  * - **Legacy mode** (samples, UI, debug): enableLightTableMode(false).
+	  *   setLight()/enableLight() work as before.
+	  *
+	  * setLights() applies per-object factor modulation internally: each
+	  * factor (0-255) scales the table entry's ambient, diffuse and specular
+	  * colors, as CPointLight::setupDriverLight() does. The ambient parameter
+	  * replaces the ambient of slot 0 (sun), which is the ambient of the object.
+	  *
+	  * The render traversal passes the attenuation of a model without local
+	  * attenuation in its factors (CLightContribution::AttFactor): those
+	  * already hold the attenuation by the distance and by the cone of the
+	  * spot, and the driver lights the point and spot lights of such an object
+	  * as point lights without attenuation, as
+	  * CPointLight::setupDriverLightUserAttenuation() sets them up.
+	  */
+	// @{
+
+	/// Return the maximum number of entries the light table can hold.
+	/// Drivers without a fixed limit (legacy, no UBO) return UINT_MAX.
+	virtual uint getMaxLightTableSize() const { return (uint)~0; }
+
+	/// Enable or disable light table mode. When disabled, legacy setLight()/enableLight() resumes.
+	virtual void enableLightTableMode(bool enable) = 0;
+
+	/// Resize the light table. Existing entries beyond the new size are discarded.
+	virtual void setLightTableSize(uint count) = 0;
+
+	/// Set a light table entry. The light is stored as-is (no factor modulation).
+	virtual void setLightTableEntry(uint index, const CLight &light) = 0;
+
+	/** Set the active lights for the current object from the light table.
+	  * \param tableIndices       Array of indices into the light table. Slot 0 is the sun.
+	  * \param factors            Parallel array of influence factors (0-255) per light.
+	  * \param numLights          Number of entries in tableIndices/factors.
+	  * \param numPerPixelLights  First N lights evaluated per-pixel in PP (0 = all VP).
+	  * \param ambient            Per-object ambient color, written to slot 0's ambient.
+	  * \param attenuationInFactors  The factors hold the attenuation of the point and spot
+	  *                           lights by distance and cone: they are lit as point lights
+	  *                           without attenuation. False: they are attenuated with the
+	  *                           attenuation and the cone of their table entry.
+	  */
+	virtual void setLights(
+		const sint16 *tableIndices,
+		const uint8 *factors,
+		uint numLights,
+		uint numPerPixelLights,
+		NLMISC::CRGBA ambient,
+		bool attenuationInFactors) = 0;
+
+	// @}
+	// clang-format on
+
+
 
 	/// \name Vertex Program
 	// @{
@@ -1092,6 +1294,12 @@ public:
 	  * Does the driver supports vertex program, but emulated by CPU ?
 	  */
 	virtual bool			isVertexProgramEmulated() const = 0;
+
+	/** Return true if the driver supports builtin UBOs for vertex programs
+	  * (NlCamera, NlLightTable, NlModel). When true, user VPs can use
+	  * UsesObjectUBO/UsesLightTableUBO/UsesCameraUBO feature flags.
+	  */
+	virtual bool			supportBuiltinUBO() const { return false; }
 
 	/** Return true if the driver supports the specified vertex program profile.
 	  */
@@ -1216,6 +1424,10 @@ public:
 	virtual void			setUniformFog(TProgram program, uint index) = 0;
     // Set feature parameters
 	virtual bool			isUniformProgramState() = 0;
+
+	/// Bind a user uniform buffer to a binding point. Creates GPU buffer on first use,
+	/// uploads if dirty. Pass NULL to unbind.
+	virtual bool			bindUniformBuffer(TUBBinding binding, CUniformBuffer *ub) { return false; }
 	// @}
 
 
@@ -1252,6 +1464,27 @@ public:
 	virtual bool			supportTextureShaders() const = 0;
 	// Is the shader water supported ? If not, the driver caller should implement its own version
 	virtual bool			supportWaterShader() const = 0;
+	/** Do user clip planes clip geometry drawn with vertex programs?
+	  * False on hardware where assembly vertex programs bypass user clip
+	  * planes (classic GL NV_vertex_program path without
+	  * NV_vertex_program2_option, or EXT_vertex_shader). Realtime planar
+	  * water reflections are disabled there (envmap fallback), as the
+	  * reflection would show unclipped underwater geometry.
+	  */
+	virtual bool			supportVertexProgramClipPlanes() const { return true; }
+	/** True while user clip planes are enabled AND this driver clips vertex
+	  * program geometry through clip distances written by the vertex program
+	  * itself. Engine code that supplies hand-written vertex programs should
+	  * activate their clip-writing variant while this returns true — a
+	  * compiled split selected at pass granularity, like any other vertex
+	  * program variant axis. Drivers that clip vertex program geometry by
+	  * other means (fixed function, clip-space planes, pixel stage discard,
+	  * or internal program variants) always return false.
+	  */
+	virtual bool			needVertexProgramClipVariant() const { return false; }
+	/// Does the cubemap face convention use +Z as forward? (D3D: true, GL: false)
+	/// GL cubemaps map forward (-Z) to NEGATIVE_Z face, D3D maps forward (+Z) to POSITIVE_Z face.
+	virtual bool			cubemapZPositiveForward() const = 0;
 	//
 	/// test whether a texture addressing mode is supported
 	virtual bool			supportTextureAddrMode(CMaterial::TTexAddressingMode mode) const = 0;
@@ -1338,6 +1571,11 @@ public:
 	// see if the Multiply-Add Tex Env operator is supported (see CMaterial::Mad)
 	virtual	bool			supportMADOperator() const = 0;
 
+	/// Return true if the driver supports large UBO arrays (e.g. skeleton bones, light tables).
+	/// Returns false where the OpenGL 3 driver keeps them small: on ANGLE when it does not rewrite the reads
+	/// of structs out of uniform blocks (NL3D_GL3_REWRITE_BLOCK_STRUCT_READS).
+	virtual bool			supportLargeUBOArrays() const { return true; }
+
 	// Adapter class
 	class CAdapter
 	{
@@ -1392,7 +1630,91 @@ public:
 	virtual void			displayBench (class NLMISC::CLog *log) =0;
 	// @}
 
+	// clang-format off
+	/// \name Diagnostics, for tests and support
+	// @{
+	/// The options of setDiagnostics()
+	enum TDiagnostic
+	{
+		/// The context is a debug context, and the debug messages of the graphics API go into the log as they come
+		DiagnosticDebugOutput = 0x1,
+		/// Every variant of the driver's own programs that the context can run is built, also the variants the driver
+		/// never selects for it, so that each is seen to compile; a variant that is not selected and fails is logged
+		/// and left out
+		DiagnosticAllPrograms = 0x2,
+		/// The source of every program the driver compiles goes into the debug log
+		DiagnosticProgramSources = 0x4,
+		/// For tests of the paths of a lesser context: the driver does as on a context without separable programs
+		/// (GL_ARB_separate_shader_objects)
+		DiagnosticNoSeparablePrograms = 0x8,
+		/// For tests of the paths of a lesser context: the first combined vertex program the context needs does not
+		/// build, as when its compiler refuses it
+		DiagnosticFailCombinedVertexProgram = 0x10,
+		/// For tests of the paths of a lesser context: the first linked pair of combined programs the context needs
+		/// does not link
+		DiagnosticFailLinkedProgram = 0x20,
+		/// For tests of the paths of a lesser device: the driver does as on a device that lights three lights at a
+		/// time, fewer than the driver has slots for
+		DiagnosticFewerLights = 0x40,
+		/// For tests of the paths of a lesser device: the driver draws without pixel shaders, as a build with
+		/// NL_DISABLE_HARDWARE_PIXEL_SHADER does (Direct3D)
+		DiagnosticNoPixelShaders = 0x80,
+		/// The display draws with the programs that the driver generates for each material instead of its combined
+		/// ones, as a reference of the same definition (OpenGL 3 on a desktop context with separable programs)
+		DiagnosticPerMaterialPrograms = 0x100
+	};
+	/** Sets the diagnostic options (TDiagnostic bits). Call it before setDisplay(): they take effect when the
+	  * display is set. Returns the options the driver has, the others are ignored.
+	  */
+	virtual uint32			setDiagnostics(uint32 options) { (void)options; return 0; }
 
+	/// The programs a driver with programs of its own draws with (see getProgramStats())
+	struct CProgramStats
+	{
+		CProgramStats()
+		    : CombinedPrograms(false), LinkedPrograms(false), PixelClipPlanes(false)
+		    , LinkedDraws(0), SeparableDraws(0), UnlinkedDraws(0), PerMaterialDraws(0), FailedDraws(0), HeldPrograms(0) { }
+		/// The driver draws its own materials with its combined programs; false when it fell back to programs
+		/// generated for each material
+		bool CombinedPrograms;
+		/// Some of the combined programs are linked programs, the others are separable programs in a pipeline
+		bool LinkedPrograms;
+		/// Clip planes are applied in the pixel programs, not through clip distances of the vertex programs
+		bool PixelClipPlanes;
+		/// The draws since the display was set: with linked programs; with separable programs in a pipeline; with
+		/// separable programs because a program of the user could not be linked; with programs generated for the
+		/// material; and the draws whose programs could not be set up
+		uint32 LinkedDraws;
+		uint32 SeparableDraws;
+		uint32 UnlinkedDraws;
+		uint32 PerMaterialDraws;
+		uint32 FailedDraws;
+		/// The programs the driver holds for the display: its combined programs (vertex, pixel and linked) and the
+		/// programs it generated for the materials it drew; they go with the display
+		uint32 HeldPrograms;
+	};
+	/// Returns false for a driver without programs of its own
+	virtual bool			getProgramStats(CProgramStats &stats) const { (void)stats; return false; }
+	// @}
+	// clang-format on
+
+	/// \name Driver report, for the user and for support
+	// @{
+	/** What the driver tells of itself (see CDriverReport): what it draws through, what the application gets with it
+	 * (each part of the rendering that depends on the driver, with the reason when it is missing or done a slower
+	 * way), what the device can do, its limits, and what the driver chose for its display with the reason of each
+	 * choice. The choices are those the driver logs when its display is set: it records each once, which logs it
+	 * and keeps it for this report.
+	 *
+	 * The report is complete once a display is set. After a display that was refused it says so, with the warnings
+	 * of the driver as the reason, and has what the driver chose before it gave up. Before any display it only
+	 * names the driver.
+	 *
+	 * It asks the driver every query it has and builds every text: for a page of information or a log, not for
+	 * every frame.
+	 */
+	void getDriverReport(CDriverReport &report);
+	// @}
 
 	/// \name Occlusion query mechanism
 	// @{
@@ -1423,6 +1745,13 @@ public:
 	virtual void			stencilOp(TStencilOp fail, TStencilOp zfail, TStencilOp zpass) = 0;
 	virtual void			stencilMask(uint mask) = 0;
 
+	/** Set clip planes. Plane is in NeL world space.
+	  * The driver handles coordinate system conversion internally.
+	  * Useful for water reflections to clip geometry below the water surface.
+	  */
+	virtual void			enableClipPlane(uint index, bool enable) = 0;
+	virtual void			setClipPlane(uint index, const NLMISC::CPlane &plane) = 0;
+
 protected:
 	friend	class			IVBDrvInfos;
 	friend	class			IIBDrvInfos;
@@ -1431,6 +1760,7 @@ protected:
 	friend	class			IMaterialDrvInfos;
 	friend	class			IProgramDrvInfos;
 	friend	class			IProgramParamsDrvInfos;
+	friend	class			IUBDrvInfos;
 
 	/// remove ptr from the lists in the driver.
 	void					removeVBDrvInfoPtr(ItVBDrvInfoPtrList vbDrvInfoIt);
@@ -1439,9 +1769,84 @@ protected:
 	void					removeTextureDrvSharePtr(ItTexDrvSharePtrList texDrvShareIt);
 	void					removeMatDrvInfoPtr(ItMatDrvInfoPtrList shaderIt);
 	void					removeGPUPrgDrvInfoPtr(ItGPUPrgDrvInfoPtrList gpuPrgDrvInfoIt);
+	void					removeUBDrvInfoPtr(ItUBDrvInfoPtrList ubDrvInfoIt);
+
+	/** For the drivers: keeps a window of the application within reach of the mouse.
+	  * A position saved under another monitor layout can be on no monitor at all. When less than a grip of the
+	  * strip along the top edge of the window (where its title bar is) lies on one of the monitors, the position
+	  * becomes the one that centers the window on the first monitor. A window that covers a whole monitor is
+	  * kept where it is, also with its top edge above that monitor.
+	  *
+	  * \param monitors the usable rectangles of the monitors in desktop coordinates, the primary monitor first
+	  * \param x the in/out left of the window with its frame, in desktop coordinates
+	  * \param y the in/out top of the window with its frame, in desktop coordinates
+	  * \param width the width of the window with its frame
+	  * \param height the height of the window with its frame
+	  * \return true if the position was changed
+	  */
+	static bool				keepWindowOnMonitors(const std::vector<NLMISC::CRect> &monitors, sint32 &x, sint32 &y, uint32 width, uint32 height);
+
+#ifdef NL_OS_WINDOWS
+	/// For the drivers: the work areas of the monitors of the desktop, the primary monitor first.
+	static void				getMonitorWorkAreas(std::vector<NLMISC::CRect> &monitors);
+#endif
+
+	/// \name Driver report, for the drivers
+	// @{
+	/** Stands around the whole of setDisplay, as a variable of it: what the driver recorded for the display before
+	 * is forgotten, and when setDisplay ends without started() having been called, by a return or by an exception,
+	 * the report says that the display was refused. The reason is what the driver said while it tried: the
+	 * warnings that the thread of setDisplay logged, the last ones, without those of the extensions the driver
+	 * looked for and does without.
+	 */
+	class CDisplayReportScope
+	{
+	public:
+		CDisplayReportScope(IDriver &driver);
+		~CDisplayReportScope();
+
+		/// The display is set
+		void started();
+
+	private:
+		CDisplayReportScope(const CDisplayReportScope &);
+		CDisplayReportScope &operator=(const CDisplayReportScope &);
+
+		IDriver &m_Driver;
+		CDisplayReportScope *m_Outer;
+		NLMISC::IDisplayer *m_Warnings;
+		/// The log the warnings are taken from
+		NLMISC::CLog *m_Log;
+	};
+	friend class CDisplayReportScope;
+
+	/** A choice the driver makes for its display where it has more than one way, or what it does to go around a
+	 * fault of a device: logged here, once ("3D: label: value (reason)", as a warning when the choice is one the
+	 * user should know of, as a lesser way to draw), and kept for the report. A choice recorded again under its
+	 * key replaces the one before.
+	 * \param key the name of the choice for programs, which stays the same between versions ("buffer_mode")
+	 * \param label what is chosen, in English ("Buffer mode")
+	 * \param value what the driver chose, in English and short ("per-buffer")
+	 * \param reason why, and what it means for what is drawn, in English
+	 */
+	void recordDecision(const char *key, const char *label, const std::string &value, const std::string &reason = std::string(), bool warning = false);
+	/// What the driver knows of its device or of itself when its display is set, kept for the report as it is: not
+	/// logged
+	void recordReportEntry(CDriverReportEntry::TKind kind, const char *key, const char *label, const std::string &value, const std::string &reason = std::string());
+	/// The extensions of the graphics API that the context of the display has, as lists of names separated by spaces
+	void recordExtensions(const std::vector<std::string> &lists);
+	/// Adds to the report what only the driver knows of a display that is set: its own capabilities and limits, and
+	/// the reasons of the features it does not give. The lines the drivers have in common are in the report already.
+	virtual void fillDriverReport(CDriverReport &report) const { (void)report; }
+	// @}
 
 private:
 	bool					_StaticMemoryToVRAM;
+
+	/// What the display recorded: its state, the choices of the driver, what the driver said of its device
+	CDriverReport m_Report;
+	/// The scope of the setDisplay that runs, if any
+	CDisplayReportScope *m_ReportScope;
 };
 
 // --------------------------------------------------

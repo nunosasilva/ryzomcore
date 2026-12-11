@@ -99,8 +99,8 @@ public:
 		uint CtStartNeLVP;
 	};
 	CVertexProgramLighted() { }
-	virtual ~CVertexProgramLighted() { }
-	virtual void buildInfo();
+	virtual ~CVertexProgramLighted() NL_OVERRIDE { }
+	virtual void buildInfo() NL_OVERRIDE;
 	const CIdxLighted &idxLighted() const { return m_IdxLighted; }
 	const CFeaturesLighted &featuresLighted() const { return m_FeaturesLighted; }
 
@@ -264,14 +264,38 @@ public:
 	/// \name Render Lighting Setup. FOR MODEL TRAVERSING ONLY.
 	// @{
 
+	// clang-format off
+	// Light table mode
+	bool					_LightTableMode;
+	bool					_LightTableActive;        // True between init and teardown within a frame
+	std::vector<CPointLight*>	_LightTablePointLights; // For resetting _TableIndex at frame end
+	uint					_LightTableSize;          // Current table size in driver
+	uint					_MaxLightTableSize;       // Queried from driver via getMaxLightTableSize()
+	/** For tests: a light table of at most this many entries, when that is fewer than the driver has; 0 for
+	 *	the driver's. The traversal flushes the table within a frame as it does when the table of a driver is
+	 *	full. Raised to the most lights a model takes, plus the sun.
+	 */
+	uint					LightTableLimit;
+	// clang-format on
+
+	void		changeLightSetupTable(CLightContribution *lightContribution, bool useLocalAttenuation);
+	void		flushLightTable();
+	/// Pre-register an object's lights in the table without rendering.
+	/// Returns false if the lights don't fit (batch is full).
+	bool		collectObjectLights(const CLightContribution *lightContribution);
+
 	// Max VP Light setup Infos.
 	enum	{MaxVPLight = CVertexProgramLighted::MaxLight};
 
 	/** reset the lighting setup in the driver (all lights are disabled).
 	 *	called at beginning of traverse(). Must be called by any model (before and after rendering)
 	 *	that wish to use CDriver::setLight() instead of the standard behavior with changeLightSetup()
+	 *	\param lightTable whether the lights that follow go through the light table, when the traversal draws with
+	 *	one (_LightTableMode): a table in use ends, and with lightTable a new one begins. False to set lights up with
+	 *	setLight() until the next reset, and at the end of a traversal. The mode is the one asked for, whatever the
+	 *	resets before.
 	 */
-	void		resetLightSetup();
+	void resetLightSetup(bool lightTable);
 
 	/** setup the driver to the given lightContribution.
 	 *	if lightContribution==NULL, then all currently enabled lights are disabled.
@@ -350,6 +374,7 @@ public:
 	const CLight  &getDriverLight(sint index) const
 	{
 		nlassert(index >= 0 && index < NL3D_MAX_LIGHT_CONTRIBUTION+1);
+		buildPendingDriverLights();
 		return _DriverLight[index];
 	}
 
@@ -398,6 +423,9 @@ private:
 	// Temporary for the render
 	bool			_CurrentPassOpaque;
 	bool			_LayersRenderingOrder;
+	// The render target had an area when the first part of the current render was traversed: only then is
+	// the render drawn, all of its parts or none
+	bool			m_RenderTargetHasArea;
 
 
 	/// \name Render Lighting Setup.
@@ -417,8 +445,18 @@ private:
 
 	CVector						_SunDirection;
 
+	// clang-format off
 	// driver Lights setuped in changeLightSetup()
-	CLight						_DriverLight[NL3D_MAX_LIGHT_CONTRIBUTION+1];
+	mutable CLight				_DriverLight[NL3D_MAX_LIGHT_CONTRIBUTION+1];
+	// The light table sets _DriverLight up only when the vertex program light setup reads it: until then,
+	// what it is set up from (changeLightSetupTable)
+	mutable bool				m_DriverLightsPending;
+	const CLightContribution	*m_PendingLightContribution;
+	bool						m_PendingLocalAttenuation;
+	NLMISC::CRGBA				m_PendingAmbient;
+	/// Sets _DriverLight up from what changeLightSetupTable() left pending, if anything
+	void						buildPendingDriverLights() const;
+	// clang-format on
 
 	// index of the strongest light (when used)
 	mutable uint				_StrongestLightIndex;

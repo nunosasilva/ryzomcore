@@ -49,12 +49,11 @@ namespace NLGUI
 	/////////////
 
 	CInterfaceLink::TLinkList CInterfaceLink::_LinkList;
-	CInterfaceLink::TLinkVect CInterfaceLink::_LinksWithNoTarget;
 	//
-	CInterfaceLink *CInterfaceLink::_FirstTriggeredLink[2] = { NULL, NULL };
-	CInterfaceLink *CInterfaceLink::_LastTriggeredLink[2] = { NULL, NULL };
-	CInterfaceLink *CInterfaceLink::_CurrUpdatedLink = NULL;
-	CInterfaceLink *CInterfaceLink::_NextUpdatedLink = NULL;
+	CInterfaceLink *CInterfaceLink::_FirstTriggeredLink[2] = { nullptr, nullptr };
+	CInterfaceLink *CInterfaceLink::_LastTriggeredLink[2] = { nullptr, nullptr };
+	CInterfaceLink *CInterfaceLink::_CurrUpdatedLink = nullptr;
+	CInterfaceLink *CInterfaceLink::_NextUpdatedLink = nullptr;
 	uint CInterfaceLink::_CurrentTriggeredLinkList = 0;
 
 	bool CInterfaceLink::_UpdateAllLinks = false;
@@ -107,6 +106,10 @@ namespace NLGUI
 			break;
 			case CReflectedProperty::String:
 			case CReflectedProperty::StringRef:
+#ifdef RYZOM_LUA_UCSTRING
+			case CReflectedProperty::UCString:
+			case CReflectedProperty::UCStringRef:
+#endif
 				if (valueToAffect.toString())
 				{
 					(destElem.*(property.SetMethod.SetString))(valueToAffect.getString());
@@ -116,19 +119,6 @@ namespace NLGUI
 
 					return false;
 				}
-			break;
-#ifdef RYZOM_LUA_UCSTRING
-			case CReflectedProperty::UCString:
-			case CReflectedProperty::UCStringRef:
-				if (valueToAffect.toString())
-				{
-					(destElem.*(property.SetMethod.SetUCString))(ucstring::makeFromUtf8(valueToAffect.getString()));
-				}
-				else
-				{
-					return false;
-				}
-#endif
 			break;
 			case CReflectedProperty::RGBA:
 				if (valueToAffect.toRGBA())
@@ -167,16 +157,30 @@ namespace NLGUI
 	/////////////
 
 	//===========================================================
+	CInterfaceLink::TLinkVect &CInterfaceLink::linksWithNoTarget()
+	{
+		/* The vector is allocated at first use and never freed, so it is not destroyed with the static
+		 * objects of the program. A program that leaves through exit() with its interface still loaded (the
+		 * client after an interface parse error, or when a far TP fails) would destroy these links at that
+		 * point, and the destructor of a link removes its observers from database nodes that the owner of
+		 * the database may have deleted before. removeAllLinks() empties the vector when the interface is
+		 * released.
+		 */
+		static TLinkVect *s_Links = new TLinkVect();
+		return *s_Links;
+	}
+
+	//===========================================================
 	CInterfaceLink::CInterfaceLink() : _On(true)
 	{
 		// add an entry in the links list
 		_LinkList.push_front(this);
 		_ListEntry = _LinkList.begin();
-		_PrevTriggeredLink[0] = _PrevTriggeredLink[1] = NULL;
-		_NextTriggeredLink[0] = _NextTriggeredLink[1] = NULL;
+		_PrevTriggeredLink[0] = _PrevTriggeredLink[1] = nullptr;
+		_NextTriggeredLink[0] = _NextTriggeredLink[1] = nullptr;
 		_Triggered[0] = _Triggered[1] = false;
-		_ParseTree = NULL;
-		_AHCondParsed = NULL;
+		_ParseTree = nullptr;
+		_AHCondParsed = nullptr;
 	}
 
 	//===========================================================
@@ -184,7 +188,7 @@ namespace NLGUI
 	{
 		if (this == _CurrUpdatedLink)
 		{
-			_CurrUpdatedLink = NULL;
+			_CurrUpdatedLink = nullptr;
 		}
 		if (this == _NextUpdatedLink)
 		{
@@ -199,9 +203,9 @@ namespace NLGUI
 		_LinkList.erase(_ListEntry);
 
 		delete _ParseTree;
-		_ParseTree = NULL;
+		_ParseTree = nullptr;
 		delete _AHCondParsed;
-		_AHCondParsed = NULL;
+		_AHCondParsed = nullptr;
 	}
 
 	//===========================================================
@@ -215,7 +219,7 @@ namespace NLGUI
 		{
 			// wrong expression : release the link
 			nlwarning("CInterfaceLink::init : can't parse expression %s", expr.c_str());
-			_LinksWithNoTarget.push_back(TLinkSmartPtr(this));
+			linksWithNoTarget().push_back(TLinkSmartPtr(this));
 			return false;
 		}
 		// Examine the expression, to see which database nodes it depends on
@@ -232,14 +236,14 @@ namespace NLGUI
 				if (!elem)
 				{
 					nlwarning("<CInterfaceLink::init> : Element %d is NULL", k);
-					_Targets[k]._InterfaceElement = NULL;
+					_Targets[k]._InterfaceElement = nullptr;
 					continue;
 				}
 				_Targets[k]._Property = elem->getReflectedProperty(targets[k].PropertyName);
 				if (!_Targets[k]._Property)
 				{
 					nlwarning("<CInterfaceLink::init> : Can't retrieve property %s for element %d.", targets[k].PropertyName.c_str(), k);
-					_Targets[k]._InterfaceElement = NULL;
+					_Targets[k]._InterfaceElement = nullptr;
 					continue;
 				}
 				_Targets[k]._InterfaceElement = elem;
@@ -248,8 +252,8 @@ namespace NLGUI
 		}
 		else
 		{
-			// There are no target for this link, so, put in a dedicated list to ensure that the link will be destroyed at exit
-			_LinksWithNoTarget.push_back(TLinkSmartPtr(this));
+			// There are no target for this link, so, put in a dedicated list to ensure that the link will be destroyed when the interface is released
+			linksWithNoTarget().push_back(TLinkSmartPtr(this));
 		}
 		_CDBTargets = cdbTargets;
 
@@ -272,12 +276,13 @@ namespace NLGUI
 	//===========================================================
 	void CInterfaceLink::uninit()
 	{
-		for (uint32 i = 0; i < _LinksWithNoTarget.size(); i++)
+		TLinkVect &links = linksWithNoTarget();
+		for (uint32 i = 0; i < links.size(); i++)
 		{
-			CInterfaceLink *pLink = _LinksWithNoTarget[i];
+			CInterfaceLink *pLink = links[i];
 			if (pLink == this)
 			{
-				_LinksWithNoTarget.erase(_LinksWithNoTarget.begin()+i);
+				links.erase(links.begin() + i);
 				return;
 			}
 		}
@@ -473,7 +478,7 @@ namespace NLGUI
 	//===========================================================
 	void CInterfaceLink::removeAllLinks()
 	{
-		_LinksWithNoTarget.clear();
+		linksWithNoTarget().clear();
 		TLinkList::iterator curr = _LinkList.begin();
 		TLinkList::iterator nextIt;
 		uint k;
@@ -492,7 +497,7 @@ namespace NLGUI
 					link._Targets[k]._InterfaceElement->removeLink(&link);
 				}
 			}
-			linkPtr = NULL; // effectively destroy link
+			linkPtr = nullptr; // effectively destroy link
 			curr = nextIt;
 		}
 		nlassert(_LinkList.empty());
@@ -511,7 +516,7 @@ namespace NLGUI
 		}
 		std::string elmPath;
 		std::string elmProp;
-		CInterfaceElement *elm = NULL;
+		CInterfaceElement *elm = nullptr;
 		if (parentGroup)
 		{
 			if (lastPos == std::string::npos)
@@ -655,7 +660,7 @@ namespace NLGUI
 		uint numValidPtr = 0;
 		for(uint k = 0; k < _Targets.size(); ++k)
 		{
-			if (_Targets[k]._InterfaceElement != NULL) ++numValidPtr;
+			if (_Targets[k]._InterfaceElement != nullptr) ++numValidPtr;
 		}
 		nlassert(numValidPtr == (uint) crefs);
 	}
@@ -669,10 +674,10 @@ namespace NLGUI
 		CInterfaceElement *pIE = CWidgetManager::getInstance()->getElementFromId(elt);
 		CInterfaceGroup *pIG = dynamic_cast<CInterfaceGroup*>(pIE);
 		nlassert(pIE);
-		if (pIG == NULL)
+		if (pIG == nullptr)
 			pIG = pIE->getParent();
 
-		if (pIG != NULL)
+		if (pIG != nullptr)
 		{
 			std::vector<CTargetInfo> vTargets;
 			splitLinkTargets(Target, pIG, vTargets);
@@ -733,8 +738,8 @@ namespace NLGUI
 			// this was the last node
 			_LastTriggeredLink[list] = _PrevTriggeredLink[list];
 		}
-		_PrevTriggeredLink[list] = NULL;
-		_NextTriggeredLink[list] = NULL;
+		_PrevTriggeredLink[list] = nullptr;
+		_NextTriggeredLink[list] = nullptr;
 		_Triggered[list] = false;
 	}
 

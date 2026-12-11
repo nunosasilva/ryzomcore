@@ -123,6 +123,12 @@ class IServiceUpdatable;
  * -W followed by the path where to save all shard data (SaveFilesDirectory)
  * -Z[u] to just init the config file then return (used for test), use Zu to not release the service
  *
+ * Network related config file variables:
+ *
+ * BindAddress: IP address that the listening sockets of the service bind to, all interfaces when empty or absent.
+ *              "127.0.0.1" keeps the service ports off the network, for a development shard on one machine.
+ *              The public client ports of the frontend service are not affected, see ListenAddress for those.
+ * ListenAddress: address of the frontend service as advertised to the clients (FS only, also -D)
  *
  */
 
@@ -228,7 +234,7 @@ public:
 	static IService					*getInstance ();
 
 	/// Returns true if the service singleton has been initialized
-	static bool						isServiceInitialized() { return _Instance != NULL; }
+	static bool						isServiceInitialized() { return _Instance != nullptr; }
 
 	/// Returns the current service short name (ie: TS)
 	const std::string				&getServiceShortName () const { return _ShortName; }
@@ -580,7 +586,7 @@ public:
 
 inline IService *IService::getInstance()
 {
-	if (_Instance == NULL)
+	if (_Instance == nullptr)
 	{
 		/* the nel context MUST be initialised */
 		nlassertex(NLMISC::INelContext::isContextInitialised(), ("You are trying to access a safe singleton without having initialized a NeL context. The simplest correction is to add 'NLMISC::CApplicationContext myApplicationContext;' at the very beginning of your application."));

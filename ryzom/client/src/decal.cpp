@@ -89,7 +89,7 @@ static const char *DecalAttenuationVertexProgramCode =
 	MAX R1.x, R1.x, c[7].z;															\n\
 	MUL R0.w, R1.x, R0.w;															\n\
 	#apply vertex alpha																\n\
-	MUL o[COL0].w, v[3], R0.w;														\n\
+	MUL o[COL0].w, v[3].w, R0.w;														\n\
 	END \n";
 
 class CVertexProgramDecalAttenuation : public CVertexProgram
@@ -126,11 +126,11 @@ public:
 		}
 		// TODO_VP_GLSL
 	}
-	~CVertexProgramDecalAttenuation()
+	~CVertexProgramDecalAttenuation() NL_OVERRIDE
 	{
 		
 	}
-	virtual void buildInfo()
+	virtual void buildInfo() NL_OVERRIDE
 	{
 		m_Idx.WorldToUV0 = getUniformIndex("worldToUV0");
 		nlassert(m_Idx.WorldToUV0 != std::numeric_limits<uint>::max());
@@ -164,7 +164,7 @@ CDecal::CDecal()
 	}
 
 	// initialized in render() as depends on scene
-	_ShadowMap = NULL;
+	_ShadowMap = nullptr;
 	_Material.initUnlit();
 	_Diffuse = CRGBA::White;
 	_Emissive = CRGBA::Black;
@@ -256,7 +256,7 @@ CDecal::~CDecal()
 	if (_ShadowMap)
 	{
 		delete _ShadowMap;
-		_ShadowMap = NULL;
+		_ShadowMap = nullptr;
 	}
 }
 
@@ -268,13 +268,13 @@ void CDecal::setTexture(const std::string &fileName,   bool clampU,   bool clamp
 		CInterfaceManager *im = CInterfaceManager::getInstance();
 		CViewRenderer &vr = *CViewRenderer::getInstance();
 		UTexture *tex = vr.getGlobalTexture(fileName);
-		if (tex != NULL)
+		if (tex != nullptr)
 		{
 			_Material.setTexture(0,  (dynamic_cast<NL3D::CTextureUser *>(tex))->getITexture());
 		}
 		else
 		{
-			_Material.setTexture(0,  fileName.empty() ? NULL : new CTextureFile(fileName));
+			_Material.setTexture(0,  fileName.empty() ? nullptr : new CTextureFile(fileName));
 		}
 		if (_Material.getTexture(0))
 		{
@@ -297,7 +297,7 @@ void CDecal::setTexture(const std::string &fileName,   bool clampU,   bool clamp
 	}
 	else
 	{
-		_Material.setTexture(1, NULL);
+		_Material.setTexture(1, nullptr);
 	}
 }
 
@@ -370,7 +370,7 @@ void CDecal::renderTriCache(NL3D::IDriver &drv,   NL3D::CShadowPolyReceiver &/* 
 	if (_TriCache.empty()) return;
 	if (!_VBInitialized)
 	{
-		_VB.setPreferredMemory(CVertexBuffer::AGPVolatile, false);
+		_VB.setBufferUsage(CVertexBuffer::FullStream, false);
 		_VB.setVertexFormat(CVertexBuffer::PositionFlag|CVertexBuffer::PrimaryColorFlag);
 		_VBInitialized = true;
 	}
@@ -651,7 +651,7 @@ void CDecalRenderList::renderAllDecals()
 	}
 	else
 	{
-		drvInternal->activeVertexProgram(NULL);
+		drvInternal->activeVertexProgram(nullptr);
 	}
 	for(uint k = 0; k < DECAL_NUM_PRIORITIES; ++k)
 	{
@@ -666,7 +666,7 @@ void CDecalRenderList::renderAllDecals()
 	}
 	if (useVertexProgram)
 	{
-		drvInternal->activeVertexProgram(NULL);
+		drvInternal->activeVertexProgram(nullptr);
 	}
 }
 
@@ -725,7 +725,6 @@ void CDecal::setTopBlend(float zMin, float zMax)
 	_TopBlendZMin = zMin;
 	_TopBlendZMax = zMax;
 }
-
 
 
 

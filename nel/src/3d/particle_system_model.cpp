@@ -107,10 +107,14 @@ uint64 PSStatRender = 0;
 
 ///=====================================================================================
 /// ctor
-CParticleSystemModel::CParticleSystemModel() : _ParticleSystem(NULL),
-											   _Scene(NULL),
+// clang-format off
+CParticleSystemModel::CParticleSystemModel() : _ParticleSystem(nullptr)
+    ,
+											   _Scene(nullptr)
+    ,
 											   _EllapsedTime(0.01f),
 											   _EllapsedTimeRatio(1.f),
+											   _LastFrameId(std::numeric_limits<uint64>::max()),
 											   _AnimType(CParticleSystem::AnimVisible),
 											   _AutoGetEllapsedTime(true),
 											   _ToolDisplayEnabled(false),
@@ -122,10 +126,12 @@ CParticleSystemModel::CParticleSystemModel() : _ParticleSystem(NULL),
 											   _InClusterAndVisible(false),
 											   _EmitterActive(true),
 											   _SoundActive(true),
+											   m_SystemCounted(false),
 											   _BypassGlobalUserParam(0),
 											   _UserColor(CRGBA::White),
 											   _ZBias(0.f),
 											   _LastVisibility(CHrcTrav::Show)
+// clang-format on
 {
 	setOpacity(false);
 	setTransparency(true);
@@ -268,6 +274,10 @@ void CParticleSystemModel::reallocRsc()
 	nlassert(_Scene);
 	CParticleSystemManager &psmgt = _Scene->getParticleSystemManager();
 	_ModelHandle = psmgt.addSystemModel(this);
+	// a face budget counted before was counted without this system, and the camera of the frame
+	// may have been given to the system this one replaces
+	m_SystemCounted = false;
+	_LastFrameId = std::numeric_limits<uint64>::max();
 	_AnimType = _ParticleSystem->getAnimType();
 	if (_ParticleSystem->getAnimType() == CParticleSystem::AnimAlways)
 	{
@@ -311,7 +321,7 @@ void CParticleSystemModel::releasePSPointer()
 		}
 	}
 	//
-	_ParticleSystem = NULL; // one less ref with the smart ptr
+	_ParticleSystem = nullptr; // one less ref with the smart ptr
 	#ifdef PS_FAST_ALLOC
 		CParticleSystemShape		*shape = NLMISC::safe_cast<CParticleSystemShape *>((IShape *) Shape);
 		if (shape->isShared())
@@ -485,6 +495,8 @@ float CParticleSystemModel::getNumTriangles (float distance)
 	MINI_TIMER(PSStatsGetNumTriangles)
 	if (!_ParticleSystem) return 0;
 	if (!_InsertedInVisibleList) return 0;
+	// load balancing counts the faces here, its budget belongs to this system from now on
+	m_SystemCounted = true;
 	return (float) _ParticleSystem->getWantedNumTris(distance);
 }
 
@@ -624,8 +636,14 @@ void	CParticleSystemModel::doAnimate()
 	MINI_TIMER(PSStatsDoAnimate)
 	nlassert(!_Invalidated);
 	CParticleSystem		*ps = getPS();
-	CClipTrav			&clipTrav= getOwnerScene()->getClipTrav();
 	const CMatrix		&mat= getWorldMatrix();
+	// The camera and the face budget of a frame are given once, before the frame's animation
+	// step. A frame may render the scene several times (water reflections before the main view,
+	// the other eye): those renders show the particles to their own camera (traverseRender), and
+	// the budget they give was counted before the step changed the system.
+	CScene *ownerScene = getOwnerScene();
+	const bool newFrame = ownerScene->getFrameId() != _LastFrameId;
+	_LastFrameId = ownerScene->getFrameId();
 	//
 	{
 		MINI_TIMER(PSStatsDoAnimatePart1)
@@ -634,7 +652,8 @@ void	CParticleSystemModel::doAnimate()
 		ps->hide(!this->isHrcVisible());
 		ps->setSysMat(&mat);
 		ps->setUserMatrix(&_UserMatrix);
-		ps->setViewMat(clipTrav.ViewMatrix);
+		if (newFrame)
+			ps->setViewMat(ownerScene->getFrameViewMatrix());
 		updateOpacityInfos();
 		updateLightingInfos();
 	}
@@ -645,8 +664,10 @@ void	CParticleSystemModel::doAnimate()
 	{
 		MINI_TIMER(PSStatsDoAnimatePart2)
 
-		// setup the number of faces we allow
-		ps->setNumTris((uint) getNumTrianglesAfterLoadBalancing());
+		// setup the number of faces we allow, once load balancing has counted this system: until
+		// then it keeps its full detail (a budget counted without it would be zero)
+		if (newFrame && m_SystemCounted)
+			ps->setNumTris((uint)getNumTrianglesAfterLoadBalancing());
 
 
 		// set the global user param that are bypassed
@@ -664,7 +685,9 @@ void	CParticleSystemModel::doAnimate()
 		}
 		if (isAutoGetEllapsedTimeEnabled())
 		{
-			setEllapsedTime(ps->getScene()->getEllapsedTime() * getEllapsedTimeRatio());
+			// Always pass real elapsed time; CParticleSystem::step(Anim) deduplicates via frame ID
+			CScene *scene = ps->getScene();
+			setEllapsedTime(scene->getEllapsedTime(UScene::AnimateParticles) * getEllapsedTimeRatio());
 		}
 	}
 	{
@@ -676,7 +699,8 @@ void	CParticleSystemModel::doAnimate()
 		{
 			pss->_ProcessOrder.clear(); // force to eval each frame because ps could be modified
 		}
-		ps->step(CParticleSystem::Anim, delay, *pss, *this);
+		if (delay > 0.f)
+			ps->step(CParticleSystem::Anim, delay, *pss, *this);
 	}
 }
 
@@ -699,7 +723,7 @@ void	CParticleSystemModel::traverseRender()
 			NLMISC::CRGBA lighting(0, 0, 0, 255);
 			for(uint k = 0; k < NL3D_MAX_LIGHT_CONTRIBUTION; ++k)
 			{
-				if (lc.PointLight[k] == NULL) break;
+				if (lc.PointLight[k] == nullptr) break;
 				NLMISC::CRGBA currLightContrib;
 				currLightContrib.modulateFromui(lc.PointLight[k]->getDiffuse(), lc.AttFactor[k]);
 				lighting.add(lighting, currLightContrib);
@@ -717,6 +741,8 @@ void	CParticleSystemModel::traverseRender()
 			lighting.add(lighting, sunAmbient);
 			_ParticleSystem->setLightingColor(lighting);
 		}
+		// the particles face the camera of this render, a water reflection or an eye
+		_ParticleSystem->setRenderViewMat(getOwnerScene()->getRenderTrav().ViewMatrix);
 		CTransformShape::traverseRender();
 	}
 	//}
@@ -791,7 +817,7 @@ void	CParticleSystemModel::traverseClip()
 		}
 
 		// special case : system sticked to a skeleton
-		if( _AncestorSkeletonModel!=NULL )
+		if( _AncestorSkeletonModel != nullptr)
 		{
 			bool visible = _AncestorSkeletonModel->isClipVisible();
 			// Special test: if we are sticked to a skeletonModel, and if we are still visible, maybe we don't have to

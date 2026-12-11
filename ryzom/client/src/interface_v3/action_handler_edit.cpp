@@ -116,7 +116,7 @@ protected:
 	void init ()
 	{
 		// Get the current edit box
-		_GroupEdit = NULL;
+		_GroupEdit = nullptr;
 		_LooseSelection = false;
 
 		// Get the interface manager
@@ -138,7 +138,7 @@ protected:
 		if (_GroupEdit)
 		{
 			// If selection not active
-			if (CGroupEditBox::getCurrSelection() == NULL)
+			if (CGroupEditBox::getCurrSelection() == nullptr)
 			{
 				// then start selection at curPos
 				CGroupEditBox::setSelectCursorPos(_GroupEdit->getCursorPos());
@@ -154,7 +154,7 @@ protected:
 		{
 			// If selection active
 			CGroupEditBox *currSelection = dynamic_cast< CGroupEditBox* >( CGroupEditBox::getCurrSelection() );
-			if (currSelection != NULL)
+			if (currSelection != nullptr)
 			{
 				if (currSelection != _GroupEdit)
 				{
@@ -162,7 +162,7 @@ protected:
 				}
 
 				// disable selection
-				CGroupEditBox::setCurrSelection(NULL);
+				CGroupEditBox::setCurrSelection(nullptr);
 				_LooseSelection = true;
 			}
 		}
@@ -182,7 +182,7 @@ protected:
 	virtual void forwardToEditor() {}
 
 	// Tha action handler
-	virtual void execute (CCtrlBase * /* pCaller */, const string &/* Params */)
+	virtual void execute (CCtrlBase * /* pCaller */, const string &/* Params */) NL_OVERRIDE
 	{
 		initPart ();
 		if (_GroupEdit)
@@ -200,7 +200,7 @@ protected:
 
 class CAHEditPreviousChar : public CAHEdit
 {
-	void actionPart ()
+	void actionPart () NL_OVERRIDE
 	{
 		if (_LooseSelection)
 		{
@@ -229,7 +229,7 @@ REGISTER_ACTION_HANDLER (CAHEditPreviousChar, "edit_previous_char");
 
 class CAHEditNextChar : public CAHEdit
 {
-	void actionPart ()
+	void actionPart () NL_OVERRIDE
 	{
 		if (_LooseSelection)
 		{
@@ -257,7 +257,7 @@ REGISTER_ACTION_HANDLER (CAHEditNextChar, "edit_next_char");
 
 class CAHEditPreviousWord : public CAHEdit
 {
-	void actionPart ()
+	void actionPart () NL_OVERRIDE
 	{
 		if (_GroupEdit->getCursorPos() > 0)
 		{
@@ -272,7 +272,7 @@ REGISTER_ACTION_HANDLER (CAHEditPreviousWord, "edit_previous_word");
 
 class CAHEditNextWord : public CAHEdit
 {
-	void actionPart ()
+	void actionPart () NL_OVERRIDE
 	{
 		if (_GroupEdit->getCursorPos() < (sint32) _GroupEdit->getInputStringRef().length())
 		{
@@ -287,7 +287,7 @@ REGISTER_ACTION_HANDLER (CAHEditNextWord, "edit_next_word");
 
 class CAHEditGotoLineBegin : public CAHEdit
 {
-	void actionPart ()
+	void actionPart () NL_OVERRIDE
 	{
 		// go to the start of line
 		if (_GroupEdit->getViewText())
@@ -307,7 +307,7 @@ REGISTER_ACTION_HANDLER (CAHEditGotoLineBegin, "edit_goto_line_begin");
 
 class CAHEditGotoLineEnd : public CAHEdit
 {
-	void actionPart ()
+	void actionPart () NL_OVERRIDE
 	{
 		// go to the end of line
 		if (_GroupEdit->getViewText())
@@ -327,7 +327,8 @@ class CAHEditGotoLineEnd : public CAHEdit
 			}
 			else
 			{
-				_GroupEdit->setCursorPos((sint32)_GroupEdit->getPromptRef().length() + (sint32)_GroupEdit->getInputString().length());
+				// the cursor counts the characters of the input string, without the prompt
+				_GroupEdit->setCursorPos((sint32)_GroupEdit->getInputStringRef().length());
 			}
 		}
 	}
@@ -338,7 +339,7 @@ REGISTER_ACTION_HANDLER (CAHEditGotoLineEnd, "edit_goto_line_end");
 
 class CAHEditGotoBlockBegin : public CAHEdit
 {
-	void actionPart ()
+	void actionPart () NL_OVERRIDE
 	{
 		_GroupEdit->setCursorPos(0);
 		_GroupEdit->setCursorAtPreviousLineEnd(false);
@@ -350,7 +351,7 @@ REGISTER_ACTION_HANDLER (CAHEditGotoBlockBegin, "edit_goto_block_begin");
 
 class CAHEditGotoBlockEnd : public CAHEdit
 {
-	void actionPart ()
+	void actionPart () NL_OVERRIDE
 	{
 		_GroupEdit->setCursorPos((sint32)_GroupEdit->getInputStringRef().length());
 		_GroupEdit->setCursorAtPreviousLineEnd(false);
@@ -362,7 +363,7 @@ REGISTER_ACTION_HANDLER (CAHEditGotoBlockEnd, "edit_goto_block_end");
 
 class CAHEditPreviousLine : public CAHEdit
 {
-	void actionPart ()
+	void actionPart () NL_OVERRIDE
 	{
 		if (_GroupEdit->getMaxHistoric() && (! _GroupEdit->getViewText()->getMultiLine()))
 		{
@@ -434,7 +435,7 @@ REGISTER_ACTION_HANDLER (CAHEditPreviousLine, "edit_previous_line");
 
 class CAHEditNextLine : public CAHEdit
 {
-	void actionPart ()
+	void actionPart () NL_OVERRIDE
 	{
 		if( (! _GroupEdit->getViewText()->getMultiLine()) && _GroupEdit->getMaxHistoric() && _GroupEdit->getCurrentHistoricIndex()>0)
 		{
@@ -501,14 +502,14 @@ REGISTER_ACTION_HANDLER (CAHEditNextLine, "edit_next_line");
 class CAHEditDeleteChar : public CAHEdit
 {
 protected:
-	void initPart ()
+	void initPart () NL_OVERRIDE
 	{
 		init();
 	}
-	void actionPart ()
+	void actionPart () NL_OVERRIDE
 	{
 		// if selection is activated and not same cursors pos, then cut the selection
-		if(CGroupEditBox::getCurrSelection() != NULL && _GroupEdit->getCursorPos() != CGroupEditBox::getSelectCursorPos())
+		if(CGroupEditBox::getCurrSelection() != nullptr && _GroupEdit->getCursorPos() != CGroupEditBox::getSelectCursorPos())
 		{
 			if (CGroupEditBox::getCurrSelection() != _GroupEdit)
 			{
@@ -530,7 +531,7 @@ protected:
 			_GroupEdit->cutSelection();
 		}
 		// must stop selection in all case
-		CGroupEditBox::setCurrSelection(NULL);
+		CGroupEditBox::setCurrSelection(nullptr);
 		_GroupEdit->setCursorAtPreviousLineEnd(false);
 	}
 };
@@ -540,11 +541,11 @@ REGISTER_ACTION_HANDLER (CAHEditDeleteChar, "edit_delete_char");
 
 class CAHEditSelectAll : public CAHEdit
 {
-	void initPart ()
+	void initPart () NL_OVERRIDE
 	{
 		init();
 	}
-	void actionPart ()
+	void actionPart () NL_OVERRIDE
 	{
 		_GroupEdit->setSelectionAll();
 	}
@@ -555,15 +556,15 @@ REGISTER_ACTION_HANDLER (CAHEditSelectAll, "edit_select_all");
 
 class CAHEditCopy : public CAHEdit
 {
-	void initPart ()
+	void initPart () NL_OVERRIDE
 	{
 		init();
 	}
-	void actionPart ()
+	void actionPart () NL_OVERRIDE
 	{
 		_GroupEdit->copy();
 	}
-	void forwardToEditor()
+	void forwardToEditor() NL_OVERRIDE
 	{
 		R2::getEditor().copy();
 	}
@@ -574,17 +575,17 @@ REGISTER_ACTION_HANDLER (CAHEditCopy, "edit_copy");
 
 class CAHEditPaste : public CAHEdit
 {
-	void initPart ()
+	void initPart () NL_OVERRIDE
 	{
 		init();
 	}
-	void actionPart ()
+	void actionPart () NL_OVERRIDE
 	{
 		bool chatInput = getChatTextMngr().isChatInput(_GroupEdit);
 		if (!_GroupEdit->paste(chatInput ? CHAT_MESSAGE::MaxReferences : 0) && chatInput)
 			CHAT_SHARE::reportInvalidLink();
 	}
-	void forwardToEditor()
+	void forwardToEditor() NL_OVERRIDE
 	{
 		R2::getEditor().paste();
 	}
@@ -595,20 +596,20 @@ REGISTER_ACTION_HANDLER (CAHEditPaste, "edit_paste");
 
 class CAHEditCut : public CAHEditDeleteChar
 {
-	void initPart ()
+	void initPart () NL_OVERRIDE
 	{
 		init();
 	}
-	void actionPart ()
+	void actionPart () NL_OVERRIDE
 	{
 		// if selection is activated and not same cursors pos, then cut the selection
-		if(CGroupEditBox::getCurrSelection() != NULL && _GroupEdit->getCursorPos() != CGroupEditBox::getSelectCursorPos())
+		if(CGroupEditBox::getCurrSelection() != nullptr && _GroupEdit->getCursorPos() != CGroupEditBox::getSelectCursorPos())
 		{
 			// Copy selection
 			if (_GroupEdit->copy())
 			{
-				// Cut selection
-				CAHEditDeleteChar::actionPart();
+			// Cut selection
+			CAHEditDeleteChar::actionPart();
 			}
 		}
 	}
@@ -619,11 +620,11 @@ REGISTER_ACTION_HANDLER (CAHEditCut, "edit_cut");
 
 class CAHEditExpand : public CAHEdit
 {
-	void initPart ()
+	void initPart () NL_OVERRIDE
 	{
 		init();
 	}
-	void actionPart ()
+	void actionPart () NL_OVERRIDE
 	{
 		_GroupEdit->expand();
 	}
@@ -633,11 +634,11 @@ REGISTER_ACTION_HANDLER (CAHEditExpand, "edit_expand");
 // ***************************************************************************
 class CAHEditExpandOrCycleTell : public CAHEdit
 {
-	void initPart ()
+	void initPart () NL_OVERRIDE
 	{
 		init();
 	}
-	void actionPart ()
+	void actionPart () NL_OVERRIDE
 	{
 		if (getChatTextMngr().isMentionInput(_GroupEdit))
 		{
@@ -676,11 +677,11 @@ REGISTER_ACTION_HANDLER (CAHEditExpandOrCycleTell, "edit_expand_or_cycle_tell");
 
 class CAHEditBack: public CAHEdit
 {
-	void initPart ()
+	void initPart () NL_OVERRIDE
 	{
 		init();
 	}
-	void actionPart ()
+	void actionPart () NL_OVERRIDE
 	{
 		_GroupEdit->back();
 	}
@@ -691,7 +692,7 @@ REGISTER_ACTION_HANDLER (CAHEditBack, "edit_back");
 
 class CAHEditSelectPreviousChar : public CAHEditPreviousChar
 {
-	void initPart ()
+	void initPart () NL_OVERRIDE
 	{
 		init();
 		handleSelection();
@@ -703,7 +704,7 @@ REGISTER_ACTION_HANDLER (CAHEditSelectPreviousChar, "edit_select_previous_char")
 
 class CAHEditSelectNextChar : public CAHEditNextChar
 {
-	void initPart ()
+	void initPart () NL_OVERRIDE
 	{
 		init();
 		handleSelection();
@@ -715,7 +716,7 @@ REGISTER_ACTION_HANDLER (CAHEditSelectNextChar, "edit_select_next_char");
 
 class CAHEditSelectPreviousWord : public CAHEditPreviousWord
 {
-	void initPart ()
+	void initPart () NL_OVERRIDE
 	{
 		init();
 		handleSelection();
@@ -727,7 +728,7 @@ REGISTER_ACTION_HANDLER (CAHEditSelectPreviousWord, "edit_select_previous_word")
 
 class CAHEditSelectNextWord : public CAHEditNextWord
 {
-	void initPart ()
+	void initPart () NL_OVERRIDE
 	{
 		init();
 		handleSelection();
@@ -739,7 +740,7 @@ REGISTER_ACTION_HANDLER (CAHEditSelectNextWord, "edit_select_next_word");
 
 class CAHEditSelectToLineBegin : public CAHEditGotoLineBegin
 {
-	void initPart ()
+	void initPart () NL_OVERRIDE
 	{
 		init();
 		handleSelection();
@@ -751,7 +752,7 @@ REGISTER_ACTION_HANDLER (CAHEditSelectToLineBegin, "edit_select_to_line_begin");
 
 class CAHEditSelectToLineEnd : public CAHEditGotoLineEnd
 {
-	void initPart ()
+	void initPart () NL_OVERRIDE
 	{
 		init();
 		handleSelection();
@@ -763,7 +764,7 @@ REGISTER_ACTION_HANDLER (CAHEditSelectToLineEnd, "edit_select_to_line_end");
 
 class CAHEditSelectToBlockBegin : public CAHEditGotoBlockBegin
 {
-	void initPart ()
+	void initPart () NL_OVERRIDE
 	{
 		init();
 		handleSelection();
@@ -775,7 +776,7 @@ REGISTER_ACTION_HANDLER (CAHEditSelectToBlockBegin, "edit_select_to_block_begin"
 
 class CAHEditSelectToBlockEnd : public CAHEditGotoBlockEnd
 {
-	void initPart ()
+	void initPart () NL_OVERRIDE
 	{
 		init();
 		handleSelection();

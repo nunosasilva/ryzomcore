@@ -57,6 +57,8 @@ template <class TPtr, class TKey, class TResourceFinder> SMART_INLINE void	CReso
 		}
 		else
 		{
+			// Guarantueed by !pinfo->IsNullPtrInfo
+			nlassumeex(pinfo != &CRefCount::NullPtrInfo);
 			// If the CResourcePtr still point to a valid object.
 			if(pinfo->Ptr)
 			{
@@ -199,7 +201,7 @@ template <class TPtr, class TKey, class TResourceFinder> inline CResourcePtr<TPt
 	if (pinfo != &CRefCount::NullPtrInfo)
 	{
 		// Does the pointer has been deleted ?
-		if (Ptr == NULL)
+		if (Ptr == nullptr)
 		{
 			REF_TRACE("SmartCast TPtr*() has been deleted, get a new one");
 			// Try to get it

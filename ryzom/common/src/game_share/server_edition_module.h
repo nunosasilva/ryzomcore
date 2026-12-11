@@ -1,6 +1,9 @@
 // Ryzom - MMORPG Framework <http://dev.ryzom.com/projects/ryzom/>
 // Copyright (C) 2010  Winch Gate Property Limited
 //
+// This source file has been modified by the following contributors:
+// Copyright (C) 2023  Jan BOON (Kaetemi) <jan.boon@kaetemi.be>
+//
 // This program is free software: you can redistribute it and/or modify
 // it under the terms of the GNU Affero General Public License as
 // published by the Free Software Foundation, either version 3 of the
@@ -107,10 +110,23 @@ namespace R2
 			NLMISC::CEntityId EntityId;
 			bool              WaitingTp; // Client is waiting the tp command + the season after he joined a session
 			std::string		RingAccess;
+			// the access of the character without the override an operator set for it (connectChar)
+			std::string		RingAccessWithoutOverride;
 			bool	EgsReloadPos;
 			TCharMode Mode;
 			bool Newcomer;
 			NLNET::CMessage* WaitingMsg;
+			// The multi-part message that the character is sending: the size in bytes that its head announced, the
+			// bytes of it received so far, its name as the head gave it (cut for the log), and whether it is the
+			// start of a scenario
+			uint32 WaitingMsgSize;
+			uint32 WaitingMsgReceived;
+			std::string WaitingMsgName;
+			bool WaitingMsgIsStart;
+			// true from the refusal of a multi-part message (by its head, or by parts that go beyond the size the
+			// head announced) to its foot or to the next head: the parts that still come are dropped without a line
+			// of log each
+			bool WaitingMsgRefused;
 		};
 
 
@@ -119,40 +135,40 @@ namespace R2
 	public:
 
 		CServerEditionModule();
-		~CServerEditionModule();
+		~CServerEditionModule() NL_OVERRIDE;
 
 		void init(NLNET::IModuleSocket* gateway, CDynamicMapService* server);
 
 		/////////////////////////////////////////////////////
 		//// CModuleBase API
 		///////////////////////////////////////////////
-		virtual void onModuleUp(NLNET::IModuleProxy *moduleProxy);
-		virtual void onModuleUpdate();
-		virtual void onModuleDown(NLNET::IModuleProxy *moduleProxy);
-		virtual bool onProcessModuleMessage(NLNET::IModuleProxy *senderModuleProxy, const NLNET::CMessage &message);
-		virtual void onModuleSecurityChange(NLNET::IModuleProxy *moduleProxy);
-		virtual bool isImmediateDispatchingSupported() const { return false; }
-		virtual void onServiceDown(const std::string &serviceName, NLNET::TServiceId serviceId);
-		virtual void onServiceUp(const std::string &serviceName, NLNET::TServiceId serviceId);
+		virtual void onModuleUp(NLNET::IModuleProxy *moduleProxy) NL_OVERRIDE;
+		virtual void onModuleUpdate() NL_OVERRIDE;
+		virtual void onModuleDown(NLNET::IModuleProxy *moduleProxy) NL_OVERRIDE;
+		virtual bool onProcessModuleMessage(NLNET::IModuleProxy *senderModuleProxy, const NLNET::CMessage &message) NL_OVERRIDE;
+		virtual void onModuleSecurityChange(NLNET::IModuleProxy *moduleProxy) NL_OVERRIDE;
+		virtual bool isImmediateDispatchingSupported() const NL_OVERRIDE { return false; }
+		virtual void onServiceDown(const std::string &serviceName, NLNET::TServiceId serviceId) NL_OVERRIDE;
+		virtual void onServiceUp(const std::string &serviceName, NLNET::TServiceId serviceId) NL_OVERRIDE;
 
 
 		/////////////////////////////////////////////////////
 		//// RingSessionManagerClient callbacks
 		/////////////////////////////////////////////////////
 		// Ask the client to create a new session modules
-		virtual void createSession(NLNET::IModuleProxy *sender, TCharId ownerCharId, TSessionId sessionId, const RSMGR::TSessionType &type);
+		virtual void createSession(NLNET::IModuleProxy *sender, TCharId ownerCharId, TSessionId sessionId, const RSMGR::TSessionType &type) NL_OVERRIDE;
 		// Ask the client allow a character in the session
-		virtual void addCharacterInSession(NLNET::IModuleProxy *sender, TSessionId sessionId, TCharId charId, const WS::TUserRole &connectedAs, const std::string &ringAccess, bool newcomer);
+		virtual void addCharacterInSession(NLNET::IModuleProxy *sender, TSessionId sessionId, TCharId charId, const WS::TUserRole &connectedAs, const std::string &ringAccess, bool newcomer) NL_OVERRIDE;
 		// Ask the client to close a running session
-		virtual void closeSession(NLNET::IModuleProxy *sender, TSessionId sessionId);
+		virtual void closeSession(NLNET::IModuleProxy *sender, TSessionId sessionId) NL_OVERRIDE;
 		// Ask the client stop the hibernation for the
 		// specified character. This mean to remove any
 		// hibernated scenario file from the backup.
-		virtual void stopHibernation(NLNET::IModuleProxy *sender, TSessionId sessionId, TCharId ownerId);
+		virtual void stopHibernation(NLNET::IModuleProxy *sender, TSessionId sessionId, TCharId ownerId) NL_OVERRIDE;
 		// Ask the client to hibernate a running session
-		virtual void hibernateSession(NLNET::IModuleProxy *sender, TSessionId sessionId);
+		virtual void hibernateSession(NLNET::IModuleProxy *sender, TSessionId sessionId) NL_OVERRIDE;
 		// Specify the start param of a session
-		virtual void setSessionStartParams(NLNET::IModuleProxy *sender, TCharId charId, TSessionId sessionId, const std::string& initialIslandLocation, const std::string& initialEntryPoint, const std::string& initialSeason);
+		virtual void setSessionStartParams(NLNET::IModuleProxy *sender, TCharId charId, TSessionId sessionId, const std::string& initialIslandLocation, const std::string& initialEntryPoint, const std::string& initialSeason) NL_OVERRIDE;
 		void setSessionStartParams(TSessionId, sint32 x, sint32 y, uint8 season);
 
 
@@ -160,24 +176,24 @@ namespace R2
 		// destroy the current scenario without closing the session
 		virtual void resetSession(NLNET::IModuleProxy *sender, TSessionId sessionId, bool reconnect);
 		// Session manager report that a character has been kicked by the web
-		virtual void characterKicked(NLNET::IModuleProxy *sender, TSessionId sessionId, TCharId charId);
-		virtual void characterUnkicked(NLNET::IModuleProxy *sender, TSessionId sessionId, TCharId charId);
+		virtual void characterKicked(NLNET::IModuleProxy *sender, TSessionId sessionId, TCharId charId) NL_OVERRIDE;
+		virtual void characterUnkicked(NLNET::IModuleProxy *sender, TSessionId sessionId, TCharId charId) NL_OVERRIDE;
 
 		// Session manager report that a character must be teleport to another location
-		virtual void teleportOneCharacterToAnother(NLNET::IModuleProxy *sender, TSessionId sessionId, TCharId sourceCharId, TCharId destCharId);
-		virtual void teleportWhileUploadingScenario(NLNET::IModuleProxy *sender, const std::string& island, const std::string& entryPoint, const std::string& season);
+		virtual void teleportOneCharacterToAnother(NLNET::IModuleProxy *sender, TSessionId sessionId, TCharId sourceCharId, TCharId destCharId) NL_OVERRIDE;
+		virtual void teleportWhileUploadingScenario(NLNET::IModuleProxy *sender, const std::string& island, const std::string& entryPoint, const std::string& season) NL_OVERRIDE;
 
 		/////////////////////////////////////////////////////
 		//// Connection, Upload, Start (messages from Client)
 		/////////////////////////////////////////////////////
 		// a Client ask to start a scenario (the ask is broadcast to all connected users)
-		virtual void startingScenario(NLNET::IModuleProxy *sender);
+		virtual void startingScenario(NLNET::IModuleProxy *sender) NL_OVERRIDE;
 		// a Client is uploading a rtScenario in order to start the test session
-		virtual void startScenario(NLNET::IModuleProxy *sender, bool ok, const TScenarioHeaderSerializer& header, const CObjectSerializerServer &data, uint32 startingAct);
+		virtual void startScenario(NLNET::IModuleProxy *sender, bool ok, const TScenarioHeaderSerializer& header, const CObjectSerializerServer &data, uint32 startingAct) NL_OVERRIDE;
 		// Call by the client after a connection to a scenario in edition sesssion (is fallowed by a tp)
-		virtual void advConnACK(NLNET::IModuleProxy *sender);
+		virtual void advConnACK(NLNET::IModuleProxy *sender) NL_OVERRIDE;
 		// Call by the client in order to download its current scenario (and tp)
-		virtual void onMapConnectionAsked(NLNET::IModuleProxy * clientEditionProxy, TSessionId scenarioId, bool  updateHighLevel = true, bool mustTp = false, TUserRole role = TUserRole::ur_editor);
+		virtual void onMapConnectionAsked(NLNET::IModuleProxy * clientEditionProxy, TSessionId scenarioId, bool  updateHighLevel = true, bool mustTp = false, TUserRole role = TUserRole::ur_editor) NL_OVERRIDE;
 		//  Call by the client in order to update the real time tree of the current session.
 		virtual void rtScenarioUpdateRequested(NLNET::IModuleProxy *senderModuleProxy, TCharId charId, CObject* rtScenario);
 		// Call by client that is developer to generate a primitive use for
@@ -185,46 +201,46 @@ namespace R2
 		// Call by the client in order to stop the test and comme back to edition mode
 		virtual void stopTestRequested(NLNET::IModuleProxy *senderModuleProxy, TCharId charId);
 		// a client message to validate a file waiting to be saved
-		virtual void saveScenarioFile(NLNET::IModuleProxy *sender, const std::string &md5, const TScenarioHeaderSerializer &header);
+		virtual void saveScenarioFile(NLNET::IModuleProxy *sender, const std::string &md5, const TScenarioHeaderSerializer &header) NL_OVERRIDE;
 		// a client message to validate a file waiting to be loaded
-		virtual void loadScenarioFile(NLNET::IModuleProxy *sender, const std::string &md5, const std::string &signature);
+		virtual void loadScenarioFile(NLNET::IModuleProxy *sender, const std::string &md5, const std::string &signature) NL_OVERRIDE;
 		// test if a session is hibernating if true return the "start position" of the session
 
 
-		virtual void saveUserComponentFile(NLNET::IModuleProxy *sender, const std::string &md5, const TScenarioHeaderSerializer &header);
-		virtual void loadUserComponentFile(NLNET::IModuleProxy *senderModuleProxy, const std::string &md5, const std::string &signature);
+		virtual void saveUserComponentFile(NLNET::IModuleProxy *sender, const std::string &md5, const TScenarioHeaderSerializer &header) NL_OVERRIDE;
+		virtual void loadUserComponentFile(NLNET::IModuleProxy *senderModuleProxy, const std::string &md5, const std::string &signature) NL_OVERRIDE;
 
 		/////////////////////////////////////////////////////
 		//// Message forwarded by the SBS
 		/////////////////////////////////////////////////////
 		// then the header of the multipart message
-		virtual void multiPartMsgHead(NLNET::IModuleProxy *sbs, uint32 charId, const std::string &msgName, uint32 nbPacket, uint32 size);
+		virtual void multiPartMsgHead(NLNET::IModuleProxy *sbs, uint32 charId, const std::string &msgName, uint32 nbPacket, uint32 size) NL_OVERRIDE;
 		//send a part of a multi-pat message
-		virtual void multiPartMsgBody(NLNET::IModuleProxy *sbs, uint32 charId, uint32 partId, const std::vector<uint8> &data);
+		virtual void multiPartMsgBody(NLNET::IModuleProxy *sbs, uint32 charId, uint32 partId, const std::vector<uint8> &data) NL_OVERRIDE;
 		//send a footer of a mutlipart Message
-		virtual void multiPartMsgFoot(NLNET::IModuleProxy *sbs, uint32 charId);
+		virtual void multiPartMsgFoot(NLNET::IModuleProxy *sbs, uint32 charId) NL_OVERRIDE;
 		// simulate the SBS. (Some message can be send to SBS that forward to DSS)
-		virtual void forwardToDss(NLNET::IModuleProxy *senderModuleProxy, uint32 charId, const NLNET::CMessage& msg);
+		virtual void forwardToDss(NLNET::IModuleProxy *senderModuleProxy, uint32 charId, const NLNET::CMessage& msg) NL_OVERRIDE;
 
 		/////////////////////////////////////////////////////
 		//// Data tree modification (messages from Client)
 		/////////////////////////////////////////////////////
 		virtual void onScenarioUploadAsked(NLNET::IModuleProxy *senderModuleProxy, uint32 messageId,
-			const CObjectSerializerServer& hlScenario, bool mustBroadCast);
+			const CObjectSerializerServer& hlScenario, bool mustBroadCast) NL_OVERRIDE;
 
 		virtual void onNodeSetAsked(NLNET::IModuleProxy *senderModuleProxy, uint32 messageId,
-			const std::string&  instanceId, const std::string & attrName, const CObjectSerializerServer& value2);
+			const std::string&  instanceId, const std::string & attrName, const CObjectSerializerServer& value2) NL_OVERRIDE;
 
 		virtual void onNodeInsertAsked(NLNET::IModuleProxy *senderModuleProxy, uint32 messageId,
 			const std::string&  instanceId, const std::string & attrName, sint32 position,
-			const std::string& key, const CObjectSerializerServer& value2);
+			const std::string& key, const CObjectSerializerServer& value2) NL_OVERRIDE;
 
 		virtual void onNodeEraseAsked(NLNET::IModuleProxy *senderModuleProxy,  uint32 messageId,
-			const std::string& instanceId, const std::string& attrName, sint32 position);
+			const std::string& instanceId, const std::string& attrName, sint32 position) NL_OVERRIDE;
 
 		virtual void onNodeMoveAsked(NLNET::IModuleProxy *senderModuleProxy,  uint32 messageId,
 			const std::string& instanceId1, const std::string& attrName1, sint32 position1,
-			const std::string& instanceId2, const std::string& attrName2, sint32 position2);
+			const std::string& instanceId2, const std::string& attrName2, sint32 position2) NL_OVERRIDE;
 
 
 		/////////////////////////////////////////////////////
@@ -232,28 +248,27 @@ namespace R2
 		/////////////////////////////////////////////////////
 		// getEditing position (use AdminModule::getPosition for having a position in editing and animation mode)
 		// Tp the user (senderModuleProxy) to the entry point of its scenario
-		virtual void tpToEntryPoint(NLNET::IModuleProxy *senderModuleProxy, uint32 actId);
+		virtual void tpToEntryPoint(NLNET::IModuleProxy *senderModuleProxy, uint32 actId) NL_OVERRIDE;
 		// Set current Act( when go test start from this act and when reco restart in this act)
-		virtual void setStartingAct(  NLNET::IModuleProxy *senderModuleProxy, uint32 actId);
+		virtual void setStartingAct(  NLNET::IModuleProxy *senderModuleProxy, uint32 actId) NL_OVERRIDE;
 		// The client senderModuleProxy ask to be tp at x,y (the season is correctly setted)
-		virtual void onTpPositionAsked( NLNET::IModuleProxy *senderModuleProxy, float x, float y, float z);
+		virtual void onTpPositionAsked( NLNET::IModuleProxy *senderModuleProxy, float x, float y, float z) NL_OVERRIDE;
 		// Ask the teleporatation of entitiy clientEid
 		virtual void tpPosition(  NLNET::IModuleProxy *senderModuleProxy, const NLMISC::CEntityId & clientEid, float x, float y, float z, uint8 season, const R2::TR2TpInfos& tpInfos);
 		void getTpContext(TCharId charId, std::string& tpCancelTextId, R2::TTeleportContext& tpContext);
 
-		void returnToPreviousSession(TCharId charId);
+		void returnToPreviousSession(TCharId charId) NL_OVERRIDE;
 
 
 		/////////////////////////////////////////////////////
 		//// Handle key policies
 		/////////////////////////////////////////////////////
-		// eg of conf
+		// e.g. a shard that accepts only headers signed with its private key (the default accepts every file, see init)
 		// setDefaultKey(0, "PROD");
 		//	addKeyPolicy(0, "DEFAULT", "EMPTY", "REFUSE");
-		//	addKeyPolicy(0, "EMPTY", "EMPTY", "REFUSE"); // Deprecated (scenario older than 22 juin 2006)
-		//	addKeyPolicy(0, "PROD", "PROD:098085b10aa27157d57587464e3b2390 ", "TEST");
-		//	addKeyPolicy(0, "DEV", "DEV:26289fe9502f4db1fa3229e4fb2d8803", "TEST"); // accept current dev key
-		//	addKeyPolicy(0, "DEVOBSOLETE", "DEVOBSOLETE:26289fe9502f4db1fa3229e4fb2d8803", "REFUSE");  // refuse old dev key
+		//	addKeyPolicy(0, "EMPTY", "EMPTY", "REFUSE"); // no signature: the scenarios before 22 June 2006
+		//	addKeyPolicy(0, "PROD", "PROD:098085b10aa27157d57587464e3b2390", "TEST");
+		//	addKeyPolicy(0, "DEV", "DEV:26289fe9502f4db1fa3229e4fb2d8803", "REFUSE"); // the dev key is public: anyone signs with it
 		// reset all policies
 		virtual void resetKeyPolicies(NLNET::IModuleProxy *sender);
 		// set the default key to use e.g. "DEV01" for dev "PROD01" for prod
@@ -267,35 +282,38 @@ namespace R2
 		// The client update the ring points needed by the current scenario
 		// ringAcess the ring points of the current scenario
 		// ok true if the Pioneer has enought points false otherwise
-		virtual void onScenarioRingAccessUpdated(NLNET::IModuleProxy *client, bool ok,const std::string & ringAccess, const std::string& errMsg);
+		virtual void onScenarioRingAccessUpdated(NLNET::IModuleProxy *client, bool ok,const std::string & ringAccess, const std::string& errMsg) NL_OVERRIDE;
 
 
 		/////////////////////////////////////////////////////
 		//// Management of userComponent (Not finished)
 		/////////////////////////////////////////////////////
 		// The client ask add a new UserComponent (if not present ask the user to upload)
-		virtual void onUserComponentRegistered(NLNET::IModuleProxy *sender, const NLMISC::CHashKeyMD5& md5 );
+		virtual void onUserComponentRegistered(NLNET::IModuleProxy *sender, const NLMISC::CHashKeyMD5& md5 ) NL_OVERRIDE;
 		// The client was asked to upload an user component (that was not present on the server during the call of onUserComponentRegister)
 		virtual void  onUserComponentUploaded(NLNET::IModuleProxy *senderModuleProxy, CUserComponent* component);
 		// The client was asked to upload an user component (that was not present on the server during the call of onUserComponentRegister)
-		virtual void  onUserComponentDownloading(NLNET::IModuleProxy *senderModuleProxy, const NLMISC::CHashKeyMD5& md5);
+		virtual void  onUserComponentDownloading(NLNET::IModuleProxy *senderModuleProxy, const NLMISC::CHashKeyMD5& md5) NL_OVERRIDE;
 		// Gets an User Component by its md5
 		CUserComponent* getUserComponent( const NLMISC::CHashKeyMD5& md5) const;
-		virtual void onCharModeUpdateAsked(NLNET::IModuleProxy *sender, TCharMode mode);
+		virtual void onCharModeUpdateAsked(NLNET::IModuleProxy *sender, TCharMode mode) NL_OVERRIDE;
 
 		/////////////////////////////////////////////////////
 		//// IServerEditionModule virtuals (ahem, some of them)
 		/////////////////////////////////////////////////////
 
 
-		virtual void updateCharPioneerRight(TCharId charId);
-		virtual void characterReady(TCharId charId);
+		virtual void updateCharPioneerRight(TCharId charId) NL_OVERRIDE;
+		virtual void characterReady(TCharId charId) NL_OVERRIDE;
 
 		/////////////////////////////////////////////////////
 		//// Task && Callback implementation
 		/////////////////////////////////////////////////////
 		CEditionSession* getSession(TSessionId sessionId) const;
-		TSessionId getSessionIdByCharId(TCharId charId) const;
+		TSessionId getSessionIdByCharId(TCharId charId) const NL_OVERRIDE;
+		// connect a character to the map of a session with the role given (implementation of onMapConnectionAsked,
+		// also used for the connections that the server decides itself)
+		void onMapConnectionAskedImpl(NLNET::IModuleProxy *clientEditionProxy, TSessionId sessionId, bool updateHighLevel, bool mustTp, TUserRole role);
 		// implement private task CTaskConnectPlayer
 		void connectChar(TSessionId sessionId, TCharId charId, TUserRole userRole, const std::string& ringAccess, bool newcomer);
 		// implement private task CTaskTryConnectPlayer
@@ -312,11 +330,14 @@ namespace R2
 
 		// wakeUp a session
 		void wakeUpSessionImpl(CEditionSession* session);
+		// The file of a session could not be loaded: the session starts as when it has no file. With 'refuseSave'
+		// the file is there, could not be read and could not be copied: the session is not saved over it.
+		void wakeUpSessionFailed(TSessionId sessionId, bool refuseSave);
 
-		void getStartParams(uint32 charId, TSessionId lastStoredSessionId);
+		void getStartParams(uint32 charId, TSessionId lastStoredSessionId) NL_OVERRIDE;
 		void getStartParamsImpl(uint32 charId, TSessionId lastStoredSessionId);
 		// wakup a session (load session from BS), start animation, connect waiting clients
-		bool wakeUpSession(TSessionId sessionId, TCharId ownerId, std::string& msg);
+		bool wakeUpSession(TSessionId sessionId, TCharId ownerId, std::string& msg) NL_OVERRIDE;
 		// The file has been loadded from file (or no file exist)
 		void setLoaded(TSessionId sessionId);
 		// update the vision of every person in the current session
@@ -330,7 +351,7 @@ namespace R2
 		NLMISC_COMMAND_HANDLER_TABLE_EXTEND_BEGIN(CServerEditionModule, CModuleBase)
 			NLMISC_COMMAND_HANDLER_ADD(CServerEditionModule, listSessions, "display the list of session", "no args")
 			NLMISC_COMMAND_HANDLER_ADD(CServerEditionModule, hibernateSession, "Hibernate a session", "<sesionId>")
-			NLMISC_COMMAND_HANDLER_ADD(CServerEditionModule, wakeUpSession, "Wake up an hibernating session", "<sesionId>")
+			NLMISC_COMMAND_HANDLER_ADD(CServerEditionModule, wakeUpSession, "Wake up an hibernating session (its file is named by the session and the character that owns it)", "<sessionId> <ownerCharId>")
 			NLMISC_COMMAND_HANDLER_ADD(CServerEditionModule, displaySession, "display a session", "<sessionId>")
 			NLMISC_COMMAND_HANDLER_ADD(CServerEditionModule, dumpSession, "dump infos on a session", "<sesionId>")
 
@@ -344,25 +365,25 @@ namespace R2
 			NLMISC_COMMAND_HANDLER_ADD(CServerEditionModule, displayPioneer, "display a pionnieer", "<charId>")
 
 
-			NLMISC_COMMAND_HANDLER_ADD(CServerEditionModule, addCharacterInSession, "simulates the msg addCharacterInSessuion", "<sessionId> <charId> ")
-			NLMISC_COMMAND_HANDLER_ADD(CServerEditionModule, createSession, "simulates the msg CreateSession", "<ownerCharId> <sessionId> <charId>")
+			NLMISC_COMMAND_HANDLER_ADD(CServerEditionModule, addCharacterInSession, "simulates the msg addCharacterInSession", "<sessionId> <charId> <role: ur_editor | ur_animator | ur_player> [<ringAccess> [<isNewcomer: 0 | 1>]]")
+			NLMISC_COMMAND_HANDLER_ADD(CServerEditionModule, createSession, "simulates the msg CreateSession", "<ownerCharId> <sessionId> <sessionType: 0 (edition) | 1 (animation)>")
 			NLMISC_COMMAND_HANDLER_ADD(CServerEditionModule, listAllowedPioneers, "list allowed Pioneers","no args")
 			NLMISC_COMMAND_HANDLER_ADD(CServerEditionModule, listConnectedPioneers, "list connected Pioneers", "no args")
-			NLMISC_COMMAND_HANDLER_ADD(CServerEditionModule, setCharMode, "set the mode of a char mode are 'editor' 'tester' 'player' 'dm' )", "<charId> <mode>")
-			NLMISC_COMMAND_HANDLER_ADD(CServerEditionModule, displayCharRingAccess, "display the RingAccess of a character", "<charId>")
-			NLMISC_COMMAND_HANDLER_ADD(CServerEditionModule, setCharRingAccess, "change the ring access of a character", "<charId> <mode>")
+			NLMISC_COMMAND_HANDLER_ADD(CServerEditionModule, setCharMode, "tell the client of a character that it is in a mode (the rights of the character on the shard stay as they are)", "<charId> <mode: Player | Tester | Editer | Dm>")
+			NLMISC_COMMAND_HANDLER_ADD(CServerEditionModule, displayCharRingAccess, "display the ring access of a character that is connected to this Ring shard", "<charId>")
+			NLMISC_COMMAND_HANDLER_ADD(CServerEditionModule, setCharRingAccess, "change the ring access of a character that is connected to this Ring shard, until it connects again", "<charId> <ringAccess>")
 			NLMISC_COMMAND_HANDLER_ADD(CServerEditionModule, setSessionStartParams, "simulate a SU message", "<userId> <sessionId> <initialIslandLocation> <initialEntryPoint> <initialSeason>")
 
 
 
-			NLMISC_COMMAND_HANDLER_ADD(CServerEditionModule, setCharOverrideRingAccess, "Set the overrigde of ring access (for dev only)", "<charId> <mode>")
-			NLMISC_COMMAND_HANDLER_ADD(CServerEditionModule, displayCharOverrideRingAccess, "Set the overrigde of ring access (for dev only)", "<charId> <mode>")
-			NLMISC_COMMAND_HANDLER_ADD(CServerEditionModule, listCharOverrideRingAccess, "list the override of ring access", "no args")
-			NLMISC_COMMAND_HANDLER_ADD(CServerEditionModule, removeCharOverrideRingAccess, "remove the override of ring access", "no args")
+			NLMISC_COMMAND_HANDLER_ADD(CServerEditionModule, setCharOverrideRingAccess, "set the override of the ring access of a character (for dev only)", "<charId> <ringAccess>")
+			NLMISC_COMMAND_HANDLER_ADD(CServerEditionModule, displayCharOverrideRingAccess, "display the override of the ring access of a character", "<charId>")
+			NLMISC_COMMAND_HANDLER_ADD(CServerEditionModule, listCharOverrideRingAccess, "list the overrides of ring access", "no args")
+			NLMISC_COMMAND_HANDLER_ADD(CServerEditionModule, removeCharOverrideRingAccess, "remove the override of the ring access of a character", "<charId>")
 
 			NLMISC_COMMAND_HANDLER_ADD(CServerEditionModule, resetKeyPolicies, "reset all key policies", "no args")
 			NLMISC_COMMAND_HANDLER_ADD(CServerEditionModule, setDefaultKey, "set the default key use eg 'DEV'", "<theKey>")
-			NLMISC_COMMAND_HANDLER_ADD(CServerEditionModule, addKeyPolicy, "add a key Policy(eg 'DEV DEV:01234567890123 Accept' or 'DEFAULT DEFAULT Refuse' or 'EMPTY EMPTY Refuse'  )", "<keyName> <keyValue> <policy>")
+			NLMISC_COMMAND_HANDLER_ADD(CServerEditionModule, addKeyPolicy, "add a key policy, ACCEPT, REFUSE or TEST (eg 'PROD PROD:01234567890123 TEST', 'DEFAULT EMPTY REFUSE' or 'EMPTY EMPTY REFUSE')", "<keyName> <keyValue> <policy>")
 
 		NLMISC_COMMAND_HANDLER_TABLE_END
 
@@ -413,8 +434,11 @@ namespace R2
 
 	// privates methodes
 	private:
-		// Check if a scenario is ok (not to much element)
-		bool checkScenario(CObject* scenario);
+		// Check the run time scenario a client uploaded and the act it is to start in (rt_scenario_check.h), with
+		// the limits of this service: the quotas MaxNpcs and MaxStaticObjects and the aliases of the ligo configuration
+		virtual bool checkRtScenario(CObject *rtScenario, uint32 startingAct, std::string &error, bool *overQuota = nullptr) const NL_OVERRIDE;
+		// The animation module could not start the scenario of the session after its start was answered
+		virtual void animationSessionStartFailed(TSessionId sessionId, uint32 startingAct, const std::string &errorReason) NL_OVERRIDE;
 
 		// Backup current Secenarios (obsolete)
 		void saveToDb();
@@ -422,7 +446,7 @@ namespace R2
 		// register a session
 		void registerSession(TSessionId sessionId,  CEditionSession* session);
 		// return a 0 if not linked
-		TSessionId  getLinkedSessionId(TSessionId sessionId) const;
+		TSessionId  getLinkedSessionId(TSessionId sessionId) const NL_OVERRIDE;
 
 		/////////////////////////////////////////////////////
 		//// Communication
@@ -446,18 +470,18 @@ namespace R2
 		bool isInitialized() const;
 
 			// disconnect a player by its char Id
-		virtual void disconnectChar(TCharId charId);
+		virtual void disconnectChar(TCharId charId) NL_OVERRIDE;
 
 
-		bool isClientAuthorized(TCharId charId) const;
+		bool isClientAuthorized(TCharId charId) const NL_OVERRIDE;
 
 
-		virtual bool isSessionHibernating(TSessionId sessionId, RSMGR::TSessionType& sessionType, double& x, double& y, double& orient, uint8& season);
+		virtual bool isSessionHibernating(TSessionId sessionId, RSMGR::TSessionType& sessionType, double& x, double& y, double& orient, uint8& season) NL_OVERRIDE;
 
 		// stop the session
-		void stopTest(TSessionId sessionId);
+		void stopTest(TSessionId sessionId) NL_OVERRIDE;
 		// Simulate autoConnection without SU
-		virtual void createSessionWithoutSu(TCharId charId, NLMISC::CEntityId clientEid);
+		virtual void createSessionWithoutSu(TCharId charId, NLMISC::CEntityId clientEid) NL_OVERRIDE;
 		// Simulate Set Start AiInstance by SU
 		virtual void simulateSU(NLMISC::CEntityId clientEid);
 
@@ -469,23 +493,36 @@ namespace R2
 		/////////////////////////////////////////////////////
 
 		// get a scenario by the sessionId
-		CScenario* getScenarioById(TSessionId sessionId) const;
+		CScenario* getScenarioById(TSessionId sessionId) const NL_OVERRIDE;
 		// get the current session (available from the moment when the client module is connected)
 		TUserRole getRoleByCharId(TCharId charId) const;
+		// true if the character is an animator or the outland owner of the session it is connected to, or an editor
+		// of an edition session (sessionId and role receive that session and the role of the character in it)
+		virtual bool isCharAnimator(TCharId charId, TSessionId &sessionId, TUserRole &role) const NL_OVERRIDE;
+		// true if the character may use the animator and DM functions (isCharAnimator) of the session that its
+		// requests act on; if not, logs the refusal of the operation named
+		bool isAnimator(TCharId charId, const char *operation) const;
+		// true if the character may change, start and stop the scenario of the session that its requests act on: the
+		// characters isCharAnimator accepts, and the owner of an animation session, who uploads its scenario and starts
+		// it whatever its role; if not, logs the refusal of the operation named
+		bool isAuthor(TCharId charId, const char *operation) const;
+		// true if the sender may send the parts of a multi-part message for the character: a client only sends its
+		// own; if not, logs the refusal of the operation named
+		bool isMultiPartSender(NLNET::IModuleProxy *sender, TCharId charId, const char *operation) const;
 
 		// get the session that is about to be joined by a client, or NULL if not found
-		TPioneersSessionsAllowed * getSessionAllowedForChar(TCharId charId) const;
+		TPioneersSessionsAllowed * getSessionAllowedForChar(TCharId charId) const NL_OVERRIDE;
 		// get the scenario use by the user
 
 		CScenario*  getScenarioByCharId(TCharId charId) const;
 		CEditionSession* getSessionByCharId(TCharId charId) const;
 
 		IServerAnimationModule* getAnimationModule() const;
-		const NLNET::TModuleProxyPtr * getClientProxyPtr(TCharId charId) const;
+		const NLNET::TModuleProxyPtr * getClientProxyPtr(TCharId charId) const NL_OVERRIDE;
 
 
-		bool getPosition(TSessionId sessionId, double& x, double& y, double& orient, uint8& season, uint32 locationIndex = 0);
-		bool isEditingSession(TSessionId sessionId) const;
+		bool getPosition(TSessionId sessionId, double& x, double& y, double& orient, uint8& season, uint32 locationIndex = 0) NL_OVERRIDE;
+		bool isEditingSession(TSessionId sessionId) const NL_OVERRIDE;
 		// return the linked session (eg an animation session linked to an edition session ) or NULL
 		TSessionId getLinkedSession(CEditionSession* session) const;
 
@@ -507,6 +544,10 @@ namespace R2
 		bool closeSessionImpl(TSessionId sessionId, std::string& msg);
 
 		CServerEditionModule::CPioneerInfo* getPioneerInfo(TCharId charId);
+		// The multi-part message that the character is sending is refused (the refusal is logged by the caller):
+		// what was received of it is freed, the parts that still come are dropped, and when it is the start of a
+		// scenario the clients of the session get the answer of a refused start
+		void refuseMultiPartMsg(TCharId charId, CPioneerInfo &info);
 
 
 	private: // private types
@@ -544,7 +585,10 @@ namespace R2
 			CUniquePtr<CUserComponent> _Component;
 		};
 
-		struct CHashKeyMD5Less : public std::binary_function<NLMISC::CHashKeyMD5, NLMISC::CHashKeyMD5, bool>
+		struct CHashKeyMD5Less 
+#ifndef NL_CPP17
+			: public std::binary_function<NLMISC::CHashKeyMD5, NLMISC::CHashKeyMD5, bool>
+#endif
 		{
 			bool operator()(const NLMISC::CHashKeyMD5& x, const NLMISC::CHashKeyMD5& y) const { return x.operator<(y); }
 		};

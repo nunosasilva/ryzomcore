@@ -46,13 +46,13 @@ namespace NL3D {
 // ***************************************************************************
 CMaterial* CFontManager::getFontMaterial()
 {
-	if (_TexFont == NULL)
+	if (_TexFont == nullptr)
 	{
 		_TexFont = new CTextureFont;
 		_TexCacheNr++;
 	}
 
-	if (_MatFont == NULL)
+	if (_MatFont == nullptr)
 	{
 		_MatFont= new CMaterial;
 		_MatFont->initUnlit();
@@ -146,6 +146,10 @@ void CFontManager::computeString (NLMISC::CUtfStringView sv,
 		{
 			// Creating font
 			k.Char = *it;
+			// a zero width space marks a place where a line may break: nothing is drawn for it and it has no
+			// width, whatever glyph the font has for it or lacks
+			if (k.Char == 0x200B)
+				continue;
 			// draw tab as space
 			if (k.Char == '\t')
 				k.Char = ' ';
@@ -159,7 +163,7 @@ void CFontManager::computeString (NLMISC::CUtfStringView sv,
 			k.Oblique = oblique;
 			// render letter
 			CTextureFont::SLetterInfo *pLI = pTexFont->getLetterInfo (k, true);
-			if(pLI != NULL)
+			if(pLI != nullptr)
 			{
 				if (pLI->glyph)
 				{
@@ -307,6 +311,9 @@ void CFontManager::computeStringInfo (	NLMISC::CUtfStringView sv,
 	{
 		// Creating font
 		k.Char = *it;
+		// a zero width space has no width, as in computeString
+		if (k.Char == 0x200B)
+			continue;
 		// draw tab as space
 		if (k.Char == '\t')
 			k.Char = ' ';
@@ -317,7 +324,7 @@ void CFontManager::computeStringInfo (	NLMISC::CUtfStringView sv,
 		k.Embolden = embolden;
 		k.Oblique = oblique;
 		pLI = pTexFont->getLetterInfo (k, false);
-		if(pLI != NULL)
+		if(pLI != nullptr)
 		{
 			if ((pLI->CharWidth > 0) && (pLI->CharHeight > 0))
 			{
@@ -362,7 +369,7 @@ string CFontManager::getCacheInformation() const
 void CFontManager::invalidate()
 {
 	if (_TexFont)
-		_TexFont = NULL;
+		_TexFont = nullptr;
 
 	_TexFont = new CTextureFont;
 	_TexCacheNr++;
