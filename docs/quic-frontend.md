@@ -1,0 +1,7 @@
+# QUIC in the frontend service
+
+QUIC is a transport protocol over UDP (IETF, RFC 9000, the one under HTTP/3): encryption (TLS 1.3) built in, several independent streams in one connection, connection set-up in one round trip, and a connection that survives a change of the client's address.
+
+Core4 adds a QUIC transport to the frontend service (FES), next to the historical UDP protocol: `ryzom/server/src/frontend_service/quic_transceiver.cpp/.h` (`CQuicTransceiver`), built on Microsoft's MsQuic library. The QUIC code is only active with `WITH_MSQUIC=ON` (CMake option, `NL_MSQUIC_AVAILABLE`); without it the files are still compiled, with their MsQuic parts left out by `#ifdef NL_MSQUIC_AVAILABLE` [read in the code; what the FES then does with QUIC was not checked]. Streams carry classes of messages (`CQuicTransceiver::setStreamClasses`, protocol level `ryzomcore/4.2`), scheduled by `stream_queues` / `stream_scheduler` (the library `ryzom_frontend_streams`). `quic_selfsign.cpp` makes a self-signed certificate on Windows.
+
+The server builds with gcc 4.8 in C++11 (ryzom-docker server image) [MEASURED in the build log]: the QUIC code must not use C++14 (`std::make_unique`), and `CSynchronized` must be constructible without a name (default constructors of `CUnfairSynchronized` / `CFairSynchronized` in `nel/misc/mutex.h`; `CSynchronized` is `CStdSynchronized` only when `NL_CPP14` is defined, that is C++14 with gcc 6 or newer, MSVC 2015 or newer, or clang, see `nel/include/nel/misc/types_nl.h`).

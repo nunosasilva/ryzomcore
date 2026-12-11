@@ -175,7 +175,7 @@ public:
 };
 
 CQuicTransceiver::CQuicTransceiver(uint32 msgsize)
-    : m(std::make_unique<CQuicTransceiverImpl>())
+    : m(new CQuicTransceiverImpl()) // not std::make_unique: C++14, the server builds in C++11 (gcc 4.8)
     , m_MsgSize(msgsize)
 {
 	CSynchronized<std::vector<CQuicTransceiver *>>::CAccessor transceivers(&s_QuicTransceivers);
@@ -1256,7 +1256,7 @@ public:
 };
 
 CQuicTransceiver::CQuicTransceiver(uint32 msgsize)
-    : m(std::make_unique<CQuicTransceiverImpl>())
+    : m(new CQuicTransceiverImpl()) // not std::make_unique: C++14, the server builds in C++11 (gcc 4.8)
     , m_MsgSize(msgsize)
 {
 }

@@ -755,6 +755,7 @@ class CUnfairSynchronized
 {
 public:
 
+	CUnfairSynchronized () { }
 	CUnfairSynchronized (const std::string &name) : _Mutex(name) { }
 
 	/**
@@ -810,6 +811,7 @@ class CFairSynchronized
 {
 public:
 
+	CFairSynchronized () { }
 	CFairSynchronized (const std::string &name) : _Cs(name) { }
 
 	/**

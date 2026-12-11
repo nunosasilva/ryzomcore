@@ -1,5 +1,9 @@
 # ryzom-core
 
+## 2026-12-11 — 🐛 QUIC transceiver of the frontend service builds in C++11 again
+
+The server build (ryzom-docker, gcc 4.8, C++11) failed in `ryzom/server/src/frontend_service/quic_transceiver.cpp`, code of core4 [MEASURED in the build log]: `std::make_unique` (C++14) in the two constructors of `CQuicTransceiver`, and `CSynchronized<...> s_QuicTransceivers;` built without a name, while before C++14 `CSynchronized` is `CUnfairSynchronized` (Linux) or `CFairSynchronized` (Windows), whose only constructor took a name. Fix: `m(new CQuicTransceiverImpl())`, and a default constructor for `CUnfairSynchronized` and `CFairSynchronized` in `nel/misc/mutex.h` (their mutexes already have one). New doc `docs/quic-frontend.md` (what QUIC is, the transport of the FES, the C++11 constraint). Not compiled here: to be checked by the next server build, which only reached 49 % (other C++14 code of core4 may follow) [HYPOTHESIS].
+
 ## 2026-12-11 — 🐛 bitmap_png.cpp builds with libpng 1.2 again
 
 The server build (ryzom-docker, Steam Runtime scout, libpng 1.2) failed after the merge of core4-rendor: `CBitmap::readPNG()` (core4 commit 9c4c086746) casts to `png_alloc_size_t`, a type that libpng 1.2 does not have ("'png_alloc_size_t' was not declared in this scope", `bitmap_png.cpp:204`) [MEASURED in the build log]. `bitmap_png.cpp` now defines it as `png_uint_32`, the size type of `png_malloc()` in libpng 1.2, when `PNG_LIBPNG_VER < 10400` [HYPOTHESIS: the type appeared in libpng 1.4, not checked against the 1.2 headers]. No change with libpng 1.4 and newer. Not compiled here (no libpng headers in the sandbox): to be checked by the next server build.
