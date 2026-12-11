@@ -424,7 +424,7 @@ public:
 	bool	isItemCaracRequirementMet(CHARACTERISTICS::TCharacteristics type, sint32 value)
 	{
 		// carac requirement?
-		if( (uint)type < CHARACTERISTICS::NUM_CHARACTERISTICS) // unsigned: the enum may be signed and the value comes from the server
+		if( (uint)type < (uint)CHARACTERISTICS::NUM_CHARACTERISTICS) // unsigned: the enum may be signed and the value comes from the server; both sides cast, else MSVC also sees operator<(const CSessionId &, uint32) (r2_basic_types.h) and finds the call ambiguous (C2666)
 			return value <= _CurrentPlayerCharac[type];
 		// no carac requirement => ok
 		else
@@ -434,7 +434,7 @@ public:
 	// get Player Carac
 	sint32	getCurrentPlayerCarac(CHARACTERISTICS::TCharacteristics type)
 	{
-		if( (uint)type < CHARACTERISTICS::NUM_CHARACTERISTICS)
+		if( (uint)type < (uint)CHARACTERISTICS::NUM_CHARACTERISTICS)
 			return _CurrentPlayerCharac[type];
 		else
 			return 0;
