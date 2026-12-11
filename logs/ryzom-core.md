@@ -1,5 +1,9 @@
 # ryzom-core
 
+## 2026-12-11 — 🐛 bitmap_png.cpp builds with libpng 1.2 again
+
+The server build (ryzom-docker, Steam Runtime scout, libpng 1.2) failed after the merge of core4-rendor: `CBitmap::readPNG()` (core4 commit 9c4c086746) casts to `png_alloc_size_t`, a type that libpng 1.2 does not have ("'png_alloc_size_t' was not declared in this scope", `bitmap_png.cpp:204`) [MEASURED in the build log]. `bitmap_png.cpp` now defines it as `png_uint_32`, the size type of `png_malloc()` in libpng 1.2, when `PNG_LIBPNG_VER < 10400` [HYPOTHESIS: the type appeared in libpng 1.4, not checked against the 1.2 headers]. No change with libpng 1.4 and newer. Not compiled here (no libpng headers in the sandbox): to be checked by the next server build.
+
 ## 2026-12-11 — 🔀 Merge of feature/core4-rendor into main/rendor-staging
 
 `origin/feature/core4-rendor` (fec7809342) merged into `main/rendor-staging`. 19 files were in conflict (56 blocks), resolved after a review block by block:

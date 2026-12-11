@@ -30,6 +30,11 @@
 #include <png.h>
 #include <csetjmp>
 
+// png_alloc_size_t (the size type of png_malloc) appeared in libpng 1.4; libpng 1.2 (Steam Runtime scout) takes a png_uint_32
+#if PNG_LIBPNG_VER < 10400
+typedef png_uint_32 png_alloc_size_t;
+#endif
+
 using namespace std;
 
 #ifdef DEBUG_NEW
