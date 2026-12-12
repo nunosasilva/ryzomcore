@@ -107,6 +107,10 @@ mkdir -p "${BUILD_DIR}"
 # actually get a flag through to the compiler. libc++ must be explicit:
 # below a 10.9 deployment target clang defaults to libstdc++, which recent
 # SDKs no longer ship (nel.cmake only adds it for non-Xcode generators).
+# CMake's own compiler check (at PROJECT(), before nel.cmake) only sees the
+# -DCMAKE_CXX_FLAGS below, so CXXFLAGS is passed there too: without it, a
+# fresh build dir with a 10.8 target (old-arch build) links the check against
+# libstdc++ and fails with "ld: library not found for -lstdc++".
 export CXXFLAGS="-stdlib=libc++"
 
 # A configure rewrites config.h (BUILD_DATE), recompiling the files that
@@ -183,7 +187,7 @@ cmake -S "${REPO_ROOT}" -B "${BUILD_DIR}" \
 	-DWITH_STATIC_DRIVERS=ON \
 	-UDESCRIBE \
 	-DCMAKE_C_FLAGS="-Wno-everything" \
-	-DCMAKE_CXX_FLAGS="-Wno-everything" \
+	-DCMAKE_CXX_FLAGS="${CXXFLAGS} -Wno-everything" \
 	-DCMAKE_XCODE_ATTRIBUTE_GCC_WARN_INHIBIT_ALL_WARNINGS=YES \
 	-DCMAKE_XCODE_ATTRIBUTE_ENABLE_USER_SCRIPT_SANDBOXING=NO
 echo "${CONFIGURE_SIGNATURE}" >"${CONFIGURE_SIGNATURE_FILE}"
