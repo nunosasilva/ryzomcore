@@ -56,6 +56,8 @@ JPEG_VERSION=3.0.4
 GIFLIB_VERSION=5.2.2
 OGG_VERSION=v1.3.5
 VORBIS_VERSION=v1.3.7
+# Same version as core4 (CMakeModules/HunterConfig.cmake, vcpkg.json).
+OPENAL_SOFT_VERSION=1.24.3
 BREAKPAD_COMMIT=b988fa74ec18de6214b18f723e48331d9a7802ae
 
 mkdir -p "${EXTERNAL_PATH}/include" "${EXTERNAL_PATH}/lib" "${EXTERNAL_PATH}/bin" "${BUILD_TMP}"
@@ -75,6 +77,21 @@ is_built()
 {
 	local name="$1"
 	[ -f "${EXTERNAL_PATH}/.built/${name}" ]
+}
+
+# True when version $1 >= $2 (numeric major.minor[.patch]). sort -V is not
+# available on older macOS (the 10.14 build VM).
+version_ge()
+{
+	local IFS=.
+	local a=($1) b=($2) i x y
+	for i in 0 1 2; do
+		x="${a[$i]:-0}"
+		y="${b[$i]:-0}"
+		[ "$x" -gt "$y" ] && return 0
+		[ "$x" -lt "$y" ] && return 1
+	done
+	return 0
 }
 
 fetch_src()
@@ -365,6 +382,66 @@ if ! is_built vorbis; then
 		-DINSTALL_CMAKE_PACKAGE_MODULE=OFF \
 		-DINSTALL_PKG_CONFIG_MODULE=OFF
 	mark_built vorbis
+fi
+
+# --- OpenAL Soft ----------------------------------------------------------
+# core4's OpenAL driver always includes OpenAL Soft's <efx.h>, which Apple's
+# OpenAL.framework does not ship. OpenAL Soft 1.24 uses C++17 parts of libc++
+# that macOS only has in its system libc++ from 10.14 on (std::variant and
+# std::optional exceptions, aligned operator new); libc++ cannot be linked
+# statically on macOS, so below that deployment target a static OpenAL Soft
+# would keep the whole client from starting. There only its headers are
+# installed, and the client keeps Apple's OpenAL at run time (no EFX, as
+# before). From 10.14 on the library is built statically, with the CoreAudio
+# backend only (the others could pick up MacPorts/Homebrew libs), once per
+# arch (its SSE/NEON checks are per compiler pass) and merged with lipo.
+# build.sh decides which of the two the client links (see there).
+if version_ge "${MACOSX_DEPLOYMENT_TARGET}" 10.14; then
+	if ! is_built openal-soft; then
+		fetch_src https://github.com/kcat/openal-soft.git "${OPENAL_SOFT_VERSION}" "${BUILD_TMP}/openal-soft"
+		OPENAL_LIPO_INPUTS=()
+		for arch in ${OSX_ARCHITECTURES//;/ }; do
+			cmake -S "${BUILD_TMP}/openal-soft" -B "${BUILD_TMP}/openal-soft/build-${arch}" \
+				-DCMAKE_BUILD_TYPE=Release \
+				-DCMAKE_OSX_ARCHITECTURES="${arch}" \
+				-DCMAKE_INSTALL_PREFIX="${BUILD_TMP}/openal-soft/install-${arch}" \
+				-DCMAKE_SYSTEM_IGNORE_PATH="/opt/local;/opt/local/include;/opt/local/lib;/usr/local;/usr/local/include;/usr/local/lib;/sw;/opt" \
+				-DLIBTYPE=STATIC \
+				-DALSOFT_UTILS=OFF \
+				-DALSOFT_EXAMPLES=OFF \
+				-DALSOFT_TESTS=OFF \
+				-DALSOFT_INSTALL_CONFIG=OFF \
+				-DALSOFT_INSTALL_HRTF_DATA=OFF \
+				-DALSOFT_INSTALL_AMBDEC_PRESETS=OFF \
+				-DALSOFT_UPDATE_BUILD_VERSION=OFF \
+				-DALSOFT_RTKIT=OFF \
+				-DALSOFT_REQUIRE_COREAUDIO=ON \
+				-DALSOFT_BACKEND_PIPEWIRE=OFF \
+				-DALSOFT_BACKEND_PULSEAUDIO=OFF \
+				-DALSOFT_BACKEND_ALSA=OFF \
+				-DALSOFT_BACKEND_OSS=OFF \
+				-DALSOFT_BACKEND_SNDIO=OFF \
+				-DALSOFT_BACKEND_JACK=OFF \
+				-DALSOFT_BACKEND_PORTAUDIO=OFF \
+				-DALSOFT_BACKEND_SDL2=OFF \
+				-DALSOFT_BACKEND_SDL3=OFF \
+				-DALSOFT_BACKEND_WAVE=OFF
+			cmake --build "${BUILD_TMP}/openal-soft/build-${arch}" -j"${JOBS}"
+			cmake --install "${BUILD_TMP}/openal-soft/build-${arch}"
+			OPENAL_LIPO_INPUTS+=("${BUILD_TMP}/openal-soft/install-${arch}/lib/libopenal.a")
+		done
+		lipo -create "${OPENAL_LIPO_INPUTS[@]}" -output "${EXTERNAL_PATH}/lib/libopenal.a"
+		mkdir -p "${EXTERNAL_PATH}/include/AL"
+		cp "${BUILD_TMP}/openal-soft/install-${OSX_ARCHITECTURES%%;*}/include/AL/"*.h "${EXTERNAL_PATH}/include/AL/"
+		mark_built openal-soft
+	fi
+else
+	if ! is_built openal-headers; then
+		fetch_src https://github.com/kcat/openal-soft.git "${OPENAL_SOFT_VERSION}" "${BUILD_TMP}/openal-soft"
+		mkdir -p "${EXTERNAL_PATH}/include/AL"
+		cp "${BUILD_TMP}/openal-soft/include/AL/"*.h "${EXTERNAL_PATH}/include/AL/"
+		mark_built openal-headers
+	fi
 fi
 
 # --- Google Breakpad ------------------------------------------------------

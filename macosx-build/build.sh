@@ -93,10 +93,59 @@ if ! command -v cmake >/dev/null 2>&1; then
 	exit 1
 fi
 
-if [ ! -f "${EXTERNAL_PATH}/lib/libz.a" ]; then
-	echo ">>> External dependencies not found under ${EXTERNAL_PATH}, building them first..."
-	"${SCRIPT_DIR}/build-externals.sh"
+# Always run: it skips every dependency that is already built, so this only
+# costs time when one is missing, and a dependency added later (OpenAL Soft,
+# 2026-12) also reaches checkouts whose externals were built before.
+echo ">>> Checking external dependencies under ${EXTERNAL_PATH}..."
+"${SCRIPT_DIR}/build-externals.sh"
+
+# True when version $1 >= $2 (numeric major.minor[.patch]), as in
+# build-externals.sh.
+version_ge()
+{
+	local IFS=.
+	local a=($1) b=($2) i x y
+	for i in 0 1 2; do
+		x="${a[$i]:-0}"
+		y="${b[$i]:-0}"
+		[ "$x" -gt "$y" ] && return 0
+		[ "$x" -lt "$y" ] && return 1
+	done
+	return 0
+}
+
+# OpenAL. build-externals.sh builds a static OpenAL Soft for a deployment
+# target of 10.14 or later, and only installs its headers below that.
+# - static: only for a driver that can link it. core4's
+#   nel/src/sound/driver/openal/CMakeLists.txt defines AL_ALEXT_PROTOTYPES for
+#   a static OPENAL_LIBRARY; the older driver defines its own alGenEffects,
+#   ... pointers in ext_al.cpp, which collide with the library's functions.
+#   A static library does not bring the frameworks of its CoreAudio backend:
+#   they go through LDFLAGS, which nel.cmake folds into the linker flags (it
+#   overwrites CMAKE_EXE_LINKER_FLAGS, like CMAKE_CXX_FLAGS).
+# - headers: core4 below 10.14. OpenAL Soft's headers (its <efx.h>, which
+#   needs its own al.h/alc.h) with Apple's OpenAL.framework at run time.
+# - framework: the older driver, Apple's OpenAL.framework and headers as
+#   before; the include dir is given so CMake cannot pick OpenAL Soft's al.h
+#   from the externals instead.
+OPENAL_DRIVER_CMAKE="${REPO_ROOT}/nel/src/sound/driver/openal/CMakeLists.txt"
+OPENAL_FRAMEWORK_HEADERS="${SDK_PATH}/System/Library/Frameworks/OpenAL.framework/Headers"
+if grep -q AL_ALEXT_PROTOTYPES "${OPENAL_DRIVER_CMAKE}" && version_ge "${MACOS_DEPLOYMENT_TARGET}" 10.14 && [ -f "${EXTERNAL_PATH}/lib/libopenal.a" ]; then
+	OPENAL_MODE=static
+	OPENAL_CMAKE_ARGS=(-DOPENAL_INCLUDE_DIR="${EXTERNAL_PATH}/include/AL" -DOPENAL_LIBRARY="${EXTERNAL_PATH}/lib/libopenal.a")
+	export LDFLAGS="${LDFLAGS:+${LDFLAGS} }-framework AudioToolbox -framework AudioUnit -framework ApplicationServices -framework CoreAudio"
+elif grep -q AL_ALEXT_PROTOTYPES "${OPENAL_DRIVER_CMAKE}"; then
+	if [ ! -f "${EXTERNAL_PATH}/include/AL/efx.h" ]; then
+		echo "ERROR: ${EXTERNAL_PATH}/include/AL/efx.h not found (OpenAL Soft headers, see build-externals.sh)." >&2
+		exit 1
+	fi
+	OPENAL_MODE=headers
+	OPENAL_CMAKE_ARGS=(-DOPENAL_INCLUDE_DIR="${EXTERNAL_PATH}/include/AL")
+else
+	OPENAL_MODE=framework
+	OPENAL_CMAKE_ARGS=(-DOPENAL_INCLUDE_DIR="${OPENAL_FRAMEWORK_HEADERS}")
 fi
+echo ">>> OpenAL: ${OPENAL_MODE}"
 
 mkdir -p "${BUILD_DIR}"
 
@@ -116,7 +165,7 @@ export CXXFLAGS="-stdlib=libc++"
 # script itself, so changing any of it reconfigures. A cached DESCRIBE would
 # override the build-time value, so it also forces a configure that drops it.
 CONFIGURE_SIGNATURE_FILE="${BUILD_DIR}/.configure_signature"
-CONFIGURE_SIGNATURE="${RYZOM_CLIENT_TYPE}|${MACOS_ARCHITECTURES}|${MACOS_DEPLOYMENT_TARGET}|${CXXFLAGS}|${EXTERNAL_PATH}|${STEAM_DIR:-}|$(shasum -a 256 "${BASH_SOURCE[0]}" | cut -d' ' -f1)"
+CONFIGURE_SIGNATURE="${RYZOM_CLIENT_TYPE}|${MACOS_ARCHITECTURES}|${MACOS_DEPLOYMENT_TARGET}|${CXXFLAGS}|${EXTERNAL_PATH}|${STEAM_DIR:-}|${OPENAL_MODE}|${LDFLAGS:-}|$(shasum -a 256 "${BASH_SOURCE[0]}" | cut -d' ' -f1)"
 NEED_CONFIGURE=0
 if [ "${FORCE_CONFIGURE:-0}" = "1" ] \
 	|| [ ! -f "${BUILD_DIR}/CMakeCache.txt" ] \
@@ -172,6 +221,7 @@ cmake -S "${REPO_ROOT}" -B "${BUILD_DIR}" \
 	-DLUABIND_DIR="${EXTERNAL_PATH}" \
 	-DCURL_INCLUDE_DIR="${EXTERNAL_PATH}/include" \
 	-DCURL_LIBRARY="${EXTERNAL_PATH}/lib/libcurl.a" \
+	"${OPENAL_CMAKE_ARGS[@]}" \
 	-DWITH_PCH=OFF \
 	-DWITH_SYMBOLS=ON \
 	-DWITH_UNIX_STRUCTURE=OFF \
