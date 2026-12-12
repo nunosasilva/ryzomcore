@@ -131,6 +131,13 @@ fi
 
 if [ "${NEED_CONFIGURE}" = "1" ]; then
 echo ">>> Configuring with CMake..."
+# LIBXML2_STATIC_DEPENDENCIES: core4's CMakeLists.txt needs the libraries the
+# static libxml2 links against and otherwise asks pkg-config for them. This
+# script empties PKG_CONFIG_LIBDIR/PKG_CONFIG_PATH (see above), so on a Mac
+# without pkg-config the configure stops, and one with MacPorts/Homebrew
+# pkg-config may answer with a foreign libxml-2.0.pc. Our libxml2 is built
+# without iconv, ICU and lzma (build-externals.sh): `nm -u` shows it needs only
+# zlib and libSystem (2026-12-12). Older branches ignore the variable.
 cmake -S "${REPO_ROOT}" -B "${BUILD_DIR}" \
 	-GXcode \
 	-Wno-deprecated \
@@ -158,6 +165,7 @@ cmake -S "${REPO_ROOT}" -B "${BUILD_DIR}" \
 	-DZLIB_INCLUDE_DIR="${EXTERNAL_PATH}/include" \
 	-DLIBXML2_LIBRARY="${EXTERNAL_PATH}/lib/libxml2.a" \
 	-DLIBXML2_INCLUDE_DIR="${EXTERNAL_PATH}/include/libxml2" \
+	-DLIBXML2_STATIC_DEPENDENCIES="${EXTERNAL_PATH}/lib/libz.a;m" \
 	-DPNG_LIBRARY="${EXTERNAL_PATH}/lib/libpng16.a" \
 	-DPNG_PNG_INCLUDE_DIR="${EXTERNAL_PATH}/include" \
 	-DGIF_LIBRARY="${EXTERNAL_PATH}/lib/libgif.a" \

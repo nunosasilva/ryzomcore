@@ -1,3 +1,8 @@
+## 2026-12-12 — 🐛 Pass the static libxml2's dependencies explicitly (core4 configure stopped)
+
+- core4's `CMakeLists.txt` (static libxml2 block) needs the libraries a static `libxml2.a` links against: from `LIBXML2_STATIC_DEPENDENCIES`, otherwise from pkg-config. `build.sh` empties `PKG_CONFIG_LIBDIR`/`PKG_CONFIG_PATH`, so on a Mac without pkg-config the configure stopped with a fatal error (Mac mini, pipeline 3190074397, `main/rendor-staging`), and on one with pkg-config a foreign `libxml-2.0.pc` answered (Mojave VM: libdir of another checkout, warning only).
+- `build.sh` now passes `-DLIBXML2_STATIC_DEPENDENCIES="${EXTERNAL_PATH}/lib/libz.a;m"`. `nm -u` on the externals' `libxml2.a` (x86_64 + arm64, built without iconv/ICU/lzma) lists only zlib symbols (`crc32`, `deflate*`, `inflate*`, `gz*`) besides libSystem ones; its `libxml-2.0.pc` says `-lz -lm`. Branches without that CMake block ignore the variable (unused-variable warning). Changing `build.sh` changes the configure signature, so existing build dirs reconfigure on their own.
+
 ## 2026-09-23 — 🐛 Restore libc++ for Xcode builds and reconfigure when build parameters change
 
 - `-stdlib=libc++` was only passed through `-DCMAKE_CXX_FLAGS`, which `nel.cmake:1064` overwrites; `nel.cmake:926` adds it only for non-Xcode generators. Builds targeting below macOS 10.9 (e.g. `MACOS_ARCHITECTURES=x86_64 MACOS_DEPLOYMENT_TARGET=10.8` with the 10.14 SDK) therefore fell back to libstdc++, absent from the SDK, and failed with `'algorithm' file not found`. `build.sh` exports `CXXFLAGS="-stdlib=libc++"` again (read unconditionally by `nel.cmake:527`) and no longer puts it in `-DCMAKE_CXX_FLAGS`.
