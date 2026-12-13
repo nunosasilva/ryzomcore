@@ -1,3 +1,7 @@
+## 2026-12-13 — 🐛 Configure again when files were added to or removed from ryzom-core
+
+ryzom-core lists its sources with `FILE(GLOB ...)` (e.g. `ryzom/client/src/CMakeLists.txt`) without `CONFIGURE_DEPENDS`, and `build.sh` configured only when its configure signature changed: a new `.cpp` was never seen by the Xcode build (not compiled, the link fails) until a forced configure (`FORCE_CONFIGURE=1`, `macos_clean`). `build.sh` now also stores the sha256 of `git ls-files` in `build-<type>/.source_files` and configures again when it differs. An edit of a file does not change the list. Same change in the builders of ryzom-docker (35206f5).
+
 ## 2026-09-23 — 🐛 Restore libc++ for Xcode builds and reconfigure when build parameters change
 
 - `-stdlib=libc++` was only passed through `-DCMAKE_CXX_FLAGS`, which `nel.cmake:1064` overwrites; `nel.cmake:926` adds it only for non-Xcode generators. Builds targeting below macOS 10.9 (e.g. `MACOS_ARCHITECTURES=x86_64 MACOS_DEPLOYMENT_TARGET=10.8` with the 10.14 SDK) therefore fell back to libstdc++, absent from the SDK, and failed with `'algorithm' file not found`. `build.sh` exports `CXXFLAGS="-stdlib=libc++"` again (read unconditionally by `nel.cmake:527`) and no longer puts it in `-DCMAKE_CXX_FLAGS`.
