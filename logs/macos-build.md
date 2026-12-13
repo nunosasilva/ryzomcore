@@ -1,3 +1,7 @@
+## 2026-12-13 — 🐛 Configure again when files were added to or removed from ryzom-core
+
+ryzom-core lists its sources with `FILE(GLOB ...)` (e.g. `ryzom/client/src/CMakeLists.txt`) without `CONFIGURE_DEPENDS`, and `build.sh` configured only when its configure signature changed: a new `.cpp` was never seen by the Xcode build (not compiled, the link fails) until a forced configure (`FORCE_CONFIGURE=1`, `macos_clean`). `build.sh` now also stores the sha256 of `git ls-files` in `build-<type>/.source_files` and configures again when it differs. An edit of a file does not change the list. Same change in the builders of ryzom-docker (35206f5).
+
 ## 2026-12-12 — ✨ OpenAL Soft for the core4 OpenAL driver (static from 10.14, headers below)
 
 - core4's `nel/src/sound/driver/openal/ext_al.h` includes `<efx.h>` unconditionally (the legacy one only for a static OpenAL, with its own EFX definitions otherwise). Apple's `OpenAL.framework` has no `efx.h`, so `main/rendor-staging` stopped compiling on the Mojave VM (`ext_al.h:43: 'efx.h' file not found`, pipeline 3190074397). OpenAL Soft's `efx.h` needs its own `al.h` (`AL_API_NOEXCEPT17`), so the whole header set is used.

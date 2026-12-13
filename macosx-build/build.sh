@@ -178,6 +178,17 @@ if [ "${FORCE_CONFIGURE:-0}" = "1" ] \
 	NEED_CONFIGURE=1
 fi
 
+# The list of the files of ryzom-core (names only, git ls-files) also
+# configures again when it changed (2026-12-13): ryzom-core lists its sources
+# with FILE(GLOB ...) without CONFIGURE_DEPENDS, so Xcode alone never sees a
+# new or removed .cpp (left out, the link fails). An edit of a file does not
+# change the list.
+SOURCE_FILES_FILE="${BUILD_DIR}/.source_files"
+SOURCE_FILES_SIGNATURE="$( (git -C "${REPO_ROOT}" ls-files 2>/dev/null || true) | shasum -a 256 | cut -d' ' -f1)"
+if [ "${SOURCE_FILES_SIGNATURE}" != "$(cat "${SOURCE_FILES_FILE}" 2>/dev/null)" ]; then
+	NEED_CONFIGURE=1
+fi
+
 if [ "${NEED_CONFIGURE}" = "1" ]; then
 echo ">>> Configuring with CMake..."
 # LIBXML2_STATIC_DEPENDENCIES: core4's CMakeLists.txt needs the libraries the
@@ -249,6 +260,7 @@ cmake -S "${REPO_ROOT}" -B "${BUILD_DIR}" \
 	-DCMAKE_XCODE_ATTRIBUTE_GCC_WARN_INHIBIT_ALL_WARNINGS=YES \
 	-DCMAKE_XCODE_ATTRIBUTE_ENABLE_USER_SCRIPT_SANDBOXING=NO
 echo "${CONFIGURE_SIGNATURE}" >"${CONFIGURE_SIGNATURE_FILE}"
+echo "${SOURCE_FILES_SIGNATURE}" >"${SOURCE_FILES_FILE}"
 else
 	echo ">>> Existing CMake configuration found, skipping reconfigure (FORCE_CONFIGURE=1 to force one)."
 fi
