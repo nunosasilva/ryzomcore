@@ -601,7 +601,8 @@ bool CDriverGL3::setupDisplay()
 	// Driver caps.
 	//=============
 	// Retrieve the extensions for the current context.
-	registerGlExtensions (_Extensions);
+	if (!registerGlExtensions (_Extensions))
+		return false;
 	vector<string> lines;
 	explode(_Extensions.toString(), string("\n"), lines);
 	for (uint i = 0; i < lines.size(); i++)

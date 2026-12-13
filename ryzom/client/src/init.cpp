@@ -382,6 +382,49 @@ void ExitClientError (const char *format, ...)
 	exit (EXIT_FAILURE);
 }
 
+// OpenGL3 cannot be used (not in this build, or no display with it: no OpenGL 3.3). Auto goes on with the classic
+// OpenGL driver without a word. A configuration that asks for OpenGL3 itself is set back to Auto, so that the next
+// start works, and the client stops with an error that says so: the player does not try again and again
+static void fallBackFromOpenGL3(const char *reason)
+{
+	if (ClientCfg.Driver3D != CClientConfig::OpenGL3)
+	{
+		nlwarning("3D: OpenGL3 cannot be used (%s), the classic OpenGL driver is used", reason);
+		return;
+	}
+
+	nlwarning("3D: OpenGL3 cannot be used (%s), Driver3D is set back to Auto", reason);
+	ClientCfg.Driver3D = CClientConfig::DrvAuto;
+	ClientCfg.writeString("Driver3D", "Auto", true);
+	ClientCfg.saveConfigFile();
+
+	std::string msg;
+	if (CI18N::hasTranslation("uiOpenGL3Failed"))
+		msg = CI18N::get("uiOpenGL3Failed");
+	else
+		msg = "OpenGL3 cannot be used on this computer. The 3D driver was set back to Auto: please start the game again.";
+	ExitClientError("%s", msg.c_str());
+}
+
+// The options of the configuration for a 3D driver, before its display is set up
+static void setupDriverOptions()
+{
+	// Disable Hardware Vertex Program.
+	if(ClientCfg.DisableVtxProgram)
+		Driver->disableHardwareVertexProgram();
+	// Disable Hardware Vertex AGP.
+	if(ClientCfg.DisableVtxAGP)
+		Driver->disableHardwareVertexArrayAGP();
+	// Disable Hardware Texture Shader.
+	if(ClientCfg.DisableTextureShdr)
+		Driver->disableHardwareTextureShader();
+
+	// a client on another virtual desktop (--desktop) never activates its window, as that would switch the screen
+	// to that desktop
+	if (WindowDesktop::isRequested())
+		Driver->setWindowActivation(false);
+}
+
 // Use this function to return an information to the final user
 void ClientInfo (const std::string &message)
 {
@@ -1234,6 +1277,14 @@ void prelogInit()
 
 		Driver = UDriver::createDriver(icon, driver);
 
+		// OpenGL3 not in this build: Auto takes the classic OpenGL driver, a configuration asking for it stops
+		if (Driver == nullptr && driver == UDriver::OpenGl3)
+		{
+			fallBackFromOpenGL3("it is not in this build");
+			driver = UDriver::OpenGl;
+			Driver = UDriver::createDriver(icon, driver);
+		}
+
 		if(Driver == nullptr)
 		{
 			ExitClientError (CI18N::get ("Can_t_load_the_display_driver").c_str ());
@@ -1301,15 +1352,7 @@ void prelogInit()
 		// Check the driver is not is 16 bits
 		checkDriverDepth ();
 
-		// Disable Hardware Vertex Program.
-		if(ClientCfg.DisableVtxProgram)
-			Driver->disableHardwareVertexProgram();
-		// Disable Hardware Vertex AGP.
-		if(ClientCfg.DisableVtxAGP)
-			Driver->disableHardwareVertexArrayAGP();
-		// Disable Hardware Texture Shader.
-		if(ClientCfg.DisableTextureShdr)
-			Driver->disableHardwareTextureShader();
+		setupDriverOptions();
 
 		if (StereoDisplay) // VR_CONFIG // VR_DRIVER
 		{
@@ -1320,7 +1363,6 @@ void prelogInit()
 		// to that desktop, and runs in a window: a full screen mode would take the monitor of the desktop shown
 		if (WindowDesktop::isRequested())
 		{
-			Driver->setWindowActivation(false);
 			if (!mode.Windowed)
 			{
 				nlwarning("The client runs in a window on the virtual desktop '%s' (--desktop): a full screen mode would take the monitor of the desktop shown",
@@ -1330,7 +1372,28 @@ void prelogInit()
 		}
 
 		// Set the mode of the window.
-		if (!Driver->setDisplay (mode, false))
+		bool displaySet = Driver->setDisplay (mode, false);
+
+		// no display with OpenGL3 (no OpenGL 3.3, no context): Auto takes the classic OpenGL driver, a configuration
+		// asking for OpenGL3 stops
+		if (!displaySet && driver == UDriver::OpenGl3)
+		{
+			delete Driver;
+			Driver = nullptr;
+			fallBackFromOpenGL3("no display can be set up with it");
+			driver = UDriver::OpenGl;
+			Driver = UDriver::createDriver(icon, driver);
+			if (Driver == nullptr)
+			{
+				ExitClientError (CI18N::get ("Can_t_load_the_display_driver").c_str ());
+				// ExitClientError() call exit() so the code after is never called
+				return;
+			}
+			setupDriverOptions();
+			displaySet = Driver->setDisplay (mode, false);
+		}
+
+		if (!displaySet)
 		{
 			string msg;
 			if (mode.Windowed)
