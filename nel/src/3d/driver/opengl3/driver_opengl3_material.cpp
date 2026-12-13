@@ -30,6 +30,10 @@
 namespace NL3D {
 namespace NLDRIVERGL3 {
 
+// The identity texture matrix of the material blocks. Not CMatrix::Identity.get(): get() fills the rotation part of a
+// matrix on its first call, a write that crashes on a const matrix the linker puts in read-only memory (macOS)
+static const float s_IdentityMatrix44[16] = { 1.f, 0.f, 0.f, 0.f, 0.f, 1.f, 0.f, 0.f, 0.f, 0.f, 1.f, 0.f, 0.f, 0.f, 0.f, 1.f };
+
 CMaterialDrvInfosGL3::~CMaterialDrvInfosGL3()
 {
 	// In per-buffer mode every slot that was drawn with has a GL buffer
@@ -346,7 +350,7 @@ bool CDriverGL3::setupMaterial(CMaterial &mat)
 					    IDRV_MAT_MAXTEXTURES * 4 * sizeof(float));
 					// Identity texture matrices
 					for (uint stage = 0; stage < IDRV_MAT_MAXTEXTURES; ++stage)
-						memcpy(matUBO.texMatrix[stage], CMatrix::Identity.get(), 16 * sizeof(float));
+						memcpy(matUBO.texMatrix[stage], s_IdentityMatrix44, 16 * sizeof(float));
 					matDrv->TexEnvMatDefault = true;
 				}
 			}
@@ -705,7 +709,7 @@ void CDriverGL3::setupNormalMaterial()
 				if (texMatMask & (1 << stage))
 					memcpy(matUBO.texMatrix[stage], mat.getUserTexMat(stage).get(), 16 * sizeof(float));
 				else
-					memcpy(matUBO.texMatrix[stage], CMatrix::Identity.get(), 16 * sizeof(float));
+					memcpy(matUBO.texMatrix[stage], s_IdentityMatrix44, 16 * sizeof(float));
 			}
 		}
 
@@ -900,7 +904,7 @@ void CDriverGL3::setupLightMapPass(uint pass)
 			memset(matUBO.constant, 0, sizeof(matUBO.constant));
 			// Identity texture matrices
 			for (int i = 0; i < IDRV_MAT_MAXTEXTURES; ++i)
-				memcpy(matUBO.texMatrix[i], CMatrix::Identity.get(), 16 * sizeof(float));
+				memcpy(matUBO.texMatrix[i], s_IdentityMatrix44, 16 * sizeof(float));
 
 			// TextureActive from activated textures
 			uint maxSam = maxSamplers(matDrv->PPBuiltin.Shader, _Extensions);
@@ -1119,7 +1123,7 @@ void CDriverGL3::setupLightMapPass(uint pass)
 		// No separate EMBM zeroing needed — lightmap factors in constant[4-7] overwrite EMBM slots
 		// Identity texture matrices
 		for (int i = 0; i < IDRV_MAT_MAXTEXTURES; ++i)
-			memcpy(matUBO.texMatrix[i], CMatrix::Identity.get(), 16 * sizeof(float));
+			memcpy(matUBO.texMatrix[i], s_IdentityMatrix44, 16 * sizeof(float));
 
 		// TextureActive from activated textures
 		uint maxSam = maxSamplers(matDrv->PPBuiltin.Shader, _Extensions);
