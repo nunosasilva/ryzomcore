@@ -168,6 +168,9 @@ export CXXFLAGS="-stdlib=libc++"
 # covers everything that feeds the cmake command below, including this
 # script itself, so changing any of it reconfigures. A cached DESCRIBE would
 # override the build-time value, so it also forces a configure that drops it.
+# The OpenGL3 driver (on by default in nel.cmake) is off here: it does not compile on macOS yet (its
+# bundled GL/glext.h clashes with the OpenGL framework headers: GLhandleARB, the PFNGL* types of GL 2.0+).
+# Auto takes the classic OpenGL driver.
 CONFIGURE_SIGNATURE_FILE="${BUILD_DIR}/.configure_signature"
 CONFIGURE_SIGNATURE="${RYZOM_CLIENT_TYPE}|${MACOS_ARCHITECTURES}|${MACOS_DEPLOYMENT_TARGET}|${CXXFLAGS}|${EXTERNAL_PATH}|${STEAM_DIR:-}|${OPENAL_MODE}|${LDFLAGS:-}|$(shasum -a 256 "${BASH_SOURCE[0]}" | cut -d' ' -f1)"
 NEED_CONFIGURE=0
@@ -254,7 +257,7 @@ cmake -S "${REPO_ROOT}" -B "${BUILD_DIR}" \
 	-DWITH_SSE3=OFF \
 	-DWITH_STATIC=ON \
 	-DWITH_STATIC_DRIVERS=ON \
-	-DWITH_DRIVER_OPENGL3=ON \
+	-DWITH_DRIVER_OPENGL3=OFF \
 	-UDESCRIBE \
 	-DCMAKE_C_FLAGS="-Wno-everything" \
 	-DCMAKE_CXX_FLAGS="${CXXFLAGS} -Wno-everything" \
