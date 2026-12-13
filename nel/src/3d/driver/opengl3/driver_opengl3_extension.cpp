@@ -678,12 +678,13 @@ bool	registerGlExtensions(CGlExtensions &ext)
 
 	// (for the log of the extensions)
 	ext.GLVersion = nglVersion ? nglVersion : "";
-	sscanf(nglVersion, "%d.%d", &a, &b);
+	if (nglVersion)
+		sscanf(nglVersion, "%d.%d", &a, &b);
 	if ((a < 3) || ((a == 3) && (b < 3)))
 	{
-		nlinfo("OpenGL version is less than 3.3!");
-		nlinfo("Version string: %s",nglVersion);
-		nlassert(false);
+		// no assert: the display fails, so that the application can fall back to another driver
+		nlwarning("3D: The OpenGL3 driver needs OpenGL 3.3, the context has '%s'", nglVersion ? nglVersion : "no version");
+		return false;
 	}
 
 	nldebug("OpenGL version is OK");
@@ -730,6 +731,12 @@ bool	registerGlExtensions(CGlExtensions &ext)
 
 	// Check 3.30 Core
 	ext.GLCore = setupGLCore(glext);
+	if (!ext.GLCore)
+	{
+		// the context says 3.3 but misses functions of it: the display fails, the application can fall back
+		nlwarning("3D: The OpenGL 3.3 core functions are not all there, the OpenGL3 driver cannot be used");
+		return false;
+	}
 
 	// Check GL_ARB_separate_shader_objects
 	ext.ARBSeparateShaderObjects = setupARBSeparateShaderObjects(glext);

@@ -96,13 +96,20 @@ void					UDriver::setMatrixMode2D43()
 // ***************************************************************************
 UDriver					*UDriver::createDriver(uintptr_t windowIcon, bool direct3d, emptyProc exitFunc)
 {
-	return new CDriverUser (windowIcon, direct3d ? CDriverUser::Direct3d:CDriverUser::OpenGl, exitFunc);
+	return createDriver(windowIcon, direct3d ? UDriver::Direct3d : UDriver::OpenGl, exitFunc);
 }
 
 // ***************************************************************************
 UDriver					*UDriver::createDriver(uintptr_t windowIcon, TDriver driver, emptyProc exitFunc)
 {
-	return new CDriverUser (windowIcon, (CDriverUser::TDriver)driver, exitFunc);
+	CDriverUser *driverUser = new CDriverUser (windowIcon, (CDriverUser::TDriver)driver, exitFunc);
+	// the driver asked for is not in this build or cannot be loaded
+	if (!driverUser->getDriver())
+	{
+		delete driverUser;
+		return nullptr;
+	}
+	return driverUser;
 }
 
 // ***************************************************************************
@@ -133,29 +140,43 @@ CDriverUser::CDriverUser (uintptr_t windowIcon, TDriver driver, emptyProc exitFu
 	NL3D::init3d();
 
 	_Driver = nullptr;
+	_WindowInit= false;
 
-	// Create/Init Driver.
+	// Create/Init Driver. A driver that is not in this build (static drivers) or whose library cannot be
+	// loaded leaves _Driver null: UDriver::createDriver() then returns null, so that the application can
+	// choose another driver or say so, instead of stopping on an assert
+	try
+	{
 #if defined(NL_OS_WINDOWS)
-	if (driver == Direct3d)
-		_Driver= CDRU::createD3DDriver();
+		if (driver == Direct3d)
+			_Driver= CDRU::createD3DDriver();
 #endif
 
-	if (!_Driver && driver == OpenGl)
-		_Driver= CDRU::createGlDriver();
+		if (!_Driver && driver == OpenGl)
+			_Driver= CDRU::createGlDriver();
 
-	if (!_Driver && driver == OpenGlEs)
-		_Driver= CDRU::createGlEsDriver();
+		if (!_Driver && driver == OpenGlEs)
+			_Driver= CDRU::createGlEsDriver();
 
-	if( !_Driver && driver == OpenGl3 )
-		_Driver = CDRU::createGl3Driver();
+		if( !_Driver && driver == OpenGl3 )
+			_Driver = CDRU::createGl3Driver();
 
-	if( !_Driver && driver == OpenGlEs3 )
-		_Driver = CDRU::createGlEs3Driver();
+		if( !_Driver && driver == OpenGlEs3 )
+			_Driver = CDRU::createGlEs3Driver();
+	}
+	catch (const EDru &e)
+	{
+		nlwarning("3D: The driver %u cannot be created: %s", (uint)driver, e.what());
+		_Driver = nullptr;
+	}
 
-	nlassert(_Driver);
+	if (!_Driver)
+	{
+		nlwarning("3D: The driver %u is not available in this build", (uint)driver);
+		return;
+	}
+
 	_Driver->init (windowIcon, exitFunc);
-
-	_WindowInit= false;
 
 	// Init of VBuffers/PBs for 2D/3D interface.
 	_VBFlat.setVertexFormat(CVertexBuffer::PositionFlag);

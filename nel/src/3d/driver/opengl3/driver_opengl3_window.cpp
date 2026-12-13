@@ -674,6 +674,85 @@ void CDriverGL3::setWindowIcon(const std::vector<NLMISC::CBitmap> &bitmaps)
 }
 
 // --------------------------------------------------
+#if defined(NL_OS_UNIX) && !defined(NL_OS_MAC) && !defined(__EMSCRIPTEN__)
+// An X error of glXCreateContextAttribsARB (BadMatch, GLXBadFBConfig: the server has no such context) only
+// means that there is no core profile: the legacy context is made instead
+static bool s_CoreContextError = false;
+static int coreContextErrorHandler(Display * /* dpy */, XErrorEvent * /* event */)
+{
+	s_CoreContextError = true;
+	return 0;
+}
+
+// A core profile context of OpenGL 3.3 or later for the visual (the driver needs no more: the contexts of the
+// compatibility profile are not there on every system, macOS has none). Null when the server cannot make one
+static GLXContext createGlxCoreContext(Display *dpy, XVisualInfo *visualInfo)
+{
+	const char *glxExtensions = glXQueryExtensionsString(dpy, visualInfo->screen);
+	if (!glxExtensions || !strstr(glxExtensions, "GLX_ARB_create_context_profile"))
+	{
+		nlinfo("3D: GLX has no GLX_ARB_create_context_profile, the context is a legacy one");
+		return nullptr;
+	}
+
+	PFNGLXCREATECONTEXTATTRIBSARBPROC createContextAttribs = (PFNGLXCREATECONTEXTATTRIBSARBPROC)glXGetProcAddressARB((const GLubyte *)"glXCreateContextAttribsARB");
+	if (!createContextAttribs)
+	{
+		nlinfo("3D: glXCreateContextAttribsARB is not there, the context is a legacy one");
+		return nullptr;
+	}
+
+	// the frame buffer configuration of the visual chosen for the window
+	int configCount = 0;
+	GLXFBConfig *configs = glXGetFBConfigs(dpy, visualInfo->screen, &configCount);
+	GLXFBConfig config = nullptr;
+	for (int i = 0; configs && i < configCount && !config; ++i)
+	{
+		int visualId = 0;
+		if (glXGetFBConfigAttrib(dpy, configs[i], GLX_VISUAL_ID, &visualId) == Success && (VisualID)visualId == visualInfo->visualid)
+			config = configs[i];
+	}
+
+	GLXContext ctx = nullptr;
+	if (config)
+	{
+		static const int attribs[] =
+		{
+			GLX_CONTEXT_MAJOR_VERSION_ARB, 3,
+			GLX_CONTEXT_MINOR_VERSION_ARB, 3,
+			GLX_CONTEXT_PROFILE_MASK_ARB, GLX_CONTEXT_CORE_PROFILE_BIT_ARB,
+			None
+		};
+
+		XSync(dpy, False);
+		s_CoreContextError = false;
+		XErrorHandler previousHandler = XSetErrorHandler(coreContextErrorHandler);
+		ctx = createContextAttribs(dpy, config, nullptr, True, attribs);
+		XSync(dpy, False);
+		XSetErrorHandler(previousHandler);
+
+		if (s_CoreContextError && ctx)
+		{
+			glXDestroyContext(dpy, ctx);
+			ctx = nullptr;
+		}
+		if (!ctx)
+			nlinfo("3D: The X server gives no OpenGL 3.3 core profile context, the context is a legacy one");
+	}
+	else
+	{
+		nlinfo("3D: No frame buffer configuration of the visual 0x%lx, the context is a legacy one", (unsigned long)visualInfo->visualid);
+	}
+
+	if (configs)
+		XFree(configs);
+
+	if (ctx)
+		nlinfo("3D: OpenGL 3.3 core profile context");
+	return ctx;
+}
+#endif
+
 bool CDriverGL3::setDisplay(nlWindow wnd, const GfxMode &mode, bool show, bool resizeable)
 {
 	H_AUTO_OGL(CDriverGL3_setDisplay)
@@ -1098,9 +1177,11 @@ bool CDriverGL3::setDisplay(nlWindow wnd, const GfxMode &mode, bool show, bool r
 		}
 	}
 
-	// setup opengl settings
+	// setup opengl settings: a core profile context first, as macOS gives OpenGL 3.2 or later (4.1 on the
+	// Macs of today) only to one; without it the context is OpenGL 2.1 and setupDisplay refuses it
 	NSOpenGLPixelFormatAttribute att[] =
 	{
+		NSOpenGLPFAOpenGLProfile, NSOpenGLProfileVersion3_2Core,
 		NSOpenGLPFADoubleBuffer,
 		NSOpenGLPFAColorSize,    24,
 		NSOpenGLPFADepthSize,    24,
@@ -1115,6 +1196,17 @@ bool CDriverGL3::setDisplay(nlWindow wnd, const GfxMode &mode, bool show, bool r
 	// put the settings into a format object
 	NSOpenGLPixelFormat* format =
 		[[NSOpenGLPixelFormat alloc] initWithAttributes:att];
+
+	if (format)
+	{
+		nlinfo("3D: OpenGL core profile pixel format");
+	}
+	else
+	{
+		// no renderer with a core profile: the legacy pixel format, the same without the first two items
+		nlinfo("3D: No renderer gives a core profile pixel format, the context is a legacy one");
+		format = [[NSOpenGLPixelFormat alloc] initWithAttributes:att + 2];
+	}
 
 	if (!format)
 	{
@@ -1233,11 +1325,11 @@ bool CDriverGL3::setDisplay(nlWindow wnd, const GfxMode &mode, bool show, bool r
 
 	_visual_info = visual_info;
 
-	// TODO: Use glXCreateContextAttribsARB with GLX_CONTEXT_CORE_PROFILE_BIT_ARB
-	// to request a GL 3.3 core profile context. This requires switching from
-	// glXChooseVisual to glXChooseFBConfig, and dynamically loading
-	// glXCreateContextAttribsARB via glXGetProcAddress.
-	_ctx = glXCreateContext (_dpy, visual_info, None, GL_TRUE);
+	// a core profile context first (Mesa gives a compatibility context of 3.3 or later only on some drivers),
+	// the legacy context of the visual when the server has none
+	_ctx = createGlxCoreContext(_dpy, visual_info);
+	if (_ctx == nullptr)
+		_ctx = glXCreateContext (_dpy, visual_info, None, GL_TRUE);
 	if (_ctx == nullptr)
 	{
 		nlwarning("3D: glXCreateContext() failed");
