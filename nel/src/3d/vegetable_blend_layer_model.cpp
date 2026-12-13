@@ -95,6 +95,13 @@ void	CVegetableBlendLayerModel::render(IDriver *driver)
 	//==================
 	VegetableManager->setupRenderStateForBlendLayerModel(driver);
 
+	// Activate the VB again, now that the vertex program is active: the
+	// classic GL driver picks the vertex array layout (fixed function or
+	// vertex program attributes, v[9] of the vegetation) only when a VB is
+	// activated. Without this, the blend layers draw with the fixed function
+	// layout and the vegetation alpha/bend attributes are garbage.
+	vbAllocator->activate();
+
 	// profile
 	CPrimitiveProfile	ppIn, ppOut;
 	driver->profileRenderedPrimitives(ppIn, ppOut);
