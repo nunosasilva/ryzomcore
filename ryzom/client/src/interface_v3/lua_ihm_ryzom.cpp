@@ -634,6 +634,7 @@ void CLuaIHMRyzom::RegisterRyzomFunctions(NLGUI::CLuaState &ls)
 		LUABIND_FUNC(getPlayerSelectedSlot),
 		LUABIND_FUNC(isInGame),
 		LUABIND_FUNC(isPlayerSlotNewbieLand),
+		LUABIND_FUNC(renameCharacterFiles),
 		LUABIND_FUNC(getSheetLocalizedName),
 		LUABIND_FUNC(getSheetLocalizedDesc),
 		LUABIND_FUNC(getSkillIdFromName),
@@ -3728,6 +3729,12 @@ bool CLuaIHMRyzom::isPlayerSlotNewbieLand(uint32 slot)
 	}
 
 	return CharacterSummaries[slot].InNewbieland;
+}
+
+// ***************************************************************************
+bool CLuaIHMRyzom::renameCharacterFiles(const std::string &oldName, const std::string &newName)
+{
+	return renamePlayedCharacterFiles(oldName, newName);
 }
 
 // ***************************************************************************
