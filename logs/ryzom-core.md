@@ -1,5 +1,9 @@
 # ryzom-core
 
+## 2026-12-14 — 🐛 the NeL tools build again: string_view.h includes <cstring>
+
+The tools build (ryzom-tools-builder container, build-live of gingo) failed in `nel/tools/3d/pipeline_max/stored_text.cpp`: "'memcmp' was not declared in this scope" at `nel/include/nel/misc/string_view.h:88` and `:89` [MEASURED by User, in the build log]. `CStringView::operator==` and `!=` call `memcmp`, but the header did not include `<cstring>`; it worked only where another header brought it in first. Fix: `#include <cstring>` in `string_view.h`. A local g++ 15 compiles the header with and without the include, so the error was not reproduced here [MEASURED]: to be checked by the next tools build.
+
 ## 2026-12-11 — 🐛 the Windows client builds again with MSVC: ambiguous operator< on enum bounds checks
 
 The Windows client build (ryzom-docker client_win64, MSVC under Wine) failed in `interface_manager.h(427)` and `(437)`: "error C2666: 'operator <': 2 overloads have similar conversions", between the built-in `operator<(uint, CHARACTERISTICS::TCharacteristics)` and `bool operator <(const CSessionId &,uint32)` of `r2_basic_types.h` [MEASURED in the build log]. The bounds checks added by core4 (0f6f9dc268) cast only the left side (`(uint)type < CHARACTERISTICS::NUM_CHARACTERISTICS`); `CSessionId` converts implicitly from `uint32`, so MSVC also counts its `operator<`. GCC built it. Fix: the right side is cast to `uint` too in the four `<` checks of that commit (`interface_manager.h` `isItemCaracRequirementMet` and `getCurrentPlayerCarac`, `skill_manager.h` `isTitleUnblocked` and `isTitleReserved`; the last two were not in the log, same pattern, the build stopped at the first file [HYPOTHESIS that they fail too]); the `>=` checks of the commit are left, `CSessionId` has no `operator>=`. Not compiled here: to be checked by the next Windows client build.
