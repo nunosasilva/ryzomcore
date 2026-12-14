@@ -4131,16 +4131,23 @@ namespace NLGUI
 			contentType = ch;
 		}
 
+		// The page can release this download itself while it is rendered: its Lua calling renderHtml() runs
+		// releaseDownloads(), which deletes _CurlWWW. Only the transfer that finished here is cleared below.
+		CCurlWWWData *finished = _CurlWWW;
+
 		htmlDownloadFinished(content, contentType, code);
 
 		// clear curl handler
-		if (MultiCurl)
+		if (_CurlWWW && _CurlWWW == finished)
 		{
-			curl_multi_remove_handle(MultiCurl, _CurlWWW->Request);
-		}
+			if (MultiCurl)
+			{
+				curl_multi_remove_handle(MultiCurl, _CurlWWW->Request);
+			}
 
-		delete _CurlWWW;
-		_CurlWWW = nullptr;
+			delete _CurlWWW;
+			_CurlWWW = nullptr;
+		}
 
 		// refresh button uses _CurlWWW. refresh button may stay disabled if
 		// there is no css files to download and page is rendered before _CurlWWW is freed
