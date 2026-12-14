@@ -227,7 +227,7 @@ private:
 	static bool	isInGame();
 	static uint32 getPlayerSelectedSlot();
 	static bool	isPlayerSlotNewbieLand(uint32 slot);  // test if one of the player slot is a newbieland one, if not so, client must be patched in order to continue
-	// moves the save/ files of the character played to its new name (web pages, after a rename: no Lua io in a release client)
+	// copies the save/ files of the character played to its new name (web pages, after a rename: no Lua io in a release client)
 	static bool	renameCharacterFiles(const std::string &oldName, const std::string &newName);
 
 	// GameInfo
