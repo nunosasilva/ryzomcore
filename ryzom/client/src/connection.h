@@ -82,6 +82,9 @@ std::string buildPlayerNameForSaveFile(const std::string &playerNameIn);
 // session id of its home mainland, as characters on two mainlands may have the same name (with RYZOM_FORGE the
 // name alone: one shard)
 std::string buildCharacterFileName(const std::string &playerNameIn, TSessionId homeSessionId);
+// Moves the save/ files of the character played from its old name to its new name (after a rename); false when
+// oldName is not the character played or a file could not be moved
+bool renamePlayedCharacterFiles(const std::string &oldName, const std::string &newName);
 
 
 void globalMenuMovieShooter();

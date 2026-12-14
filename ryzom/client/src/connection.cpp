@@ -951,6 +951,57 @@ static void deleteCharacterFiles(const std::string &fileName)
 	}
 }
 
+// Moves the files of the character played to the name it was renamed to (Lua renameCharacterFiles, for the web
+// pages: a release client has no Lua io). Only the files of CharacterFilePatterns in save/: both names go through
+// buildCharacterFileName, which keeps only [a-z0-9_], so no path can be passed. Only the character played can be
+// renamed, so a page cannot move the files of another character. A file the new name already has is kept, and the
+// file of the old name then stays where it is.
+bool renamePlayedCharacterFiles(const std::string &oldName, const std::string &newName)
+{
+	if (buildPlayerNameForSaveFile(oldName).empty() || buildPlayerNameForSaveFile(newName).empty())
+	{
+		nlwarning("renameCharacterFiles: an empty name ('%s' to '%s')", oldName.c_str(), newName.c_str());
+		return false;
+	}
+	const std::string oldFileName = buildCharacterFileName(oldName, PlayerSelectedMainland);
+	const std::string newFileName = buildCharacterFileName(newName, PlayerSelectedMainland);
+	if (oldFileName != PlayerSelectedFileName)
+	{
+		nlwarning("renameCharacterFiles: '%s' is not the character played, its files are not moved", oldName.c_str());
+		return false;
+	}
+	// only the case or a special character changed: the files already have the right name
+	if (oldFileName == newFileName)
+		return true;
+
+	bool allMoved = true;
+	for (uint i = 0; i < CharacterFilePatternCount; ++i)
+	{
+		std::string oldFile = NLMISC::toString(CharacterFilePatterns[i], oldFileName.c_str());
+		std::string newFile = NLMISC::toString(CharacterFilePatterns[i], newFileName.c_str());
+		if (!CFile::fileExists(oldFile))
+			continue;
+		if (CFile::fileExists(newFile))
+		{
+			nlwarning("renameCharacterFiles: %s already exists, it is kept and %s stays", newFile.c_str(), oldFile.c_str());
+			allMoved = false;
+			continue;
+		}
+		if (CFile::moveFile(newFile, oldFile))
+		{
+			nlinfo("renameCharacterFiles: %s moved to %s", oldFile.c_str(), newFile.c_str());
+		}
+		else
+		{
+			nlwarning("renameCharacterFiles: %s could not be moved to %s", oldFile.c_str(), newFile.c_str());
+			allMoved = false;
+		}
+	}
+	// what the client saves from now on (layout, keys, landmarks at the exit) goes to the new name
+	PlayerSelectedFileName = newFileName;
+	return allMoved;
+}
+
 // The display name of a mainland, or its session id when the shard names have none for it
 static std::string getMainlandDisplayName(TSessionId mainland)
 {
