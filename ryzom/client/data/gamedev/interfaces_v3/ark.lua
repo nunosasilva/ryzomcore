@@ -173,7 +173,8 @@ function ArkFixItemPosition(id, textures, preview_params, skeleton, anim)
 	shape_offset_posx[id] = camera.posx
 	shape_offset_posy[id] = camera.posy
 	shape_offset_posz[id] = camera.posz
-	shape_offset_posr[id] = shape.rotx
+	-- the item may have no shape (missing file): keep the camera offsets, skip the shape
+	shape_offset_posr[id] = shape and shape.rotx or 0
 	if shape then
 		shape.posy = 0.5
 		camera.tgty = 0.5
@@ -221,7 +222,7 @@ function ArkFixItemPosition(id, textures, preview_params, skeleton, anim)
 			shape2.posz = shape.posz
 		end
 	end
-	if skeleton and shape.skeleton then
+	if skeleton and shape and shape.skeleton then
 		shape.skeleton = skeleton
 		shape.anim = string.gsub(anim, ".anim", "")
 	end
