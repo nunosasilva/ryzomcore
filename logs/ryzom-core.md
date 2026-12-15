@@ -1,5 +1,9 @@
 # ryzom-core
 
+## 2026-12-15 — 🐛 bnp_make unpacks a bnp with an empty entry
+
+`CBigFile::BNP::unpack` read and wrote each entry with `fread(ptr, Size, 1, ...)` / `fwrite(ptr, Size, 1, ...)` and took a result other than 1 for an error; for an entry of 0 bytes both return 0, so the empty `bot_names.txt` of a gamedev.bnp threw `EWriteError` and `bnp_make -u` aborted (SIGABRT, "Write Error in file '.../current/bot_names.txt'") [MEASURED by User, stderr of the build-live run of 2026-12-15 00:13]. Fix (`nel/src/misc/big_file.cpp`): an entry of size 0 is only created, nothing is read or written. `big_file.cpp` passes a syntax-only g++ check; NeL not built here.
+
 ## 2026-12-15 — 🐛 bnp_make unpacks the old live bnps again: Latin-1 entry names are accepted
 
 Since 5dd9cad3b5 (28 Oct 2026), `CBigFile::BNP::unpack` refused a whole bnp when one entry name failed `CFile::isSafeFilename`, which wants strict UTF-8. The live `construction_01045.bnp` has the entry `g_sol-\xE9curie.dds` (Latin-1): `bnp_make -u` printed "entry 87 has the unsafe name ..., nothing unpacked" and the build-live data of gingo packed `construction.bnp` with the files of ryzom-data only (live 1052: 16.5 MB -> 5.9 MB, 266 files lost) [MEASURED by User, RIBS log and live.hist]. Fix (`nel/src/misc/big_file.cpp`, `isSafeBnpEntryName`): a name that fails is read again as Latin-1 (one byte, one code point) and must pass the same `isSafeFilename` checks (no separator, no `..`, no control or C1 byte, no Windows-forbidden character); the bytes written are those of the bnp. [MEASURED] the rule on sample names (Latin-1, UTF-8, `../x`, `a/b`, `a\b`, `..`, C1, control, `:`, empty, trailing dot): all as expected; `big_file.cpp` passes a syntax-only g++ check. NeL not built here.
