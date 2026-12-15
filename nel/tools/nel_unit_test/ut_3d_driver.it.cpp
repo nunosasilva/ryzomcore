@@ -26,10 +26,14 @@
 
 #include <nel/misc/app_context.h>
 #include <nel/misc/common.h>
+#include <nel/misc/debug.h>
+#include <nel/misc/displayer.h>
+#include <nel/misc/mem_stream.h>
 #include <nel/misc/plane.h>
 #include <nel/misc/time_nl.h>
 
 #include <nel/3d/bloom_effect.h>
+#include <nel/3d/camera.h>
 #include <nel/3d/driver_user.h>
 #include <nel/3d/flare_model.h>
 #include <nel/3d/flare_shape.h>
@@ -39,10 +43,16 @@
 #include <nel/3d/light.h>
 #include <nel/3d/material.h>
 #include <nel/3d/mesh.h>
+#include <nel/3d/mesh_multi_lod.h>
+#include <nel/3d/mesh_multi_lod_instance.h>
 #include <nel/3d/meshvp_wind_tree.h>
 #include <nel/3d/occlusion_query.h>
+#include <nel/3d/primitive_profile.h>
+#include <nel/3d/register_3d.h>
+#include <nel/3d/scene.h>
 #include <nel/3d/scene_user.h>
 #include <nel/3d/scissor.h>
+#include <nel/3d/shape.h>
 #include <nel/3d/shape_bank.h>
 #include <nel/3d/texture_blank.h>
 #include <nel/3d/texture_cube.h>
@@ -64,8 +74,10 @@
 #endif
 
 #include <algorithm>
+#include <cstdlib>
 #include <cstring>
 #include <map>
+#include <set>
 #include <sstream>
 
 using namespace NLMISC;
@@ -1881,6 +1893,140 @@ void testStreamedVertices(CDriverIT<D> &)
 }
 
 // ***************************************************************************
+// The raw draws from a start that is not 0: the start is the first vertex the call draws from
+
+/// Eight cells side by side, each with the primitives of one kind in a colour of its own; two of them are drawn, from
+/// the vertex of a cell that is not the first, and these two and no other must show. The cells are placed so that a
+/// driver that took the start for a number of primitives would draw two other cells of the same buffer.
+void checkRawStart(IDriver *drv, const char *driver)
+{
+	struct CKind
+	{
+		const char *Name;
+		uint Vertices;
+		uint First;
+	};
+	const CKind kinds[4] = { { "points", 1, 2 }, { "lines", 2, 2 }, { "triangles", 3, 2 }, { "quads", 4, 1 } };
+	const CVertexBuffer::TBufferUsage usages[3] = { CVertexBuffer::Immutable, CVertexBuffer::SmallStream, CVertexBuffer::FullStream };
+	const char *usageNames[3] = { "Immutable", "SmallStream", "FullStream" };
+	const uint cells = 8, cellPixels = s_Size / cells, drawn = 2;
+	CMaterial mat;
+	mat.initUnlit();
+	mat.setDoubleSided(true);
+	for (uint u = 0; u < 3; ++u)
+	{
+		for (uint k = 0; k < 4; ++k)
+		{
+			const CKind &kind = kinds[k];
+			CVertexBuffer vb;
+			vb.setVertexFormat(CVertexBuffer::PositionFlag | CVertexBuffer::PrimaryColorFlag);
+			vb.setBufferUsage(usages[u], false);
+			vb.setNumVertices(cells * kind.Vertices);
+			std::vector<CRGBA> colours;
+			{
+				CVertexBufferReadWrite vba;
+				vb.lock(vba);
+				for (uint cell = 0; cell < cells; ++cell)
+				{
+					const CRGBA colour((uint8)(60 + 25 * cell), (uint8)(250 - 25 * cell), (cell & 1) ? 220 : 90);
+					colours.push_back(colour);
+					// the cell in the view, which shows x and z from -1 to 1: its edges two pixels inside, and the centre
+					// of its middle pixel
+					const float pixel = 2.f / (float)s_Size;
+					const float x0 = -1.f + pixel * (float)(cell * cellPixels + 2), x1 = -1.f + pixel * (float)((cell + 1) * cellPixels - 2);
+					const float xm = -1.f + pixel * ((float)(cell * cellPixels + cellPixels / 2) + 0.5f);
+					const float zm = 1.f - pixel * ((float)(s_Size / 2) + 0.5f);
+					CVector v[4];
+					switch (k)
+					{
+					case 0:
+						v[0].set(xm, 0.f, zm);
+						break;
+					case 1:
+						v[0].set(xm, 0.f, -0.5f);
+						v[1].set(xm, 0.f, 0.5f);
+						break;
+					case 2:
+						v[0].set(x0, 0.f, -0.5f);
+						v[1].set(x1, 0.f, -0.5f);
+						v[2].set(xm, 0.f, 0.5f);
+						break;
+					default:
+						v[0].set(x0, 0.f, -0.5f);
+						v[1].set(x1, 0.f, -0.5f);
+						v[2].set(x1, 0.f, 0.5f);
+						v[3].set(x0, 0.f, 0.5f);
+						break;
+					}
+					for (uint i = 0; i < kind.Vertices; ++i)
+					{
+						vba.setVertexCoord(cell * kind.Vertices + i, v[i]);
+						vba.setColor(cell * kind.Vertices + i, colour);
+					}
+				}
+			}
+			CBitmap picture;
+			beginFrame(drv);
+			setupFrontView(drv, s_Size, s_Size);
+			drv->activeVertexBuffer(vb);
+			const uint32 start = kind.First * kind.Vertices;
+			CPrimitiveProfile before, beforeOut, after, afterOut;
+			drv->profileRenderedPrimitives(before, beforeOut);
+			bool rendered = false;
+			switch (k)
+			{
+			case 0:
+				rendered = drv->renderRawPoints(mat, start, drawn);
+				break;
+			case 1:
+				rendered = drv->renderRawLines(mat, start, drawn);
+				break;
+			case 2:
+				rendered = drv->renderRawTriangles(mat, start, drawn);
+				break;
+			default:
+				rendered = drv->renderRawQuads(mat, start, drawn);
+				break;
+			}
+			EXPECT_TRUE(rendered) << driver << ", " << usageNames[u] << ", " << kind.Name;
+			// the profile of the driver counts what a raw draw is given (the quads are counted as quads by the OpenGL
+			// drivers and as two triangles each by the Direct3D driver: not compared)
+			drv->profileRenderedPrimitives(after, afterOut);
+			const uint counted[3] = { after.NPoints - before.NPoints, after.NLines - before.NLines, after.NTriangles - before.NTriangles };
+			for (uint c = 0; c < 3 && k < 3; ++c)
+				EXPECT_EQ(c == k ? drawn : 0u, counted[c])
+				    << driver << ", " << usageNames[u] << ": the profile counts " << counted[c] << " " << kinds[c].Name << " for a draw of " << drawn << " "
+				    << kind.Name;
+			endFrame(drv, picture);
+			savePicture(picture, toString("%s_raw_start_%s_%s.tga", driver, kind.Name, usageNames[u]));
+			for (uint cell = 0; cell < cells; ++cell)
+			{
+				// the colour of the cell around its middle (a line and a point are one pixel wide: the pixels beside it too)
+				bool found = false;
+				const uint column = cell * cellPixels + cellPixels / 2;
+				// (a triangle is looked at in its lower half, where it is wide)
+				const uint row = k == 2 ? s_Size / 2 + s_Size / 8 : s_Size / 2;
+				for (uint y = row - 1; y <= row + 1; ++y)
+					for (uint x = column - 1; x <= column + 1; ++x)
+						found = found || nearColor(pixelAt(picture, x, y), colours[cell], 4);
+				const bool expected = cell >= kind.First && cell < kind.First + drawn;
+				EXPECT_EQ(expected, found) << driver << ", " << usageNames[u] << ", " << kind.Name << " from vertex " << start << ": cell " << cell
+				                           << (expected ? " is not drawn" : " is drawn") << " (" << pixelAt(picture, column, row).toString() << ")";
+			}
+		}
+	}
+}
+
+template <TTestDriver D>
+void testRawStart(CDriverIT<D> &)
+{
+	// On the driver the tests share: the Direct3D driver keeps the index buffer of its quads until it is released, and
+	// the tests after this one open and release drivers of their own meanwhile, each of which checks at its release
+	// that none of its own buffers is left
+	checkRawStart(CDriverIT<D>::s_Driver->driver(), testDriverName(D));
+}
+
+// ***************************************************************************
 // A mesh with the wind tree vertex program, in a scene (the user interface of the drivers)
 
 UDriver::TDriver userDriverType(TTestDriver driver)
@@ -2803,6 +2949,23 @@ void testPerMaterialCases(CDriverIT<D> &)
 	std::cout << report.str();
 	saveText(report.str(), toString("%s_per_material_cases.txt", testDriverName(D)));
 	checkPerMaterialStats(drv);
+}
+
+template <TTestDriver D>
+void testPerMaterialRawStart(CDriverIT<D> &)
+{
+	if (D != TestDriverOpenGl3)
+		GTEST_SKIP() << "the programs of each material are the OpenGL 3 driver's";
+	CTestDriver own;
+	std::string skip, error;
+	if (!openPerMaterial(own, skip, error))
+	{
+		if (!skip.empty())
+			GTEST_SKIP() << skip;
+		FAIL() << error;
+	}
+	checkRawStart(own.driver(), "OpenGL3_per_material");
+	checkPerMaterialStats(own.driver());
 }
 
 template <TTestDriver D>
@@ -3980,6 +4143,964 @@ void testProgramVariants(CDriverIT<D> &)
 	}
 }
 
+// ***************************************************************************
+// IDriver::DiagnosticUniqueProgramSources: every shader text a driver compiles is the text it compiles without the
+// option and a declaration after it that no other text has, of the same driver or of another one of the process, and
+// the driver draws with them what it draws without the option. And the line of the log about what a display compiled
+// and linked until its first buffer swap: once, with what was counted.
+
+/// A shader text that a driver logged (IDriver::DiagnosticProgramSources)
+struct CLoggedSource
+{
+	/// The stage and the name: VP 'name'
+	std::string Name;
+	/// Its lines, without the empty ones at its end
+	std::vector<std::string> Lines;
+};
+
+/// The shader texts in the lines of a log, in the order they were compiled in
+std::vector<CLoggedSource> loggedSources(const std::vector<CLogCapture::CLine> &lines)
+{
+	std::vector<CLoggedSource> sources;
+	bool inSource = false;
+	for (size_t i = 0; i < lines.size(); ++i)
+	{
+		const std::string &text = lines[i].Text;
+		if (text.compare(0, 15, "GL3: source of ") == 0)
+		{
+			// "GL3: source of VP 'name', 12 lines:"
+			sources.push_back(CLoggedSource());
+			const size_t end = text.rfind("', ");
+			sources.back().Name = text.substr(15, end == std::string::npos ? std::string::npos : end + 1 - 15);
+			inSource = true;
+			continue;
+		}
+		// a line of the text: "GL3: 12: line"; the log leaves a space at the end of a line out
+		size_t colon = std::string::npos;
+		const bool sourceLine = inSource && text.compare(0, 5, "GL3: ") == 0 && (colon = text.find(':', 5)) != std::string::npos && colon > 5
+		    && text.find_first_not_of("0123456789", 5) == colon;
+		if (sourceLine)
+			sources.back().Lines.push_back(colon + 2 <= text.size() ? text.substr(colon + 2) : std::string());
+		else
+			inSource = false;
+	}
+	for (size_t i = 0; i < sources.size(); ++i)
+	{
+		while (!sources[i].Lines.empty() && sources[i].Lines.back().empty())
+			sources[i].Lines.pop_back();
+	}
+	return sources;
+}
+
+/// The lines of a shader text as one text, without its last line when asked
+std::string joinSource(const CLoggedSource &source, bool withoutLast)
+{
+	std::string text;
+	const size_t count = source.Lines.size() - (withoutLast && !source.Lines.empty() ? 1 : 0);
+	for (size_t i = 0; i < count; ++i)
+		text += source.Lines[i] + "\n";
+	return text;
+}
+
+/// Whether a line is the declaration of the option: a constant integer whose name is made of hexadecimal numbers
+bool isUniqueDeclaration(const std::string &line)
+{
+	const std::string start = "const int nlUniqueSource_";
+	const std::string end = " = 0;";
+	if (line.size() <= start.size() + end.size() || line.compare(0, start.size(), start) != 0
+	    || line.compare(line.size() - end.size(), end.size(), end) != 0)
+		return false;
+	const std::string name = line.substr(start.size(), line.size() - start.size() - end.size());
+	// (two underscores in a row are reserved in the shading languages)
+	return name.find_first_not_of("0123456789abcdef_") == std::string::npos && name.find("__") == std::string::npos;
+}
+
+/// The number that stands before a text in a line ("33 shader texts"), -1 when the line has no number there
+double numberBefore(const std::string &line, const char *text)
+{
+	const size_t at = line.find(text);
+	if (at == std::string::npos)
+		return -1.0;
+	size_t start = at;
+	while (start > 0 && ((line[start - 1] >= '0' && line[start - 1] <= '9') || line[start - 1] == '.'))
+		--start;
+	if (start == at)
+		return -1.0;
+	return atof(line.substr(start, at - start).c_str());
+}
+
+/// Opens a driver of a test for its shader texts; false when the test is to end (skipped or failed)
+bool openForSources(CTestDriver &own, TTestDriver d, uint32 diagnostics, std::string &skip)
+{
+	std::string error;
+	if (own.open(d, s_Size, s_Size, skip, error, -1, diagnostics))
+		return true;
+	if (skip.empty())
+		ADD_FAILURE() << error;
+	return false;
+}
+
+/// The test of IDriver::DiagnosticUniqueProgramSources runs only when this environment variable is 1. With the option the
+/// graphics driver is handed shader texts it has never seen, which it compiles and keeps: each run of the test grows the
+/// on-disk shader caches of the graphics drivers of the machine, which a run of the tests that nobody asked that of must
+/// not do. The test of the Material Editor that starts the editor with --unique-program-sources reads the same variable.
+const char *const s_UniqueProgramSourcesVariable = "NEL_TEST_UNIQUE_PROGRAM_SOURCES";
+
+template <TTestDriver D>
+void testUniqueProgramSources(CDriverIT<D> &)
+{
+	if (D != TestDriverOpenGl3 && D != TestDriverOpenGlEs3)
+		GTEST_SKIP() << "the " << testDriverName(D) << " driver gives no shader texts to a compiler";
+	const char *const asked = getenv(s_UniqueProgramSourcesVariable);
+	if (!asked || strcmp(asked, "1") != 0)
+		GTEST_SKIP() << s_UniqueProgramSourcesVariable << " is not 1: this test has the graphics driver compile shader texts it has never seen, "
+		             << "and each run of it grows the on-disk shader caches of the graphics drivers of this machine. Set "
+		             << s_UniqueProgramSourcesVariable << "=1 to run it";
+	const uint32 sourcesOnly = IDriver::DiagnosticDebugOutput | IDriver::DiagnosticProgramSources;
+	const uint32 unique = sourcesOnly | IDriver::DiagnosticUniqueProgramSources;
+	const char *const summary = "GL3: Programs until the first buffer swap of the display";
+	std::string skip;
+
+	// the texts of a display without the option, and of the displays of two drivers with it, one after the other
+	std::vector<CLoggedSource> plain, other;
+	{
+		CTestDriver own;
+		if (!openForSources(own, D, sourcesOnly, skip))
+		{
+			if (!skip.empty())
+				GTEST_SKIP() << skip;
+			return;
+		}
+		plain = loggedSources(own.startupLog());
+	}
+	{
+		CTestDriver own;
+		ASSERT_TRUE(openForSources(own, D, unique, skip)) << skip;
+		ASSERT_EQ(own.diagnostics() & unique, unique) << "the driver does not have the option";
+		other = loggedSources(own.startupLog());
+	}
+	CTestDriver own;
+	ASSERT_TRUE(openForSources(own, D, unique, skip)) << skip;
+	const std::vector<CLoggedSource> sources = loggedSources(own.startupLog());
+	ASSERT_GT(plain.size(), 0u) << "the driver logged no shader text";
+	ASSERT_EQ(sources.size(), plain.size());
+	ASSERT_EQ(other.size(), plain.size());
+	std::set<std::string> declarations;
+	for (size_t i = 0; i < plain.size(); ++i)
+	{
+		SCOPED_TRACE(plain[i].Name);
+		ASSERT_EQ(sources[i].Name, plain[i].Name);
+		ASSERT_EQ(other[i].Name, plain[i].Name);
+		ASSERT_FALSE(sources[i].Lines.empty());
+		ASSERT_FALSE(other[i].Lines.empty());
+		// the text without the option, and one line after it
+		EXPECT_EQ(joinSource(sources[i], true), joinSource(plain[i], false));
+		EXPECT_EQ(joinSource(other[i], true), joinSource(plain[i], false));
+		// which declares what no other text declares: the texts of the two drivers, equal without the option, differ
+		EXPECT_TRUE(isUniqueDeclaration(sources[i].Lines.back())) << sources[i].Lines.back();
+		EXPECT_TRUE(isUniqueDeclaration(other[i].Lines.back())) << other[i].Lines.back();
+		EXPECT_TRUE(declarations.insert(sources[i].Lines.back()).second) << "declared twice: " << sources[i].Lines.back();
+		EXPECT_TRUE(declarations.insert(other[i].Lines.back()).second) << "declared twice: " << other[i].Lines.back();
+		EXPECT_NE(joinSource(sources[i], false), joinSource(other[i], false));
+	}
+	std::cout << "  " << plain.size() << " shader texts, the declaration of the first: " << sources[0].Lines.back() << std::endl;
+
+	// the display draws the material cases as a display without the option does, and says nothing of them
+	EXPECT_EQ(countLines(own.startupLog(), CLog::LOG_INFO, summary), 0u) << "the line about the programs comes with the first buffer swap";
+	std::string reason;
+	const bool compared = casePictures(D, reason);
+	own.driver()->activate();
+	const size_t logStart = own.log().size();
+	// (the same programs on the same context: rounding at most)
+	CCaseBound same;
+	same.Mean = 0.25;
+	same.Difference = 2;
+	same.Share = 0.005;
+	std::stringstream report;
+	CBitmap floor;
+	renderMaterialCase(own.driver(), s_MaterialCases[0], floor, false, false);
+	for (uint c = 0; c < s_NumMaterialCases; ++c)
+	{
+		const CMaterialCase &mc = s_MaterialCases[c];
+		CBitmap picture;
+		renderMaterialCase(own.driver(), mc, picture);
+		EXPECT_GT(countDiffering(picture, floor, 8), 300u) << mc.Name << ": the sphere is not drawn";
+		checkKnownPixels(mc, picture, "with unique shader texts");
+		if (compared)
+			compareCase(D, mc, picture, s_CasePictures[D][mc.Name], "the display without the option", report, &same);
+	}
+	const std::vector<CLogCapture::CLine> drawn = own.log().lines(logStart);
+	const std::vector<std::string> problems = problemLines(drawn);
+	for (size_t i = 0; i < problems.size(); ++i)
+		report << "  log: " << problems[i] << "\n";
+	EXPECT_TRUE(problems.empty()) << problems.size() << " lines of the log say that something went wrong";
+	saveText(report.str(), toString("%s_unique_sources_cases.txt", testDriverName(D)));
+	if (!compared)
+		std::cout << "  not compared with a display without the option: " << reason << std::endl;
+
+	// one line about the programs of the display, at its first buffer swap of the many
+	ASSERT_EQ(countLines(drawn, CLog::LOG_INFO, summary), 1u) << formatLog(drawn);
+	std::string line;
+	for (size_t i = 0; i < drawn.size(); ++i)
+	{
+		if (drawn[i].Text.find(summary) != std::string::npos)
+			line = drawn[i].Text;
+	}
+	std::cout << "  " << line << std::endl;
+	// every shader text of the display is a compile, and so is the shader a desktop context compiles to learn what
+	// its OpenGL ES shaders have; the display links its combined programs or compiles them as separable ones
+	const double compiled = numberBefore(line, " shader texts compiled in ");
+	EXPECT_GE(compiled, (double)sources.size()) << line;
+	EXPECT_LE(compiled, (double)sources.size() + 1.0) << line;
+	const double stageLinks = numberBefore(line, " stages linked by themselves in ");
+	const double pairLinks = numberBefore(line, " pairs linked in ");
+	EXPECT_GE(stageLinks, 0.0) << line;
+	EXPECT_GE(pairLinks, 0.0) << line;
+	IDriver::CProgramStats stats;
+	ASSERT_TRUE(own.driver()->getProgramStats(stats));
+	if (stats.LinkedPrograms)
+		EXPECT_GT(pairLinks, 0.0) << line;
+	EXPECT_GT(numberBefore(line, " ms of the "), 0.0) << "the compiles and links took no time: " << line;
+	EXPECT_GE(numberBefore(line, " ms since the setup of the display began"), numberBefore(line, " ms of the ")) << line;
+	EXPECT_NE(line.find("the slowest was the "), std::string::npos) << line;
+	EXPECT_NE(line.find("IDriver::DiagnosticUniqueProgramSources"), std::string::npos) << "the line does not say that the texts were unique: " << line;
+}
+
+// ***************************************************************************
+// A multi LOD mesh in a scene: the level an instance draws and the passes it is drawn in
+
+/// A quad of a metre centred at (x, 0, 0), facing the camera on the -y axis, made of as many triangles as asked (the
+/// same two again and again): the levels of a test shape have the triangle counts a case needs, and side by side they
+/// tell in the picture which level is drawn
+CMeshGeom *lodQuadGeom(uint triangles, float x)
+{
+	CMesh::CMeshBuild build;
+	build.VertexFlags = CVertexBuffer::PositionFlag;
+	build.Vertices.push_back(CVector(x - 0.5f, 0.f, -0.5f));
+	build.Vertices.push_back(CVector(x + 0.5f, 0.f, -0.5f));
+	build.Vertices.push_back(CVector(x + 0.5f, 0.f, 0.5f));
+	build.Vertices.push_back(CVector(x - 0.5f, 0.f, 0.5f));
+	build.Faces.resize(triangles);
+	const sint32 corners[2][3] = { { 0, 1, 2 }, { 0, 2, 3 } };
+	for (uint f = 0; f < triangles; ++f)
+	{
+		build.Faces[f].MaterialId = 0;
+		for (uint k = 0; k < 3; ++k)
+			build.Faces[f].Corner[k].Vertex = corners[f % 2][k];
+	}
+	CMeshGeom *geom = new CMeshGeom();
+	geom->build(build, 1);
+	return geom;
+}
+
+/// A level of a test shape
+struct SLodLevel
+{
+	uint Triangles;
+	float DistMax;
+	float BlendLength;
+	uint8 Flags;
+	/// Where its quad is: the first level on the left of the picture and the second on the right, or both in the middle
+	float X;
+};
+
+const uint8 s_LodOpaque = CMeshMultiLod::CMeshMultiLodBuild::CBuildSlot::IsOpaque;
+const uint8 s_LodBlendIn = CMeshMultiLod::CMeshMultiLodBuild::CBuildSlot::BlendIn;
+const uint8 s_LodBlendOut = CMeshMultiLod::CMeshMultiLodBuild::CBuildSlot::BlendOut;
+
+/// A multi LOD mesh of these levels, with one unlit material seen from both sides
+CMeshMultiLod *lodShape(const SLodLevel *levels, uint count)
+{
+	CMeshMultiLod::CMeshMultiLodBuild build;
+	build.BaseMesh.Materials.resize(1);
+	build.BaseMesh.Materials[0].initUnlit();
+	build.BaseMesh.Materials[0].setColor(CRGBA(220, 120, 40));
+	build.BaseMesh.Materials[0].setDoubleSided(true);
+	build.LodMeshes.resize(count);
+	for (uint l = 0; l < count; ++l)
+	{
+		build.LodMeshes[l].MeshGeom = lodQuadGeom(levels[l].Triangles, levels[l].X);
+		build.LodMeshes[l].DistMax = levels[l].DistMax;
+		build.LodMeshes[l].BlendLength = levels[l].BlendLength;
+		build.LodMeshes[l].Flags = levels[l].Flags;
+	}
+	CMeshMultiLod *mesh = new CMeshMultiLod();
+	mesh->build(build);
+	return mesh;
+}
+
+/// A scene drawn by the driver of a test, with one instance of a multi LOD shape at the origin and the camera on the -y
+/// axis looking at it, balanced as the main scene of the client is (the default group of the instance has no budget).
+/// A failed assertion during its renders is a line of the log the test reads, not a report and the end of the program.
+class CLodScene
+{
+public:
+	CLodScene(IDriver *drv, CMeshMultiLod *shape)
+	    : Instance(nullptr)
+	    , m_Driver(drv)
+	{
+		CScene::registerBasics();
+		m_Scene = new CScene(false);
+		m_Scene->initDefaultRoots();
+		m_Scene->setDriver(drv);
+		m_Scene->setViewport(CViewport());
+		m_Scene->initQuadGridClipManager();
+		m_Scene->setShapeBank(&m_Bank);
+		m_Scene->setPolygonBalancingMode(CScene::PolygonBalancingClamp);
+		m_Camera = static_cast<CCamera *>(m_Scene->createModel(CameraId));
+		m_Camera->setPerspective(float(Pi / 3.0), 1.f, 0.1f, 1000.f);
+		m_Camera->setTransformMode(ITransformable::DirectMatrix);
+		m_Scene->setCam(m_Camera);
+		m_Bank.add("nl_3d_driver_it_lod.shape", shape);
+		Instance = dynamic_cast<CMeshMultiLodInstance *>(m_Scene->createInstance("nl_3d_driver_it_lod.shape"));
+		m_MsgBox = DefaultMsgBoxDisplayer;
+		if (m_MsgBox)
+			AssertLog->removeDisplayer(m_MsgBox);
+		m_NoAssert = INelContext::getInstance().getNoAssert();
+		INelContext::getInstance().setNoAssert(true);
+	}
+	~CLodScene()
+	{
+		INelContext::getInstance().setNoAssert(m_NoAssert);
+		if (m_MsgBox)
+			AssertLog->addDisplayer(m_MsgBox);
+		if (Instance)
+			m_Scene->deleteInstance(Instance);
+		m_Scene->release();
+		m_Scene->setDriver(nullptr);
+		m_Scene->setCam(nullptr);
+		delete m_Scene;
+	}
+
+	CScene &scene() { return *m_Scene; }
+
+	/// The vertical field of view of the camera, in radians (a third of pi by default)
+	void setFieldOfView(float radians) { m_Camera->setPerspective(radians, 1.f, 0.1f, 1000.f); }
+
+	/// A frame with the camera at this distance from the instance, its picture read back when asked
+	void frame(float distance, CBitmap *picture = nullptr)
+	{
+		CMatrix camera;
+		camera.identity();
+		camera.setPos(CVector(0.f, -distance, 0.f));
+		m_Camera->setMatrix(camera);
+		beginFrame(m_Driver);
+		m_Scene->animate(m_Time);
+		m_Time += 0.1;
+		m_Scene->render();
+		if (picture)
+			m_Driver->getBuffer(*picture);
+		m_Driver->swapBuffers();
+	}
+
+	CMeshMultiLodInstance *Instance;
+
+private:
+	CShapeBank m_Bank;
+	CScene *m_Scene;
+	CCamera *m_Camera;
+	IDriver *m_Driver;
+	CMsgBoxDisplayer *m_MsgBox;
+	bool m_NoAssert;
+	double m_Time = 1.0;
+};
+
+/// The failed assertions among the lines of the log from this one on
+uint assertionsSince(CLogCapture &log, size_t first)
+{
+	const std::vector<CLogCapture::CLine> lines = log.lines(first);
+	uint count = 0;
+	for (size_t i = 0; i < lines.size(); ++i)
+	{
+		if (lines[i].Type == CLog::LOG_ASSERT)
+			++count;
+	}
+	return count;
+}
+
+/// The pixels of a picture besides the background, in its left and its right half
+void countDrawn(const CBitmap &picture, uint &left, uint &right)
+{
+	left = right = 0;
+	for (uint y = 0; y < s_Size; ++y)
+	{
+		for (uint x = 0; x < s_Size; ++x)
+		{
+			if (!nearColor(pixelAt(picture, x, y), s_Background, 3))
+				(x < s_Size / 2 ? left : right) += 1;
+		}
+	}
+}
+
+/// An instance faded as makeInstanceTransparent of the client fades one with an opacity below 255: the transparent pass
+/// alone, kept with the bypass of the LOD flags, and every material blending at that opacity (the diffuse alpha of a
+/// lit material, the alpha of the color of an unlit one)
+void fadeAsTheClient(CMeshMultiLodInstance *instance, uint8 opacity)
+{
+	instance->setOpacity(false);
+	instance->setTransparency(true);
+	instance->setBypassLODOpacityFlag(true);
+	for (uint m = 0; m < instance->Materials.size(); ++m)
+	{
+		CMaterial &material = instance->Materials[m];
+		material.setBlend(true);
+		material.setBlendFunc(CMaterial::srcalpha, CMaterial::invsrcalpha);
+		if (material.isLighted())
+		{
+			material.setOpacity(opacity);
+		}
+		else
+		{
+			CRGBA color = material.getColor();
+			color.A = opacity;
+			material.setColor(color);
+		}
+	}
+}
+
+// An instance whose opacity and transparency the user keeps (the bypass of the LOD flags) keeps them in every blend
+// zone of a multi LOD mesh: faded as the client fades an instance, through the blend zone of a level that does not
+// blend out and then that of a level that does, it stays out of the opaque pass and is drawn in each zone
+template <TTestDriver D>
+void testMultiLodKeptPasses(CDriverIT<D> &)
+{
+	IDriver *drv = CDriverIT<D>::s_Driver->driver();
+	CLogCapture &log = CDriverIT<D>::s_Driver->log();
+	// the blend zone of the first level is 5 to 10 m, that of the second 15 to 20 m
+	const SLodLevel levels[2] = {
+		{ 4, 10.f, 5.f, (uint8)(s_LodBlendIn | s_LodOpaque), 0.f },
+		{ 2, 20.f, 5.f, (uint8)(s_LodBlendIn | s_LodBlendOut | s_LodOpaque), 0.f },
+	};
+	struct SRun
+	{
+		const char *Name;
+		float Distances[3];
+		uint Count;
+	};
+	const SRun runs[] = {
+		{ "the first level's blend zone, then the second's", { 8.f, 18.f }, 2 },
+		{ "the first level's blend zone, none, then the second's", { 8.f, 12.f, 18.f }, 3 },
+		{ "the second level's blend zone alone", { 18.f }, 1 },
+		{ "no blend zone, then the second's", { 2.f, 18.f }, 2 },
+	};
+	for (const SRun &run : runs)
+	{
+		CLodScene scene(drv, lodShape(levels, 2));
+		ASSERT_TRUE(scene.Instance != nullptr);
+		fadeAsTheClient(scene.Instance, 160);
+		for (uint i = 0; i < run.Count; ++i)
+		{
+			const float distance = run.Distances[i];
+			const size_t first = log.size();
+			CBitmap picture;
+			scene.frame(distance, &picture);
+			uint left, right;
+			countDrawn(picture, left, right);
+			std::cout << "  " << run.Name << ", camera at " << distance << " m: opaque " << (scene.Instance->isOpaque() ? 1 : 0) << ", transparent "
+			          << (scene.Instance->isTransparent() ? 1 : 0) << ", " << left + right << " pixels drawn" << std::endl;
+			EXPECT_FALSE(scene.Instance->isOpaque()) << run.Name << ", camera at " << distance << " m: a level put the instance in the opaque pass";
+			EXPECT_TRUE(scene.Instance->isTransparent()) << run.Name << ", camera at " << distance << " m";
+			EXPECT_EQ(assertionsSince(log, first), 0u) << run.Name << ", camera at " << distance << " m";
+			// (the quad of a metre covers about 36 pixels at 18 m)
+			EXPECT_GT(left + right, 20u) << run.Name << ", camera at " << distance << " m: the instance is not drawn";
+		}
+	}
+}
+
+/// A quad as lodQuadGeom, whose texture coordinates are on a white texel of the texture the coarse mesh manager has
+/// without the file of a build (so that its alpha test keeps the pixels): a level drawn as a coarse mesh
+CMeshGeom *lodCoarseQuadGeom(uint triangles, float x)
+{
+	CMesh::CMeshBuild build;
+	build.VertexFlags = CVertexBuffer::PositionFlag | CVertexBuffer::TexCoord0Flag;
+	build.Vertices.push_back(CVector(x - 0.5f, 0.f, -0.5f));
+	build.Vertices.push_back(CVector(x + 0.5f, 0.f, -0.5f));
+	build.Vertices.push_back(CVector(x + 0.5f, 0.f, 0.5f));
+	build.Vertices.push_back(CVector(x - 0.5f, 0.f, 0.5f));
+	build.Faces.resize(triangles);
+	const sint32 corners[2][3] = { { 0, 1, 2 }, { 0, 2, 3 } };
+	for (uint f = 0; f < triangles; ++f)
+	{
+		build.Faces[f].MaterialId = 0;
+		for (uint k = 0; k < 3; ++k)
+		{
+			build.Faces[f].Corner[k].Vertex = corners[f % 2][k];
+			build.Faces[f].Corner[k].Uvws[0] = CUVW(7.5f / 32.f, 3.5f / 32.f, 0.f);
+		}
+	}
+	CMeshGeom *geom = new CMeshGeom();
+	geom->build(build, 1);
+	return geom;
+}
+
+// A faded instance whose far level is a coarse mesh (the coarse mesh manager draws one in the opaque pass alone, with
+// its own material): the levels of a lamppost, a first level to 35 m that does not blend out, then a coarse level to
+// 300 m that blends in and out over 15 m. Faded, the instance shows the coarse level in its blend zones alone, at the
+// blend factor, and nothing of it between them, wherever the camera came from; not faded, it shows the coarse level
+// over its whole range
+template <TTestDriver D>
+void testMultiLodFadedCoarseLevel(CDriverIT<D> &)
+{
+	IDriver *drv = CDriverIT<D>::s_Driver->driver();
+	CLogCapture &log = CDriverIT<D>::s_Driver->log();
+	struct SStep
+	{
+		float Distance;
+		bool First;
+		bool CoarseFaded;
+		bool CoarseNotFaded;
+	};
+	// the cross-fade of the two levels is 20 to 35 m, the blend out of the coarse level 285 to 300 m
+	const SStep steps[] = {
+		{ 10.f, true, false, false },
+		{ 25.f, true, true, true },
+		{ 34.f, true, true, true },
+		{ 36.f, false, false, true },
+		{ 100.f, false, false, true },
+		{ 284.f, false, false, true },
+		{ 286.f, false, true, true },
+		{ 292.f, false, true, true },
+		{ 299.f, false, true, true },
+	};
+	for (uint faded = 0; faded < 2; ++faded)
+	{
+		CMeshMultiLod::CMeshMultiLodBuild build;
+		build.BaseMesh.Materials.resize(1);
+		build.BaseMesh.Materials[0].initUnlit();
+		build.BaseMesh.Materials[0].setColor(CRGBA(220, 120, 40));
+		build.BaseMesh.Materials[0].setDoubleSided(true);
+		build.LodMeshes.resize(2);
+		build.LodMeshes[0].MeshGeom = lodQuadGeom(4, -0.7f);
+		build.LodMeshes[0].DistMax = 35.f;
+		build.LodMeshes[0].BlendLength = 0.f;
+		build.LodMeshes[0].Flags = s_LodOpaque;
+		build.LodMeshes[1].MeshGeom = lodCoarseQuadGeom(2, 0.7f);
+		build.LodMeshes[1].DistMax = 300.f;
+		build.LodMeshes[1].BlendLength = 15.f;
+		build.LodMeshes[1].Flags = (uint8)(s_LodBlendIn | s_LodBlendOut | s_LodOpaque | CMeshMultiLod::CMeshMultiLodBuild::CBuildSlot::CoarseMesh);
+		CMeshMultiLod *mesh = new CMeshMultiLod();
+		mesh->build(build);
+		CLodScene scene(drv, mesh);
+		ASSERT_TRUE(scene.Instance != nullptr);
+		if (faded)
+			fadeAsTheClient(scene.Instance, 160);
+		const char *name = faded ? "faded" : "not faded";
+		// away from the instance and back again: what is drawn does not depend on where the camera came from
+		for (uint way = 0; way < 2; ++way)
+		{
+			for (uint s = 0; s < sizeof(steps) / sizeof(steps[0]); ++s)
+			{
+				const SStep &step = steps[way == 0 ? s : sizeof(steps) / sizeof(steps[0]) - 1 - s];
+				// the view is 6 m high at every distance
+				scene.setFieldOfView(2.f * atanf(3.f / step.Distance));
+				const size_t first = log.size();
+				CBitmap picture;
+				scene.frame(step.Distance);
+				scene.frame(step.Distance, &picture);
+				uint left, right;
+				countDrawn(picture, left, right);
+				std::cout << "  " << name << ", " << (way == 0 ? "away" : "back") << ", camera at " << step.Distance << " m: first level " << left
+				          << " pixels, coarse level " << right << " pixels" << std::endl;
+				EXPECT_EQ(assertionsSince(log, first), 0u) << name << ", camera at " << step.Distance << " m";
+				EXPECT_EQ(left > 20u, step.First) << name << ", camera at " << step.Distance << " m: the first level, " << left << " pixels";
+				const bool coarse = faded ? step.CoarseFaded : step.CoarseNotFaded;
+				EXPECT_EQ(right > 20u, coarse) << name << ", camera at " << step.Distance << " m: the coarse level, " << right << " pixels";
+			}
+		}
+	}
+}
+
+// A level that blends is drawn in the transparent pass alone. An instance kept in both passes (the bypass of the LOD
+// flags), in the blend zone of its first level, is drawn as the same instance whose passes the LOD code sets: the
+// opaque pass draws nothing of the blending level, also with the profile of the render. Kept in the opaque pass
+// alone, it shows nothing of the level while it blends; outside the blend zone the opaque pass draws the level.
+template <TTestDriver D>
+void testMultiLodBlendingLevelPass(CDriverIT<D> &)
+{
+	IDriver *drv = CDriverIT<D>::s_Driver->driver();
+	CLogCapture &log = CDriverIT<D>::s_Driver->log();
+	// the first level on the left, the second on the right; the blend zone of the first level is 5 to 10 m
+	const SLodLevel levels[2] = {
+		{ 4, 10.f, 5.f, (uint8)(s_LodBlendIn | s_LodBlendOut | s_LodOpaque), -0.7f },
+		{ 2, 20.f, 5.f, (uint8)(s_LodBlendIn | s_LodBlendOut | s_LodOpaque), 0.7f },
+	};
+	enum TPasses
+	{
+		ByTheLodCode,
+		KeptBoth,
+		KeptBothProfiled,
+		KeptOpaqueAlone
+	};
+	const char *names[] = { "passes set by the LOD code", "both passes kept", "both passes kept, the render profiled", "the opaque pass kept alone" };
+	const float distances[] = { 7.5f, 2.f };
+	for (float distance : distances)
+	{
+		CBitmap pictures[4];
+		for (uint p = ByTheLodCode; p <= KeptOpaqueAlone; ++p)
+		{
+			CLodScene scene(drv, lodShape(levels, 2));
+			ASSERT_TRUE(scene.Instance != nullptr);
+			if (p != ByTheLodCode)
+			{
+				scene.Instance->setBypassLODOpacityFlag(true);
+				scene.Instance->setOpacity(true);
+				scene.Instance->setTransparency(p != KeptOpaqueAlone);
+			}
+			// (a first frame counts the faces of the instance)
+			scene.frame(distance);
+			if (p == KeptBothProfiled)
+				scene.scene().profileNextRender();
+			const size_t first = log.size();
+			scene.frame(distance, &pictures[p]);
+			uint left, right;
+			countDrawn(pictures[p], left, right);
+			std::cout << "  camera at " << distance << " m, " << names[p] << ": first level " << left << " pixels, second level " << right << " pixels" << std::endl;
+			EXPECT_EQ(assertionsSince(log, first), 0u) << "camera at " << distance << " m, " << names[p];
+			if (distance > 5.f)
+			{
+				// in the blend zone: both levels blend, in the transparent pass
+				if (p == KeptOpaqueAlone)
+				{
+					EXPECT_EQ(left + right, 0u) << names[p] << ": something of a blending level is drawn in the opaque pass";
+				}
+				else
+				{
+					EXPECT_GT(left, 50u) << names[p] << ": the first level is not drawn";
+					EXPECT_GT(right, 50u) << names[p] << ": the second level is not drawn";
+				}
+			}
+			else
+			{
+				// the first level alone, which does not blend
+				EXPECT_GT(left, 50u) << names[p] << ": the first level is not drawn";
+				EXPECT_EQ(right, 0u) << names[p];
+			}
+		}
+		EXPECT_EQ(countDiffering(pictures[KeptBoth], pictures[ByTheLodCode], 2), 0u) << "camera at " << distance << " m";
+		EXPECT_EQ(countDiffering(pictures[KeptBothProfiled], pictures[ByTheLodCode], 2), 0u) << "camera at " << distance << " m";
+		savePicture(pictures[KeptBoth], toString("%s_multi_lod_kept_both_%g.tga", testDriverName(D), distance));
+	}
+}
+
+// A level whose triangle count does not fall with the distance (the next level has as many triangles or more) is
+// drawn alone, without a blend, when the polygon count the load balancing gives it is at least what it asks: an
+// instance scaled 2 as an instance group places one (it is given more faces), and an instance in a group whose budget
+// no model reaches. With the budget of the game at scale 1, equal levels are drawn as before: the first in its range
+// and its blend zone, the second beyond; and a first level with fewer triangles than the second is passed over: the
+// second level is drawn over its range, near the camera blending out on its own line.
+template <TTestDriver D>
+void testMultiLodFlatCount(CDriverIT<D> &)
+{
+	IDriver *drv = CDriverIT<D>::s_Driver->driver();
+	CLogCapture &log = CDriverIT<D>::s_Driver->log();
+	const uint8 blend = (uint8)(s_LodBlendIn | s_LodBlendOut | s_LodOpaque);
+	// the first level on the left, the second on the right; the blend zone of the first level is 5 to 10 m
+	const SLodLevel equal[2] = { { 2, 10.f, 5.f, blend, -0.7f }, { 2, 20.f, 5.f, blend, 0.7f } };
+	const SLodLevel rising[2] = { { 2, 10.f, 5.f, blend, -0.7f }, { 4, 20.f, 5.f, blend, 0.7f } };
+	struct SCase
+	{
+		const char *Name;
+		const SLodLevel *Levels;
+		float Scale;
+		bool Unbounded;
+		float Distance;
+		bool First;
+		bool Blends;
+	};
+	const SCase cases[] = {
+		{ "equal levels, scaled 2", equal, 2.f, false, 8.f, true, false },
+		{ "equal levels, scaled 2", equal, 2.f, false, 16.f, true, false },
+		{ "equal levels, a budget no model reaches", equal, 1.f, true, 4.f, true, false },
+		{ "equal levels, a budget no model reaches", equal, 1.f, true, 15.f, true, false },
+		{ "the second level with more triangles, a budget no model reaches", rising, 1.f, true, 4.f, true, false },
+		{ "equal levels, scale 1", equal, 1.f, false, 4.f, true, false },
+		{ "equal levels, scale 1", equal, 1.f, false, 8.f, true, false },
+		{ "equal levels, scale 1", equal, 1.f, false, 12.f, false, false },
+		{ "the second level with more triangles, scale 1", rising, 1.f, false, 4.f, false, true },
+		{ "the second level with more triangles, scale 1", rising, 1.f, false, 8.f, false, false },
+	};
+	for (const SCase &c : cases)
+	{
+		CLodScene scene(drv, lodShape(c.Levels, 2));
+		ASSERT_TRUE(scene.Instance != nullptr);
+		if (c.Scale != 1.f)
+			scene.Instance->setScale(CVector(c.Scale, c.Scale, c.Scale));
+		if (c.Unbounded)
+		{
+			scene.scene().setPolygonBalancingMode(CScene::PolygonBalancingOn);
+			scene.scene().setGroupLoadMaxPolygon("nl_3d_driver_it_lod_unbounded", 0x7fffffff);
+			scene.Instance->setLoadBalancingGroup("nl_3d_driver_it_lod_unbounded");
+		}
+		const size_t first = log.size();
+		CBitmap picture;
+		scene.frame(c.Distance);
+		scene.frame(c.Distance, &picture);
+		uint left, right;
+		countDrawn(picture, left, right);
+		std::cout << "  " << c.Name << ", camera at " << c.Distance << " m: first level " << left << " pixels, second level " << right << " pixels, opaque "
+		          << (scene.Instance->isOpaque() ? 1 : 0) << ", transparent " << (scene.Instance->isTransparent() ? 1 : 0) << std::endl;
+		EXPECT_EQ(assertionsSince(log, first), 0u) << c.Name << ", camera at " << c.Distance << " m";
+		if (c.First)
+		{
+			EXPECT_GT(left, 20u) << c.Name << ", camera at " << c.Distance << " m: the first level is not drawn";
+			EXPECT_EQ(right, 0u) << c.Name << ", camera at " << c.Distance << " m: the second level is drawn";
+		}
+		else
+		{
+			EXPECT_EQ(left, 0u) << c.Name << ", camera at " << c.Distance << " m: the first level is drawn";
+			EXPECT_GT(right, 20u) << c.Name << ", camera at " << c.Distance << " m: the second level is not drawn";
+		}
+		EXPECT_EQ(scene.Instance->isTransparent() != 0, c.Blends) << c.Name << ", camera at " << c.Distance << " m: a level blends, or none";
+	}
+}
+
+// The triangle count a multi LOD shape asks for is never below zero. Its last level's count falls on past the end of
+// its range and reaches zero further: an instance kept beyond that distance (no maximum distance of its own), alone in
+// a group of the load balancing whose budget no model reaches, asks for no faces, whatever the budget, and is at its
+// last level past the end of that level's blend zone, at a blend factor of 0. A last level that does not blend out is
+// drawn there, alone; one that blends out shows nothing (drawn in the transparent pass at an alpha of 0: a driver
+// without a blend constant color does not apply that alpha to an unlit material). A count below zero made the group's
+// total and ratio negative, and the first level was drawn.
+template <TTestDriver D>
+void testMultiLodCountBeyondLastLevel(CDriverIT<D> &)
+{
+	IDriver *drv = CDriverIT<D>::s_Driver->driver();
+	CLogCapture &log = CDriverIT<D>::s_Driver->log();
+	// the first level on the left, the second on the right; the count of the second falls from 2 at 10 m to 1 at 20 m
+	// (CMeshMultiLod::build halves the count of a last level whose mesh has as many triangles at both ends), and would
+	// reach zero at 30 m
+	const SLodLevel stays[2] = {
+		{ 4, 10.f, 5.f, (uint8)(s_LodBlendIn | s_LodBlendOut | s_LodOpaque), -0.7f },
+		{ 2, 20.f, 5.f, (uint8)(s_LodBlendIn | s_LodOpaque), 0.7f },
+	};
+	const SLodLevel fades[2] = {
+		{ 4, 10.f, 5.f, (uint8)(s_LodBlendIn | s_LodBlendOut | s_LodOpaque), -0.7f },
+		{ 2, 20.f, 5.f, (uint8)(s_LodBlendIn | s_LodBlendOut | s_LodOpaque), 0.7f },
+	};
+	const float distances[] = { 40.f, 100.f };
+	for (float distance : distances)
+	{
+		CLodScene scene(drv, lodShape(stays, 2));
+		ASSERT_TRUE(scene.Instance != nullptr);
+		EXPECT_GE(scene.Instance->getNumTriangles(distance), 0.f) << "camera at " << distance << " m";
+		scene.setFieldOfView(0.1f);
+		scene.scene().setPolygonBalancingMode(CScene::PolygonBalancingOn);
+		scene.scene().setGroupLoadMaxPolygon("nl_3d_driver_it_lod_beyond", 0x7fffffff);
+		scene.Instance->setLoadBalancingGroup("nl_3d_driver_it_lod_beyond");
+		scene.Instance->setDistMax(-1.f);
+		const size_t first = log.size();
+		CBitmap picture;
+		scene.frame(distance);
+		scene.frame(distance, &picture);
+		uint left, right;
+		countDrawn(picture, left, right);
+		const float asked = scene.scene().getGroupNbFaceAsked("nl_3d_driver_it_lod_beyond");
+		std::cout << "  last level without blend out, camera at " << distance << " m: the group asks for " << asked << " faces; first level " << left
+		          << " pixels, second level " << right << " pixels" << std::endl;
+		EXPECT_EQ(asked, 0.f) << "camera at " << distance << " m";
+		EXPECT_EQ(assertionsSince(log, first), 0u) << "camera at " << distance << " m";
+		EXPECT_EQ(left, 0u) << "camera at " << distance << " m: the first level is drawn";
+		EXPECT_GT(right, 20u) << "camera at " << distance << " m: the last level is not drawn";
+		EXPECT_TRUE(scene.Instance->isOpaque()) << "camera at " << distance << " m";
+		EXPECT_FALSE(scene.Instance->isTransparent()) << "camera at " << distance << " m: the last level blends";
+	}
+	for (float distance : distances)
+	{
+		CLodScene scene(drv, lodShape(fades, 2));
+		ASSERT_TRUE(scene.Instance != nullptr);
+		scene.setFieldOfView(0.1f);
+		scene.scene().setPolygonBalancingMode(CScene::PolygonBalancingOn);
+		scene.scene().setGroupLoadMaxPolygon("nl_3d_driver_it_lod_beyond", 0x7fffffff);
+		scene.Instance->setLoadBalancingGroup("nl_3d_driver_it_lod_beyond");
+		scene.Instance->setDistMax(-1.f);
+		const size_t first = log.size();
+		CBitmap picture;
+		scene.frame(distance);
+		scene.frame(distance, &picture);
+		uint left, right;
+		countDrawn(picture, left, right);
+		const float asked = scene.scene().getGroupNbFaceAsked("nl_3d_driver_it_lod_beyond");
+		std::cout << "  last level blending out, camera at " << distance << " m: the group asks for " << asked << " faces; first level " << left
+		          << " pixels, second level " << right << " pixels" << std::endl;
+		EXPECT_EQ(asked, 0.f) << "camera at " << distance << " m";
+		EXPECT_EQ(assertionsSince(log, first), 0u) << "camera at " << distance << " m";
+		EXPECT_EQ(left, 0u) << "camera at " << distance << " m: the first level is drawn";
+		// the last level blends at a factor of 0, in the transparent pass alone
+		EXPECT_FALSE(scene.Instance->isOpaque()) << "camera at " << distance << " m";
+		EXPECT_TRUE(scene.Instance->isTransparent()) << "camera at " << distance << " m";
+		if (drv->supportBlendConstantColor())
+			EXPECT_EQ(right, 0u) << "camera at " << distance << " m: the last level shows at a blend factor of 0";
+	}
+}
+
+/// A multi LOD mesh of these levels whose level `slot` has no mesh, as a file can hold one (CMeshMultiLod::build gives
+/// every level a mesh): the shape written, then read back with no mesh in place of the one of that level. In the file
+/// the mesh of a level is followed by the 21 bytes of its numbers, then by every later level whole: its version, its
+/// mesh and its numbers (CMeshSlot::serial). The bytes replaced are checked to be the mesh of the level, as written alone.
+CMeshMultiLod *lodShapeWithoutMesh(const SLodLevel *levels, uint count, uint slot, std::string &error)
+{
+	// (the classes a shape file names)
+	registerSerial3d();
+	CMeshMultiLod *built = lodShape(levels, count);
+	CMemStream shapeBytes(false);
+	{
+		CShapeStream stream(built);
+		stream.serial(shapeBytes);
+	}
+	// each mesh as a pointer of its own takes as many bytes as in the shape (every id is a uint64)
+	const uint32 numbers = 5 * sizeof(float) + sizeof(uint8);
+	std::vector<uint32> meshLength(count);
+	std::vector<uint8> meshBytes;
+	for (uint l = 0; l < count; ++l)
+	{
+		bool coarse;
+		IMeshGeom *geom = built->getSlotMesh(l, coarse);
+		CMemStream alone(false);
+		alone.serialPolyPtr(geom);
+		meshLength[l] = alone.length();
+		if (l == slot)
+			meshBytes.assign(alone.buffer(), alone.buffer() + alone.length());
+	}
+	delete built;
+	uint32 after = numbers;
+	for (uint l = slot + 1; l < count; ++l)
+		after += 1 + meshLength[l] + numbers;
+	const uint32 total = shapeBytes.length();
+	if (total < after + meshLength[slot] || meshLength[slot] <= sizeof(uint64))
+	{
+		error = "the shape is shorter than its levels";
+		return nullptr;
+	}
+	const uint32 at = total - after - meshLength[slot];
+	const uint8 *bytes = shapeBytes.buffer();
+	// past the id: the class name and the mesh itself
+	if (memcmp(bytes + at + sizeof(uint64), &meshBytes[sizeof(uint64)], meshLength[slot] - sizeof(uint64)) != 0)
+	{
+		error = "the bytes to replace are not the mesh of the level";
+		return nullptr;
+	}
+	IMeshGeom *none = nullptr;
+	CMemStream nothing(false);
+	nothing.serialPolyPtr(none);
+	std::vector<uint8> damaged(bytes, bytes + at);
+	damaged.insert(damaged.end(), nothing.buffer(), nothing.buffer() + nothing.length());
+	damaged.insert(damaged.end(), bytes + total - after, bytes + total);
+	CMemStream in(true);
+	in.fill(&damaged[0], (uint32)damaged.size());
+	CShapeStream read;
+	try
+	{
+		read.serial(in);
+	}
+	catch (const Exception &e)
+	{
+		error = std::string("the shape does not read back: ") + e.what();
+		return nullptr;
+	}
+	CMeshMultiLod *mesh = dynamic_cast<CMeshMultiLod *>(read.getShapePointer());
+	if (!mesh)
+	{
+		delete read.getShapePointer();
+		error = "the shape read back is no multi LOD mesh";
+	}
+	return mesh;
+}
+
+// A level without a mesh draws nothing. A file can hold a multi LOD mesh one of whose levels has none: an instance draws
+// nothing of that level when it is told to draw it with both passes kept (the bypass of the LOD flags), when it is
+// faded and the load balancing chooses that level for the distance, and when a short budget chooses that level in its
+// blend zone while the next level blends in, which is then drawn alone. The render of the first and the last case is
+// also profiled. In a process of its own.
+template <TTestDriver D>
+void testMultiLodSlotWithoutMesh(CDriverIT<D> &)
+{
+#ifdef NL_OS_WINDOWS
+	const TOwnProcess own = runInOwnProcess(testing::UnitTest::GetInstance()->current_test_info()->test_suite_name(), "multiLodSlotWithoutMesh");
+	if (own == SkippedElsewhere)
+		GTEST_SKIP() << "skipped in its own process";
+	if (own == RanElsewhere)
+		return;
+	// a fault ends this process, and fails the test, without a dialog
+	SetErrorMode(SEM_FAILCRITICALERRORS | SEM_NOGPFAULTERRORBOX);
+#endif
+	IDriver *drv = CDriverIT<D>::s_Driver->driver();
+	CLogCapture &log = CDriverIT<D>::s_Driver->log();
+	const uint8 blend = (uint8)(s_LodBlendIn | s_LodBlendOut | s_LodOpaque);
+	std::string error;
+	bool coarse;
+	CBitmap picture;
+	uint left, right;
+
+	// two levels, the second without a mesh; the first on the left
+	{
+		const SLodLevel levels[2] = { { 4, 10.f, 5.f, blend, -0.7f }, { 2, 20.f, 5.f, blend, 0.7f } };
+		CMeshMultiLod *mesh = lodShapeWithoutMesh(levels, 2, 1, error);
+		ASSERT_TRUE(mesh != nullptr) << error;
+		ASSERT_EQ(mesh->getNumSlotMesh(), 2u);
+		ASSERT_TRUE(mesh->getSlotMesh(0, coarse) != nullptr);
+		ASSERT_TRUE(mesh->getSlotMesh(1, coarse) == nullptr);
+		CLodScene scene(drv, mesh);
+		ASSERT_TRUE(scene.Instance != nullptr);
+		scene.Instance->setBypassLODOpacityFlag(true);
+		scene.Instance->setOpacity(true);
+		scene.Instance->setTransparency(true);
+
+		// told to draw the level without a mesh
+		scene.Instance->setForcedLod(1);
+		size_t first = log.size();
+		scene.frame(5.f);
+		scene.scene().profileNextRender();
+		scene.frame(5.f, &picture);
+		countDrawn(picture, left, right);
+		std::cout << "  told to draw the level without a mesh, the render profiled: " << left + right << " pixels" << std::endl;
+		EXPECT_EQ(scene.Instance->getLod0(), 0xffffffffu);
+		EXPECT_EQ(left + right, 0u) << "something is drawn of a level without a mesh";
+		EXPECT_EQ(assertionsSince(log, first), 0u);
+
+		// told to draw the first level
+		scene.Instance->setForcedLod(0);
+		scene.frame(5.f, &picture);
+		countDrawn(picture, left, right);
+		EXPECT_GT(left, 50u) << "the first level is not drawn";
+
+		// faded, at 15 m: the level without a mesh asks for no triangles, and the load balancing chooses it
+		scene.Instance->setForcedLod(-1);
+		fadeAsTheClient(scene.Instance, 160);
+		first = log.size();
+		scene.frame(15.f);
+		scene.frame(15.f, &picture);
+		countDrawn(picture, left, right);
+		std::cout << "  faded, the level without a mesh chosen at 15 m: " << left + right << " pixels" << std::endl;
+		EXPECT_EQ(scene.Instance->getLod0(), 0xffffffffu);
+		EXPECT_EQ(left + right, 0u) << "something is drawn of a level without a mesh";
+		EXPECT_EQ(assertionsSince(log, first), 0u);
+	}
+
+	// three levels, the second without a mesh; the first on the left, the third on the right. At 5 m the instance asks
+	// for 12 triangles (those of the first level there) and its group gives it 5: the second level, at 17.5 m in its
+	// range, in its blend zone with the third (15 to 20 m), which blends in at half
+	{
+		const SLodLevel levels[3] = { { 16, 10.f, 5.f, blend, -0.7f }, { 8, 20.f, 5.f, blend, 0.f }, { 4, 30.f, 5.f, blend, 0.7f } };
+		CMeshMultiLod *mesh = lodShapeWithoutMesh(levels, 3, 1, error);
+		ASSERT_TRUE(mesh != nullptr) << error;
+		ASSERT_TRUE(mesh->getSlotMesh(1, coarse) == nullptr);
+		CLodScene scene(drv, mesh);
+		ASSERT_TRUE(scene.Instance != nullptr);
+		scene.scene().setGroupLoadMaxPolygon("nl_3d_driver_it_lod_short", 5);
+		scene.Instance->setLoadBalancingGroup("nl_3d_driver_it_lod_short");
+		const size_t first = log.size();
+		scene.frame(5.f);
+		scene.scene().profileNextRender();
+		scene.frame(5.f, &picture);
+		countDrawn(picture, left, right);
+		std::cout << "  a short budget, the level without a mesh in its blend zone, the render profiled: first level " << left
+		          << " pixels, third level " << right << " pixels" << std::endl;
+		EXPECT_EQ(left, 0u) << "the first level is drawn in place of the level that blends in";
+		EXPECT_GT(right, 20u) << "the third level, which blends in, is not drawn";
+		EXPECT_EQ(assertionsSince(log, first), 0u);
+	}
+}
+
 } // namespace
 
 // ***************************************************************************
@@ -3994,6 +5115,7 @@ void testProgramVariants(CDriverIT<D> &)
 NL_DRIVER_TEST(startup, testStartup)
 NL_DRIVER_TEST(driverReport, testDriverReport)
 NL_DRIVER_TEST(programVariants, testProgramVariants)
+NL_DRIVER_TEST(uniqueProgramSources, testUniqueProgramSources)
 NL_DRIVER_TEST(lesserContexts, testLesserContexts)
 NL_DRIVER_TEST(displayAgain, testDisplayAgain)
 NL_DRIVER_TEST(releaseKeepsContext, testReleaseKeepsContext)
@@ -4014,6 +5136,8 @@ NL_DRIVER_TEST(renderTarget, testRenderTarget)
 NL_DRIVER_TEST(compressedTextures, testCompressedTextures)
 NL_DRIVER_TEST(states, testStates)
 NL_DRIVER_TEST(streamedVertices, testStreamedVertices)
+NL_DRIVER_TEST(rawStart, testRawStart)
+NL_DRIVER_TEST(perMaterialRawStart, testPerMaterialRawStart)
 NL_DRIVER_TEST(antiAlias, testAntiAlias)
 NL_DRIVER_TEST(stateAfterLightmap, testStateAfterLightmap)
 NL_DRIVER_TEST(stateAfterLightTable, testStateAfterLightTable)
@@ -4023,3 +5147,9 @@ NL_DRIVER_TEST(windTree, testWindTree)
 NL_DRIVER_TEST(flareFade, testFlareFade)
 NL_DRIVER_TEST(engineVertexPrograms, testEngineVertexPrograms)
 NL_DRIVER_TEST(drawCost, testDrawCost)
+NL_DRIVER_TEST(multiLodKeptPasses, testMultiLodKeptPasses)
+NL_DRIVER_TEST(multiLodFadedCoarseLevel, testMultiLodFadedCoarseLevel)
+NL_DRIVER_TEST(multiLodBlendingLevelPass, testMultiLodBlendingLevelPass)
+NL_DRIVER_TEST(multiLodFlatCount, testMultiLodFlatCount)
+NL_DRIVER_TEST(multiLodCountBeyondLastLevel, testMultiLodCountBeyondLastLevel)
+NL_DRIVER_TEST(multiLodSlotWithoutMesh, testMultiLodSlotWithoutMesh)

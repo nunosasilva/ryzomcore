@@ -725,6 +725,24 @@ void CDriverGL3::touchLightVP(int i)
 	}
 }
 
+// A lightmapped material reads its texture with UV0 and its lightmaps with UV1, whatever the vertex buffer routes,
+// as in the OpenGL driver (setupLightMapPass sets the UV pointers itself) and the Direct3D driver (beginMultiPass
+// maps each stage to its own UV, and the lightmap effects set TexCoordIndex where the order differs). The lightmap
+// pixel programs take texCoord0 for the texture and texCoord1 for the lightmaps, so these two coordinates are fixed
+// here. An exported vertex buffer's routing comes from every material of the mesh's multi-material, also those no
+// face of the mesh uses: the lightmapped Zorai town hall meshes route stage 1 to UV0 for a two-texture material that
+// none of them uses, and would otherwise read their lightmaps with the texture's UV0.
+void CDriverGL3::getUVRoutingVP(uint8 uvr[IDRV_MAT_MAXTEXTURES]) const
+{
+	for (uint i = 0; i < IDRV_MAT_MAXTEXTURES; ++i)
+		uvr[i] = _CurrentVertexBufferGL ? _CurrentVertexBufferGL->VB->getUVRouting()[i] : (uint8)i;
+	if (_CurrentMaterial && _CurrentMaterialSupportedShader == CMaterial::LightMap)
+	{
+		uvr[0] = 0;
+		uvr[1] = 1;
+	}
+}
+
 void CDriverGL3::touchVertexFormatVP()
 {
 	H_AUTO_OGL(CDriverGL3_touchLightVP)
@@ -734,7 +752,8 @@ void CDriverGL3::touchVertexFormatVP()
 		m_VPBuiltinCurrent.VertexFormat = format;
 		m_VPBuiltinTouched = true;
 	}
-	const uint8 *uvRouting = _CurrentVertexBufferGL->VB->getUVRouting();
+	uint8 uvRouting[IDRV_MAT_MAXTEXTURES];
+	getUVRoutingVP(uvRouting);
 	for (uint i = 0; i < IDRV_MAT_MAXTEXTURES; ++i)
 	{
 		if (m_VPBuiltinCurrent.UVRouting[i] != uvRouting[i])

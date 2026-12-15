@@ -254,7 +254,7 @@ bool CDriverD3D::renderSimpleTrianglesWithIndexOffset(uint32 firstIndex, uint32 
 bool CDriverD3D::renderRawPoints(CMaterial& mat, uint32 firstIndex, uint32 numPoints)
 {
 	H_AUTO_D3D(CDriverD3D_renderRawPoints);
-	if (!renderPrimitives(D3DPT_POINTLIST, 1, mat, firstIndex, numPoints))
+	if (!renderPrimitives(D3DPT_POINTLIST, 1, mat, firstIndex, numPoints)) return false;
 	// Stats
 	_PrimitiveProfileIn.NPoints += numPoints;
 	_PrimitiveProfileOut.NPoints += numPoints*_CurrentShaderPassCount;
@@ -278,7 +278,8 @@ bool CDriverD3D::renderRawLines(CMaterial& mat, uint32 firstIndex, uint32 numLin
 bool CDriverD3D::renderRawTriangles(CMaterial& mat, uint32 firstIndex, uint32 numTris)
 {
 	H_AUTO_D3D(CDriverD3D_renderRawTriangles)
-	if (!renderPrimitives(D3DPT_TRIANGLELIST, 3, mat, 3 * firstIndex, numTris)) return false;
+	// firstIndex is the first vertex of the first triangle (IDriver::renderRawTriangles)
+	if (!renderPrimitives(D3DPT_TRIANGLELIST, 3, mat, firstIndex, numTris)) return false;
 	// Stats
 	_PrimitiveProfileIn.NTriangles += numTris;
 	_PrimitiveProfileOut.NTriangles += numTris*_CurrentShaderPassCount;

@@ -715,6 +715,7 @@ public:
 	virtual bool			setupTexture (ITexture& tex) NL_OVERRIDE;
 
 	virtual bool			setupTextureEx (ITexture& tex, bool bUpload, bool &bAllUploaded, bool bMustRecreateSharedTexture= false) NL_OVERRIDE;
+	virtual bool			flushTextureUploads () NL_OVERRIDE;
 	virtual bool			uploadTexture (ITexture& tex, NLMISC::CRect& rect, uint8 nNumMipMap) NL_OVERRIDE;
 	virtual bool			uploadTextureCube (ITexture& tex, NLMISC::CRect& rect, uint8 nNumMipMap, uint8 nNumFace) NL_OVERRIDE;
 
@@ -753,6 +754,8 @@ public:
 	void					setVertexColorLightedVP(bool enable);
 	void					touchLightVP(int i);
 	void					touchVertexFormatVP();
+	/// The UV routing the vertex programs apply: the vertex buffer's, except for a lightmapped material (see the .cpp)
+	void					getUVRoutingVP(uint8 uvr[IDRV_MAT_MAXTEXTURES]) const;
 	void					setTexGenModeVP(uint stage, sint mode);
 	void					touchClipPlaneVP(uint index, bool enable);
 	void					setWorldSpaceNormalVP(bool enable);
@@ -2121,6 +2124,39 @@ private:
 	CProgramStats m_ProgramStats;
 	/// The debug messages of the context go into the log (IDriver::DiagnosticDebugOutput)
 	void enableDebugOutput();
+
+	/// What the compiler of the graphics API is asked for
+	enum TProgramBuild
+	{
+		/// A shader text is compiled: a stage of a linked profile, a separable program (which the context compiles
+		/// and links in one call), or the shader of supportESShaderClipDistance
+		ProgramBuildCompile,
+		/// A stage of a linked profile is linked by itself: a desktop context reads its uniforms from that
+		ProgramBuildStageLink,
+		/// A vertex and a pixel stage are linked into one program
+		ProgramBuildPairLink,
+		ProgramBuildCount
+	};
+	/** The compiles and links of the display, counted and timed up to the status the graphics API gives of each (a
+	 * timer read before and after: always on), and the slowest of them. A line of the log gives them at the first
+	 * buffer swap of the display (logProgramBuildSummary): what was built from the setup of the display to its
+	 * first frame. A program first needed later, for a material that comes into view, is counted on but said by
+	 * no line. */
+	uint32 m_ProgramBuilds[ProgramBuildCount];
+	NLMISC::TTicks m_ProgramBuildTicks[ProgramBuildCount];
+	NLMISC::TTicks m_SlowestProgramBuildTicks;
+	/// What the slowest was, as the line of the log says it
+	std::string m_SlowestProgramBuild;
+	/// When the setup of the display began
+	NLMISC::TTicks m_DisplaySetupTicks;
+	bool m_ProgramBuildSummaryLogged;
+	/// Each display counts its own
+	void resetProgramBuilds();
+	/// Counts a compile or a link that began at start and has its status now, and returns the time it took; partner
+	/// is the pixel stage of a pair
+	NLMISC::TTicks noteProgramBuild(TProgramBuild build, NLMISC::TTicks start, const char *stageName, const std::string &name, const std::string *partner = nullptr);
+	/// The line of the log, once for a display (swapBuffers)
+	void logProgramBuildSummary();
 
 	// Whether the currently active VP outputs specularColor at VaryingLocationSpecularColor
 	bool m_VPSpecularOutput;

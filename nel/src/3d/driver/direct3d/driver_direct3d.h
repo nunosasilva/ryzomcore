@@ -936,6 +936,7 @@ public:
 	// Textures
 	virtual bool			isTextureExist(const ITexture&tex);
 	virtual bool			setupTexture (ITexture& tex);
+	virtual bool			flushTextureUploads ();
 	virtual bool			setupTextureEx (ITexture& tex, bool bUpload, bool &bAllUploaded, bool bMustRecreateSharedTexture= false);
 	virtual bool			uploadTexture (ITexture& tex, NLMISC::CRect& rect, uint8 nNumMipMap);
 	// todo hulud d3d texture
@@ -2701,6 +2702,12 @@ private:
 
 	// Special 16 bit index buffer for quads
 	IDirect3DIndexBuffer9	*_QuadIB;
+
+	// The index and vertex buffers the driver infos of this driver hold on its device (those that are not volatile):
+	// counted where one is created and where its driver infos go, so that release can check that none of its own is
+	// left. Per driver: a process may hold several, each released on its own
+	uint m_IndexBufferCount;
+	uint m_VertexBufferCount;
 
 	// Vertex declaration list
 	std::list<CVertexDeclaration>	_VertexDeclarationList;

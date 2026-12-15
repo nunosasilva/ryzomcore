@@ -214,6 +214,9 @@ public:
 	// The calling application may skip some part of its rendering when it is the case (this is not a requirement, but may save cpu for other applications)
 	virtual	bool			isLost() const = 0;
 
+	// Upload to the GPU what the touched textures hold, without a frame of rendering: what a bind would upload during draws, for an application that draws nothing for a while (a window minimized without frames). The textures keep their content, this only moves to the GPU what the application already wrote. Fails when the device cannot take uploads (lost).
+	virtual	bool			flushTextureUploads() = 0;
+
 	/// Return true if driver is still active. Return false else. If he user close the window, must return false.
 	virtual bool			isActive() = 0;
 
@@ -791,15 +794,16 @@ public:
 	/** Render lines with previously setuped VertexBuffer / Matrixes.
 	 *  Lines are stored as a sequence in the vertex buffer.
 	 *  \param mat is the material to use during this rendering
-	 *  \param startVertex is the first vertex to use during this rendering.
-	 *  \param numLine is the number of line to render.
+	 *  \param startVertex is the first vertex to use during this rendering: a vertex of the buffer, not a number of lines.
+	 *  \param numLines is the number of line to render.
 	 */
-	virtual bool			renderRawLines(CMaterial &mat, uint32 startVertex, uint32 numTri) = 0;
+	virtual bool renderRawLines(CMaterial &mat, uint32 startVertex, uint32 numLines) = 0;
 
 	/** Render triangles with previously setuped VertexBuffer / Matrixes.
 	 *  Triangles are stored as a sequence in the vertex buffer.
 	 *  \param mat is the material to use during this rendering
-	 *  \param startVertex is the first vertex to use during this rendering.
+	 *  \param startVertex is the first vertex to use during this rendering: a vertex of the buffer, not a number of
+	 *  triangles.
 	 *  \param numTri is the number of triangle to render.
 	 */
 	virtual bool			renderRawTriangles(CMaterial &mat, uint32 startVertex, uint32 numTri) = 0;
@@ -1661,7 +1665,11 @@ public:
 		DiagnosticNoPixelShaders = 0x80,
 		/// The display draws with the programs that the driver generates for each material instead of its combined
 		/// ones, as a reference of the same definition (OpenGL 3 on a desktop context with separable programs)
-		DiagnosticPerMaterialPrograms = 0x100
+		DiagnosticPerMaterialPrograms = 0x100,
+		/// For the time a first start takes: every shader text the driver gives to the compiler of the graphics API gets
+		/// a declaration at its end that nothing reads and that no other text has, in this run of the process or in
+		/// another, so that no cache of the graphics driver holds what it compiles to (OpenGL 3)
+		DiagnosticUniqueProgramSources = 0x200
 	};
 	/** Sets the diagnostic options (TDiagnostic bits). Call it before setDisplay(): they take effect when the
 	  * display is set. Returns the options the driver has, the others are ignored.

@@ -251,12 +251,15 @@ void CMeshMultiLod::render(IDriver *drv, CTransformShape *trans, bool passOpaque
 		renderMeshGeom (instance->Lod1, drv, instance, instance->PolygonCountLod1, rdrFlags, 1.f-instance->BlendFactor, manager);
 	}
 
+	// The slot of the first lod has no mesh: there is nothing to draw of it
+	if (instance->Lod0 == 0xffffffff)
+		return;
 
 	// Have an opaque pass ?
 	if ( (instance->Flags&CMeshMultiLodInstance::Lod0Blend) == 0)
 	{
-		// Is this slot a CoarseMesh?
-		if ( _MeshVector[instance->Lod0].Flags&CMeshSlot::CoarseMesh )
+		// Is this slot a CoarseMesh? (an instance may ask for it as a mesh)
+		if ((_MeshVector[instance->Lod0].Flags & CMeshSlot::CoarseMesh) && !instance->getCoarseMeshAsMesh())
 		{
 			// render as a CoarseMesh the lod 0, only in opaque pass
 			if(passOpaque)
@@ -274,10 +277,11 @@ void CMeshMultiLod::render(IDriver *drv, CTransformShape *trans, bool passOpaque
 			renderMeshGeom (instance->Lod0, drv, instance, instance->PolygonCountLod0, rdrFlags, 1, manager);
 		}
 	}
-	else
+	else if (!passOpaque)
 	{
-		// Should not be in opaque
-		nlassert (passOpaque==false);
+		// The first lod blends: it is drawn whole in the transparent pass alone, as the second lod, and the opaque pass
+		// draws nothing of it. The LOD code keeps such an instance out of the opaque pass; an instance whose passes the
+		// user keeps (CTransform::getBypassLODOpacityFlag) may be in it.
 
 		// build rdrFlags to rdr both transparent and opaque materials,
 		// use globalAlphaBlend, BUT Don't disable ZWrite for Lod0
@@ -352,8 +356,11 @@ float CMeshMultiLod::getNumTrianglesWithCoarsestDist(float distance, float coars
 		// Is mesh present ?
 		if (slot.MeshGeom)
 		{
-			// Get the polygon count with the distance
+			// Get the polygon count with the distance. The count of the last slot falls on past the end of its range: from
+			// where it reaches zero, it is zero, a count is never below zero
 			float polyCount=slot.A * distance + slot.B;
+			if (polyCount < 0)
+				polyCount = 0;
 
 			/*// Get the perfect polygon count in this slot for the asked distance
 			float goodPolyCount=slot.MeshGeom->getNumTriangles (distance);
@@ -453,7 +460,8 @@ void CMeshMultiLod::renderMeshGeom (uint slot, IDriver *drv, CMeshMultiLodInstan
 	if (slotRef.MeshGeom)
 	{
 		// NB Here, the meshGeom may still be a coarseMesh, but rendered through CMeshGeom
-		if(slotRef.Flags&CMeshSlot::CoarseMesh)
+		// (an instance may ask for it as a mesh, with its own materials)
+		if ((slotRef.Flags & CMeshSlot::CoarseMesh) && !trans->getCoarseMeshAsMesh())
 		{
 			// Render only for opaque material
 			if(manager && (rdrFlags & IMeshGeom::RenderOpaqueMaterial) )
@@ -641,8 +649,8 @@ IMeshGeom		*CMeshMultiLod::supportMeshBlockRendering (CTransformShape *trans, fl
 	// get the instance
 	CMeshMultiLodInstance *instance=safe_cast<CMeshMultiLodInstance*>(trans);
 
-	// Must not be in blend transition.
-	if ( (instance->Flags&CMeshMultiLodInstance::Lod0Blend) == 0)
+	// Must not be in blend transition, and the slot must have a mesh (0xffffffff: there is nothing to draw of it)
+	if ((instance->Flags & CMeshMultiLodInstance::Lod0Blend) == 0 && instance->Lod0 != 0xffffffff)
 	{
 		uint	slot= instance->Lod0;
 		// The slot must not be a CoarseMesh
@@ -674,7 +682,7 @@ void	CMeshMultiLod::profileMeshGeom (uint slot, CRenderTrav *rdrTrav, CMeshMulti
 	if (slotRef.MeshGeom)
 	{
 		// NB Here, the meshGeom may still be a coarseMesh, but rendered through CMeshGeom
-		if(slotRef.Flags&CMeshSlot::CoarseMesh)
+		if ((slotRef.Flags & CMeshSlot::CoarseMesh) && !trans->getCoarseMeshAsMesh())
 		{
 			// Render only for opaque material
 			if(rdrFlags & IMeshGeom::RenderOpaqueMaterial)
@@ -708,12 +716,15 @@ void	CMeshMultiLod::profileSceneRender(CRenderTrav *rdrTrav, CTransformShape *tr
 		profileMeshGeom (instance->Lod1, rdrTrav, instance, instance->PolygonCountLod1, rdrFlags);
 	}
 
+	// The slot of the first lod has no mesh: there is nothing to draw of it
+	if (instance->Lod0 == 0xffffffff)
+		return;
 
 	// Have an opaque pass ?
 	if ( (instance->Flags&CMeshMultiLodInstance::Lod0Blend) == 0)
 	{
 		// Is this slot a CoarseMesh?
-		if ( _MeshVector[instance->Lod0].Flags&CMeshSlot::CoarseMesh )
+		if ((_MeshVector[instance->Lod0].Flags & CMeshSlot::CoarseMesh) && !instance->getCoarseMeshAsMesh())
 		{
 		}
 		else
@@ -728,10 +739,9 @@ void	CMeshMultiLod::profileSceneRender(CRenderTrav *rdrTrav, CTransformShape *tr
 			profileMeshGeom (instance->Lod0, rdrTrav, instance, instance->PolygonCountLod0, rdrFlags);
 		}
 	}
-	else
+	else if (!passOpaque)
 	{
-		// Should not be in opaque
-		nlassert (passOpaque==false);
+		// The first lod blends: in the transparent pass alone, as in render()
 
 		// build rdrFlags to rdr both transparent and opaque materials,
 		// use globalAlphaBlend, BUT Don't disable ZWrite for Lod0

@@ -41,6 +41,13 @@ namespace NL3D
 	_CoarseMeshDistance = -1.f;
 	_LastCoarseMesh = nullptr;
 	_LastCoarseMeshNumVertices= 0;
+	_ForcedLod = -1;
+	_CoarseMeshAsMesh = false;
+	Lod0 = 0;
+	Lod1 = 0xffffffff;
+	PolygonCountLod0 = 0.f;
+	PolygonCountLod1 = 0.f;
+	BlendFactor = 1.f;
 }
 
 // ***************************************************************************
@@ -90,11 +97,38 @@ void		CMeshMultiLodInstance::traverseLoadBalancing()
 		// Get a pointer on the shape
 		CMeshMultiLod *shape=safe_cast<CMeshMultiLod*> ((IShape*)Shape);
 
-		// Reset render pass
+		// Reset render pass. An instance whose opacity and transparency the user keeps (getBypassLODOpacityFlag())
+		// keeps them: no line of this traversal changes them then
 		if	(!getBypassLODOpacityFlag())
 		{
 			setTransparency(false);
 			setOpacity(false);
+		}
+
+		// A forced slot: that slot alone, without a blend, at the detail it has where its range begins
+		if (_ForcedLod >= 0)
+		{
+			uint forcedCount = (uint)shape->_MeshVector.size();
+			Lod0 = (uint)_ForcedLod < forcedCount ? (uint)_ForcedLod : forcedCount - 1;
+			Lod1 = 0xffffffff;
+			BlendFactor = 1.f;
+			Flags &= ~CMeshMultiLodInstance::Lod0Blend;
+			CMeshMultiLod::CMeshSlot &forcedSlot = shape->_MeshVector[Lod0];
+			if (forcedSlot.MeshGeom)
+			{
+				// its range begins at the camera for the first slot, else where the range of the slot before it ends
+				float forcedDistance = Lod0 == 0 ? 0.f : shape->_MeshVector[Lod0 - 1].DistMax;
+				PolygonCountLod0 = forcedSlot.MeshGeom->getNumTriangles(forcedDistance);
+				if (!getBypassLODOpacityFlag())
+				{
+					setTransparency(forcedSlot.isTransparent());
+					setOpacity(forcedSlot.isOpaque());
+				}
+			}
+			else
+				// the slot has no mesh: there is nothing to draw of it
+				Lod0 = 0xffffffff;
+			return;
 		}
 
 		// Get the wanted number of polygons
@@ -116,9 +150,20 @@ void		CMeshMultiLodInstance::traverseLoadBalancing()
 
 		// The slot
 		CMeshMultiLod::CMeshSlot	&slot=shape->_MeshVector[Lod0];
+		// Its number: Lod0 says below when there is nothing to draw of the slot, its next level is still the one after it
+		const uint chosen = Lod0;
 
-		// Get the distance with polygon count
-		float distance=(polygonCount-slot.B)/slot.A;
+		// Get the distance with polygon count: the count of a slot falls linearly with the distance over its range
+		// (CMeshMultiLod::build). A slot whose count does not fall (its next level has as many triangles or more) gives
+		// no distance for a count. Chosen above, which a count at least that of the end of its range does (a budget
+		// above what the models ask, a model drawn larger), it is drawn alone, as where its range begins, without a
+		// blend. A smaller count passes a rising slot over above: the next level is drawn over that range.
+		const bool countFalls = slot.A < 0;
+		float distance;
+		if (countFalls)
+			distance = (polygonCount - slot.B) / slot.A;
+		else
+			distance = Lod0 == 0 ? 0.f : shape->_MeshVector[Lod0 - 1].DistMax;
 
 		// Get the final polygon count
 		if (slot.MeshGeom)
@@ -144,7 +189,7 @@ void		CMeshMultiLodInstance::traverseLoadBalancing()
 			startBlend=slot.DistMax-slot.BlendLength;
 
 		// In blend zone ?
-		if ( startBlend < distance )
+		if (countFalls && startBlend < distance)
 		{
 			// Alpha factor for main Lod
 			BlendFactor = (slot.DistMax-distance)/(slot.DistMax-startBlend);
@@ -164,20 +209,24 @@ void		CMeshMultiLodInstance::traverseLoadBalancing()
 				else
 				{
 					// Render the geom mesh without alpha blending with goodPolyCount
-					if (!getBypassLODOpacityFlag()) setTransparency (slot.isTransparent());
-					setOpacity (slot.isOpaque());
+					if (!getBypassLODOpacityFlag())
+					{
+						setTransparency(slot.isTransparent());
+						setOpacity(slot.isOpaque());
+					}
 					Flags&=~CMeshMultiLodInstance::Lod0Blend;
 				}
 			}
 			else
+				// The slot has no mesh: there is nothing to draw of it
 				Lod0=0xffffffff;
 
 			// Next mesh, BlendIn actived ?
-			if (nextSlot && shape->_MeshVector[Lod0+1].MeshGeom && (nextSlot->Flags&CMeshMultiLod::CMeshSlot::BlendIn))
+			if (nextSlot && nextSlot->MeshGeom && (nextSlot->Flags & CMeshMultiLod::CMeshSlot::BlendIn))
 			{
 				// Render the geom mesh with alpha blending with nextSlot->BeginPolygonCount
 				PolygonCountLod1=nextSlot->MeshGeom->getNumTriangles (distance);
-				Lod1=Lod0+1;
+				Lod1 = chosen + 1;
 				if (!getBypassLODOpacityFlag()) setTransparency(true);
 			}
 		}
@@ -194,6 +243,7 @@ void		CMeshMultiLodInstance::traverseLoadBalancing()
 				Flags&=~CMeshMultiLodInstance::Lod0Blend;
 			}
 			else
+				// The slot has no mesh: there is nothing to draw of it
 				Lod0=0xffffffff;
 		}
 

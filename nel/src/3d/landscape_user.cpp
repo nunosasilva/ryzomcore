@@ -526,6 +526,18 @@ void		CLandscapeUser::updateLightingAll()
 	_Landscape->Landscape.updateLightingAll();
 }
 // ****************************************************************************
+bool	CLandscapeUser::isUpdateLightingComplete() const
+{
+	NL3D_HAUTO_UI_LANDSCAPE;
+	return _Landscape->Landscape.isUpdateLightingComplete();
+}
+// ****************************************************************************
+void	CLandscapeUser::updateLighting()
+{
+	NL3D_HAUTO_UI_LANDSCAPE;
+	_Landscape->Landscape.updateLighting(NLMISC::CTime::ticksToSecond(NLMISC::CTime::getPerformanceTime()));
+}
+// ****************************************************************************
 void		CLandscapeUser::postfixTileFilename (const char *postfix)
 {
 	NL3D_HAUTO_LANDSCAPE_UPDATE_LIGHTING_ALL;
