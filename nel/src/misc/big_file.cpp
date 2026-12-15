@@ -32,6 +32,32 @@ using namespace NLMISC;
 
 namespace NLMISC {
 
+// A bnp entry name that unpack() may write: a bare file name (CFile::isSafeFilename). Old bnps of the
+// live game hold names in Latin-1, which strict UTF-8 refuses ('g_sol-\xE9curie.dds' in construction.bnp):
+// refusing them left the whole bnp unpacked. Such a name is read as Latin-1 (one byte, one code point)
+// and the same checks apply to it; the bytes written stay those of the bnp.
+static bool isSafeBnpEntryName(const std::string &name)
+{
+	if (CFile::isSafeFilename(name, false))
+		return true;
+	std::string latin1;
+	latin1.reserve(name.size() * 2);
+	for (std::string::size_type i = 0; i < name.size(); ++i)
+	{
+		const uint8 b = (uint8)name[i];
+		if (b < 0x80)
+		{
+			latin1 += (char)b;
+		}
+		else
+		{
+			latin1 += (char)(0xC0 | (b >> 6));
+			latin1 += (char)(0x80 | (b & 0x3F));
+		}
+	}
+	return CFile::isSafeFilename(latin1, false);
+}
+
 //CBigFile *CBigFile::_Singleton = NULL;
 NLMISC_SAFE_SINGLETON_IMPL(CBigFile);
 
@@ -531,7 +557,7 @@ bool CBigFile::BNP::unpack(const std::string &sDestDir, TUnpackProgressCallback 
 	const uint32 bnpSize = CFile::getFileSize(bnp);
 	for (uint32 i = 0; i < SFiles.size(); ++i)
 	{
-		if (!CFile::isSafeFilename(SFiles[i].Name, false))
+		if (!isSafeBnpEntryName(SFiles[i].Name))
 		{
 			nlwarning("BNP '%s': entry %u has the unsafe name '%s', nothing unpacked", BigFileName.c_str(), i, SFiles[i].Name.c_str());
 			fclose(bnp);
@@ -572,12 +598,14 @@ bool CBigFile::BNP::unpack(const std::string &sDestDir, TUnpackProgressCallback 
 		{
 			nlfseek64 (bnp, rBNPFile.Pos, SEEK_SET);
 			uint8 *ptr = new uint8[rBNPFile.Size];
-			bool readError = fread (ptr, rBNPFile.Size, 1, bnp) != 1;
+			// An empty entry (bot_names.txt of a gamedev.bnp) is only created: fread and fwrite of 0 bytes
+			// return 0 items, which was taken for an error (EWriteError, bnp_make aborted)
+			bool readError = rBNPFile.Size != 0 && fread (ptr, rBNPFile.Size, 1, bnp) != 1;
 			if (readError)
 			{
 				nlwarning("%s read error errno = %d: %s", filename.c_str(), errno, strerror(errno));
 			}
-			bool writeError = fwrite (ptr, rBNPFile.Size, 1, out) != 1;
+			bool writeError = rBNPFile.Size != 0 && fwrite (ptr, rBNPFile.Size, 1, out) != 1;
 			if (writeError)
 			{
 				nlwarning("%s write error errno = %d: %s", filename.c_str(), errno, strerror(errno));
