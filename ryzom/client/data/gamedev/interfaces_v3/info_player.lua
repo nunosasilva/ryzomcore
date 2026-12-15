@@ -1787,9 +1787,22 @@ end
 
 function game:onLoadedUi()
 	debugInfo("On Loaded Ui")
-	getUI("ui:interface:webig:content:html"):browse("home")
+	-- The web login needs the name of the character, which the server sends a few seconds after the login: the WebIG home
+	-- (which starts the login payload of app.ryzom.com) is loaded once the name is known
+	game.webIgHomeTicks = 0
+	addOnDbChange(getUI("ui:interface:webig"), "@UI:VARIABLES:CURRENT_SERVER_TICK", "game:browseWebIgHomeWhenNamed()")
 	setOnDraw(getUI("ui:interface:ryzhomeMain"), "RyzhomeBar:close()")
 	setOnDraw(getUI("ui:interface:encyclopedia"), "ArkMissionCatalog:startResize()")
+end
+
+function game:browseWebIgHomeWhenNamed()
+	game.webIgHomeTicks = game.webIgHomeTicks + 1
+	-- after about 30 seconds without a name, the home is loaded anyway (as before)
+	if getPlayerName() == "" and game.webIgHomeTicks < 300 then
+		return
+	end
+	removeOnDbChange(getUI("ui:interface:webig"), "@UI:VARIABLES:CURRENT_SERVER_TICK")
+	getUI("ui:interface:webig:content:html"):browse("home")
 end
 
 function game:onWebIgReady()
