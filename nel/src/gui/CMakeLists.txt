@@ -16,6 +16,8 @@ TARGET_LINK_LIBRARIES(nelgui
         Luabind::Luabind
         PRIVATE
         CURL::libcurl
+        OpenSSL::SSL
+        OpenSSL::Crypto
         LibXml2::LibXml2
 )
 

@@ -1,5 +1,9 @@
 # ryzom-core
 
+## 2026-12-15 — 🐛 the NeL tools link again: nelgui links OpenSSL after curl
+
+The tools build (ryzom-tools-builder container, build-live of gingo) failed at the link of `zone_painter`: the static `/usr/local/lib/libcurl.a` had undefined references to OpenSSL (`SSL_alert_desc_string_long`, `OpenSSL_version`, `RAND_load_file`, `OCSP_basic_verify`, `BIO_f_ssl`…) [MEASURED by User, in the build log]. `zone_painter` gets curl through `NeL::gui`, and `nelgui` linked `CURL::libcurl` with no OpenSSL after it, while `nelweb` links `CURL::libcurl`, `OpenSSL::SSL`, `OpenSSL::Crypto`; with static libraries the order counts, so the last `libcurl.a` of the link line had no OpenSSL after it [read in the code; the exact link line was not read]. Why the client links anyway was not found. Fix: `nelgui` links `OpenSSL::SSL` and `OpenSSL::Crypto` right after `CURL::libcurl`, as `nelweb` does. Not compiled here: to be checked by the next tools build.
+
 ## 2026-12-14 — 🐛 the NeL tools build again: string_view.h includes <cstring>
 
 The tools build (ryzom-tools-builder container, build-live of gingo) failed in `nel/tools/3d/pipeline_max/stored_text.cpp`: "'memcmp' was not declared in this scope" at `nel/include/nel/misc/string_view.h:88` and `:89` [MEASURED by User, in the build log]. `CStringView::operator==` and `!=` call `memcmp`, but the header did not include `<cstring>`; it worked only where another header brought it in first. Fix: `#include <cstring>` in `string_view.h`. A local g++ 15 compiles the header with and without the include, so the error was not reproduced here [MEASURED]: to be checked by the next tools build.
