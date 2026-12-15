@@ -1746,7 +1746,8 @@ public:
 			else
 				pPM->setBookFilter(BRICK_TYPE::UNKNOWN, SKILLS::unknown);
 
-			CLuaManager::getInstance().executeLuaScript(toString("game:updatePhraseBookProgression(%i)", index));
+			// optional hook: only call it when a script defines it
+			CLuaManager::getInstance().executeLuaScript(toString("if game.updatePhraseBookProgression then game:updatePhraseBookProgression(%i) end", index));
 		}
 	}
 };
