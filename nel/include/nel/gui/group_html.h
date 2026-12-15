@@ -32,9 +32,9 @@
 #include "nel/gui/css_style.h"
 #include "nel/gui/css_background_renderer.h"
 
-// The bnp download of trusted web pages (<object type="application/ryzom-data">, installed in user/ and mounted by the
-// Lua addSearchPathUser) is unmaintained and no longer supported, and no web app uses it. Set it to 1 here, or define it
-// for nel and the client alike, to build it: it changes the layout of CGroupHTML.
+// The bnp download of trusted web pages (<object type="application/ryzom-data">, installed in user/) is unmaintained
+// and no longer supported, and no web app uses it. The Lua addSearchPathUser stays (the Scene Editor uses it).
+// Set it to 1 here, or define it for nel and the client alike, to build it: it changes the layout of CGroupHTML.
 #ifndef RYZOM_WEB_BNP_DOWNLOAD
 #define RYZOM_WEB_BNP_DOWNLOAD 0
 #endif
