@@ -1386,10 +1386,18 @@ namespace NLGUI
 	{
 		//H_AUTO(Lua_CLuaIHM_getPathContent)
 		const char *funcName = "getPathContent";
-		CLuaIHM::checkArgCount(ls, funcName, 1);
+		// getPathContent(path [, recurse]) : recurse defaults to false
+		CLuaIHM::checkArgMin(ls, funcName, 1);
+		CLuaIHM::checkArgMax(ls, funcName, 2);
 		CLuaIHM::checkArgType(ls, funcName, 1, LUA_TSTRING);
+		bool recurse = false;
+		if (ls.getTop() >= 2)
+		{
+			CLuaIHM::checkArgType(ls, funcName, 2, LUA_TBOOLEAN);
+			recurse = ls.toBoolean(2);
+		}
 		std::vector<std::string> files;
-		NLMISC::CPath::getPathContent(ls.toString(1), false, false, true, files);
+		NLMISC::CPath::getPathContent(ls.toString(1), recurse, false, true, files);
 		ls.newTable();
 		for(uint k = 0; k < files.size(); ++k)
 		{
