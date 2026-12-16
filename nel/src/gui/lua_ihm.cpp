@@ -1676,8 +1676,16 @@ namespace NLGUI
 	{
 		//H_AUTO(Lua_CLuaIHM_getPathContent)
 		const char *funcName = "getPathContent";
-		CLuaIHM::checkArgCount(ls, funcName, 1);
+		// getPathContent(path [, recurse]) : recurse defaults to false
+		CLuaIHM::checkArgMin(ls, funcName, 1);
+		CLuaIHM::checkArgMax(ls, funcName, 2);
 		CLuaIHM::checkArgType(ls, funcName, 1, LUA_TSTRING);
+		bool recurse = false;
+		if (ls.getTop() >= 2)
+		{
+			CLuaIHM::checkArgType(ls, funcName, 2, LUA_TBOOLEAN);
+			recurse = ls.toBoolean(2);
+		}
 		std::string path = ls.toString(1);
 		// A page's Lua can call this, and a listing of any folder would show it the machine: only a relative path
 		// below the current folder ("./" for the folder itself) is listed, or the folder the application set with
@@ -1699,7 +1707,7 @@ namespace NLGUI
 			path = s_ListableDirectory;
 		}
 		std::vector<std::string> files;
-		NLMISC::CPath::getPathContent(path, false, false, true, files);
+		NLMISC::CPath::getPathContent(path, recurse, false, true, files);
 		ls.newTable();
 		for(uint k = 0; k < files.size(); ++k)
 		{
