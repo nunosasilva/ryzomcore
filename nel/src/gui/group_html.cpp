@@ -4066,8 +4066,14 @@ namespace NLGUI
 			return;
 		}
 
-		// received content from remote
-		std::string content = trim(_CurlWWW->Content);
+		// received content from remote; an image (saved to the cache below) is kept as it came: trim() cuts every byte
+		// >= 0x80 at both ends (char is signed), the 0x89 of a PNG or the 0xFF of a JPEG, and the cached image was broken
+		std::string content = _CurlWWW->Content;
+		{
+			char *type = NULL;
+			if (curl_easy_getinfo(_CurlWWW->Request, CURLINFO_CONTENT_TYPE, &type) != CURLE_OK || type == NULL || std::string(type).find("image/") != 0)
+				content = trim(content);
+		}
 
 		// save HSTS header from all requests regardless of HTTP code
 		if (_CurlWWW->hasHSTSHeader())
