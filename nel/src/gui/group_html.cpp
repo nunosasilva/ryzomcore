@@ -378,6 +378,35 @@ namespace NLGUI
 		return false;
 	}
 
+	/** A cached image that cannot be read is shown again at every load of the page, and it is never replaced while its
+	 *  cache entry is fresh or the server answers 304 to the Etag of the entry. It is deleted with its cache entry, so the
+	 *  download that follows fetches it again in full (as dropBrokenCacheFile of b9034f84bd did before Core4).
+	 */
+	static void dropBrokenCachedImage(const std::string &dest, const std::string &url)
+	{
+		if (!CFile::fileExists(dest))
+			return;
+
+		uint32 w = 0, h = 0;
+		if (CFile::getFileSize(dest) > 0)
+		{
+			try
+			{
+				CBitmap::loadSize(dest, w, h);
+			}
+			catch (const NLMISC::Exception &)
+			{
+				w = h = 0;
+			}
+		}
+		if (w != 0 && h != 0)
+			return;
+
+		nlwarning("The cached image (%s) of url (%s) cannot be read, it is downloaded again", dest.c_str(), url.c_str());
+		CFile::deleteFile(dest);
+		CHttpCache::getInstance()->store(dest, CHttpCacheObject());
+	}
+
 	void CGroupHTML::ImageDownloadCB::finish()
 	{
 		// Image setTexture will remove itself from Images while iterating over it.
@@ -959,6 +988,8 @@ namespace NLGUI
 		string dest = localImageName(url);
 		LOG_DL("add to download '%s' dest '%s'", finalUrl.c_str(), dest.c_str());
 
+		dropBrokenCachedImage(dest, finalUrl);
+
 		if (CFile::fileExists(dest) && CFile::getFileSize(dest) > 0)
 			texId = rVR.createTexture(dest, 0, 0, -1, -1, false);
 		else
@@ -1022,6 +1053,8 @@ namespace NLGUI
 		// use requested url for local name (cache)
 		string dest = localImageName(url);
 		LOG_DL("add to download '%s' dest '%s' img %p", finalUrl.c_str(), dest.c_str(), img);
+
+		dropBrokenCachedImage(dest, finalUrl);
 
 		// Display cached image while downloading new
 		if (type != OverImage)
