@@ -228,6 +228,7 @@ public :
 	 */
 	void farTell(  const NLMISC::CEntityId &senderCharId, const ucstring &senderName, bool havePrivilege, const ucstring& receiver, const ucstring& ucstr   );
 	void bridgeTell(const std::string &sender, const CCharacterInfos *receiver, const ucstring &text);
+	void sendOwnTellLine(const CCharacterInfos &senderInfos, const ucstring &receiver, const CChatMessage &message);
 	void echoTellShared(const NLMISC::CEntityId &senderCharId, const ucstring &receiver, const CChatMessage &message);
 	bool dropTell(const NLMISC::CEntityId &senderCharId, const std::string &receiver, bool structuredMessage);
 	/**
