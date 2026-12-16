@@ -3228,15 +3228,20 @@ bool CChatManager::bridgeChat(const std::string &sender, const std::string &chan
 	if (serialized.length() > CHAT_MESSAGE::MaxSerializedSize)
 		return false;
 
+	CEntityId authorCharId = CEntityId::Unknown;
 	if (mode == CChatGroup::tell && messageId.empty())
 	{
-		// The Zulip author's own character on the receiver's shard gets the line too, as a far tell
-		// from the receiver without message id.
+		// The Zulip author's own character on the receiver's shard gets the line as its own tell
+		// ("You tell: ...") in the window of the Zulip conversation, like a tell written in game.
 		const std::string receiver = channel.substr(separator + 1);
 		const std::string::size_type shard = receiver.find('(');
-		bridgeTell(receiver.substr(0, shard),
-			IOS->getCharInfos(ucstring::makeFromUtf8(sender + (shard == std::string::npos ? std::string() : receiver.substr(shard)))),
-			ucstring("\n@{FF0F}") + ucstring::makeFromUtf8(sender) + ucstring(": ") + text);
+		const CCharacterInfos *author = IOS->getCharInfos(ucstring::makeFromUtf8(sender +
+			(shard == std::string::npos ? std::string() : receiver.substr(shard))));
+		if (author && _Clients.find(author->DataSetIndex) != _Clients.end())
+		{
+			sendOwnTellLine(*author, ucstring::makeFromUtf8("~" + receiver.substr(0, shard)), message);
+			authorCharId = author->EntityId;
+		}
 	}
 
 	ucstring routed;
@@ -3291,6 +3296,9 @@ bool CChatManager::bridgeChat(const std::string &sender, const std::string &chan
 			return false;
 		entry->Channel = channel;
 		entry->ExternalId = externalId;
+		// The author's character got the line too: it may react to it and quote it.
+		if (authorCharId != CEntityId::Unknown)
+			entry->Receivers.insert(authorCharId);
 		_ExternalMessageIds[externalId] = message.MessageId;
 		_Log.displayNL("chat_bridge|1|%s|%s", base64::encode(externalId).c_str(), message.MessageId.c_str());
 	}
@@ -3898,6 +3906,31 @@ bool CChatManager::tellShared(const TDataSetRow &sender, const std::string &rece
 }
 
 //-----------------------------------------------
+//	sendOwnTellLine
+//
+//-----------------------------------------------
+void CChatManager::sendOwnTellLine(const CCharacterInfos &senderInfos, const ucstring &receiver, const CChatMessage &message)
+{
+	// The client shows it as "You tell: ..." in the window of the receiver.
+	CMessage echo("IMPULS_CH_ID");
+	uint8 channel = 1;
+	NLMISC::CEntityId senderId = senderInfos.EntityId;
+	echo.serial(senderId);
+	echo.serial(channel);
+	CBitMemStream stream;
+	GenericXmlMsgHeaderMngr.pushNameToStream("STRING:TELL", stream);
+	TDataSetIndex compressedIndex = senderInfos.DataSetIndex.getCompressedIndex();
+	uint32 receiverNameIndex = SM->storeString(receiver);
+	stream.serial(compressedIndex);
+	stream.serial(receiverNameIndex);
+	ucstring text = sharedMessageLogText(message);
+	stream.serial(text);
+	appendMessageTrailer(stream, message, text, senderInfos, true, receiver);
+	echo.serialBufferWithSize((uint8*)stream.buffer(), stream.length());
+	sendMessageViaMirror(TServiceId(senderId.getDynamicId()), echo);
+}
+
+//-----------------------------------------------
 //	echoTellShared
 //
 //-----------------------------------------------
@@ -3907,21 +3940,7 @@ void CChatManager::echoTellShared(const NLMISC::CEntityId &senderCharId, const u
 	if (senderInfos == NULL)
 		return;
 
-	CMessage echo("IMPULS_CH_ID");
-	uint8 channel = 1;
-	echo.serial(senderInfos->EntityId);
-	echo.serial(channel);
-	CBitMemStream stream;
-	GenericXmlMsgHeaderMngr.pushNameToStream("STRING:TELL", stream);
-	TDataSetIndex compressedIndex = senderInfos->DataSetIndex.getCompressedIndex();
-	uint32 receiverNameIndex = SM->storeString(receiver);
-	stream.serial(compressedIndex);
-	stream.serial(receiverNameIndex);
-	ucstring text = sharedMessageLogText(message);
-	stream.serial(text);
-	appendMessageTrailer(stream, message, text, *senderInfos, true, receiver);
-	echo.serialBufferWithSize((uint8*)stream.buffer(), stream.length());
-	sendMessageViaMirror(TServiceId(senderInfos->EntityId.getDynamicId()), echo);
+	sendOwnTellLine(*senderInfos, receiver, message);
 	CMessageHistoryEntry *entry = rememberMessage(message);
 	if (entry)
 	{
