@@ -3,6 +3,13 @@ auth_key: xxx
 auth_key_ios: xxx
 auth_key_zulip: xxx
 
+[zulip]
+site: https://chat.ryzom.com
+# Signed links to the images of Zulip in the game (game_upload_links.py): the secret of the nginx of Zulip, 32 characters or more
+# (empty = no image link, only a hint to open Zulip outside the game), and how many days a link works (1 to 30).
+game_image_secret:
+game_image_days: 7
+
 [memcached]
 pool_interval: 0.005
 

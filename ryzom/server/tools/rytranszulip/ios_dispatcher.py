@@ -146,6 +146,8 @@ class IosDispatcher(RyzomService):
 		text = message.text if message.translated_lang == "WK" else message.translation
 		if not text:
 			return None
+		if message.source == "zulip":
+			text = self.convert_zulip_upload_links_for_game(text)
 		channel = chat.get("channel", message.channel_id)
 		if message.source == "zulip":
 			if message.channel == "player":
@@ -190,9 +192,10 @@ class IosDispatcher(RyzomService):
 		source_lang = ":"+m.source_lang.lower()+":"
 		translated_lang = ":"+m.translated_lang.lower()+":"
 
-		# First, normalize potential Zulip upload markdown links to plain URLs
-		clean_text = self.convert_zulip_upload_links(m.text)
-		clean_translation = self.convert_zulip_upload_links(m.translation)
+		# First, normalize potential Zulip upload markdown links: a message of Zulip gets the links the game can open
+		convert = self.convert_zulip_upload_links_for_game if m.source == "zulip" else self.convert_zulip_upload_links
+		clean_text = convert(m.text)
+		clean_translation = convert(m.translation)
 
 		# Then escape quotes as before
 		text = clean_text.replace("\"", "''") if clean_text is not None else ""
