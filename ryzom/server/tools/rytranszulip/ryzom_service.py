@@ -27,6 +27,7 @@ from datetime import datetime
 from inspect import currentframe, getframeinfo
 from pymemcache.client.base import Client
 from pymemcache import serde
+from game_upload_links import GameUploadLinks, DEFAULT_DAYS
 
 
 class RyzomPrint():
@@ -147,6 +148,13 @@ class RyzomService():
 		self.config = configparser.ConfigParser()
 		self.config.read("/etc/ryzom/rtz.ini")
 		self.base_url = self.config["zulip"]["site"]
+		# Uploads in messages sent to the game: signed image links, a hint for the rest (game_upload_links.py)
+		try:
+			game_image_days = self.config.getint("zulip", "game_image_days", fallback=DEFAULT_DAYS)
+		except ValueError:
+			game_image_days = DEFAULT_DAYS
+		self.game_links = GameUploadLinks(self.base_url,
+			self.config.get("zulip", "game_image_secret", fallback="", raw=True).strip(), game_image_days)
 
 	def register(self):
 		self.client.set(f"Dag-{self.name}-LastUpdate", time())
@@ -254,3 +262,7 @@ class RyzomService():
 		def repl(match):
 			return f"{match.group(1)}{self.base_url}{match.group(2)}{match.group(3)}"
 		return pattern.sub(repl, text)
+
+	def convert_zulip_upload_links_for_game(self, text):
+		# Only for a message of Zulip going to the game: never sign a link a player typed in the game
+		return self.game_links.convert(text)
