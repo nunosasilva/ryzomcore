@@ -20,6 +20,7 @@
 
 
 #include "stdpch.h"
+#include "nel/misc/utf_string_view.h"
 #include "nel/gui/action_handler.h"
 #include "nel/gui/group_container_base.h"
 #include "nel/gui/interface_property.h"
@@ -27,7 +28,7 @@
 #include "nel/gui/db_manager.h"
 #include "nel/gui/interface_link.h"
 #include "nel/gui/widget_manager.h"
-#include "nel/gui/view_renderer.h"
+#include "nel/gui/group_editbox.h"
 
 using namespace std;
 using namespace NLMISC;
@@ -778,7 +779,8 @@ namespace NLGUI
 	{
 		virtual void execute (CCtrlBase *pCaller, const std::string &params) NL_OVERRIDE
 		{
-			if (!CViewRenderer::getInstance()->getDriver()->copyTextToClipboard(params))
+			// through the edit box, so that a paste of this text forgets the tags of an earlier copy
+			if (!CGroupEditBox::copyToClipboard(CUtfStringView(params).toUtf32(), std::vector<CGroupEditBox::CTextTag>()))
 			{
 				nlwarning("Copy to clipboard failed: '%s'", params.c_str());
 			}

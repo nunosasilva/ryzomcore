@@ -1406,8 +1406,10 @@ namespace NLGUI
 	bool CGroupEditBox::handleEventKeyDown(const NLGUI::CEventDescriptorKey &rEDK)
 	{
 		// Standard clipboard / selection shortcuts. Fired at the widget level so
-		// every embedder gets them without an external key-binding layer.
-		if (!rEDK.getKeyCtrl() || rEDK.getKeyAlt())
+		// every embedder gets them without an external key-binding layer. An
+		// embedder with one (comboKeyHandler) binds these keys to its own actions,
+		// which may do more, like keeping the text tags of a chat input.
+		if (comboKeyHandler != nullptr || !rEDK.getKeyCtrl() || rEDK.getKeyAlt())
 			return false;
 		bool hasSel = (_CurrSelection == this) && (_SelectCursorPos != _CursorPos);
 		switch (rEDK.getKey())
