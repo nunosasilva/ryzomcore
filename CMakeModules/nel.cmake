@@ -151,11 +151,13 @@ MACRO(NL_DEFAULT_PROPS name label)
     # wWinMain in the command-line objects only — wWinMain lives in the MFC import lib
     # (mfcs90u), so inference locks onto the ANSI CRT startup and fails with an unresolved
     # _WinMain@16. Projects built inside Visual Studio inherit the explicit entry from the
-    # IDE's Unicode linker defaults; standalone VC9 links need it spelled out. Opt-in per
+    # IDE's Unicode linker defaults; standalone VC9 links need it spelled out, and so do the
+    # links of any later MSVC outside Visual Studio (NMake/jom/Ninja generators, the Docker
+    # builds under Wine with VS2019: unresolved WinMain in exe_winmain.obj). Opt-in per
     # target (NL_MFC_UNICODE_APP property) — CMAKE_MFC_FLAG can't gate this: FindCustomMFC
     # sets it globally, and plain ANSI WinMain apps must keep the inferred entry.
     GET_TARGET_PROPERTY(_NL_MFC_APP ${name} NL_MFC_UNICODE_APP)
-    IF(_VALUE AND MSVC AND MSVC_VERSION LESS 1600 AND _NL_MFC_APP)
+    IF(_VALUE AND MSVC AND _NL_MFC_APP AND (MSVC_VERSION LESS 1600 OR NOT CMAKE_GENERATOR MATCHES "^Visual Studio"))
       SET_PROPERTY(TARGET ${name} APPEND_STRING PROPERTY LINK_FLAGS " /ENTRY:wWinMainCRTStartup")
     ENDIF()
   ENDIF()
@@ -206,6 +208,21 @@ ENDMACRO(NL_ADD_LIB_SUFFIX)
 # Adds the runtime link flags for Win32 binaries and links STLport.
 # Argument: name - the target to add the link flags to.
 ###
+# On macOS a program linked with Qt needs the macOS that Qt was built for, which may be newer than the one of
+# the rest of the build (macosx-build: the client from macOS 11 on, Qt 6.8 from 12 on). QT_MACOS_MIN gives that
+# version; the programs on Qt (the configuration tool, crash_report) are then built for it alone.
+MACRO(NL_QT_MACOS_MIN name)
+  IF(APPLE AND QT_MACOS_MIN)
+    IF(CMAKE_GENERATOR STREQUAL "Xcode")
+      SET_TARGET_PROPERTIES(${name} PROPERTIES XCODE_ATTRIBUTE_MACOSX_DEPLOYMENT_TARGET "${QT_MACOS_MIN}")
+    ELSE()
+      # the last -mmacosx-version-min of the command line counts
+      TARGET_COMPILE_OPTIONS(${name} PRIVATE "-mmacosx-version-min=${QT_MACOS_MIN}")
+      TARGET_LINK_OPTIONS(${name} PRIVATE "-mmacosx-version-min=${QT_MACOS_MIN}")
+    ENDIF()
+  ENDIF()
+ENDMACRO()
+
 MACRO(NL_ADD_RUNTIME_FLAGS name)
   IF(WIN32)
 #    SET_TARGET_PROPERTIES(${name} PROPERTIES

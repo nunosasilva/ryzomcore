@@ -502,6 +502,113 @@ if ! is_built breakpad; then
 	mark_built breakpad
 fi
 
+# --- Qt 6 (the configuration tool) ---------------------------------------
+# The configuration tool of the client (ryzom/tools/client/client_config_qt)
+# goes into the bundle as Contents/MacOS/RyzomConfiguration, which Ryztart
+# starts; build.sh builds it when this Qt is there. Qt 6.8 LTS (the last
+# open-source release of 6.8), static, universal2, from its own sources:
+# Qt 6.5 (macOS 11) does not build with the SDK of Xcode 26 any more
+# (CGDisplayCreateImageForRect is gone from the SDK of macOS 15), Qt 6.8 runs
+# from macOS 12 on, so the tool needs macOS 12 where the client needs 11
+# (build.sh tells CMake). Not built for an older deployment target (the
+# old-arch VM): no tool there.
+# Only qtbase, and only what the tool uses: no OpenGL, D-Bus, ICU, OpenSSL,
+# SQL, JPEG; zlib, libpng and FreeType are the ones of these externals, also
+# linked by NeL (a bundled copy in Qt would collide with them at the link of
+# the tool). lrelease (qttools) and qttranslations give the translations of
+# the texts of Qt itself (qtbase_*.qm), which the tool puts into its
+# resources.
+# Ninja: Qt 6 builds with it; the release binary (universal) goes into
+# EXTERNAL_PATH/bin, which survives between the jobs as the rest of the
+# externals.
+QT6_VERSION=6.8.3
+QT6_MACOS_MIN=12.0
+QT6_SHA256_QTBASE=56001b905601bb9023d399f3ba780d7fa940f3e4861e496a7c490331f49e0b80
+QT6_SHA256_QTTOOLS=02a4e219248b94f1333df843d25763f35251c1074cdc4fb5bda67d340f8c8b3a
+QT6_SHA256_QTTRANSLATIONS=c3c61d79c3d8fe316a20b3617c64673ce5b5519b2e45535f49bee313152fa531
+NINJA_VERSION=1.13.2
+NINJA_SHA256=c99048673aa765960a99cf10c6ddb9f1fad506099ff0a0e137ad8960a88f321b
+
+# fetch_checked <url> <sha256> <file>: downloads and checks a source archive
+fetch_checked()
+{
+	local url="$1" sha="$2" file="$3"
+	curl -sfL "$url" -o "$file"
+	echo "${sha}  ${file}" | shasum -a 256 -c -
+}
+
+if version_ge "${MACOSX_DEPLOYMENT_TARGET}" 11.0; then
+	if [ ! -x "${EXTERNAL_PATH}/bin/ninja" ]; then
+		fetch_checked "https://github.com/ninja-build/ninja/releases/download/v${NINJA_VERSION}/ninja-mac.zip" \
+			"${NINJA_SHA256}" "${BUILD_TMP}/ninja-mac.zip"
+		unzip -o -q "${BUILD_TMP}/ninja-mac.zip" -d "${EXTERNAL_PATH}/bin"
+		chmod +x "${EXTERNAL_PATH}/bin/ninja"
+	fi
+
+	if ! is_built qt6; then
+		QT6_URL="https://download.qt.io/archive/qt/${QT6_VERSION%.*}/${QT6_VERSION}/submodules"
+		QT6_PREFIX="${EXTERNAL_PATH}/qt6"
+		rm -rf "${QT6_PREFIX}"
+		for m in qtbase qttools qttranslations; do
+			case "$m" in
+				qtbase) sha="${QT6_SHA256_QTBASE}" ;;
+				qttools) sha="${QT6_SHA256_QTTOOLS}" ;;
+				qttranslations) sha="${QT6_SHA256_QTTRANSLATIONS}" ;;
+			esac
+			fetch_checked "${QT6_URL}/${m}-everywhere-src-${QT6_VERSION}.tar.xz" "${sha}" \
+				"${BUILD_TMP}/${m}.tar.xz"
+			rm -rf "${BUILD_TMP}/${m}-everywhere-src-${QT6_VERSION}"
+			tar xf "${BUILD_TMP}/${m}.tar.xz" -C "${BUILD_TMP}"
+		done
+
+		mkdir -p "${BUILD_TMP}/qtbase-build"
+		(
+			cd "${BUILD_TMP}/qtbase-build"
+			PATH="${EXTERNAL_PATH}/bin:${PATH}" "${BUILD_TMP}/qtbase-everywhere-src-${QT6_VERSION}/configure" \
+				-prefix "${QT6_PREFIX}" -static -release \
+				-cmake-generator Ninja \
+				-nomake examples -nomake tests \
+				-no-opengl -no-dbus -no-icu -no-openssl -no-feature-sql -no-libjpeg \
+				-system-zlib -system-libpng -system-freetype -no-fontconfig \
+				-qt-harfbuzz -qt-pcre \
+				-- \
+				-DCMAKE_OSX_ARCHITECTURES="${OSX_ARCHITECTURES}" \
+				-DCMAKE_OSX_DEPLOYMENT_TARGET="${QT6_MACOS_MIN}" \
+				-DCMAKE_SYSTEM_IGNORE_PATH="/opt/local;/opt/local/include;/opt/local/lib;/usr/local;/usr/local/include;/usr/local/lib;/sw;/opt" \
+				-DZLIB_LIBRARY="${EXTERNAL_PATH}/lib/libz.a" \
+				-DZLIB_INCLUDE_DIR="${EXTERNAL_PATH}/include" \
+				-DPNG_LIBRARY="${EXTERNAL_PATH}/lib/libpng16.a" \
+				-DPNG_PNG_INCLUDE_DIR="${EXTERNAL_PATH}/include" \
+				-DFREETYPE_LIBRARY="${EXTERNAL_PATH}/lib/libfreetype.a" \
+				-DFREETYPE_INCLUDE_DIRS="${EXTERNAL_PATH}/include/freetype2"
+			PATH="${EXTERNAL_PATH}/bin:${PATH}" cmake --build . --parallel "${JOBS}"
+			cmake --install .
+		)
+
+		# lrelease only, for the host (it runs here, at the build of the tool)
+		mkdir -p "${BUILD_TMP}/qttools-build"
+		(
+			cd "${BUILD_TMP}/qttools-build"
+			PATH="${EXTERNAL_PATH}/bin:${PATH}" "${QT6_PREFIX}/bin/qt-configure-module" \
+				"${BUILD_TMP}/qttools-everywhere-src-${QT6_VERSION}" \
+				-no-feature-assistant -no-feature-designer -no-feature-distancefieldgenerator \
+				-no-feature-pixeltool -no-feature-qdoc -no-feature-qtattributionsscanner \
+				-no-feature-qtdiag -no-feature-qtplugininfo -no-feature-clang
+			PATH="${EXTERNAL_PATH}/bin:${PATH}" cmake --build . --parallel "${JOBS}" --target lrelease
+			cp "$(find . -type f -name lrelease -perm -u+x | head -1)" "${QT6_PREFIX}/bin/lrelease"
+		)
+
+		mkdir -p "${QT6_PREFIX}/translations"
+		for lang in en fr de ru es ja; do
+			ts="${BUILD_TMP}/qttranslations-everywhere-src-${QT6_VERSION}/translations/qtbase_${lang}.ts"
+			if [ -f "${ts}" ]; then
+				"${QT6_PREFIX}/bin/lrelease" "${ts}" -qm "${QT6_PREFIX}/translations/qtbase_${lang}.qm"
+			fi
+		done
+		mark_built qt6
+	fi
+fi
+
 rm -rf "${BUILD_TMP}"
 
 echo "=============================================="
