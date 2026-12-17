@@ -562,7 +562,9 @@ class CAHEditCopy : public CAHEdit
 	}
 	void actionPart () NL_OVERRIDE
 	{
-		_GroupEdit->copy();
+		// an empty selection (left by setFocusOnText) would empty the clipboard
+		if (CGroupEditBox::getCurrSelection() == _GroupEdit && _GroupEdit->getCursorPos() != CGroupEditBox::getSelectCursorPos())
+			_GroupEdit->copy();
 	}
 	void forwardToEditor() NL_OVERRIDE
 	{
