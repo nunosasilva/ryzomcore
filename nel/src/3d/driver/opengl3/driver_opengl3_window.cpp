@@ -783,7 +783,12 @@ bool CDriverGL3::setDisplay(nlWindow wnd, const GfxMode &mode, bool show, bool r
 
 	_win = EmptyWindow;
 
+	// The mode asked for, but the window is a window until setMode gives it that mode: the driver makes its window as
+	// one, and the window of an application stays one. setScreenMode and setWindowStyle go by what the window is to
+	// change it: told it was fullscreen already, they left a fullscreen mode with the frame and size of a window, and
+	// the resizes of that window were not followed.
 	_CurrentMode = mode;
+	_CurrentMode.Windowed = true;
 
 	_WindowVisible = false;
 	_Resizable = resizeable;
@@ -2083,7 +2088,14 @@ bool CDriverGL3::setWindowStyle(EWindowStyle windowStyle)
 		dwNewStyle |= WS_VISIBLE;
 
 	if (dwStyle != dwNewStyle)
+	{
 		SetWindowLong(_win, GWL_STYLE, dwNewStyle);
+
+		// the frame of the window follows its style only from here: SetWindowPos does not compute it again for a size
+		// it leaves as it is (a fullscreen mode of the size the window was made with), and the client area kept the
+		// room of the frame of the other style
+		SetWindowPos(_win, NULL, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE | SWP_FRAMECHANGED);
+	}
 
 //	if (windowStyle == EWSMaximized && isVisible && !isMaximized)
 //		ShowWindow(_hWnd, SW_SHOWMAXIMIZED);

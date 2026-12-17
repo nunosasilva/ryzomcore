@@ -23,6 +23,7 @@
 // along with this program.  If not, see <http://www.gnu.org/licenses/>.
 
 #include "ut_3d_driver_support.h"
+#include "ut_3d_mrm_levels.h"
 
 #include <nel/misc/app_context.h>
 #include <nel/misc/common.h>
@@ -37,12 +38,15 @@
 #include <nel/3d/driver_user.h>
 #include <nel/3d/flare_model.h>
 #include <nel/3d/flare_shape.h>
+#include <nel/3d/frustum.h>
 #include <nel/3d/gpu_skin_vp.h>
 #include <nel/3d/landscapevb_allocator.h>
 #include <nel/3d/vegetable_def.h>
 #include <nel/3d/light.h>
 #include <nel/3d/material.h>
 #include <nel/3d/mesh.h>
+#include <nel/3d/mesh_mrm.h>
+#include <nel/3d/mesh_mrm_skinned.h>
 #include <nel/3d/mesh_multi_lod.h>
 #include <nel/3d/mesh_multi_lod_instance.h>
 #include <nel/3d/meshvp_wind_tree.h>
@@ -54,14 +58,19 @@
 #include <nel/3d/scissor.h>
 #include <nel/3d/shape.h>
 #include <nel/3d/shape_bank.h>
+#include <nel/3d/skeleton_model.h>
+#include <nel/3d/skeleton_shape.h>
 #include <nel/3d/texture_blank.h>
 #include <nel/3d/texture_cube.h>
 #include <nel/3d/texture_mem.h>
 #include <nel/3d/texture_offscreen.h>
+#include <nel/3d/transform_shape.h>
+#include <nel/3d/u_bone.h>
 #include <nel/3d/u_camera.h>
 #include <nel/3d/u_driver.h>
 #include <nel/3d/u_instance.h>
 #include <nel/3d/u_scene.h>
+#include <nel/3d/u_skeleton.h>
 #include <nel/3d/vertex_program.h>
 
 #include <gtest/gtest.h>
@@ -454,6 +463,7 @@ void testDriverReport(CDriverIT<D> &)
 	EXPECT_EQ(report.isYes("lens_flares"), drv->supportOcclusionQuery());
 	EXPECT_EQ(report.isYes("monitor_colors"), drv->supportMonitorColorProperties());
 	EXPECT_EQ(report.getValue("texture_stages"), toString("%u", drv->getNbTextureStages()));
+	EXPECT_EQ(report.isYes("blend_constant_alpha"), drv->supportBlendConstantAlpha());
 	// a feature that is not there says why
 	for (size_t i = 0; i < report.Entries.size(); ++i)
 	{
@@ -768,50 +778,56 @@ struct CMaterialCase
 	bool LightMapX2;
 	int TableLights; // light table mode with this many lights, all per pixel when TablePerPixel
 	bool TablePerPixel;
+	int Opacity; // of a lit material: the alpha of its diffuse, which the lit vertices take (the vertex colour's with vcl)
 };
 
 // clang-format off
 const CMaterialCase s_MaterialCases[] = {
-	//  name                      format                                            sphere shader                 lights spec   vcl    tex env gen uTM    cube fog  aTest  blend  lm x2     table ppl
-	{ "unlit_color",              0,                                                true,  CMaterial::Normal,     0,     false, false, 0,  0,  -1, false, 0,   -1,  false, false, 0, false, 0,    false },
-	{ "unlit_vertex_color",       TestVertexColor,                                  true,  CMaterial::Normal,     0,     false, false, 0,  0,  -1, false, 0,   -1,  false, false, 0, false, 0,    false },
-	{ "lit_directional",          TestVertexNormal,                                 true,  CMaterial::Normal,     1,     false, false, 0,  0,  -1, false, 0,   -1,  false, false, 0, false, 0,    false },
-	{ "lit_point",                TestVertexNormal,                                 true,  CMaterial::Normal,     2,     false, false, 0,  0,  -1, false, 0,   -1,  false, false, 0, false, 0,    false },
-	{ "lit_spot",                 TestVertexNormal,                                 true,  CMaterial::Normal,     3,     false, false, 0,  0,  -1, false, 0,   -1,  false, false, 0, false, 0,    false },
-	{ "lit_spot_half_turn",       TestVertexNormal,                                 true,  CMaterial::Normal,     5,     false, false, 0,  0,  -1, false, 0,   -1,  false, false, 0, false, 0,    false },
-	{ "lit_spot_exponent_0",      TestVertexNormal,                                 true,  CMaterial::Normal,     6,     false, false, 0,  0,  -1, false, 0,   -1,  false, false, 0, false, 0,    false },
-	{ "lit_spot_wide_cutoff",     TestVertexNormal,                                 true,  CMaterial::Normal,     7,     false, false, 0,  0,  -1, false, 0,   -1,  false, false, 0, false, 0,    false },
-	{ "lit_all_specular",         TestVertexNormal,                                 true,  CMaterial::Normal,     4,     true,  false, 0,  0,  -1, false, 0,   -1,  false, false, 0, false, 0,    false },
-	{ "lit_vertex_color",         TestVertexNormal | TestVertexColor,               true,  CMaterial::Normal,     1,     false, true,  0,  0,  -1, false, 0,   -1,  false, false, 0, false, 0,    false },
-	{ "lit_no_normal",            0,                                                true,  CMaterial::Normal,     1,     false, false, 0,  0,  -1, false, 0,   -1,  false, false, 0, false, 0,    false },
-	{ "secondary_color",          TestVertexSecondaryColor | TestVertexColor,       true,  CMaterial::Normal,     0,     false, false, 0,  0,  -1, false, 0,   -1,  false, false, 0, false, 0,    false },
-	{ "tex_modulate",             TestVertexUV0 | TestVertexColor,                  true,  CMaterial::Normal,     0,     false, false, 1,  0,  -1, false, 0,   -1,  false, false, 0, false, 0,    false },
-	{ "tex_lit",                  TestVertexUV0 | TestVertexNormal,                 true,  CMaterial::Normal,     1,     false, false, 1,  0,  -1, false, 0,   -1,  false, false, 0, false, 0,    false },
-	{ "tex2_add",                 TestVertexUV0 | TestVertexUV1,                    true,  CMaterial::Normal,     0,     false, false, 2,  1,  -1, false, 0,   -1,  false, false, 0, false, 0,    false },
-	{ "tex2_interpolate_const",   TestVertexUV0 | TestVertexUV1,                    true,  CMaterial::Normal,     0,     false, false, 2,  2,  -1, false, 0,   -1,  false, false, 0, false, 0,    false },
-	{ "tex2_add_signed",          TestVertexUV0 | TestVertexUV1,                    true,  CMaterial::Normal,     0,     false, false, 2,  3,  -1, false, 0,   -1,  false, false, 0, false, 0,    false },
-	{ "tex2_mad",                 TestVertexUV0 | TestVertexUV1 | TestVertexColor,  true,  CMaterial::Normal,     0,     false, false, 2,  4,  -1, false, 0,   -1,  false, false, 0, false, 0,    false },
-	{ "tex4_stages",              TestVertexUV0 | TestVertexUV1,                    true,  CMaterial::Normal,     0,     false, false, 4,  0,  -1, false, 0,   -1,  false, false, 0, false, 0,    false },
-	{ "tex_one_uv_two_stages",    TestVertexUV0,                                    true,  CMaterial::Normal,     0,     false, false, 2,  0,  -1, false, 0,   -1,  false, false, 0, false, 0,    false },
-	{ "tex_alpha_test",           TestVertexUV0,                                    true,  CMaterial::Normal,     0,     false, false, 1,  5,  -1, false, 0,   -1,  true,  false, 0, false, 0,    false },
-	{ "tex_blend",                TestVertexUV0,                                    true,  CMaterial::Normal,     0,     false, false, 1,  5,  -1, false, 0,   -1,  false, true,  0, false, 0,    false },
-	{ "texgen_sphere",            TestVertexNormal,                                 true,  CMaterial::Normal,     0,     false, false, 1,  0,  CMaterial::TexCoordGenReflect, false, 0, -1, false, false, 0, false, 0, false },
-	{ "texgen_object",            0,                                                true,  CMaterial::Normal,     0,     false, false, 1,  0,  CMaterial::TexCoordGenObjectSpace, false, 0, -1, false, false, 0, false, 0, false },
-	{ "texgen_eye",               0,                                                true,  CMaterial::Normal,     0,     false, false, 1,  0,  CMaterial::TexCoordGenEyeSpace, false, 0, -1, false, false, 0, false, 0, false },
-	{ "user_tex_matrix",          TestVertexUV0,                                    true,  CMaterial::Normal,     0,     false, false, 1,  0,  -1, true,  0,   -1,  false, false, 0, false, 0,    false },
-	{ "cube_reflect_stage0",      TestVertexNormal,                                 true,  CMaterial::Normal,     0,     false, false, 0,  0,  CMaterial::TexCoordGenReflect, false, 2, -1, false, false, 0, false, 0, false },
-	{ "cube_reflect_user_matrix", TestVertexNormal,                                 true,  CMaterial::Normal,     0,     false, false, 0,  0,  CMaterial::TexCoordGenReflect, true,  2, -1, false, false, 0, false, 0, false },
-	{ "cube_reflect_stage1",      TestVertexNormal | TestVertexUV0,                 true,  CMaterial::Normal,     0,     false, false, 1,  0,  -1, false, 3,   -1,  false, false, 0, false, 0,    false },
-	{ "specular_shader",          TestVertexNormal | TestVertexUV0,                 true,  CMaterial::Specular,   1,     false, false, 1,  0,  -1, false, 1,   -1,  false, false, 0, false, 0,    false },
-	{ "user_color",               TestVertexUV0,                                    true,  CMaterial::UserColor,  0,     false, false, 1,  0,  -1, false, 0,   -1,  false, false, 0, false, 0,    false },
-	{ "lightmap_1",               TestVertexUV0 | TestVertexUV1,                    true,  CMaterial::LightMap,   0,     false, false, 1,  0,  -1, false, 0,   -1,  false, false, 1, false, 0,    false },
-	{ "lightmap_3_x2",            TestVertexUV0 | TestVertexUV1,                    true,  CMaterial::LightMap,   0,     false, false, 1,  0,  -1, false, 0,   -1,  false, false, 3, true,  0,    false },
-	{ "fog_linear",               TestVertexNormal,                                 true,  CMaterial::Normal,     1,     false, false, 0,  0,  -1, false, 0,   IDriver::FogLinear, false, false, 0, false, 0, false },
-	{ "fog_exp",                  TestVertexNormal,                                 true,  CMaterial::Normal,     1,     false, false, 0,  0,  -1, false, 0,   IDriver::FogExp, false, false, 0, false, 0, false },
-	{ "fog_exp2_textured",        TestVertexNormal | TestVertexUV0,                 true,  CMaterial::Normal,     1,     false, false, 1,  0,  -1, false, 0,   IDriver::FogExp2, false, false, 0, false, 0, false },
-	{ "table_lights_vertex",      TestVertexNormal,                                 true,  CMaterial::Normal,     0,     true,  false, 0,  0,  -1, false, 0,   -1,  false, false, 0, false, 4,    false },
-	{ "table_lights_pixel",       TestVertexNormal,                                 true,  CMaterial::Normal,     0,     true,  false, 0,  0,  -1, false, 0,   -1,  false, false, 0, false, 4,    true  },
-	{ "table_lights_pixel_vcl",   TestVertexNormal | TestVertexColor,               true,  CMaterial::Normal,     0,     false, true,  0,  0,  -1, false, 0,   -1,  false, false, 0, false, 4,    true  },
+	//  name                      format                                            sphere shader                 lights spec   vcl    tex env gen uTM    cube fog  aTest  blend  lm x2     table ppl opa
+	{ "unlit_color",              0,                                                true,  CMaterial::Normal,     0,     false, false, 0,  0,  -1, false, 0,   -1,  false, false, 0, false, 0,    false, 255 },
+	{ "unlit_vertex_color",       TestVertexColor,                                  true,  CMaterial::Normal,     0,     false, false, 0,  0,  -1, false, 0,   -1,  false, false, 0, false, 0,    false, 255 },
+	{ "lit_directional",          TestVertexNormal,                                 true,  CMaterial::Normal,     1,     false, false, 0,  0,  -1, false, 0,   -1,  false, false, 0, false, 0,    false, 255 },
+	{ "lit_point",                TestVertexNormal,                                 true,  CMaterial::Normal,     2,     false, false, 0,  0,  -1, false, 0,   -1,  false, false, 0, false, 0,    false, 255 },
+	{ "lit_spot",                 TestVertexNormal,                                 true,  CMaterial::Normal,     3,     false, false, 0,  0,  -1, false, 0,   -1,  false, false, 0, false, 0,    false, 255 },
+	{ "lit_spot_half_turn",       TestVertexNormal,                                 true,  CMaterial::Normal,     5,     false, false, 0,  0,  -1, false, 0,   -1,  false, false, 0, false, 0,    false, 255 },
+	{ "lit_spot_exponent_0",      TestVertexNormal,                                 true,  CMaterial::Normal,     6,     false, false, 0,  0,  -1, false, 0,   -1,  false, false, 0, false, 0,    false, 255 },
+	{ "lit_spot_wide_cutoff",     TestVertexNormal,                                 true,  CMaterial::Normal,     7,     false, false, 0,  0,  -1, false, 0,   -1,  false, false, 0, false, 0,    false, 255 },
+	{ "lit_all_specular",         TestVertexNormal,                                 true,  CMaterial::Normal,     4,     true,  false, 0,  0,  -1, false, 0,   -1,  false, false, 0, false, 0,    false, 255 },
+	{ "lit_vertex_color",         TestVertexNormal | TestVertexColor,               true,  CMaterial::Normal,     1,     false, true,  0,  0,  -1, false, 0,   -1,  false, false, 0, false, 0,    false, 255 },
+	{ "lit_no_normal",            0,                                                true,  CMaterial::Normal,     1,     false, false, 0,  0,  -1, false, 0,   -1,  false, false, 0, false, 0,    false, 255 },
+	{ "secondary_color",          TestVertexSecondaryColor | TestVertexColor,       true,  CMaterial::Normal,     0,     false, false, 0,  0,  -1, false, 0,   -1,  false, false, 0, false, 0,    false, 255 },
+	{ "tex_modulate",             TestVertexUV0 | TestVertexColor,                  true,  CMaterial::Normal,     0,     false, false, 1,  0,  -1, false, 0,   -1,  false, false, 0, false, 0,    false, 255 },
+	{ "tex_lit",                  TestVertexUV0 | TestVertexNormal,                 true,  CMaterial::Normal,     1,     false, false, 1,  0,  -1, false, 0,   -1,  false, false, 0, false, 0,    false, 255 },
+	{ "tex2_add",                 TestVertexUV0 | TestVertexUV1,                    true,  CMaterial::Normal,     0,     false, false, 2,  1,  -1, false, 0,   -1,  false, false, 0, false, 0,    false, 255 },
+	{ "tex2_interpolate_const",   TestVertexUV0 | TestVertexUV1,                    true,  CMaterial::Normal,     0,     false, false, 2,  2,  -1, false, 0,   -1,  false, false, 0, false, 0,    false, 255 },
+	{ "tex2_add_signed",          TestVertexUV0 | TestVertexUV1,                    true,  CMaterial::Normal,     0,     false, false, 2,  3,  -1, false, 0,   -1,  false, false, 0, false, 0,    false, 255 },
+	{ "tex2_mad",                 TestVertexUV0 | TestVertexUV1 | TestVertexColor,  true,  CMaterial::Normal,     0,     false, false, 2,  4,  -1, false, 0,   -1,  false, false, 0, false, 0,    false, 255 },
+	{ "tex4_stages",              TestVertexUV0 | TestVertexUV1,                    true,  CMaterial::Normal,     0,     false, false, 4,  0,  -1, false, 0,   -1,  false, false, 0, false, 0,    false, 255 },
+	{ "tex_one_uv_two_stages",    TestVertexUV0,                                    true,  CMaterial::Normal,     0,     false, false, 2,  0,  -1, false, 0,   -1,  false, false, 0, false, 0,    false, 255 },
+	{ "tex_alpha_test",           TestVertexUV0,                                    true,  CMaterial::Normal,     0,     false, false, 1,  5,  -1, false, 0,   -1,  true,  false, 0, false, 0,    false, 255 },
+	{ "tex_blend",                TestVertexUV0,                                    true,  CMaterial::Normal,     0,     false, false, 1,  5,  -1, false, 0,   -1,  false, true,  0, false, 0,    false, 255 },
+	{ "texgen_sphere",            TestVertexNormal,                                 true,  CMaterial::Normal,     0,     false, false, 1,  0,  CMaterial::TexCoordGenReflect, false, 0, -1, false, false, 0, false, 0, false, 255 },
+	{ "texgen_object",            0,                                                true,  CMaterial::Normal,     0,     false, false, 1,  0,  CMaterial::TexCoordGenObjectSpace, false, 0, -1, false, false, 0, false, 0, false, 255 },
+	{ "texgen_eye",               0,                                                true,  CMaterial::Normal,     0,     false, false, 1,  0,  CMaterial::TexCoordGenEyeSpace, false, 0, -1, false, false, 0, false, 0, false, 255 },
+	{ "user_tex_matrix",          TestVertexUV0,                                    true,  CMaterial::Normal,     0,     false, false, 1,  0,  -1, true,  0,   -1,  false, false, 0, false, 0,    false, 255 },
+	{ "cube_reflect_stage0",      TestVertexNormal,                                 true,  CMaterial::Normal,     0,     false, false, 0,  0,  CMaterial::TexCoordGenReflect, false, 2, -1, false, false, 0, false, 0, false, 255 },
+	{ "cube_reflect_user_matrix", TestVertexNormal,                                 true,  CMaterial::Normal,     0,     false, false, 0,  0,  CMaterial::TexCoordGenReflect, true,  2, -1, false, false, 0, false, 0, false, 255 },
+	{ "cube_reflect_stage1",      TestVertexNormal | TestVertexUV0,                 true,  CMaterial::Normal,     0,     false, false, 1,  0,  -1, false, 3,   -1,  false, false, 0, false, 0,    false, 255 },
+	{ "specular_shader",          TestVertexNormal | TestVertexUV0,                 true,  CMaterial::Specular,   1,     false, false, 1,  0,  -1, false, 1,   -1,  false, false, 0, false, 0,    false, 255 },
+	{ "user_color",               TestVertexUV0,                                    true,  CMaterial::UserColor,  0,     false, false, 1,  0,  -1, false, 0,   -1,  false, false, 0, false, 0,    false, 255 },
+	{ "lightmap_1",               TestVertexUV0 | TestVertexUV1,                    true,  CMaterial::LightMap,   0,     false, false, 1,  0,  -1, false, 0,   -1,  false, false, 1, false, 0,    false, 255 },
+	{ "lightmap_3_x2",            TestVertexUV0 | TestVertexUV1,                    true,  CMaterial::LightMap,   0,     false, false, 1,  0,  -1, false, 0,   -1,  false, false, 3, true,  0,    false, 255 },
+	{ "fog_linear",               TestVertexNormal,                                 true,  CMaterial::Normal,     1,     false, false, 0,  0,  -1, false, 0,   IDriver::FogLinear, false, false, 0, false, 0, false, 255 },
+	{ "fog_exp",                  TestVertexNormal,                                 true,  CMaterial::Normal,     1,     false, false, 0,  0,  -1, false, 0,   IDriver::FogExp, false, false, 0, false, 0, false, 255 },
+	{ "fog_exp2_textured",        TestVertexNormal | TestVertexUV0,                 true,  CMaterial::Normal,     1,     false, false, 1,  0,  -1, false, 0,   IDriver::FogExp2, false, false, 0, false, 0, false, 255 },
+	{ "table_lights_vertex",      TestVertexNormal,                                 true,  CMaterial::Normal,     0,     true,  false, 0,  0,  -1, false, 0,   -1,  false, false, 0, false, 4,    false, 255 },
+	{ "table_lights_pixel",       TestVertexNormal,                                 true,  CMaterial::Normal,     0,     true,  false, 0,  0,  -1, false, 0,   -1,  false, false, 0, false, 4,    true,  255 },
+	{ "table_lights_pixel_vcl",   TestVertexNormal | TestVertexColor,               true,  CMaterial::Normal,     0,     false, true,  0,  0,  -1, false, 0,   -1,  false, false, 0, false, 4,    true,  255 },
+	{ "lit_translucent",          TestVertexNormal,                                 true,  CMaterial::Normal,     1,     false, false, 0,  0,  -1, false, 0,   -1,  false, true,  0, false, 0,    false, 150 },
+	{ "lit_spec_translucent",     TestVertexNormal,                                 true,  CMaterial::Normal,     4,     true,  false, 0,  0,  -1, false, 0,   -1,  false, true,  0, false, 0,    false, 150 },
+	{ "tex_lit_translucent",      TestVertexUV0 | TestVertexNormal,                 true,  CMaterial::Normal,     1,     false, false, 1,  0,  -1, false, 0,   -1,  false, true,  0, false, 0,    false, 150 },
+	{ "lit_vcl_translucent",      TestVertexNormal | TestVertexColor | TestVertexColorAlpha, true, CMaterial::Normal, 1, false, true,  0,  0,  -1, false, 0,   -1,  false, true,  0, false, 0,    false, 150 },
+	{ "table_pixel_translucent",  TestVertexNormal,                                 true,  CMaterial::Normal,     0,     true,  false, 0,  0,  -1, false, 0,   -1,  false, true,  0, false, 4,    true,  150 },
 };
 // clang-format on
 
@@ -915,6 +931,7 @@ void setupCaseMaterial(CMaterial &mat, const CMaterialCase &mc, std::vector<CSma
 		mat.setSpecular(mc.Specular ? CRGBA(255, 255, 255) : CRGBA::Black);
 		mat.setShininess(20.f);
 		mat.setLightedVertexColor(mc.VertexColorLighted);
+		mat.setOpacity((uint8)mc.Opacity);
 	}
 	else
 	{
@@ -1610,6 +1627,114 @@ void testRenderTarget(CDriverIT<D> &)
 }
 
 // ***************************************************************************
+// Render targets made, drawn into and released: the frame buffer objects and the depth and stencil render buffers
+// made for them go with them. The legacy OpenGL driver kept the frame buffer object of every target it released
+
+#ifdef NL_OS_WINDOWS
+typedef unsigned char(APIENTRY *TGlIsName)(unsigned name);
+
+/// glIsFramebuffer and glIsRenderbuffer of the context of a driver; false when it has none
+bool glNameQueries(TTestDriver d, TGlIsName &isFramebuffer, TGlIsName &isRenderbuffer)
+{
+	isFramebuffer = nullptr;
+	isRenderbuffer = nullptr;
+	if (d == TestDriverOpenGlEs3)
+	{
+		HMODULE gles = GetModuleHandleA("libGLESv2.dll");
+		if (gles)
+		{
+			isFramebuffer = (TGlIsName)GetProcAddress(gles, "glIsFramebuffer");
+			isRenderbuffer = (TGlIsName)GetProcAddress(gles, "glIsRenderbuffer");
+		}
+	}
+	else if (d == TestDriverOpenGl || d == TestDriverOpenGl3)
+	{
+		typedef PROC(WINAPI * TWglGetProcAddress)(LPCSTR name);
+		HMODULE gl = GetModuleHandleA("opengl32.dll");
+		TWglGetProcAddress getProc = gl ? (TWglGetProcAddress)GetProcAddress(gl, "wglGetProcAddress") : nullptr;
+		if (getProc)
+		{
+			// (the legacy driver makes them through EXT_framebuffer_object)
+			isFramebuffer = (TGlIsName)getProc("glIsFramebuffer");
+			if (!isFramebuffer)
+				isFramebuffer = (TGlIsName)getProc("glIsFramebufferEXT");
+			isRenderbuffer = (TGlIsName)getProc("glIsRenderbuffer");
+			if (!isRenderbuffer)
+				isRenderbuffer = (TGlIsName)getProc("glIsRenderbufferEXT");
+		}
+	}
+	return isFramebuffer && isRenderbuffer;
+}
+
+/// How many of the names below 4096 are objects of the kind the query asks for, in the current context
+uint countGlNames(TGlIsName is)
+{
+	uint count = 0;
+	for (unsigned name = 1; name < 4096; ++name)
+	{
+		if (is(name))
+			++count;
+	}
+	return count;
+}
+#endif
+
+template <TTestDriver D>
+void testRenderTargetsReleased(CDriverIT<D> &)
+{
+#ifndef NL_OS_WINDOWS
+	GTEST_SKIP() << "the names of the GL objects are asked through the functions of opengl32 or libGLESv2 (Windows only)";
+#else
+	if (D == TestDriverDirect3d)
+		GTEST_SKIP() << "the Direct3D driver draws into a render target without frame buffer objects";
+	TGlIsName isFramebuffer, isRenderbuffer;
+	if (!glNameQueries(D, isFramebuffer, isRenderbuffer))
+		GTEST_SKIP() << "the context has no glIsFramebuffer or no glIsRenderbuffer";
+	IDriver *drv = CDriverIT<D>::s_Driver->driver();
+	drv->activate();
+	const uint framebuffers = countGlNames(isFramebuffer);
+	const uint renderbuffers = countGlNames(isRenderbuffer);
+
+	CVertexBuffer vb;
+	CIndexBuffer ib;
+	buildRect(vb, ib, -1.f, 0.f, 1.f, 1.f, 0.f, 1, 0);
+	CMaterial colour;
+	colour.initUnlit();
+	colour.setDoubleSided(true);
+	colour.setColor(CRGBA(40, 200, 90));
+	// targets of three sizes, each size with depth and stencil render buffers of its own while a target of it lives
+	for (uint k = 0; k < 9; ++k)
+	{
+		const uint32 size = 32 + 16 * (k % 3);
+		CSmartPtr<CTextureOffscreen> target = new CTextureOffscreen();
+		target->setRenderTarget(true);
+		target->setReleasable(false);
+		target->resize(size, size);
+		target->setFilterMode(ITexture::Nearest, ITexture::NearestMipMapOff);
+		target->setWrapS(ITexture::Clamp);
+		target->setWrapT(ITexture::Clamp);
+		ASSERT_TRUE(drv->setupTexture(*target));
+		ASSERT_TRUE(drv->setRenderTarget(target, 0, 0, size, size)) << "no render target of " << size << " pixels";
+		drv->clear2D(CRGBA(200, 30, 160));
+		drv->clearZBuffer();
+		setupFrontView(drv, size, size);
+		drawMesh(drv, vb, ib, colour);
+		drv->setRenderTarget(nullptr);
+		if (k == 0)
+		{
+			// while it lives, the target has a frame buffer object and depth and stencil render buffers
+			EXPECT_EQ(framebuffers + 1, countGlNames(isFramebuffer)) << "the target drew without a frame buffer object of its own";
+			EXPECT_LT(renderbuffers, countGlNames(isRenderbuffer)) << "the target drew without depth and stencil render buffers";
+		}
+	}
+	std::cout << "  frame buffer objects " << framebuffers << " before the targets, " << countGlNames(isFramebuffer) << " after; render buffers "
+	          << renderbuffers << " before, " << countGlNames(isRenderbuffer) << " after" << std::endl;
+	EXPECT_EQ(framebuffers, countGlNames(isFramebuffer)) << "the frame buffer objects of released render targets stay";
+	EXPECT_EQ(renderbuffers, countGlNames(isRenderbuffer)) << "the render buffers of released render targets stay";
+#endif
+}
+
+// ***************************************************************************
 // Drawing after a specular material and then a material of one lightmap. The Direct3D driver drew wrong after this
 // sequence (unlit colours far too dark and with another alpha, nothing at all into a render target), until other
 // materials had been drawn: the lightmap effect, validated over the state the specular material left, had no technique
@@ -2048,7 +2173,9 @@ UDriver::TDriver userDriverType(TTestDriver driver)
 CMesh *buildWindTreeMesh()
 {
 	CMesh::CMeshBuild build;
-	build.VertexFlags = CVertexBuffer::PositionFlag | CVertexBuffer::NormalFlag | CVertexBuffer::PrimaryColorFlag;
+	// the format of the meshes the wind tree program draws (CMeshGeom::render asserts it where the model is drawn alone, as a
+	// blended one is)
+	build.VertexFlags = CVertexBuffer::PositionFlag | CVertexBuffer::NormalFlag | CVertexBuffer::TexCoord0Flag | CVertexBuffer::PrimaryColorFlag;
 	for (uint stage = 0; stage < CVertexBuffer::MaxStage; ++stage)
 		build.UVRouting[stage] = (uint8)stage;
 	const uint leaves = 8;
@@ -2073,6 +2200,7 @@ CMesh *buildWindTreeMesh()
 				const uint32 v = quad[t][k];
 				face.Corner[k].Vertex = (sint32)(base + v);
 				face.Corner[k].Normal = CVector(0.f, -1.f, 0.3f).normed();
+				face.Corner[k].Uvws[0] = CUVW((float)(v & 1), (float)(v >> 1), 0.f);
 				// the outer vertices move with the second and the third level
 				face.Corner[k].Color = v < 2 ? CRGBA(0, 0, 0, 255) : CRGBA(255, 255, 255, 255);
 			}
@@ -2189,6 +2317,50 @@ void testWindTree(CDriverIT<D> &)
 		EXPECT_TRUE(stats.CombinedPrograms);
 		EXPECT_EQ(stats.FailedDraws, 0u);
 		EXPECT_EQ(stats.UnlinkedDraws, 0u);
+	}
+
+	// the tree blended with an opacity of 128 (as the client makes a model transparent): the program gives its lit
+	// vertices the opacity of the material, so the background is seen through the leaves at the same time of the wind
+	{
+		// (after the last frame: the time of a scene does not go back)
+		const TGlobalAnimationTime time = 3.0;
+		CBitmap opaque, translucent;
+		drv->clearBuffers(s_Background);
+		scene->animate(time);
+		scene->render();
+		drv->getBuffer(opaque);
+		drv->swapBuffers();
+		UInstanceMaterial material = tree.getMaterial(0);
+		material.setBlend(true);
+		material.setBlendFunc(UInstanceMaterial::srcalpha, UInstanceMaterial::invsrcalpha);
+		material.setOpacity(128);
+		tree.setOpacity(false);
+		tree.setTransparency(true);
+		drv->clearBuffers(s_Background);
+		scene->animate(time);
+		scene->render();
+		drv->getBuffer(translucent);
+		drv->swapBuffers();
+		savePicture(translucent, toString("%s_wind_tree_translucent.tga", testDriverName(D)));
+		// the pixels of the leaves away from the background: blended, each nearer to the background than opaque (by a
+		// part of the way only where several leaves cover it, which are blended over one another)
+		uint leaves = 0, blended = 0;
+		for (uint y = 0; y < s_Size; ++y)
+		{
+			for (uint x = 0; x < s_Size; ++x)
+			{
+				const CRGBA o = pixelAt(opaque, x, y), t = pixelAt(translucent, x, y);
+				const int away = std::max(std::abs((int)o.R - (int)s_Background.R), std::max(std::abs((int)o.G - (int)s_Background.G), std::abs((int)o.B - (int)s_Background.B)));
+				if (away < 40)
+					continue;
+				++leaves;
+				const int change = std::max(std::abs((int)o.R - (int)t.R), std::max(std::abs((int)o.G - (int)t.G), std::abs((int)o.B - (int)t.B)));
+				blended += change >= 8 ? 1 : 0;
+			}
+		}
+		std::cout << "  blended with an opacity of 128: " << blended << " of " << leaves << " pixels of the leaves show the background" << std::endl;
+		EXPECT_GT(leaves, 200u);
+		EXPECT_GE(blended * 10, leaves * 9) << "the wind tree blended with an opacity of 128 is drawn opaque";
 	}
 
 	// the same scene with the bloom of the client: its blur vertex program with the driver's pixel programs
@@ -2600,7 +2772,8 @@ CUniformBuffer *makeIdentityBones()
 	return bones;
 }
 
-/// The morph block of the skinning insert of MRM meshes: no vertex morphs, the skeleton skins
+/// The morph block of the skinning insert of MRM meshes: no vertex morphs, the skeleton skins, the values are floats
+/// (scales of 1)
 CUniformBuffer *makeNoMorph()
 {
 	CUniformBuffer *morph = new CUniformBuffer();
@@ -2608,11 +2781,17 @@ CUniformBuffer *makeNoMorph()
 	morph->Format.push("morphThreshold", CUniformBufferFormat::SInt, 1);
 	morph->Format.push("morphAlpha", CUniformBufferFormat::Float, 1);
 	morph->Format.push("useSkeleton", CUniformBufferFormat::SInt, 1);
+	morph->Format.push("positionScale", CUniformBufferFormat::Float, 1);
+	morph->Format.push("uvScale", CUniformBufferFormat::Float, 1);
+	morph->Format.push("morphNormalScale", CUniformBufferFormat::Float, 1);
+	morph->Format.push("morphWeightScale", CUniformBufferFormat::Float, 1);
 	morph->UsageHint = CUniformBuffer::StreamDraw;
 	morph->lock();
 	morph->setSInt(morph->Format.offset(0), 0x7fffffff);
 	morph->set(morph->Format.offset(1), 1.f);
 	morph->setSInt(morph->Format.offset(2), 1);
+	for (uint i = 3; i < 7; ++i)
+		morph->set(morph->Format.offset(i), 1.f);
 	morph->unlock();
 	return morph;
 }
@@ -3094,7 +3273,7 @@ std::string lightmapStepName(uint step, int count)
 CMaterialCase lightmapFactorMaterialCase(const CLightmapFactorCase &lc)
 {
 	const CMaterialCase mc = { lc.Name, TestVertexUV0 | TestVertexUV1, true, CMaterial::LightMap, 0, false, false, lc.Texture ? 1 : 0, 0, -1, false, 0, -1,
-		false, false, lc.LightMaps, lc.X2, 0, false };
+		false, false, lc.LightMaps, lc.X2, 0, false, 255 };
 	return mc;
 }
 
@@ -4477,8 +4656,9 @@ public:
 	/// The vertical field of view of the camera, in radians (a third of pi by default)
 	void setFieldOfView(float radians) { m_Camera->setPerspective(radians, 1.f, 0.1f, 1000.f); }
 
-	/// A frame with the camera at this distance from the instance, its picture read back when asked
-	void frame(float distance, CBitmap *picture = nullptr)
+	/// A frame with the camera at this distance from the instance, its picture read back when asked, and the number of
+	/// triangles the render of the scene gave the driver when asked
+	void frame(float distance, CBitmap *picture = nullptr, uint *triangles = nullptr)
 	{
 		CMatrix camera;
 		camera.identity();
@@ -4487,7 +4667,15 @@ public:
 		beginFrame(m_Driver);
 		m_Scene->animate(m_Time);
 		m_Time += 0.1;
+		CPrimitiveProfile before, beforeOut;
+		m_Driver->profileRenderedPrimitives(before, beforeOut);
 		m_Scene->render();
+		if (triangles)
+		{
+			CPrimitiveProfile after, afterOut;
+			m_Driver->profileRenderedPrimitives(after, afterOut);
+			*triangles = after.NTriangles - before.NTriangles;
+		}
 		if (picture)
 			m_Driver->getBuffer(*picture);
 		m_Driver->swapBuffers();
@@ -4858,9 +5046,9 @@ void testMultiLodFlatCount(CDriverIT<D> &)
 // its range and reaches zero further: an instance kept beyond that distance (no maximum distance of its own), alone in
 // a group of the load balancing whose budget no model reaches, asks for no faces, whatever the budget, and is at its
 // last level past the end of that level's blend zone, at a blend factor of 0. A last level that does not blend out is
-// drawn there, alone; one that blends out shows nothing (drawn in the transparent pass at an alpha of 0: a driver
-// without a blend constant color does not apply that alpha to an unlit material). A count below zero made the group's
-// total and ratio negative, and the first level was drawn.
+// drawn there, alone; one that blends out is in the transparent pass at an alpha of 0, and is not drawn: the driver is
+// given none of its triangles, and the profile of the render counts none. A count below zero made the group's total
+// and ratio negative, and the first level was drawn.
 template <TTestDriver D>
 void testMultiLodCountBeyondLastLevel(CDriverIT<D> &)
 {
@@ -4916,20 +5104,26 @@ void testMultiLodCountBeyondLastLevel(CDriverIT<D> &)
 		const size_t first = log.size();
 		CBitmap picture;
 		scene.frame(distance);
-		scene.frame(distance, &picture);
+		scene.scene().profileNextRender();
+		uint triangles = 0;
+		scene.frame(distance, &picture, &triangles);
 		uint left, right;
 		countDrawn(picture, left, right);
 		const float asked = scene.scene().getGroupNbFaceAsked("nl_3d_driver_it_lod_beyond");
+		const uint profiled = scene.scene().BenchRes.NumMeshTriRdrNormal + scene.scene().BenchRes.NumMeshTriRdrBlock
+		    + scene.scene().BenchRes.NumMeshTriRdrBlockWithVBHeap;
 		std::cout << "  last level blending out, camera at " << distance << " m: the group asks for " << asked << " faces; first level " << left
-		          << " pixels, second level " << right << " pixels" << std::endl;
+		          << " pixels, second level " << right << " pixels; " << triangles << " triangles given to the driver, " << profiled << " in the profile"
+		          << std::endl;
 		EXPECT_EQ(asked, 0.f) << "camera at " << distance << " m";
 		EXPECT_EQ(assertionsSince(log, first), 0u) << "camera at " << distance << " m";
 		EXPECT_EQ(left, 0u) << "camera at " << distance << " m: the first level is drawn";
-		// the last level blends at a factor of 0, in the transparent pass alone
+		// the last level blends at a factor of 0, in the transparent pass alone, and is not drawn
 		EXPECT_FALSE(scene.Instance->isOpaque()) << "camera at " << distance << " m";
 		EXPECT_TRUE(scene.Instance->isTransparent()) << "camera at " << distance << " m";
-		if (drv->supportBlendConstantColor())
-			EXPECT_EQ(right, 0u) << "camera at " << distance << " m: the last level shows at a blend factor of 0";
+		EXPECT_EQ(right, 0u) << "camera at " << distance << " m: the last level shows at a blend factor of 0";
+		EXPECT_EQ(triangles, 0u) << "camera at " << distance << " m: the last level is drawn at a blend factor of 0";
+		EXPECT_EQ(profiled, 0u) << "camera at " << distance << " m: the profile counts the last level at a blend factor of 0";
 	}
 }
 
@@ -5101,6 +5295,433 @@ void testMultiLodSlotWithoutMesh(CDriverIT<D> &)
 	}
 }
 
+/// A quad of a metre centred at (x, 0, 0) as lodQuadGeom, of 2 triangles, or of 4 around its centre: no pixel is drawn
+/// twice, so that a level that blends shows its alpha once. With normals towards the camera and texture coordinates,
+/// and at its corners a color when one is given: the vertices of a level drawn lit, textured or with the colors of its
+/// vertices
+CMeshGeom *lodQuadGeomFor(bool fourTriangles, float x, const CRGBA *vertexColor)
+{
+	CMesh::CMeshBuild build;
+	build.VertexFlags = CVertexBuffer::PositionFlag | CVertexBuffer::NormalFlag | CVertexBuffer::TexCoord0Flag;
+	if (vertexColor)
+		build.VertexFlags |= CVertexBuffer::PrimaryColorFlag;
+	build.Vertices.push_back(CVector(x - 0.5f, 0.f, -0.5f));
+	build.Vertices.push_back(CVector(x + 0.5f, 0.f, -0.5f));
+	build.Vertices.push_back(CVector(x + 0.5f, 0.f, 0.5f));
+	build.Vertices.push_back(CVector(x - 0.5f, 0.f, 0.5f));
+	build.Vertices.push_back(CVector(x, 0.f, 0.f));
+	const sint32 twoCorners[2][3] = { { 0, 1, 2 }, { 0, 2, 3 } };
+	const sint32 fourCorners[4][3] = { { 0, 1, 4 }, { 1, 2, 4 }, { 2, 3, 4 }, { 3, 0, 4 } };
+	const uint triangles = fourTriangles ? 4 : 2;
+	build.Faces.resize(triangles);
+	for (uint f = 0; f < triangles; ++f)
+	{
+		build.Faces[f].MaterialId = 0;
+		for (uint k = 0; k < 3; ++k)
+		{
+			CMesh::CCorner &corner = build.Faces[f].Corner[k];
+			corner.Vertex = fourTriangles ? fourCorners[f][k] : twoCorners[f][k];
+			corner.Normal = CVector(0.f, -1.f, 0.f);
+			corner.Uvws[0] = CUVW(0.5f, 0.5f, 0.f);
+			if (vertexColor)
+				corner.Color = *vertexColor;
+		}
+	}
+	CMeshGeom *geom = new CMeshGeom();
+	geom->build(build, 1);
+	return geom;
+}
+
+// A level that blends is drawn at its blend factor whatever its material: lit or unlit, its color from the material or
+// from its vertices, with a texture whose alpha the material does not blend with. At 7.5 m, in the blend zone of the
+// first level (5 to 10 m), the first level blends out and the second blends in, each at a half: each quad is halfway
+// between the background and the color of the material, as the quads of a lit material without a texture are. (A
+// driver without a constant alpha to blend with has the alpha of the level in the opacity of the material, the diffuse
+// alpha of a lit one: an unlit material is drawn opaque, and the alpha of a texture or of the vertices weighs in.)
+template <TTestDriver D>
+void testMultiLodBlendingMaterials(CDriverIT<D> &)
+{
+	IDriver *drv = CDriverIT<D>::s_Driver->driver();
+	CLogCapture &log = CDriverIT<D>::s_Driver->log();
+	const CRGBA color(220, 120, 40);
+	const CRGBA white(255, 255, 255);
+	// a texture white in its colors, with an alpha of a quarter
+	const CSmartPtr<ITexture> quarterAlpha = makeSolid(CRGBA(255, 255, 255, 64));
+	enum TKind
+	{
+		Lit,
+		Unlit,
+		UnlitVertexColor,
+		LitTextured,
+		UnlitTextured,
+		KindCount
+	};
+	const char *names[KindCount] = { "lit, its emissive color", "unlit, its color", "unlit, the color of its vertices",
+		"lit, a texture whose alpha it does not blend with", "unlit, a texture whose alpha it does not blend with" };
+	// every driver of the tests has it on a device of today
+	EXPECT_TRUE(drv->supportBlendConstantAlpha()) << "the driver has no constant alpha to blend a level with";
+	const float distance = 7.5f;
+	// the view is 3 m high: a point of each quad, inside one of its triangles (0.2 m right and 0.1 m up of its centre,
+	// 0.7 m from the middle), in the picture
+	const float metre = (float)s_Size / 3.f;
+	const uint leftX = (uint)(s_Size / 2 + (-0.7f + 0.2f) * metre);
+	const uint rightX = (uint)(s_Size / 2 + (0.7f + 0.2f) * metre);
+	const uint pointY = (uint)(s_Size / 2 + 0.1f * metre);
+	CRGBA drawn[KindCount][2];
+	for (uint k = 0; k < KindCount; ++k)
+	{
+		CMeshMultiLod::CMeshMultiLodBuild build;
+		build.BaseMesh.Materials.resize(1);
+		CMaterial &material = build.BaseMesh.Materials[0];
+		const bool lit = k == Lit || k == LitTextured;
+		if (lit)
+		{
+			material.initLighted();
+			material.setLighting(true, color, CRGBA::Black, CRGBA(0, 0, 0, 255), CRGBA::Black);
+		}
+		else
+		{
+			material.initUnlit();
+			material.setColor(k == UnlitVertexColor ? white : color);
+		}
+		if (k == LitTextured || k == UnlitTextured)
+			material.setTexture(0, quarterAlpha);
+		material.setDoubleSided(true);
+		const uint8 blend = (uint8)(s_LodBlendIn | s_LodBlendOut | s_LodOpaque);
+		// the first level of 4 triangles on the left, the second of 2 on the right
+		const float x[2] = { -0.7f, 0.7f };
+		const float distMax[2] = { 10.f, 20.f };
+		build.LodMeshes.resize(2);
+		for (uint l = 0; l < 2; ++l)
+		{
+			build.LodMeshes[l].MeshGeom = lodQuadGeomFor(l == 0, x[l], k == UnlitVertexColor ? &color : nullptr);
+			build.LodMeshes[l].DistMax = distMax[l];
+			build.LodMeshes[l].BlendLength = 5.f;
+			build.LodMeshes[l].Flags = blend;
+		}
+		CMeshMultiLod *mesh = new CMeshMultiLod();
+		mesh->build(build);
+		CLodScene scene(drv, mesh);
+		ASSERT_TRUE(scene.Instance != nullptr);
+		scene.setFieldOfView(2.f * atanf(1.5f / distance));
+		const size_t first = log.size();
+		CBitmap picture;
+		scene.frame(distance);
+		scene.frame(distance, &picture);
+		EXPECT_EQ(assertionsSince(log, first), 0u) << names[k];
+		EXPECT_TRUE(scene.Instance->isTransparent()) << names[k] << ": the levels do not blend";
+		drawn[k][0] = pixelAt(picture, leftX, pointY);
+		drawn[k][1] = pixelAt(picture, rightX, pointY);
+		savePicture(picture, toString("%s_multi_lod_blending_material_%u.tga", testDriverName(D), k));
+		for (uint side = 0; side < 2; ++side)
+		{
+			const CRGBA &p = drawn[k][side];
+			// the share of the color of the material in the pixel, in its red and in its green
+			const float red = ((float)p.R - s_Background.R) / ((float)color.R - s_Background.R);
+			const float green = ((float)p.G - s_Background.G) / ((float)color.G - s_Background.G);
+			std::cout << "  " << names[k] << ", the " << (side == 0 ? "first" : "second") << " level: " << (uint)p.R << " " << (uint)p.G << " "
+			          << (uint)p.B << ", the color of the material at " << red << " in red, " << green << " in green" << std::endl;
+			EXPECT_NEAR(red, 0.5f, 0.05f) << names[k] << ", the " << (side == 0 ? "first" : "second") << " level";
+			EXPECT_NEAR(green, 0.5f, 0.05f) << names[k] << ", the " << (side == 0 ? "first" : "second") << " level";
+			if (k != Lit)
+				EXPECT_TRUE(nearColor(p, drawn[Lit][side], 3)) << names[k] << ", the " << (side == 0 ? "first" : "second") << " level: " << (uint)p.R
+				                                               << " " << (uint)p.G << " " << (uint)p.B << ", the lit material without a texture "
+				                                               << (uint)drawn[Lit][side].R << " " << (uint)drawn[Lit][side].G << " "
+				                                               << (uint)drawn[Lit][side].B;
+		}
+	}
+}
+
+// ***************************************************************************
+// The GPU geomorph of the skins of MRM shapes (the skinning insert of the OpenGL 3 driver) against the CPU path
+
+/// A skeleton of a root and an arm, both at the origin
+CSkeletonShape *geomorphSkeleton()
+{
+	std::vector<CBoneBase> bones(2);
+	bones[0].Name = "root";
+	bones[0].FatherId = -1;
+	bones[1].Name = "arm";
+	bones[1].FatherId = 0;
+	CSkeletonShape *skeleton = new CSkeletonShape();
+	skeleton->build(bones);
+	return skeleton;
+}
+
+/// The MRM shape of these levels, of the class of skinned MRMs or of the general class, with one lit material of a
+/// checker texture seen from both sides
+IShape *geomorphShape(const NLUT3D::CMRMTestLevels &levels, bool skinnedClass)
+{
+	CMeshBase::CMeshBaseBuild base;
+	base.Materials.resize(1);
+	CMaterial &material = base.Materials[0];
+	material.initLighted();
+	material.setLighting(true, CRGBA::Black, CRGBA(255, 255, 255), CRGBA(220, 220, 220), CRGBA::Black);
+	material.setTexture(0, makeChecker(CRGBA(230, 200, 60), CRGBA(40, 90, 200), 8));
+	material.setDoubleSided(true);
+	if (skinnedClass)
+	{
+		CMeshMRMSkinnedGeom geom;
+		levels.read(geom);
+		CMeshMRMSkinned *shape = new CMeshMRMSkinned();
+		shape->build(base, geom);
+		return shape;
+	}
+	CMeshMRMGeom geom;
+	levels.read(geom);
+	CMeshMRM *shape = new CMeshMRM();
+	shape->build(base, geom);
+	return shape;
+}
+
+/// Whether the geometry of the shape of an instance has its GPU skinning buffers
+bool geomorphBuiltForTheGpu(UInstance instance)
+{
+	CTransformShape *model = dynamic_cast<CTransformShape *>(instance.getObjectPtr());
+	IShape *shape = model ? (IShape *)model->Shape : nullptr;
+	if (CMeshMRMSkinned *skinned = dynamic_cast<CMeshMRMSkinned *>(shape))
+		return skinned->getMeshGeom().supportGPUSkinning();
+	if (CMeshMRM *mrm = dynamic_cast<CMeshMRM *>(shape))
+		return mrm->getMeshGeom().supportGPUSkinning();
+	return false;
+}
+
+/// The largest difference of a channel in the square of the pixels at most radius away from (x, y)
+int windowDifference(const CBitmap &a, const CBitmap &b, int x, int y, int radius)
+{
+	int largest = 0;
+	for (int py = std::max(0, y - radius); py <= std::min((int)s_Size - 1, y + radius); ++py)
+	{
+		for (int px = std::max(0, x - radius); px <= std::min((int)s_Size - 1, x + radius); ++px)
+		{
+			const CRGBA pa = pixelAt(a, (uint)px, (uint)py), pb = pixelAt(b, (uint)px, (uint)py);
+			largest = std::max(largest, std::max(std::abs((int)pa.R - (int)pb.R), std::max(std::abs((int)pa.G - (int)pb.G), std::abs((int)pa.B - (int)pb.B))));
+		}
+	}
+	return largest;
+}
+
+// An MRM skin is drawn by the GPU skinning of the driver as the CPU draws it, at every stored level and halfway
+// through the geomorph of every level, and does not change at a level switch: the MRMs of gpuGeomorphLevels() with a
+// checker texture, the one of levels 0 and 1, whose level 1 has a Start with two Ends (the corners of M go to the two
+// wedges of A), the one whose level 2 has that Start again, below the wedge count of level 1, and the same with M on
+// the arm and the square on the root, so that the Start and the End of the geomorphs of M are skinned by different
+// bones. Of each class (the class of skinned MRMs, the general class), on a skeleton whose arm is turned (the skin is
+// on the arm, or M is) and drawn alone after it was bound (the geomorph without the skeleton).
+template <TTestDriver D>
+void testGPUGeomorph(CDriverIT<D> &)
+{
+#ifndef NL_OS_WINDOWS
+	GTEST_SKIP() << "the hidden window of the driver tests is made on Windows only";
+#else
+	// the skinning insert is a static program of the engine (see runInOwnProcess)
+	const TOwnProcess own = runInOwnProcess(testing::UnitTest::GetInstance()->current_test_info()->test_suite_name(), "gpuGeomorph");
+	if (own == SkippedElsewhere)
+		GTEST_SKIP() << "skipped in its own process";
+	if (own == RanElsewhere)
+		return;
+	CLogCapture log;
+	log.attach();
+	CHiddenWindow window((int)s_Size, (int)s_Size);
+	ASSERT_TRUE(window.isValid()) << window.error();
+	CUserDriverScope scope;
+	try
+	{
+		scope.Driver = UDriver::createDriver(0, userDriverType(D));
+	}
+	catch (const Exception &e)
+	{
+		GTEST_SKIP() << "the " << testDriverName(D) << " driver cannot be loaded: " << e.what();
+	}
+	if (!scope.Driver)
+		GTEST_SKIP() << "this build has no " << testDriverName(D) << " driver";
+	UDriver *drv = scope.Driver;
+	ASSERT_TRUE(drv->setDisplay(window.child(), UDriver::CMode((uint16)s_Size, (uint16)s_Size, 32, true), false, false))
+	    << "the " << testDriverName(D) << " driver has no display in the hidden window";
+	IDriver *idrv = static_cast<CDriverUser *>(drv)->getDriver();
+	{
+		typedef void (*TWindowProc)(IDriver *, HWND, UINT, WPARAM, LPARAM);
+		TWindowProc proc = (TWindowProc)idrv->getWindowProc();
+		if (proc)
+			proc(idrv, (HWND)window.child(), WM_SIZE, SIZE_RESTORED, MAKELPARAM(s_Size, s_Size));
+	}
+	if (!drv->supportGPUSkinning())
+		GTEST_SKIP() << "the " << testDriverName(D) << " driver has no GPU skinning";
+	const size_t logStart = log.size();
+	scope.Scene = drv->createScene(false);
+	UScene *scene = scope.Scene;
+	scene->enableLightingSystem(true);
+	scene->setAmbientGlobal(CRGBA::Black);
+	scene->setSunAmbient(CRGBA(70, 70, 70));
+	scene->setSunDiffuse(CRGBA(255, 255, 255));
+	scene->setSunDirection(CVector(-0.4f, 1.f, -0.6f).normed());
+	// the view is 3 m high at the skeleton, 5 m in front of it
+	const float distance = 5.f;
+	scene->getCam().setTransformMode(UTransformable::DirectMatrix);
+	scene->getCam().setPerspective(2.f * atanf(1.5f / distance), 1.f, 1.f, 20.f);
+	scene->getCam().lookAt(CVector(0.f, -distance, 0.f), CVector::Null);
+	CShapeBank *bank = static_cast<CSceneUser *>(scene)->getScene().getShapeBank();
+	// where a picture shows a point of the skin, x from the left, y from the top
+	const auto pixelOf = [&](const CVector &world, int &x, int &y) {
+		CMatrix view = scene->getCam().getMatrix();
+		view.invert();
+		const CVector p = scene->getCam().getFrustum().project(view * world);
+		x = (int)(p.x * (float)s_Size);
+		y = (int)((1.f - p.y) * (float)s_Size);
+	};
+	struct SMRM
+	{
+		const char *Name;
+		bool Flap;
+		bool TwoBones;
+	};
+	const SMRM mrms[] = {
+		{ "M with two Ends", false, false },
+		{ "M with two Ends and a Start of level 2", true, false },
+		{ "M on the arm, the square on the root", true, true },
+	};
+	struct SCase
+	{
+		const char *Name;
+		bool SkinnedClass;
+		bool Bound;
+	};
+	const SCase cases[] = {
+		{ "the class of skinned MRMs, on the skeleton", true, true },
+		{ "the class of skinned MRMs, alone", true, false },
+		{ "the general class, on the skeleton", false, true },
+		{ "the general class, alone", false, false },
+	};
+	for (uint k = 0; k < sizeof(mrms) / sizeof(mrms[0]); ++k)
+	{
+		const NLUT3D::CMRMTestLevels levels = NLUT3D::gpuGeomorphLevels(mrms[k].Flap, mrms[k].TwoBones);
+		// the bone of the skeleton that skins the square (M and the flap are on the arm, bone 1)
+		const uint squareBone = mrms[k].TwoBones ? 0 : 1;
+		const float n = (float)(levels.Levels.size() - 1);
+		for (uint c = 0; c < sizeof(cases) / sizeof(cases[0]); ++c)
+		{
+			const SCase &run = cases[c];
+			const std::string name = std::string(mrms[k].Name) + ", " + run.Name;
+			// (the bank lets a shape go with its last instance)
+			const std::string shapeName = toString("nl_3d_driver_it_gpu_geomorph_%u_%u.shape", k, c);
+			const std::string skeletonName = toString("nl_3d_driver_it_gpu_geomorph_%u_%u.skel", k, c);
+			bank->add(shapeName, geomorphShape(levels, run.SkinnedClass));
+			bank->add(skeletonName, geomorphSkeleton());
+			UInstance instance = scene->createInstance(shapeName);
+			ASSERT_FALSE(instance.empty()) << name;
+			USkeleton skeleton = scene->createSkeleton(skeletonName);
+			ASSERT_FALSE(skeleton.empty()) << name;
+			ASSERT_TRUE(skeleton.bindSkin(instance)) << name;
+			// the arm turned in the plane of the picture
+			skeleton.getBone(1).setRotQuat(CQuat(CAngleAxis(CVector::J, 0.4f)));
+			// the GPU skinning buffers are made by the first draw that uses them: none by the bind, nor by a frame
+			// without GPU skinning
+			double time = 0.0;
+			EXPECT_FALSE(geomorphBuiltForTheGpu(instance)) << name << ": the bind makes the GPU skinning buffers";
+			scene->enableGPUSkinning(false);
+			drv->clearBuffers(s_Background);
+			scene->animate(time);
+			scene->render();
+			drv->swapBuffers();
+			EXPECT_FALSE(geomorphBuiltForTheGpu(instance)) << name << ": a frame without GPU skinning makes the GPU skinning buffers";
+			scene->enableGPUSkinning(true);
+			time += 0.01;
+			drv->clearBuffers(s_Background);
+			scene->animate(time);
+			scene->render();
+			drv->swapBuffers();
+			EXPECT_TRUE(geomorphBuiltForTheGpu(instance)) << name << ": the geometry has no GPU skinning buffers";
+			if (!run.Bound)
+				skeleton.detachSkeletonSon(instance);
+			CSkeletonModel *skeletonModel = dynamic_cast<CSkeletonModel *>(skeleton.getObjectPtr());
+			// a point of the skin as drawn, from its place in the bind pose and its bone
+			const auto skinned = [&](const CVector &bind, uint bone) { return run.Bound ? skeletonModel->getActiveBoneSkinMatrix(bone) * bind : bind; };
+			// a frame at the level detail alpha (0 the coarsest level, 1 the finest), the GPU skinning on or off: the
+			// distance setup gives that level detail at the distance of the camera (the middle halfway, a linear one)
+			const auto draw = [&](float alpha, bool gpu, CBitmap &picture) {
+				const float finest = distance * alpha, coarsest = distance * (1.f + alpha);
+				if (run.Bound)
+					skeleton.changeMRMDistanceSetup(finest, 0.5f * (finest + coarsest), coarsest);
+				else
+					instance.changeMRMDistanceSetup(finest, 0.5f * (finest + coarsest), coarsest);
+				scene->enableGPUSkinning(gpu);
+				time += 0.01;
+				drv->clearBuffers(s_Background);
+				scene->animate(time);
+				scene->render();
+				drv->getBuffer(picture);
+				drv->swapBuffers();
+			};
+			// every stored level (its geomorph a hair from its end) and halfway through the geomorph of each level above
+			// 0, where the vertex that moves is at the place the CPU draws it: M halfway to A, or the corner of the flap
+			// at M halfway to E
+			struct SPicture
+			{
+				float Alpha;
+				const char *What;
+				CVector Start, End;
+				uint EndBone;
+			};
+			const CVector m(0.f, 0.f, 0.f), a(-1.f, 0.f, -1.f), e(0.7f, -0.3f, -0.5f);
+			std::vector<SPicture> pictures;
+			for (uint l = 0; l < levels.Levels.size(); ++l)
+			{
+				if (l == 1)
+					pictures.push_back({ 0.5f / n, "level 1 halfway", m, a, squareBone });
+				if (l == 2)
+					pictures.push_back({ 1.5f / n, "level 2 halfway", m, e, 1 });
+				pictures.push_back({ l ? ((float)l - 0.0005f) / n : 0.f, l == 0 ? "level 0" : (l == 1 ? "level 1" : "level 2"), m, m, 1 });
+			}
+			for (const SPicture &p : pictures)
+			{
+				CBitmap gpu, cpu;
+				draw(p.Alpha, true, gpu);
+				draw(p.Alpha, false, cpu);
+				const uint differing = countDiffering(gpu, cpu, 24);
+				const int over = differenceOverShare(gpu, cpu, 0.005);
+				int x, y;
+				pixelOf((skinned(p.Start, 1) + skinned(p.End, p.EndBone)) * 0.5f, x, y);
+				const int atMoving = windowDifference(gpu, cpu, x, y, 4);
+				std::cout << "  " << name << ", " << p.What << ": " << differing << " pixels differ by more than 24, the largest difference of 0.5 % of the pixels "
+				          << over << ", the largest around the vertex that moves (" << x << ", " << y << ") " << atMoving << std::endl;
+				EXPECT_LE(differing, 40u) << name << ", " << p.What << ": the GPU draws the skin otherwise than the CPU";
+				EXPECT_LE(over, 24) << name << ", " << p.What;
+				const std::string file = toString("%s_gpu_geomorph_%u_%u_%.4f", testDriverName(D), k, c, p.Alpha);
+				savePicture(gpu, file + "_gpu.tga");
+				savePicture(cpu, file + "_cpu.tga");
+			}
+			// at each level switch, the level above at the start of its geomorph and the level below at its end are the
+			// same skin: the GPU pictures of both sides (and the CPU ones)
+			for (uint s = 0; s + 1 < levels.Levels.size(); ++s)
+			{
+				const float above = ((float)s + 0.0005f) / n, below = s ? ((float)s - 0.0005f) / n : 0.f;
+				CBitmap gpuAbove, gpuBelow, cpuAbove, cpuBelow;
+				draw(above, true, gpuAbove);
+				draw(below, true, gpuBelow);
+				draw(above, false, cpuAbove);
+				draw(below, false, cpuBelow);
+				const uint gpuPop = countDiffering(gpuAbove, gpuBelow, 24), cpuPop = countDiffering(cpuAbove, cpuBelow, 24);
+				std::cout << "  " << name << ", from level " << s + 1 << " to " << s << ": " << gpuPop << " pixels change by more than 24 on the GPU, "
+				          << cpuPop << " on the CPU" << std::endl;
+				EXPECT_LE(gpuPop, 40u) << name << ", from level " << s + 1 << " to " << s << ": the GPU skin pops";
+				savePicture(gpuAbove, toString("%s_gpu_geomorph_%u_%u_switch%u_gpu_above.tga", testDriverName(D), k, c, s));
+				savePicture(gpuBelow, toString("%s_gpu_geomorph_%u_%u_switch%u_gpu_below.tga", testDriverName(D), k, c, s));
+			}
+			if (run.Bound)
+				skeleton.detachSkeletonSon(instance);
+			scene->deleteSkeleton(skeleton);
+			scene->deleteInstance(instance);
+		}
+	}
+	scene->enableGPUSkinning(true);
+	const std::vector<std::string> problems = problemLines(log.lines(logStart));
+	for (size_t i = 0; i < problems.size(); ++i)
+		std::cout << "  [" << testDriverName(D) << " GPU geomorph] " << problems[i] << std::endl;
+	EXPECT_TRUE(problems.empty());
+	log.detach();
+#endif
+}
+
 } // namespace
 
 // ***************************************************************************
@@ -5133,6 +5754,7 @@ NL_DRIVER_TEST(perMaterialClip, testPerMaterialClip)
 NL_DRIVER_TEST(perMaterialEngineVertexPrograms, testPerMaterialEngineVertexPrograms)
 NL_DRIVER_TEST(occlusionQuery, testOcclusionQuery)
 NL_DRIVER_TEST(renderTarget, testRenderTarget)
+NL_DRIVER_TEST(renderTargetsReleased, testRenderTargetsReleased)
 NL_DRIVER_TEST(compressedTextures, testCompressedTextures)
 NL_DRIVER_TEST(states, testStates)
 NL_DRIVER_TEST(streamedVertices, testStreamedVertices)
@@ -5153,3 +5775,5 @@ NL_DRIVER_TEST(multiLodBlendingLevelPass, testMultiLodBlendingLevelPass)
 NL_DRIVER_TEST(multiLodFlatCount, testMultiLodFlatCount)
 NL_DRIVER_TEST(multiLodCountBeyondLastLevel, testMultiLodCountBeyondLastLevel)
 NL_DRIVER_TEST(multiLodSlotWithoutMesh, testMultiLodSlotWithoutMesh)
+NL_DRIVER_TEST(multiLodBlendingMaterials, testMultiLodBlendingMaterials)
+NL_DRIVER_TEST(gpuGeomorph, testGPUGeomorph)
