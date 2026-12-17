@@ -170,8 +170,27 @@ export CXXFLAGS="-stdlib=libc++"
 # override the build-time value, so it also forces a configure that drops it.
 # The OpenGL3 driver is built (Driver3D = "OpenGL3"), but Auto takes the classic OpenGL driver on macOS: with
 # OpenGL 4.1 at most there is no buffer storage, and the per-buffer mode of the OpenGL3 driver is slower there.
+# The configuration tool (RyzomConfiguration in the bundle, which Ryztart
+# starts): built with the client when build-externals.sh built Qt 6 (not on
+# the old-arch VM). Qt 6.8 runs from macOS 12 on: the tool is built for that
+# version (QT_MACOS_MIN, also for crash_report), the client keeps its own.
+QT6_PREFIX="${EXTERNAL_PATH}/qt6"
+CMAKE_PREFIX="${EXTERNAL_PATH}"
+QT_CMAKE_ARGS=(-DWITH_QT5=OFF -DWITH_QT6=OFF)
+if [ -f "${QT6_PREFIX}/lib/cmake/Qt6/Qt6Config.cmake" ]; then
+	echo ">>> Qt 6 found (${QT6_PREFIX}): the configuration tool is built"
+	CMAKE_PREFIX="${EXTERNAL_PATH};${QT6_PREFIX}"
+	# LIBRESOLV: Qt Network looks for libresolv with find_library, and with
+	# WITH_STATIC_EXTERNAL nel.cmake lets it find only .a files; the SDK has a
+	# libresolv.tbd only (without it: no Qt::Network, CMake error on
+	# crash_report, which is built whenever Qt is on).
+	QT_CMAKE_ARGS=(-DWITH_QT5=OFF -DWITH_QT6=ON -DQT_MACOS_MIN=12.0 "-DLIBRESOLV=${SDK_PATH}/usr/lib/libresolv.tbd")
+else
+	echo ">>> No Qt 6 under ${QT6_PREFIX}: no configuration tool in this build"
+fi
+
 CONFIGURE_SIGNATURE_FILE="${BUILD_DIR}/.configure_signature"
-CONFIGURE_SIGNATURE="${RYZOM_CLIENT_TYPE}|${MACOS_ARCHITECTURES}|${MACOS_DEPLOYMENT_TARGET}|${CXXFLAGS}|${EXTERNAL_PATH}|${STEAM_DIR:-}|${OPENAL_MODE}|${LDFLAGS:-}|$(shasum -a 256 "${BASH_SOURCE[0]}" | cut -d' ' -f1)"
+CONFIGURE_SIGNATURE="${RYZOM_CLIENT_TYPE}|${MACOS_ARCHITECTURES}|${MACOS_DEPLOYMENT_TARGET}|${CXXFLAGS}|${EXTERNAL_PATH}|${STEAM_DIR:-}|${OPENAL_MODE}|${LDFLAGS:-}|${QT_CMAKE_ARGS[*]}|$(shasum -a 256 "${BASH_SOURCE[0]}" | cut -d' ' -f1)"
 NEED_CONFIGURE=0
 if [ "${FORCE_CONFIGURE:-0}" = "1" ] \
 	|| [ ! -f "${BUILD_DIR}/CMakeCache.txt" ] \
@@ -207,7 +226,8 @@ cmake -S "${REPO_ROOT}" -B "${BUILD_DIR}" \
 	-DCMAKE_OSX_ARCHITECTURES="${MACOS_ARCHITECTURES}" \
 	-DCMAKE_OSX_DEPLOYMENT_TARGET=${MACOS_DEPLOYMENT_TARGET} \
 	-DCMAKE_SYSTEM_IGNORE_PATH="${CMAKE_SYSTEM_IGNORE_PATH}" \
-	-DCMAKE_PREFIX_PATH="${EXTERNAL_PATH}" \
+	-DCMAKE_PREFIX_PATH="${CMAKE_PREFIX}" \
+	"${QT_CMAKE_ARGS[@]}" \
 	-DWITH_RYZOM_CLIENT=ON \
 	-DWITH_RYZOM_LIVE=ON \
 	-DFINAL_VERSION=${FINAL_VERSION} \

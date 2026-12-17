@@ -30,5 +30,6 @@ TARGET_LINK_LIBRARIES(crash_report
 
 NL_DEFAULT_PROPS(crash_report "NeL, Tools, Misc: Crash Report")
 NL_ADD_RUNTIME_FLAGS(crash_report)
+NL_QT_MACOS_MIN(crash_report)
 
 INSTALL(TARGETS crash_report RUNTIME DESTINATION ${NL_BIN_PREFIX})

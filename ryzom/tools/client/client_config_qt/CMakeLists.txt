@@ -128,4 +128,6 @@ IF (WITH_PCH)
     target_precompile_headers(ryzom_configuration_qt PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/src/stdpch.h)
 ENDIF ()
 
+NL_QT_MACOS_MIN(ryzom_configuration_qt)
+
 INSTALL(TARGETS ryzom_configuration_qt RUNTIME DESTINATION ${RYZOM_GAMES_PREFIX} COMPONENT client)
