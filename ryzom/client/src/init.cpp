@@ -1553,7 +1553,7 @@ void prelogInit()
 		FPU_CHECKER_ONCE
 
 		// Set the monitor color properties
-		if (Driver->supportMonitorColorProperties())
+		if (ClientCfg.MonitorColorControls && Driver->supportMonitorColorProperties())
 		{
 		CMonitorColorProperties monitorColor;
 		for (uint i=0; i<3; i++)
