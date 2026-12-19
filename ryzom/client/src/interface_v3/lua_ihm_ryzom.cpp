@@ -1483,38 +1483,38 @@ int CLuaIHMRyzom::getShapeIdAt(CLuaState &ls)
 
 int CLuaIHMRyzom::getGroundAtMouse(CLuaState &ls)
 {
+	// Returns x, y, z of the ground under the mouse, or nothing when the mouse is outside of the window
+	// or points at no ground (sky, border of the map): the intersection is not computed then.
 	sint32 x, y;
 	CTool::getMousePos(x, y);
 
-	if (CTool::isInScreen(x, y))
-	{
-		float cursX, cursY;
-		cursX = x / (float) CTool::getScreenWidth();
-		cursY = y / (float) CTool::getScreenHeight();
-		CMatrix camMatrix = MainCam.getMatrix();
-		NL3D::CFrustum camFrust = MainCam.getFrustum();
-		NL3D::CViewport viewport = Driver->getViewport();
-		// Get the Ray made by the mouse.
-		CTool::CWorldViewRay worldViewRay;
-		worldViewRay.OnMiniMap = false;
-		worldViewRay.Valid = true;
-		viewport.getRayWithPoint(cursX, cursY, worldViewRay.Origin, worldViewRay.Dir, camMatrix, camFrust);
-		worldViewRay.Dir.normalize();
-		worldViewRay.Right = camMatrix.getI().normed();
-		worldViewRay.Up = camMatrix.getK().normed();
-		CVector sceneInter;
-		CTool::TRayIntersectionType rayInterType = CTool::computeLandscapeRayIntersection(worldViewRay, sceneInter);
+	if (!CTool::isInScreen(x, y))
+		return 0;
 
-		ls.push(sceneInter.x);
-		ls.push(sceneInter.y);
-		ls.push(sceneInter.z);
-	}
-	else
-	{
-		ls.push(0);
-		ls.push(0);
-		ls.push(0);
-	}
+	float cursX, cursY;
+	cursX = x / (float) CTool::getScreenWidth();
+	cursY = y / (float) CTool::getScreenHeight();
+	CMatrix camMatrix = MainCam.getMatrix();
+	NL3D::CFrustum camFrust = MainCam.getFrustum();
+	NL3D::CViewport viewport = Driver->getViewport();
+	// Get the Ray made by the mouse.
+	CTool::CWorldViewRay worldViewRay;
+	worldViewRay.OnMiniMap = false;
+	worldViewRay.Valid = true;
+	viewport.getRayWithPoint(cursX, cursY, worldViewRay.Origin, worldViewRay.Dir, camMatrix, camFrust);
+	worldViewRay.Dir.normalize();
+	worldViewRay.Right = camMatrix.getI().normed();
+	worldViewRay.Up = camMatrix.getK().normed();
+	CVector sceneInter(0.f, 0.f, 0.f);
+	CTool::TRayIntersectionType rayInterType = CTool::computeLandscapeRayIntersection(worldViewRay, sceneInter);
+
+	if (rayInterType == CTool::NoIntersection
+		|| !isValidDouble(sceneInter.x) || !isValidDouble(sceneInter.y) || !isValidDouble(sceneInter.z))
+		return 0;
+
+	ls.push(sceneInter.x);
+	ls.push(sceneInter.y);
+	ls.push(sceneInter.z);
 
 	return 3;
 }
@@ -2800,6 +2800,20 @@ int CLuaIHMRyzom::setupShape(CLuaState &ls)
 	return 1;
 }
 
+// Applies a value a script gave as text ("12.5" absolute, "+0.5" relative) to one axis of a shape
+static void applyShapeAxis(const std::string &text, float &axis)
+{
+	float v;
+	bool relative;
+	if (!getShapeFloatFromString(text, v, relative))
+		return;
+
+	if (relative)
+		axis += v;
+	else
+		axis = v;
+}
+
 int CLuaIHMRyzom::moveShape(CLuaState &ls)
 {
 	const char* funcName = "moveShape";
@@ -2813,55 +2827,10 @@ int CLuaIHMRyzom::moveShape(CLuaState &ls)
 
 	CVector pos = EntitiesMngr.getInstancePos(idx);
 
-	string x = ls.toString(2);
-	string y = ls.toString(3);
-	string z = ls.toString(4);
-
-	float move_x = 0;
-	float move_y = 0;
-	float move_z = 0;
-
-	if (!x.empty())
-	{
-		if (x[0] == '+')
-		{
-			fromString(x.substr(1), move_x);
-			pos.x += move_x;
-		}
-		else
-		{
-			fromString(x, move_x);
-			pos.x = move_x;
-		}
-	}
-
-	if (!y.empty())
-	{
-		if (y[0] == '+')
-		{
-			fromString(y.substr(1), move_y);
-			pos.y += move_y;
-		}
-		else
-		{
-			fromString(y, move_y);
-			pos.y = move_y;
-		}
-	}
-
-	if (!z.empty())
-	{
-		if (z[0] == '+')
-		{
-			fromString(z.substr(1), move_z);
-			pos.z += move_z;
-		}
-		else
-		{
-			fromString(z, move_z);
-			pos.z = move_z;
-		}
-	}
+	// a value that is not a finite number leaves its axis as it is
+	applyShapeAxis(ls.toString(2), pos.x);
+	applyShapeAxis(ls.toString(3), pos.y);
+	applyShapeAxis(ls.toString(4), pos.z);
 
 	if (EntitiesMngr.setInstancePos(idx, pos))
 		ls.push(1);
@@ -2884,55 +2853,10 @@ int CLuaIHMRyzom::rotateShape(CLuaState &ls)
 
 	CVector rot = EntitiesMngr.getInstanceRot(idx);
 
-	string x = ls.toString(2);
-	string y = ls.toString(3);
-	string z = ls.toString(4);
-
-	float rot_x = 0;
-	float rot_y = 0;
-	float rot_z = 0;
-
-	if (!x.empty())
-	{
-		if (x[0] == '+')
-		{
-			fromString(x.substr(1), rot_x);
-			rot.x += rot_x;
-		}
-		else
-		{
-			fromString(x, rot_x);
-			rot.x = rot_x;
-		}
-	}
-
-	if (!y.empty())
-	{
-		if (y[0] == '+')
-		{
-			fromString(y.substr(1), rot_y);
-			rot.y += rot_y;
-		}
-		else
-		{
-			fromString(y, rot_y);
-			rot.y = rot_y;
-		}
-	}
-
-	if (!z.empty())
-	{
-		if (z[0] == '+')
-		{
-			fromString(z.substr(1), rot_z);
-			rot.z += rot_z;
-		}
-		else
-		{
-			fromString(z, rot_z);
-			rot.z = rot_z;
-		}
-	}
+	// a value that is not a finite number leaves its axis as it is
+	applyShapeAxis(ls.toString(2), rot.x);
+	applyShapeAxis(ls.toString(3), rot.y);
+	applyShapeAxis(ls.toString(4), rot.z);
 
 	if (EntitiesMngr.setInstanceRot(idx, rot))
 		ls.push(1);
