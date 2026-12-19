@@ -710,6 +710,14 @@ bool CClientChatManager::isChatMessageReady(const CChatMsgNode &chatMessage)
 				return false;
 		return true;
 	}
+	if (CHAT_MESSAGE::isRevision(message))
+	{
+		// A revision waits for its message too.
+		for (std::list<CChatMsgNode>::const_iterator it = _ChatBuffer.begin(); it != _ChatBuffer.end(); ++it)
+			if (it->UseSharedMessage && it->SharedMessage.MessageId == message.Parts.back().RevisionValue.MessageId)
+				return false;
+		return true;
+	}
 
 	// Shared items carry receiver string ids; wait until their names are known.
 	STRING_MANAGER::CStringManagerClient *stringManager = STRING_MANAGER::CStringManagerClient::instance();
@@ -746,6 +754,11 @@ void CClientChatManager::displayChatMessage(const CChatMsgNode &chatMessage, ICh
 	if (CHAT_MESSAGE::isReaction(chatMessage.SharedMessage))
 	{
 		getChatTextMngr().applyReaction(chatMessage.SharedMessage);
+		return;
+	}
+	if (CHAT_MESSAGE::isRevision(chatMessage.SharedMessage))
+	{
+		getChatTextMngr().applyRevision(chatMessage.SharedMessage);
 		return;
 	}
 	const CChatGroup::TGroupType chatMode = (CChatGroup::TGroupType)chatMessage.ChatMode;

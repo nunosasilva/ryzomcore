@@ -114,10 +114,34 @@ class IosDispatcher(RyzomService):
 	def runEGSCommand(self, command):
 		return self.runServiceCommand("egs", command)
 
+	def gameText(self, message, text):
+		# Text of a message of Zulip as the game reads it
+		text = self.convert_zulip_upload_links_for_game(text)
+		if message.channel != "player":
+			# The IOS resolves @Name
+			text = ZULIP_MENTION.sub(lambda found: found.group(1) or "@"+found.group(4), text)
+		return text
+
+	def sendEdit(self, message):
+		# The new text of a message of Zulip, then its translations: the IOS replaces the message it knows
+		if message.source != "zulip" or not message.chat.get("edit_of") or message.channel_id is None:
+			return None
+		text = message.text if message.translated_lang == "WK" else message.translation
+		if not text:
+			return None
+		return self.runIOSCommand("bridgeEdit "+" ".join([message.chat["edit_of"],
+			"-" if message.translated_lang == "WK" else message.translated_lang.lower(),
+			self.encodeChatText(self.gameText(message, text))]))
+
+	def sendDelete(self, message):
+		return self.runIOSCommand("bridgeDelete "+message.chat["delete"]["message_id"])
+
 	def sendStructured(self, message):
 		if message.source == "ios" and message.translated_lang == "WK":
 			return True
 		chat = message.chat
+		if chat.get("edit"):
+			return self.sendEdit(message)
 		message_id = chat.get("message_id", "")
 		if message.translated_lang != "WK" and not message_id:
 			external_id = chat.get("external_id", "")
@@ -146,16 +170,12 @@ class IosDispatcher(RyzomService):
 		text = message.text if message.translated_lang == "WK" else message.translation
 		if not text:
 			return None
-		if message.source == "zulip":
-			text = self.convert_zulip_upload_links_for_game(text)
 		channel = chat.get("channel", message.channel_id)
 		if message.source == "zulip":
+			text = self.gameText(message, text)
 			if message.channel == "player":
 				# The IOS knows a character by its full name
 				channel += self.domain
-			else:
-				# The IOS resolves @Name
-				text = ZULIP_MENTION.sub(lambda found: found.group(1) or "@"+found.group(4), text)
 		arguments = [
 			self.encodeChatText(message.sender),
 			self.encodeChatText(channel),
@@ -181,6 +201,8 @@ class IosDispatcher(RyzomService):
 		if m.chat.get("reaction"):
 			# Game reactions were already delivered in game.
 			return self.sendReaction(m) if m.source == "zulip" else True
+		if m.chat.get("delete"):
+			return self.sendDelete(m) if m.source == "zulip" else True
 		if m.chat:
 			return self.sendStructured(m)
 		if not m.sender or not m.source_lang or not m.translated_lang or m.channel_id is None:

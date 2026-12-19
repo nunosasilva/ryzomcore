@@ -126,6 +126,37 @@ static bool isTellParticipant(const CChatManager::CMessageHistoryEntry &original
 }
 
 //-----------------------------------------------
+//	isLanguagePrefix
+//
+//-----------------------------------------------
+// True when text holds ":xx:" at pos, xx being a language code of the string manager.
+// An emoji name of two characters (":+1:", ":ok:") is no language prefix.
+template <class T> static bool isLanguagePrefix(const T &text, typename T::size_type pos)
+{
+	if (pos + 3 >= text.size() || text[pos] != ':' || text[pos + 3] != ':' ||
+		text[pos + 1] > 127 || text[pos + 2] > 127)
+		return false;
+	std::string code;
+	code += (char)text[pos + 1];
+	code += (char)text[pos + 2];
+	for (uint i = 0; i < CStringManager::NB_LANGUAGES; ++i)
+		if (SM->getLanguageCodeString((CStringManager::TLanguages)i) == code)
+			return true;
+	return false;
+}
+
+//-----------------------------------------------
+//	routedLanguage
+//
+//-----------------------------------------------
+// Language of the prefix of a message of the bridge that players of its language get untranslated.
+// A language the game does not have is routed like "wk": to nobody, the players get its translations.
+static std::string routedLanguage(const std::string &language)
+{
+	return isLanguagePrefix(":" + language + ":", 0) ? language : std::string("wk");
+}
+
+//-----------------------------------------------
 //	newMessageId
 //
 //-----------------------------------------------
@@ -571,8 +602,8 @@ CChatManager::CMessageHistoryEntry *CChatManager::findMessage(const std::string 
 //-----------------------------------------------
 CChatManager::CMessageHistoryEntry *CChatManager::rememberMessage(const CChatMessage &message)
 {
-	// Reactions are neither quoted nor exported.
-	if (message.MessageId.empty() || CHAT_MESSAGE::isReaction(message))
+	// Reactions and revisions are neither quoted nor exported.
+	if (message.MessageId.empty() || CHAT_MESSAGE::isReaction(message) || CHAT_MESSAGE::isRevision(message))
 		return NULL;
 	CMessageHistoryEntry *existing = findMessage(message.MessageId);
 	if (existing)
@@ -725,6 +756,9 @@ void CChatManager::logSharedMessage(const CChatMessage &message, const std::stri
 			base64::encode(reaction.Emoji).c_str(), reaction.Remove ? "remove" : "add");
 		return;
 	}
+	// Revisions come from the bridge.
+	if (CHAT_MESSAGE::isRevision(message))
+		return;
 	// A dropped tell is quoted to nobody but its sender. Looked up before this message is remembered,
 	// which can push the quoted one out of the history.
 	const CMessageHistoryEntry *quoted = message.Quote.MessageId.empty() ? NULL : findMessage(message.Quote.MessageId);
@@ -1290,7 +1324,7 @@ void CChatManager::checkNeedDeeplize( const TDataSetRow& sender, const ucstring&
 
 			if (controlPrefix) // Sent directly when prefixed by '>', it's the anti-translation code
 			{
-				if (grpId == CEntityId::Unknown && ucstr.length() > 5 && ucstr[1] == ':' && ucstr[4] == ':') // check lang prefix only for chat()
+				if (grpId == CEntityId::Unknown && ucstr.length() > 5 && isLanguagePrefix(ucstr, 1)) // check lang prefix only for chat()
 				{
 					string usedLang = ucstr.toString().substr(2, 2);
 					if (usedLang == receiverLang && !client.dontReceiveTranslation(usedLang))
@@ -1336,7 +1370,7 @@ void CChatManager::checkNeedDeeplize( const TDataSetRow& sender, const ucstring&
 	{
 		if (controlPrefix) // direct, no translation
 			chatInGroup( grpId, ucstr.substr(1), sender );
-		else if (ucstr.length() > 5 && ucstr[1] == ':' && ucstr[4] == ':' &&
+		else if (ucstr.length() > 5 && isLanguagePrefix(ucstr, 1) &&
 			(!EnableDeepL || !_SharedMessage || _SharedMessage->Parts[0].Type == CChatMessagePart::Text)) // Already have filter
 			chatInGroup( grpId, ucstr, sender );
 		else
@@ -1516,7 +1550,7 @@ void CChatManager::chat( const TDataSetRow& sender, const ucstring& ucstr, bool 
 						startPos = 1;
 						rtzText = rtzText.substr(1);
 						string::size_type endOfOriginal = rtzText.find("}@{");
-						if (rtzText.size() > 4 && rtzText[0] == ':' && rtzText[3] == ':')
+						if (rtzText.size() > 4 && isLanguagePrefix(rtzText, 0))
 						{
 							if (rtzText[4] == '{')
 								isTranslation = true;
@@ -1611,7 +1645,7 @@ void CChatManager::chat( const TDataSetRow& sender, const ucstring& ucstr, bool 
 						startPos = 1;
 						rtzText = rtzText.substr(1);
 						string::size_type endOfOriginal = rtzText.find("}@{");
-						if (rtzText.size() > 4 && rtzText[0] == ':' && rtzText[3] == ':')
+						if (rtzText.size() > 4 && isLanguagePrefix(rtzText, 0))
 						{
 							if (rtzText[4] == '{')
 								isTranslation = true;
@@ -1710,7 +1744,7 @@ void CChatManager::chat( const TDataSetRow& sender, const ucstring& ucstr, bool 
 						{
 							rtzText = rtzText.substr(startPos);
 							string::size_type endOfOriginal = rtzText.find("}@{");
-							if (rtzText.size() > 4 && rtzText[0] == ':' && rtzText[3] == ':')
+							if (rtzText.size() > 4 && isLanguagePrefix(rtzText, 0))
 							{
 								if (rtzText[4] == '{')
 									isTranslation = true;
@@ -2053,7 +2087,7 @@ void CChatManager::chatInGroup( TGroupId& grpId, const ucstring& ucstr, const TD
 		uint8 startPos = 0;
 		string usedlang = "";
 		string str = ucstr.toString();
-		if (EnableDeepL && str.length() > 4 && str[0] == ':' && str[3] == ':') // check lang prefix
+		if (EnableDeepL && str.length() > 4 && isLanguagePrefix(str, 0)) // check lang prefix
 		{
 			usedlang = str.substr(1, 2);
 			startPos = 4;
@@ -2173,7 +2207,7 @@ void CChatManager::farChatInGroup(TGroupId &grpId, uint32 homeSessionId, const u
 
 		uint8 startPos = 0;
 		string usedlang;
-		if (EnableDeepL && text.length() > 4 && text[0] == ':' && text[3] == ':') // check lang prefix
+		if (EnableDeepL && text.length() > 4 && isLanguagePrefix(text, 0)) // check lang prefix
 		{
 			usedlang = text.toString().substr(1, 2);
 			startPos = 4;
@@ -2983,7 +3017,7 @@ void CChatManager::sendFarChat(const string &name, const ucstring& ucstr, const 
 		uint8 startPos = 0;
 		string usedlang;
 		ucstring text = ucstr;
-		if (EnableDeepL && ucstr.length() > 4 && ucstr[0] == ':' && ucstr[3] == ':') // check lang prefix
+		if (EnableDeepL && ucstr.length() > 4 && isLanguagePrefix(ucstr, 0)) // check lang prefix
 		{
 			usedlang = ucstr.toString().substr(1, 2);
 			text = ucstr.substr(4);
@@ -3048,6 +3082,124 @@ bool CChatManager::bridgeReaction(const std::string &sender, const std::string &
 	}
 	sendFarChat(sender, sharedMessageLogText(message),
 		channel.compare(0, 4, "dyn:") == 0 ? channel.substr(4) : channel);
+	return true;
+}
+
+//-----------------------------------------------
+//	bridgeRevision
+//
+//-----------------------------------------------
+bool CChatManager::bridgeRevision(const std::string &messageId, bool deleted,
+	const std::string &targetLanguage, const ucstring &text)
+{
+	// Only a message that came from the bridge is revised by it.
+	CMessageHistoryEntry *entry = findMessage(messageId);
+	if (!entry || entry->ExternalId.empty() || entry->Message.SenderId != CEntityId::Unknown)
+		return false;
+	const std::string channel = entry->Channel;
+	const std::string sender = entry->Message.SenderName.toUtf8();
+	const bool tell = channel.compare(0, 5, "tell:") == 0;
+
+	CChatMessage revision;
+	revision.MessageId = newMessageId();
+	revision.SenderName = entry->Message.SenderName;
+	revision.Timestamp = CTime::getSecondsSince1970();
+	revision.SourceLanguage = entry->Message.SourceLanguage;
+	CChatMessagePart reference;
+	reference.Type = CChatMessagePart::Revision;
+	reference.RevisionValue.MessageId = messageId;
+	reference.RevisionValue.Deleted = deleted;
+
+	// The new content of the message as the history keeps it.
+	CChatMessage content = entry->Message;
+	// What a client without revisions shows as a new line.
+	ucstring routed;
+	if (deleted)
+	{
+		if (!targetLanguage.empty() || !text.empty())
+			return false;
+		routed = ucstring("(message deleted)");
+	}
+	else
+	{
+		if (text.empty() || text.size() > CHAT_MESSAGE::MaxSerializedSize / sizeof(ucchar))
+			return false;
+		if (targetLanguage.empty())
+		{
+			content.Parts.clear();
+			content.Mentions.clear();
+			content.NoBubble = false;
+			CChatMessagePart original;
+			original.TextValue = text;
+			content.Parts.push_back(original);
+			if (!tell && text.size() <= CHAT_MESSAGE::MaxTextLength)
+			{
+				// Same rule as for a new message of the bridge.
+				CHAT_MESSAGE::stripNoBubble(content);
+				content.MentionHomeSessionId = IService::getInstance()->getShardId();
+				content.ResolveMentions = true;
+				resolveChatMentions(content);
+			}
+			routed = content.AllowTranslation ?
+				ucstring::makeFromUtf8(":" + routedLanguage(content.SourceLanguage) + ": " + text.toUtf8()) : text;
+		}
+		else
+		{
+			// The translation of the content set by the edit before.
+			if (targetLanguage.size() != 2 || !content.AllowTranslation || targetLanguage == content.SourceLanguage ||
+				content.Parts.size() != 1 || content.Parts[0].Type != CChatMessagePart::Text)
+				return false;
+			revision.TranslationLanguage = targetLanguage;
+			CChatMessagePart translated;
+			translated.TextValue = text;
+			revision.TranslatedParts.push_back(translated);
+			revision.TranslatedParts.push_back(reference);
+			routed.fromUtf8(":" + targetLanguage + ":{:" + content.SourceLanguage + ": " +
+				sharedMessageLogText(content).toUtf8() + "}@{ " + text.toUtf8());
+		}
+		revision.AllowTranslation = content.AllowTranslation;
+		revision.MentionHomeSessionId = content.MentionHomeSessionId;
+		revision.ResolveMentions = content.ResolveMentions;
+		revision.Parts = content.Parts;
+		revision.Mentions = content.Mentions;
+	}
+	revision.Parts.push_back(reference);
+	if (!revision.isValid() || !content.isValid())
+		return false;
+	CMemStream serialized;
+	serialized.serial(revision);
+	if (serialized.length() > CHAT_MESSAGE::MaxSerializedSize)
+		return false;
+
+	// A later quote or translation uses the new content.
+	entry->Message.Parts = content.Parts;
+	entry->Message.Mentions = content.Mentions;
+	entry->Message.NoBubble = content.NoBubble;
+	entry->Message.MentionHomeSessionId = content.MentionHomeSessionId;
+	entry->Message.ResolveMentions = content.ResolveMentions;
+
+	{
+		// Same audience as the revised message, like a reaction.
+		CSharedMessageScope scope(_SharedMessage, revision);
+		if (tell)
+		{
+			const std::set<CEntityId> players = entry->Receivers;
+			for (std::set<CEntityId>::const_iterator it = players.begin(); it != players.end(); ++it)
+				bridgeTell(sender, IOS->getCharInfos(*it), routed);
+		}
+		else
+			sendFarChat(sender, routed, channel.compare(0, 4, "dyn:") == 0 ? channel.substr(4) : channel);
+	}
+
+	if (deleted)
+	{
+		// A deleted message is not quoted, translated or reacted to any more.
+		// Its id leaves _MessageHistoryOrder when it gets to the front.
+		std::map<std::string, std::string>::iterator mapped = _ExternalMessageIds.find(entry->ExternalId);
+		if (mapped != _ExternalMessageIds.end() && mapped->second == messageId)
+			_ExternalMessageIds.erase(mapped);
+		_MessageHistory.erase(messageId);
+	}
 	return true;
 }
 
@@ -3244,7 +3396,7 @@ bool CChatManager::bridgeChat(const std::string &sender, const std::string &chan
 		routed.fromUtf8(":" + targetLanguage + ":{:" + sourceLanguage + ": " +
 			sharedMessageLogText(message).toUtf8() + "}@{ " + text.toUtf8());
 	else if (message.AllowTranslation)
-		routed.fromUtf8(":" + sourceLanguage + ": " + text.toUtf8());
+		routed.fromUtf8(":" + routedLanguage(sourceLanguage) + ": " + text.toUtf8());
 	else
 		routed = text;
 
@@ -4231,10 +4383,11 @@ ucstring CChatManager::filterClientInput(ucstring &text, bool trimBeginning, boo
 	while (trimEnd && text.size() > 0 && (*(text.rbegin()) == ' ' || *(text.rbegin()) == '\t'))
 		text.resize(text.size()-1);
 
-	if (trimBeginning && pos+3 < text.size() && text[pos] == ':' && text[pos+3] == ':')
+	// A player cannot write a language prefix (":de:", ">:de:"), an emoji like ":+1:" stays whole
+	if (trimBeginning && isLanguagePrefix(text, pos))
 		++pos;
 
-	if (trimBeginning && pos+1 < text.size() && text[pos] == '>' && text[pos+1] == ':')
+	if (trimBeginning && pos < text.size() && text[pos] == '>' && isLanguagePrefix(text, pos + 1))
 		pos += 2;
 
 	// copy string, removing multi white space between words
