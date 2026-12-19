@@ -945,47 +945,38 @@ bool CEntityManager::setupInstance(uint32 idx, const vector<string> &keys, const
 		else if (param == "move x" || param == "move y" || param == "move z")
 		{
 			float v;
+			bool relative;
 			CVector pos = getInstancePos(idx);
 			
-			if (getRelativeFloatFromString(values[i], v))
-			{
-				updateVector(param, pos, v, true);
-			}
-			else
-			{
-				updateVector(param, pos, v, false);
-			}
+			// a value that is not a finite number leaves the shape as it is
+			if (!getShapeFloatFromString(values[i], v, relative))
+				continue;
+			updateVector(param, pos, v, relative);
 			setInstancePos(idx, pos);
 		}
 		else if (param == "rot x" || param == "rot y" || param == "rot z")
 		{
 			
 			float v;
+			bool relative;
 			CVector rot = getInstanceRot(idx);
 			
-			if (getRelativeFloatFromString(values[i], v))
-			{
-				updateVector(param, rot, v, true);
-			}
-			else
-			{
-				updateVector(param, rot, v, false);
-			}
+			// a value that is not a finite number leaves the shape as it is
+			if (!getShapeFloatFromString(values[i], v, relative))
+				continue;
+			updateVector(param, rot, v, relative);
 			setInstanceRot(idx, rot);
 		}
 		else if (param == "scale x" || param == "scale y" || param == "scale z")
 		{
 			float v;
+			bool relative;
 			CVector scale = instance.getScale();
 			
-			if (getRelativeFloatFromString(values[i], v))
-			{
-				updateVector(param, scale, v, true);
-			}
-			else
-			{
-				updateVector(param, scale, v, false);
-			}
+			// a value that is not a finite number leaves the shape as it is
+			if (!getShapeFloatFromString(values[i], v, relative))
+				continue;
+			updateVector(param, scale, v, relative);
 			instance.setScale(scale);
 		}
 		
@@ -1001,14 +992,12 @@ bool CEntityManager::setupInstance(uint32 idx, const vector<string> &keys, const
 			
 			CVector size = CVector(width, depth, height);
 			float v;
-			if (getRelativeFloatFromString(values[i], v))
-			{
-				updateVector(param, size, v, true);
-			}
-			else
-			{
-				updateVector(param, size, v, false);
-			}
+			bool relative;
+
+			// a value that is not a finite number leaves the shape as it is
+			if (!getShapeFloatFromString(values[i], v, relative))
+				continue;
+			updateVector(param, size, v, relative);
 			primitive->setSize(size.x, size.y);
 			primitive->setHeight(size.z);
 		}
@@ -1016,8 +1005,13 @@ bool CEntityManager::setupInstance(uint32 idx, const vector<string> &keys, const
 		{
 			CVector pos = instance.getPos();
 			float v;
+			bool relative;
 			
-			if (getRelativeFloatFromString(values[i], v))
+			// a value that is not a finite number leaves the collision as it is
+			if (!getShapeFloatFromString(values[i], v, relative))
+				continue;
+
+			if (relative)
 			{
 				updateVector(param, _ShapeInstances[idx].PrimRelativePos, v, false);
 			}
@@ -1035,21 +1029,17 @@ bool CEntityManager::setupInstance(uint32 idx, const vector<string> &keys, const
 		else if (param == "col orientation")
 		{
 			double orient = primitive->getOrientation(dynamicWI);
-			double v = 0.f;
+			float v;
+			bool relative;
 			
-			if (values[i].empty())
+			// a value that is not a finite number leaves the collision as it is
+			if (!getShapeFloatFromString(values[i], v, relative))
 				continue;
 			
-			if (values[i][0] == '+')
-			{
-				fromString(values[i].substr(1), v);
+			if (relative)
 				orient += v;
-			}
 			else
-			{
-				fromString(values[i], v);
 				orient = v;
-			}
 			
 			primitive->setOrientation(orient, dynamicWI);
 		}

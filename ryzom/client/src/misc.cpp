@@ -1664,6 +1664,21 @@ bool getRelativeFloatFromString(const std::string src, float &dst)
 	return false;
 }
 
+bool getShapeFloatFromString(const std::string &src, float &dst, bool &relative)
+{
+	dst = 0;
+	relative = !src.empty() && src[0] == '+';
+	if (src.empty())
+		return false;
+
+	if (!fromString(relative ? src.substr(1) : src, dst) || !isValidDouble(dst))
+	{
+		dst = 0;
+		return false;
+	}
+	return true;
+}
+
 void updateVector(const string part, CVector &dst, float value, bool add /* = false */)
 {
 	string p = part;

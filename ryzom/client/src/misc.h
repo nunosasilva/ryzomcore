@@ -184,6 +184,9 @@ std::string getStringCategory(const std::string &src, std::string &dest, bool al
 std::string getStringCategoryIfAny(const std::string &src, std::string &dest);
 
 bool getRelativeFloatFromString(const std::string src, float &dst);
+// Reads a number that a script gave as text for a shape: "12.5" is absolute, "+0.5" is relative.
+// False when the text is empty, is not a number or is not finite (nan, inf): the caller then keeps its value.
+bool getShapeFloatFromString(const std::string &src, float &dst, bool &relative);
 void updateVector(const std::string part, NLMISC::CVector &dst, float value, bool add = false);
 
 // Number of shortcut

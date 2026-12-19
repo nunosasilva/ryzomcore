@@ -36,8 +36,32 @@ function SceneEditor:reset(no_get_html)
 end
 
 function SceneEditor:show_menu()
-	if (rightClick) then
+	if rightClick then
+		if self.hideMenu == nil then
 		SceneEditor:launch_menu()
+		else
+			self.hideMenu = nil
+		end
+	end
+end
+
+function SceneEditor:setTopWindowShapeList()
+	setOnDraw(getUI("ui:interface:game_context_menu"), "")
+	setOnDraw(getUI("ui:interface:ark_scene_editor_edit_menu"), "")
+	getUI("ui:interface:game_context_menu").active=false
+	getUI("ui:interface:ark_scene_editor_edit_menu").active=false
+	setTopWindow(getUI("ui:interface:arkpowo_preview_shape"))
+end
+
+-- after a shape was added from the list: when the mouse button is up again, the shape follows the mouse
+function SceneEditor:moveTimerUpdate(shape, new_shape_id)
+	if nltime.getLocalTime() >= self.move_timer then
+		local d, mx, my = getMouseDown()
+		if d == false then
+			self.repeatAdd = shape
+			setOnDraw(getUI("ui:interface:arkpowo_preview_shape"), "")
+			setOnDraw(getUI("ui:interface:ark_scene_editor"), "SceneEditor:move("..new_shape_id..", 'xysnap')")
+		end
 	end
 end
 
@@ -112,23 +136,51 @@ function arcc_tools_check_rclick()
 	end
 end
 
+-- true for a number that a shape can take: not nan, not inf and inside the world
+function SceneEditor:is_valid_number(v)
+	return type(v) == "number" and v == v and v > -1000000 and v < 1000000
+end
+
+-- Ground under the mouse, or nil when the mouse points at no ground (sky, border of the map, outside of the window).
+-- A client before this fix gives random numbers or 0, 0, 0 then.
+function SceneEditor:get_ground_at_mouse()
+	local x, y, z = getGroundAtMouse()
+	if not (self:is_valid_number(x) and self:is_valid_number(y) and self:is_valid_number(z)) then
+		return nil
+	end
+	if x == 0 and y == 0 and z == 0 then
+		return nil
+	end
+	return x, y, z
+end
+
 function SceneEditor:move(id, axe)
-	local d, mx, my = getMouseDown()
+	-- right click: stop placing and remove the shape
+	local d, mx, my = getMouseRightDown()
+	if d then
+		self.repeatAdd = nil
+		SceneEditor:removeShape(id)
+	else
+		d, mx, my = getMouseDown()
+	end
+
 	if d then
 		setOnDraw(getUI("ui:interface:ark_scene_editor"), "")
 		SceneEditor:set_modified(id)
 		self:get_html("Moved")
 	else
-		local x,y,z = getGroundAtMouse()
-		if axe == "x" then moveShape(id, tostring(x), "+0", "+0") end
-		if axe == "y" then moveShape(id, "+0", tostring(y), "+0") end
+		local x,y,z = self:get_ground_at_mouse()
+		-- no ground under the mouse: the shape stays where it is in this frame
+		local ground = x ~= nil
+		if axe == "x" and ground then moveShape(id, tostring(x), "+0", "+0") end
+		if axe == "y" and ground then moveShape(id, "+0", tostring(y), "+0") end
 		if axe == "z" then
 			mx, my = getMousePos()
 			moveShape(id, "+0", "+0", "+"..tostring((my-ARK_SHAPE_LATEST_Y)/100))
 			ARK_SHAPE_LATEST_Y = my
 		end
-		if axe == "xysnap" then moveShape(id, tostring(x), tostring(y), tostring(z)) end
-		if axe == "xy" then moveShape(id, tostring(x), tostring(y), "+0") end
+		if axe == "xysnap" and ground then moveShape(id, tostring(x), tostring(y), tostring(z)) end
+		if axe == "xy" and ground then moveShape(id, tostring(x), tostring(y), "+0") end
 		if axe == "player" then
 			x, y, z = getPlayerPos()
 			moveShape(id, tostring(x), tostring(y), tostring(z))
@@ -212,17 +264,19 @@ function SceneEditor:col_move(id, axe)
 		self:set_modified(id)
 		self:get_html("Updated")
 	else
-		local x,y,z = getGroundAtMouse()
+		local x,y,z = self:get_ground_at_mouse()
+		-- no ground under the mouse: the collision stays where it is in this frame
+		local ground = x ~= nil
 		local setup = {}
-		if axe == "x" then setup["col pos x"]=tostring(x) end
-		if axe == "y" then setup["col pos y"]=tostring(y) end
+		if axe == "x" and ground then setup["col pos x"]=tostring(x) end
+		if axe == "y" and ground then setup["col pos y"]=tostring(y) end
 		if axe == "z" then
 			mx, my = getMousePos()
 			setup["col pos z"]="+"..tostring((my-ARK_SHAPE_LATEST_Y)/100)
 			ARK_SHAPE_LATEST_X = mx
 			ARK_SHAPE_LATEST_Y = my
 		end
-		if axe == "xy" then setup["col pos x"]=tostring(x); setup["col pos y"]=tostring(y)  end
+		if axe == "xy" and ground then setup["col pos x"]=tostring(x); setup["col pos y"]=tostring(y)  end
 		if axe == "shape" then
 			x, y, z = getShapePos(id)
 			setup["col pos x"]=tostring(x)
@@ -334,7 +388,7 @@ end
 
 function SceneEditor:add(shape)
 	if self.LastEditedGroup == nil then
-		self:get_html("<font color=\"#aa00000\">"..self.T["no_selected_group"].."</font>\", \"000000\"")
+		self:get_html('<font color="#aa00000">'..self.T["no_selected_group"]..'</font>', '000000')
 	end
 	local new_shape = {}
 	new_shape.file = shape
@@ -524,20 +578,34 @@ function pairsByKeys(t, f)
 end
 
 function SceneEditor:show_shape_list()
-	local ui = getUI("ui:interface:ark_list_of_shapes")
-		local need_setup = ui == nil
-		if need_setup then
-			WebBrowser:openWindow("ark_list_of_shapes", self.baseUrl..'_ListShapes')
-			ui = getUI("ui:interface:ark_list_of_shapes")
-			ui.pop_min_w = 400
-			ui.w = 400
-			getUI("ui:interface:ark_list_of_shapes:browser:header_opened:browse_redo").active=false
-			getUI("ui:interface:ark_list_of_shapes:browser:header_opened:browse_undo").active=false
-			getUI("ui:interface:ark_list_of_shapes:browser:header_opened:browse_refresh").active=false
-			getUI("ui:interface:ark_list_of_shapes:browser:header_opened:browse_home").active=false
-		else
-			ui.active = true
+	addSearchPathUser()
+	-- clients with getPathContent(path, recurse) also list the subfolders of user/,
+	-- older clients reject the second argument and only list user/ itself
+	local ok, files = pcall(getPathContent, "user", true)
+	if not ok then
+		files = getPathContent("user")
 		end
+	table.sort(files)
+	local user_shape_files = "&user_shape_files="
+	local user_ps_files = "&user_ps_files="
+	local seen = {}
+	for k, v in pairs(files) do
+		local shortFilename = nlfile.getFilename(v)
+		local ext = string.lower(nlfile.getExtension(v))
+		-- the same file name in two subfolders: the client loads only one, list it once
+		if not seen[string.lower(shortFilename)] then
+			seen[string.lower(shortFilename)] = true
+			if ext == "shape" then
+				user_shape_files = user_shape_files .. string.sub(shortFilename, 0, string.len(shortFilename)-6) .. "|"
+			end
+			if ext == "ps" then
+				user_ps_files = user_ps_files .. string.sub(shortFilename, 0, string.len(shortFilename)-3) .. "|"
+			end
+		end
+	end
+	-- the window itself (arkpowo_preview_shape) is created by the page of the scene editor
+	getUI("ui:interface:arkpowo_preview_shape").active=true
+	getUI("ui:interface:arkpowo_preview_shape:content:htmlA"):browse((self.htmlAUrl or (self.baseUrl.."_ListShapes"))..user_shape_files..user_ps_files)
 end
 
 function SceneEditor:getShapesByGroups()
@@ -612,6 +680,8 @@ function SceneEditor:get_html(message, message_bg)
 
 		local shapes_html = ""
 		local shapes_html_dict = {}
+		-- a shape with a value that is not a finite number (old bug of the move with the mouse): it cannot be saved
+		local invalid_shapes = 0
 		local show = self.Groups[group].props.show
 		if self.Groups[group].props.edit then
 			shapes_id = groups[group]
@@ -648,11 +718,21 @@ function SceneEditor:get_html(message, message_bg)
 								color = "55aa55"
 							end
 						end
+						local encoded, json_shape = pcall(Json.encode, shape)
+						local hidden_input = ""
+						local invalid_note = ""
+						if encoded then
+							hidden_input = "<input type='hidden' name='shape[]', value='"..SceneEditor:enc64((shape.db_id or '')..":"..json_shape).."' />"
+						else
+							invalid_shapes = invalid_shapes + 1
+							color = "cc0000"
+							invalid_note = " <font color='#ffff00'>invalid position: move it to the player or remove it</font>"
+						end
 						table.insert(shapes_html_dict, {id=shape.db_id, html="<tr bgcolor='#"..color.."'>\
 						<td height='20px'>&nbsp;\
-							<input type='hidden' name='shape[]', value='"..SceneEditor:enc64((shape.db_id or '')..":"..Json.encode(shape)).."' />\
+							"..hidden_input.."\
 							"..'#'..(shape.db_id or '0').." <a class='ryzom-ui-button' name='shape_"..tostring(shape_id).."' href='ah:lua:SceneEditor:launch_menu("..tostring(shape_id)..")'>\
-							"..shape.file.."</a>\
+							"..shape.file.."</a>"..invalid_note.."\
 							<lua>SceneEditor:setupShapeButton('"..tostring(shape_id).."')</lua>\
 						</td>\
 						<td width='30px'><a href='ah:lua:SceneEditor:editShapeProperties("..tostring(shape_id)..")'><img src='"..self.iconsUrl.."/16/layout_edit.png' /></a></td>\
@@ -673,7 +753,8 @@ function SceneEditor:get_html(message, message_bg)
 			end
 		end
 
-		if self.Groups[group].props.modified then
+		-- no save while a shape of the group cannot be written: it would be missing in what is sent
+		if self.Groups[group].props.modified and invalid_shapes == 0 then
 			html = html .. '&nbsp;&nbsp;<input type="submit" value="'..self.T["save"]..'" />'
 		end
 		html = html .. '</td></tr></table></td><td></td></tr>'..shapes_html
