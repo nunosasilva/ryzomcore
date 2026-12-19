@@ -1,5 +1,9 @@
 # ryzom-core
 
+## 2026-12-19 — 🗑️ send_characters_to_web removed
+
+`ryzom/server/tools/send_characters_to_web/` (`send_characters_to_web.sh`, `send_character_to_web.sh`) is removed: it copied the XML of the characters by scp to `app@app` of the old infrastructure. The RIBS service `sync_send` of kamitemple on arma replaces it (tick, guilds, outposts and characters as XML, pushed to a write-only rsync module of app and checked there; chantier `synchro-donnees-shard`, decision 16). No CMake target or other file referenced the folder (git grep).
+
 ## 2026-12-15 — 🐛 bnp_make unpacks a bnp with an empty entry
 
 `CBigFile::BNP::unpack` read and wrote each entry with `fread(ptr, Size, 1, ...)` / `fwrite(ptr, Size, 1, ...)` and took a result other than 1 for an error; for an entry of 0 bytes both return 0, so the empty `bot_names.txt` of a gamedev.bnp threw `EWriteError` and `bnp_make -u` aborted (SIGABRT, "Write Error in file '.../current/bot_names.txt'") [MEASURED by User, stderr of the build-live run of 2026-12-15 00:13]. Fix (`nel/src/misc/big_file.cpp`): an entry of size 0 is only created, nothing is read or written. `big_file.cpp` passes a syntax-only g++ check; NeL not built here.
