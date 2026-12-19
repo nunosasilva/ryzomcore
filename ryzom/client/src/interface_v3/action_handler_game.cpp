@@ -3068,6 +3068,8 @@ static vector<UDriver::CMode> VideoModes;
 #define GAME_CONFIG_CONTRAST_SCROLL		"ui:interface:game_config:content:general:con:c"
 #define GAME_CONFIG_LUMINOSITY_SCROLL	"ui:interface:game_config:content:general:lum:c"
 #define GAME_CONFIG_GAMMA_SCROLL		"ui:interface:game_config:content:general:gam:c"
+#define GAME_CONFIG_SCREEN_TITLE		"ui:interface:game_config:content:general:screen"
+#define GAME_CONFIG_SCALE_AUTO_GROUP	"ui:interface:game_config:content:general:scale_auto"
 
 // Sound driver
 #define GAME_CONFIG_SOUND_DRIVER_COMBO	"ui:interface:game_config:content:sound:driver_gr:driver"
@@ -3500,16 +3502,32 @@ public:
 
 		updateVRDevicesComboUI(ClientCfg.VREnable);
 
-		// Gray out gamma/contrast/luminosity if unsupported by driver
+		// Contrast, luminosity and gamma are shown only when the driver can change the gamma ramp
+		// of the display and MonitorColorControls is set in client.cfg, they are hidden otherwise
 		{
-			bool gammaFrozen = !(Driver && Driver->supportMonitorColorProperties());
-			CCtrlScroll *pScroll;
-			pScroll = dynamic_cast<CCtrlScroll *>(CWidgetManager::getInstance()->getElementFromId(GAME_CONFIG_CONTRAST_SCROLL));
-			if (pScroll) pScroll->setFrozen(gammaFrozen);
-			pScroll = dynamic_cast<CCtrlScroll *>(CWidgetManager::getInstance()->getElementFromId(GAME_CONFIG_LUMINOSITY_SCROLL));
-			if (pScroll) pScroll->setFrozen(gammaFrozen);
-			pScroll = dynamic_cast<CCtrlScroll *>(CWidgetManager::getInstance()->getElementFromId(GAME_CONFIG_GAMMA_SCROLL));
-			if (pScroll) pScroll->setFrozen(gammaFrozen);
+			bool monitorColors = ClientCfg.MonitorColorControls && Driver && Driver->supportMonitorColorProperties();
+			CWidgetManager *pWM = CWidgetManager::getInstance();
+			const char *scrolls[] = { GAME_CONFIG_CONTRAST_SCROLL, GAME_CONFIG_LUMINOSITY_SCROLL, GAME_CONFIG_GAMMA_SCROLL };
+			CInterfaceElement *lastGroup = nullptr;
+			for (const char *id : scrolls)
+			{
+				CCtrlScroll *pScroll = dynamic_cast<CCtrlScroll *>(pWM->getElementFromId(id));
+				if (!pScroll) continue;
+				pScroll->setFrozen(!monitorColors);
+				// the slider, its line and its label are in one group
+				lastGroup = pScroll->getParent();
+				if (lastGroup) lastGroup->setActive(monitorColors);
+			}
+			// the interface scale follows the sliders, or the screen title when they are hidden
+			CInterfaceElement *pScreenTitle = pWM->getElementFromId(GAME_CONFIG_SCREEN_TITLE);
+			CInterfaceElement *pScaleAuto = pWM->getElementFromId(GAME_CONFIG_SCALE_AUTO_GROUP);
+			if (pScaleAuto && pScreenTitle && lastGroup)
+			{
+				pScaleAuto->setParentPos(monitorColors ? lastGroup : pScreenTitle);
+				pScaleAuto->setX(monitorColors ? -20 : 0);
+				pScaleAuto->setY(monitorColors ? -28 : -2);
+				pScaleAuto->invalidateCoords();
+			}
 		}
 
 		// init the mode in DB
