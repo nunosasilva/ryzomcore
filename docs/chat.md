@@ -26,6 +26,7 @@ A tell the IOS drops without a word (muted sender or receiver, sender on the rec
 | `Position` | `Position`: own position, `MapPosition`: map location or user landmark |
 | `Macro` | `Macro`: name, icon, display text and commands |
 | `Reaction` | `Reaction`: reacted message id, emoji name, add or remove |
+| `Revision` | none: only the chat bridge makes it (revised message id, deleted or edited) |
 
 `Mention` references do not become parts: `@team`, `@guild` and `@all` stay in the text and are mapped to a `CChatMessageMention` with their scope.
 
@@ -51,6 +52,16 @@ A shared macro opens prefilled in the macro editor as a new macro. Commands the 
 
 A reaction is a message of its own with a single `Reaction` part, sent to the channel of the reacted message ("React" in the chat line menu, or a click on an emoji of the reaction row). The IOS accepts it where a quote of the same message would be accepted and does not keep it in its message history. Player reactions are logged as `chat_reaction` lines; the bridge adds or removes the matching Zulip reaction, once per emoji with the bot account, and Zulip reactions come back through the IOS command `bridgeReaction`. Clients do not display it as a chat line: they add or remove the sender in the reaction row below the reacted message, whose emoji tooltip lists the players. Reactions to messages no longer shown, and reactions sent before the client received the message, are not kept. A Zulip reaction that arrives before the IOS has acknowledged the message to the bridge is dropped.
 
+## Edits and deletions from Zulip
+
+A message written in Zulip can be edited or deleted there afterwards; nothing can be edited or deleted in game. The bridge sends an edit with the IOS command `bridgeEdit <message_id> <target_lang|-> <text64>` (the new text first, then one call per translation of it) and a deletion with `bridgeDelete <message_id>`, both with the game id of the message. The IOS only accepts them for a message that came from the bridge and is still in its history. It sends a message of its own to the audience of the revised message, like a reaction: the new content followed by a single `Revision` part, or the `Revision` part alone for a deletion. Its history takes the new content (a later quote shows it) or forgets the deleted message (no quote, reaction or translation of it any more). Clients replace the line of that message in every window that shows it, with the marker `uiChatEdited` behind the text, or remove the line with its reactions; a line that is no longer in the window, the bubbles and the chat log file are left as they are. A client that does not know the `Revision` part shows the text of the impulse as a new line: the edited text, or `(message deleted)`.
+
+Zulip sends the edit and deletion events of a channel message to the translation bot, a subscriber. For a direct message that involves a player the fork adds the bot admin to the receivers of these events (`ryzom_bridge/recipients.py`), like it does for the message itself and its reactions. The bot cannot read such a direct message again, so the fetcher keeps what it needs of each message for 24 hours (`Zulip-Msg-Info-<id>`) and takes the new text from the event. An edit or a deletion of a message the game never got, or got more than 24 hours ago, is not sent to the game.
+
+## Language prefix
+
+The IOS routes translations with a prefix it writes itself, `:xx:` or `>:xx:`, `xx` being a language code of the string manager (`wk`, `en`, `de`, `fr`, `ru`, `es`). A player cannot write one: `filterClientInput` removes the first colon of such a start. Only these codes count as a prefix (`isLanguagePrefix` in `chat_manager.cpp`), so a message can start with an emoji whose name has two characters, like `:+1:` or `:ok:`.
+
 ## Chat window
 
 - Messages with links, quotes or group mentions leave the input when they are sent and come back if the server refuses them.
@@ -65,7 +76,7 @@ In a tell, a Zulip user is the character of the same name: `~Name` in game, `nam
 
 ## Translation keys
 
-The UI keys used by these features are maintained in the online translations, among them `uiChatLinkMenu*`, `uiChatLinkClipboard`, `uiChatLinkDoesNotFit`, `uiChatQuoteSourceChannelOnly`, `uiChatLocation`, `uiChatPositionShowOnMap`, `uiChatPositionSaveLandmark`, `uittChatJumpNewest`, `uittChatJumpUnread`, `uiChatReact` and `uiCopySheetId`.
+The UI keys used by these features are maintained in the online translations, among them `uiChatLinkMenu*`, `uiChatLinkClipboard`, `uiChatLinkDoesNotFit`, `uiChatQuoteSourceChannelOnly`, `uiChatLocation`, `uiChatPositionShowOnMap`, `uiChatPositionSaveLandmark`, `uittChatJumpNewest`, `uittChatJumpUnread`, `uiChatReact`, `uiChatEdited` and `uiCopySheetId`.
 
 ## Credits
 

@@ -263,7 +263,8 @@ void cbChatShare(CMessage &msgin, const string &serviceName, TServiceId serviceI
 		return;
 	}
 	CChatManager &cm = IOS->getChatManager();
-	if (chatMode >= CChatGroup::nbChatMode || !message.isValid() ||
+	// Only the chat bridge revises a message.
+	if (chatMode >= CChatGroup::nbChatMode || !message.isValid() || CHAT_MESSAGE::isRevision(message) ||
 		!CHAT_MESSAGE::isValidTarget((CChatGroup::TGroupType)chatMode, dynamicChannelId, receiver))
 	{
 		cm.sendQuoteResult(sender, requestId, false);

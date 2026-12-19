@@ -32,6 +32,8 @@ from zulip_service import ZulipService, RyzomMessage
 from quote_bridge import extract_quote, split_quote
 
 DIRECT_MESSAGES_NARROW = [["is", "dm"]]
+# What ingestZulipMessage reads of a message, besides its content
+MESSAGE_INFO_KEYS = ("id", "type", "sender_id", "sender_full_name", "display_recipient", "stream_id")
 
 class ZulipFetcher(ZulipService):
 
@@ -72,7 +74,7 @@ class ZulipFetcher(ZulipService):
 		return (isinstance(stream, dict) and stream.get("result") == "success" and "stream" in stream
 			and stream["stream"].get("creator_id") != self.admin_id)
 
-	def ingestZulipMessage(self, msg, client, source_lang=None):
+	def ingestZulipMessage(self, msg, client, source_lang=None, edited=False):
 		if not isinstance(msg, dict):
 			print(f"Invalid Zulip message: {msg!r}")
 			return
@@ -114,6 +116,9 @@ class ZulipFetcher(ZulipService):
 		if not sender:
 			print(f"Zulip message {msg['id']} without sender name, skipped")
 			return
+		if not edited:
+			# An edit event only carries the new text: what else the message is made of is kept for it
+			self.client.set(f"Zulip-Msg-Info-{msg['id']}", {key: msg[key] for key in MESSAGE_INFO_KEYS if key in msg}, 24*60*60)
 		chat = {"zulip_id": msg["id"]}
 		if quote and msg["type"] == "stream":
 			# The quote is translated too, below the same quote line. Direct messages are never translated
@@ -123,6 +128,10 @@ class ZulipFetcher(ZulipService):
 		chat["external_id"] = "zulip:"+self.base_url.rstrip("/")+":"+str(msg["id"])
 		if msg.get("last_edit_timestamp"):
 			chat["external_id"] += ":edit:"+str(msg["last_edit_timestamp"])
+		if edited:
+			# The game replaces the text of the message it knows; an edited message it doesn't know is not sent to it
+			chat["edit"] = True
+			chat["edit_of"] = self.getChatMessageId(msg["id"]) or ""
 		dest = msg["display_recipient"]
 		if msg["type"] == "private":
 			if isinstance(dest, list) and len(dest) == 2:
@@ -218,8 +227,16 @@ class ZulipFetcher(ZulipService):
 		if message_id is None:
 			print(f"Update event {event.get('id')} without message_id, skipped")
 			return
+		if not self.firstRevisionEvent(message_id, "edit-"+str(event.get("edit_timestamp"))):
+			return False
+		info = self.client.get(f"Zulip-Msg-Info-{message_id}")
 		if "message" in event:
 			result = {"result": "success", "message": event["message"]}
+		elif isinstance(info, dict) and isinstance(event.get("content"), str):
+			# The bot cannot read a direct message between two other users again: the edited message is
+			# the one it got first, with the text and the time of the edit
+			result = {"result": "success", "message": {**info, "content": event["content"],
+				"last_edit_timestamp": event.get("edit_timestamp")}}
 		else:
 			result = client.call_endpoint(url=f"messages/{message_id}", method="GET",
 				request={"apply_markdown": False})
@@ -230,7 +247,22 @@ class ZulipFetcher(ZulipService):
 		# Reuse the original message's language, so a re-translation isn't
 		# mistakenly sourced from the requesting bot's own language.
 		source_lang = self.client.get(f"Zulip-Msg-Lang-{message_id}")
-		return self.ingestZulipMessage(result["message"], client, source_lang=source_lang)
+		return self.ingestZulipMessage(result["message"], client, source_lang=source_lang, edited=True)
+
+	def checkDeletedMessage(self, event):
+		# One id, or several for a client that asked for bulk deletions
+		zulip_ids = event.get("message_ids")
+		if zulip_ids is None:
+			zulip_ids = [event.get("message_id")]
+		for zulip_id in zulip_ids:
+			if not isinstance(zulip_id, int) or not self.firstRevisionEvent(zulip_id, "delete"):
+				continue
+			# Only a message the game got is deleted there
+			message_id = self.getChatMessageId(zulip_id)
+			if not message_id:
+				continue
+			self.addRyzomMessage(RyzomMessage("zulip", "", "", "", "wk", "", "",
+				source_message_id=zulip_id, chat={"delete": {"message_id": message_id}}))
 
 	def checkReaction(self, event, client):
 		# The bot's own reactions are the ones forwarded from the game.
@@ -264,6 +296,8 @@ class ZulipFetcher(ZulipService):
 			event_type = event.get("type")
 			if event_type == "reaction":
 				return self.checkReaction(event, client)
+			if event_type == "delete_message":
+				return self.checkDeletedMessage(event)
 			if event_type not in ("message", "update_message"):
 				return
 			if event_type == "message":

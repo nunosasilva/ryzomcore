@@ -41,6 +41,7 @@
 #include "nel/gui/view_text_id.h"
 #include "nel/gui/group_tab.h"
 #include "nel/gui/group_paragraph.h"
+#include "nel/gui/group_list.h"
 #include "nel/gui/view_bitmap.h"
 #include "nel/gui/ctrl_tooltip.h"
 #include "nel/gui/view_renderer.h"
@@ -106,7 +107,9 @@ public:
 		CGroupParagraph(param),
 		HasMessage(false),
 		Group(CChatGroup::nbChatMode),
-		DynamicChannelId(CEntityId::Unknown)
+		DynamicChannelId(CEntityId::Unknown),
+		Justified(false),
+		BuildGroup(CChatGroup::nbChatMode)
 	{}
 	~CChatMessageParagraph();
 	virtual void draw() NL_OVERRIDE;
@@ -116,6 +119,11 @@ public:
 	CEntityId DynamicChannelId;
 	std::string Receiver;
 	std::string Sender;
+	// What the line was built from, to build it again when its message is edited.
+	std::string Prefix;
+	NLMISC::CRGBA Color;
+	bool Justified;
+	CChatGroup::TGroupType BuildGroup;
 	std::vector<CRefPtr<CViewBase> > MentionViews;
 	CRefPtr<CCtrlTabButton> MentionTab;
 	std::vector<CRefPtr<CViewBase> > ReactionViews;
@@ -1138,6 +1146,10 @@ CViewBase *CChatTextManager::createMsgText(const string &prefix, const CChatMess
 			}
 			paragraph->setRightClickHandler("copy_chat_popup");
 			paragraph->setRightClickHandlerParams((quoteLine.empty() ? lead : copyText) + visibleParts);
+			paragraph->Prefix = prefix;
+			paragraph->Color = col;
+			paragraph->Justified = justified;
+			paragraph->BuildGroup = group;
 			registerMentionParagraph(paragraph, message);
 			registerMessageParagraph(paragraph);
 			updateReactionViews(paragraph);
@@ -1170,6 +1182,10 @@ CViewBase *CChatTextManager::createMsgText(const string &prefix, const CChatMess
 		paragraph->HasMessage = true;
 		paragraph->Message = message;
 		paragraph->setRightClickHandlerParams(prefix + body);
+		paragraph->Prefix = prefix;
+		paragraph->Color = col;
+		paragraph->Justified = justified;
+		paragraph->BuildGroup = group;
 		registerMentionParagraph(paragraph, message);
 		registerMessageParagraph(paragraph);
 		updateReactionViews(paragraph);
@@ -1331,6 +1347,69 @@ void CChatTextManager::applyReaction(const CChatMessage &message)
 	}
 	for (TParagraphIt it = paragraphs.first; it != paragraphs.second; ++it)
 		updateReactionViews(it->second);
+}
+
+//=================================================================================
+void CChatTextManager::applyRevision(const CChatMessage &message)
+{
+	const CChatMessageRevision &revision = message.Parts.back().RevisionValue;
+	typedef std::multimap<std::string, CChatMessageParagraph *>::iterator TParagraphIt;
+	const std::pair<TParagraphIt, TParagraphIt> range = ChatMessageParagraphs.equal_range(revision.MessageId);
+	// A line leaves ChatMessageParagraphs when it is deleted.
+	std::vector<CChatMessageParagraph *> paragraphs;
+	for (TParagraphIt it = range.first; it != range.second; ++it)
+		paragraphs.push_back(it->second);
+	for (uint i = 0; i < paragraphs.size(); ++i)
+	{
+		CChatMessageParagraph *paragraph = paragraphs[i];
+		CGroupList *list = dynamic_cast<CGroupList *>(paragraph->getParent());
+		if (!list)
+			continue;
+		if (revision.Deleted)
+		{
+			list->delChild(paragraph);
+			continue;
+		}
+		const sint32 index = list->getElementIndex(paragraph);
+		if (index < 0)
+			continue;
+		// The line keeps its id, sender, time and quote, and gets the new content.
+		CChatMessage edited = paragraph->Message;
+		edited.Parts.assign(message.Parts.begin(), message.Parts.end() - 1);
+		edited.TranslatedParts = message.TranslatedParts;
+		if (!edited.TranslatedParts.empty())
+			edited.TranslatedParts.pop_back();
+		edited.SourceLanguage = message.SourceLanguage;
+		edited.TranslationLanguage = message.TranslationLanguage;
+		edited.Mentions = message.Mentions;
+		CChatMessagePart marker;
+		marker.TextValue.fromUtf8(" " + (CI18N::hasTranslation("uiChatEdited") ?
+			CI18N::get("uiChatEdited") : string("(edited)")));
+		edited.Parts.push_back(marker);
+		if (!edited.TranslatedParts.empty())
+			edited.TranslatedParts.push_back(marker);
+		CViewBase *view = createMsgText(paragraph->Prefix, edited, paragraph->Color,
+			paragraph->Justified, paragraph->BuildGroup);
+		CChatMessageParagraph *replacement = dynamic_cast<CChatMessageParagraph *>(view);
+		if (!replacement)
+		{
+			delete view;
+			continue;
+		}
+		replacement->Group = paragraph->Group;
+		replacement->DynamicChannelId = paragraph->DynamicChannelId;
+		replacement->Receiver = paragraph->Receiver;
+		replacement->Sender = paragraph->Sender;
+		CCtrlTabButton *tab = paragraph->MentionTab;
+		// The new line is there before the old one goes: the reactions of the message stay.
+		if (!list->addChildAtIndex(replacement, (uint)index))
+		{
+			delete replacement;
+			continue;
+		}
+		list->delChild(paragraph);
+		setMentionTab(replacement, tab);
+	}
 }
 
 //=================================================================================

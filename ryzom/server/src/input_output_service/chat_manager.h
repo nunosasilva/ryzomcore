@@ -190,6 +190,8 @@ public :
 	bool resolveReaction(const CChatMessage &message, const std::string &channel, const NLMISC::CEntityId &sender, const std::string &receiver = std::string());
 	bool canReceiveQuote(const std::string &messageId, const NLMISC::CEntityId &receiver);
 	bool bridgeReaction(const std::string &sender, const std::string &messageId, const std::string &emoji, bool remove);
+	// Edit (new text, or its translation when targetLanguage is set) or deletion of a message of the bridge.
+	bool bridgeRevision(const std::string &messageId, bool deleted, const std::string &targetLanguage, const ucstring &text);
 	bool bridgeChat(const std::string &sender, const std::string &channel, const std::string &externalId, const std::string &messageId, const std::string &quoteId, const std::string &sourceLanguage, const std::string &targetLanguage, const ucstring &text, const std::string &translatedParts);
 
 	/**

@@ -869,6 +869,37 @@ NLMISC_COMMAND(bridgeReaction, "send a reaction from the chat bridge",
 	return IOS->getChatManager().bridgeReaction(sender, args[1], emoji, args[3] == "remove");
 }
 
+//-----------------------------------------------
+//	'bridgeEdit'
+//
+//-----------------------------------------------
+NLMISC_COMMAND(bridgeEdit, "replace the text of a bridge chat message, or the translation of the new text",
+	"<message_id> <target_lang|-> <text64>")
+{
+	const std::string messageArg = args.empty() ? "-" : args[0];
+	if (args.size() != 3 || args[2].size() > 4 * ((CHAT_MESSAGE::MaxSerializedSize + 2) / 3))
+		return rejectBridgeChat(log, "-", messageArg);
+	const std::string decoded = base64::decode(args[2]);
+	ucstring content;
+	content.fromUtf8(decoded);
+	if (base64::encode(decoded) != args[2] || content.toUtf8() != decoded ||
+		!IOS->getChatManager().bridgeRevision(args[0], false, args[1] == "-" ? std::string() : args[1], content))
+		return rejectBridgeChat(log, "-", messageArg);
+	return true;
+}
+
+//-----------------------------------------------
+//	'bridgeDelete'
+//
+//-----------------------------------------------
+NLMISC_COMMAND(bridgeDelete, "remove a bridge chat message from the chat of its receivers",
+	"<message_id>")
+{
+	if (args.size() != 1 || !IOS->getChatManager().bridgeRevision(args[0], true, std::string(), ucstring()))
+		return rejectBridgeChat(log, "-", args.empty() ? "-" : args[0]);
+	return true;
+}
+
 NLMISC_COMMAND(getRealName, "getRealName", "<char_name>")
 {
 	if (args.size() != 1)

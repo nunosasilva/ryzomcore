@@ -247,6 +247,25 @@ public:
 	bool Remove;
 };
 
+// An edit or a deletion of a message already sent, made outside the game (chat bridge).
+class CChatMessageRevision
+{
+public:
+	CChatMessageRevision() : Deleted(false) {}
+
+	void serial(NLMISC::IStream &stream)
+	{
+		stream.serial(MessageId);
+		stream.serial(Deleted);
+	}
+
+	bool isValid() const;
+
+	// Revised message. An edit carries the new content in the parts before this one.
+	std::string MessageId;
+	bool Deleted;
+};
+
 class CChatMessagePart
 {
 public:
@@ -257,7 +276,8 @@ public:
 		Phrase,
 		Position,
 		Macro,
-		Reaction
+		Reaction,
+		Revision
 	};
 
 	CChatMessagePart() : Type(Text) {}
@@ -285,6 +305,9 @@ public:
 		case Reaction:
 			stream.serial(ReactionValue);
 			break;
+		case Revision:
+			stream.serial(RevisionValue);
+			break;
 		default:
 			throw NLMISC::EInvalidDataStream(stream);
 		}
@@ -299,6 +322,7 @@ public:
 	CChatMessagePosition PositionValue;
 	CChatMessageMacro MacroValue;
 	CChatMessageReaction ReactionValue;
+	CChatMessageRevision RevisionValue;
 };
 
 class CChatMessageQuote
@@ -408,6 +432,13 @@ namespace CHAT_MESSAGE
 	inline bool isReaction(const CChatMessage &message)
 	{
 		return message.Parts.size() == 1 && message.Parts[0].Type == CChatMessagePart::Reaction;
+	}
+
+	// A revision is a message of its own: the new content of the revised message, if any,
+	// followed by a single revision part.
+	inline bool isRevision(const CChatMessage &message)
+	{
+		return !message.Parts.empty() && message.Parts.back().Type == CChatMessagePart::Revision;
 	}
 
 	inline void stripNoBubble(CChatMessage &message)
