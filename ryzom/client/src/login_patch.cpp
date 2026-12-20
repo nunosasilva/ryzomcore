@@ -2371,7 +2371,8 @@ void CPatchManager::getPatchFromDesc(SFileToPatch &ftpOut, const CBNPFile &fIn, 
 	}
 	else
 	{
-		nlwarning("Can't find file category for %s:", rFilename.c_str());
+		// A file the description lists in no category (examples.bnp, user.bnp) is patched as a file of the data directory
+		nlinfo("No file category for %s: patched as a file of the data directory", rFilename.c_str());
 	}
 
 	// Does the BNP exists ?
