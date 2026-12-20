@@ -1160,6 +1160,69 @@ NLMISC_COMMAND(deleteInventoryItems, "Delete items from a characters inventory",
 	return true;
 }
 
+//----------------------------------------------------------------------------
+NLMISC_COMMAND(resetInventory, "Delete every item of a character inventory (bag, pet_animal1..pet_animal7 or player_room)", "<uid> <inventory>")
+{
+	if (args.size() != 2)
+	{
+		log.displayNL("ERR: Invalid number of parameters. Parameters: <uid> <inventory>");
+		return false;
+	}
+
+	GET_ACTIVE_CHARACTER
+
+	// Only the bag, the pet inventories and the room can be reset: the equipment and hotbar
+	// inventories are views of the bag, and the others are not owned by the player
+	INVENTORIES::TInventory selectedInv = INVENTORIES::toInventory(args[1]);
+	switch (selectedInv)
+	{
+		case INVENTORIES::bag:
+		case INVENTORIES::pet_animal1:
+		case INVENTORIES::pet_animal2:
+		case INVENTORIES::pet_animal3:
+		case INVENTORIES::pet_animal4:
+		case INVENTORIES::pet_animal5:
+		case INVENTORIES::pet_animal6:
+		case INVENTORIES::pet_animal7:
+		case INVENTORIES::player_room:
+			break;
+
+		default:
+			log.displayNL("ERR: Invalid inventory");
+			return false;
+	}
+
+	CInventoryPtr inventory = c->getInventory(selectedInv);
+	if (inventory == NULL)
+	{
+		log.displayNL("ERR: Inventory not found");
+		return false;
+	}
+
+	// Close any exchange that could hold items of this inventory
+	c->abortExchange();
+
+	// Unlock and delete every item, except the pet tickets: a pet keeps a pointer on its ticket
+	// (_PlayerPets[].ItemPtr), deleting it would leave the pet with a dead item
+	for (uint32 slot = 0; slot < inventory->getSlotCount(); ++slot)
+	{
+		CGameItemPtr item = inventory->getItem(slot);
+		if (item == NULL)
+			continue;
+
+		const CStaticItem *form = item->getStaticForm();
+		if (form != NULL && form->Family == ITEMFAMILY::PET_ANIMAL_TICKET)
+			continue;
+
+		if (item->getLockCount() > 0)
+			item->setLockCount(0);
+		inventory->deleteItem(slot);
+	}
+
+	log.displayNL("OK");
+	return true;
+}
+
 
 
 string getJewelEnchantAttr(CSheetId sbrick)

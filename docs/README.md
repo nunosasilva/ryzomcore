@@ -15,4 +15,4 @@
 - [quic-frontend.md](quic-frontend.md): what QUIC is, the QUIC transport of the frontend service (MsQuic, `WITH_MSQUIC`), and why its code must stay C++11 for the server build.
 - [rytranszulip-players.md](rytranszulip-players.md): how RyTransZulip writes in Zulip in the name of the players (account creation, group, permissions of the bot, instance ids in `rtz.ini`).
 - [sound-driver-selection.md](sound-driver-selection.md): what the `Auto` sound driver stands for (OpenAL everywhere, XAudio2 fallback on Windows), its limits, and the OpenAL Soft version.
-- [shard-admin-tools.md](shard-admin-tools.md): `ryzom/server/tools/shard_admin.py`, the Python replacement of the PHP shard admin tools (kick all players, stop the EGS, shutdown broadcast, connected players, get/send any EGS command) through the admin service.
+- [shard-admin-tools.md](shard-admin-tools.md): `ryzom/server/tools/shard_admin.py`, the Python replacement of the PHP shard admin tools (kick all players, stop the EGS, shutdown broadcast, connected players, get/send any EGS command) through the admin service; the EGS ark commands for missions and web tools (`resetInventory`).

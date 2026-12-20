@@ -1,5 +1,9 @@
 # ryzom-core
 
+## 2026-12-20 — ✨ new EGS ark command resetInventory
+
+`resetInventory <uid> <inventory>` (`mission_manager/missions_commands.cpp`, next to `deleteInventoryItems`) deletes every item of the `bag`, `pet_animal1` .. `pet_animal7` or `player_room` inventory of an online character: it aborts the exchange, then unlocks and deletes every item, except the pet tickets (`PET_ANIMAL_TICKET`): a pet keeps a pointer on its ticket (`_PlayerPets[].ItemPtr`), so deleting it would leave the pet with a dead item. Any other inventory name prints `ERR: Invalid inventory`, a missing inventory `ERR: Inventory not found`, success `OK`. Documented in `docs/shard-admin-tools.md`. Not built here (EGS not buildable in the sandbox): to be checked by the next EGS build.
+
 ## 2026-12-19 — 🗑️ send_characters_to_web removed
 
 `ryzom/server/tools/send_characters_to_web/` (`send_characters_to_web.sh`, `send_character_to_web.sh`) is removed: it copied the XML of the characters by scp to `app@app` of the old infrastructure. The RIBS service `sync_send` of kamitemple on arma replaces it (tick, guilds, outposts and characters as XML, pushed to a write-only rsync module of app and checked there; chantier `synchro-donnees-shard`, decision 16). No CMake target or other file referenced the folder (git grep).
