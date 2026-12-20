@@ -1,5 +1,5 @@
 // Ryzom - MMORPG Framework <http://dev.ryzom.com/projects/ryzom/>
-// Copyright (C) 2010  Winch Gate Property Limited
+// Copyright (C) 2010-2021  Winch Gate Property Limited
 //
 // This source file has been modified by the following contributors:
 // Copyright (C) 2013  Laszlo KIS-ADAM (dfighter) <dfighter1985@gmail.com>
@@ -19,6 +19,8 @@
 // along with this program.  If not, see <http://www.gnu.org/licenses/>.
 
 #include "stdmisc.h"
+
+#ifndef NL_NO_LIBXML2
 
 //#define TRACE_READ_DELTA
 //#define TRACE_WRITE_DELTA
@@ -53,7 +55,7 @@ void CCDBNodeLeaf::init(  xmlNodePtr node, IProgressCallback &/* progressCallBac
 {
 	// Read nullable
 	CXMLAutoPtr nullable((const char*)xmlGetProp (node, (xmlChar*)"nullable"));
-	if ((const char *) nullable != NULL)
+	if ((const char *) nullable != nullptr)
 	{
 		m_Nullable = (nullable.getDatas()[0] == '1');
 	}
@@ -131,7 +133,7 @@ ICDBNode * CCDBNodeLeaf::getNode (const CTextId& id, bool /* bCreate */)
 		if (id.size() == id.getCurrentIndex())
 			return this;
 	}
-	return NULL;
+	return nullptr;
 } // getNode //
 
 //-----------------------------------------------
@@ -415,3 +417,5 @@ void CCDBNodeLeaf::notifyObservers()
 
 }
 
+
+#endif // NL_NO_LIBXML2

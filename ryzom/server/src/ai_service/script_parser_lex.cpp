@@ -1,6 +1,9 @@
 // Ryzom - MMORPG Framework <http://dev.ryzom.com/projects/ryzom/>
 // Copyright (C) 2010  Winch Gate Property Limited
 //
+// This source file has been modified by the following contributors:
+// Copyright (C) 2023  Jan BOON (Kaetemi) <jan.boon@kaetemi.be>
+//
 // This program is free software: you can redistribute it and/or modify
 // it under the terms of the GNU Affero General Public License as
 // published by the Free Software Foundation, either version 3 of the
@@ -4095,6 +4098,11 @@ using namespace AICOMP;
 using namespace AIVM;
 
 extern void aiClean ();
+extern bool aiTooManyErrors ();
+extern void aiUnknownCharacter (char c);
+
+// A character no rule begins with (the lexer would write it to the standard output)
+#define ECHO aiUnknownCharacter (yytext[0])
 
 int	aiErrorCount;
 int	aiLine;
@@ -4280,11 +4288,15 @@ YY_MALLOC_DECL
 
 YY_DECL
 	{
-	register yy_state_type yy_current_state;
-	register char *yy_cp, *yy_bp;
-	register int yy_act;
+	NL_REGISTER yy_state_type yy_current_state;
+	NL_REGISTER char *yy_cp, *yy_bp;
+	NL_REGISTER int yy_act;
 
 #line 90 "ai_service/script_parser.lex"
+
+	// The text of a scenario that has too many errors ends here
+	if (aiTooManyErrors ())
+		yyterminate ();
 
 
 #line 4269 "ai_service/script_parser_lex.cpp"
@@ -4475,7 +4487,7 @@ YY_RULE_SETUP
 {				
 				float f;
 				NLMISC::fromString(yytext, f);
-				INIT(*((size_t*)&f));
+				INIT(floatToOpcode(f));
 				return TOKEN_NUMBER;
 			}
 	YY_BREAK
@@ -4758,9 +4770,9 @@ case YY_STATE_EOF(INITIAL):
 
 static int yy_get_next_buffer()
 	{
-	register char *dest = yy_current_buffer->yy_ch_buf;
-	register char *source = yytext_ptr;
-	register int number_to_move, i;
+	NL_REGISTER char *dest = yy_current_buffer->yy_ch_buf;
+	NL_REGISTER char *source = yytext_ptr;
+	NL_REGISTER int number_to_move, i;
 	int ret_val;
 
 	if ( yy_c_buf_p > &yy_current_buffer->yy_ch_buf[yy_n_chars + 1] )
@@ -4890,8 +4902,8 @@ static int yy_get_next_buffer()
 
 static yy_state_type yy_get_previous_state()
 	{
-	register yy_state_type yy_current_state;
-	register char *yy_cp;
+	NL_REGISTER yy_state_type yy_current_state;
+	NL_REGISTER char *yy_cp;
 
 	yy_current_state = yy_start;
 	yy_current_state += YY_AT_BOL();
@@ -4928,8 +4940,8 @@ static yy_state_type yy_try_NUL_trans( yy_current_state )
 yy_state_type yy_current_state;
 #endif
 	{
-	register int yy_is_jam;
-	register char *yy_cp = yy_c_buf_p;
+	NL_REGISTER int yy_is_jam;
+	NL_REGISTER char *yy_cp = yy_c_buf_p;
 
 	yy_current_state = yy_NUL_trans[yy_current_state];
 	yy_is_jam = (yy_current_state == 0);
@@ -4949,14 +4961,14 @@ yy_state_type yy_current_state;
 
 #ifndef YY_NO_UNPUT
 #ifdef YY_USE_PROTOS
-static void yyunput( int c, register char *yy_bp )
+static void yyunput( int c, NL_REGISTER char *yy_bp )
 #else
 static void yyunput( c, yy_bp )
 int c;
-register char *yy_bp;
+NL_REGISTER char *yy_bp;
 #endif
 	{
-	register char *yy_cp = yy_c_buf_p;
+	NL_REGISTER char *yy_cp = yy_c_buf_p;
 
 	/* undo effects of setting up yytext */
 	*yy_cp = yy_hold_char;
@@ -4964,10 +4976,10 @@ register char *yy_bp;
 	if ( yy_cp < yy_current_buffer->yy_ch_buf + 2 )
 		{ /* need to shift things up to make room */
 		/* +2 for EOB chars. */
-		register int number_to_move = yy_n_chars + 2;
-		register char *dest = &yy_current_buffer->yy_ch_buf[
+		NL_REGISTER int number_to_move = yy_n_chars + 2;
+		NL_REGISTER char *dest = &yy_current_buffer->yy_ch_buf[
 					yy_current_buffer->yy_buf_size + 2];
-		register char *source =
+		NL_REGISTER char *source =
 				&yy_current_buffer->yy_ch_buf[number_to_move];
 
 		while ( source > yy_current_buffer->yy_ch_buf )
@@ -5429,7 +5441,7 @@ yyconst char *s2;
 int n;
 #endif
 	{
-	register int i;
+	NL_REGISTER int i;
 	for ( i = 0; i < n; ++i )
 		s1[i] = s2[i];
 	}
@@ -5443,7 +5455,7 @@ static int yy_flex_strlen( s )
 yyconst char *s;
 #endif
 	{
-	register int n;
+	NL_REGISTER int n;
 	for ( n = 0; s[n]; ++n )
 		;
 
@@ -5504,4 +5516,12 @@ int aiwrap()
 {
 	// ai_delete_buffer (yy_current_buffer);
 	return 1;
+}
+
+// Drops what the lexer has read of a text and not handed out as tokens, so that the next text is
+// read from its beginning. The lexer only empties its buffer by itself when it reaches the end of a
+// text, and the parser can stop before that.
+void aiResetLexer()
+{
+	YY_FLUSH_BUFFER;
 }

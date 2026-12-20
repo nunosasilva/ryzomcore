@@ -59,7 +59,7 @@ public:
 	static void releaseInstance()
 	{
 		delete _Instance;
-		_Instance = NULL;
+		_Instance = nullptr;
 	}
 
 	/// Destructor
@@ -161,10 +161,10 @@ public:
 	void blockTitleFromServer(CHARACTER_TITLE::ECharacterTitle ct);
 
 	/// Is the title unblocked and accessible to the player ?
-	bool isTitleUnblocked(CHARACTER_TITLE::ECharacterTitle ct) { return _TitlesUnblocked[ct].Unblocked; }
+	bool isTitleUnblocked(CHARACTER_TITLE::ECharacterTitle ct) { return (uint)ct < (uint)CHARACTER_TITLE::NB_CHARACTER_TITLE && _TitlesUnblocked[ct].Unblocked; }
 
 	/// Is the title reserved (can be unblocked only by a server message)
-	bool isTitleReserved(CHARACTER_TITLE::ECharacterTitle ct) { return _UnblockTitle->TitlesUnblock[ct].Reserved; }
+	bool isTitleReserved(CHARACTER_TITLE::ECharacterTitle ct) { return (uint)ct < (uint)CHARACTER_TITLE::NB_CHARACTER_TITLE && _UnblockTitle->TitlesUnblock[ct].Reserved; }
 
 	void setPlayerTitle(const std::string &name);
 	uint8 getPlayerTitle() const { return _CurrentTitle; }
@@ -201,7 +201,7 @@ private:
 	// CallBack set for skill changes
 	struct CSkillChangeObs : public NLMISC::ICDBNode::IPropertyObserver
 	{
-		virtual void update (NLMISC::ICDBNode * /* node */)
+		virtual void update (NLMISC::ICDBNode * /* node */) NL_OVERRIDE
 		{
 			CSkillManager	*pSM= CSkillManager::getInstance();
 			pSM->onSkillChange();
@@ -254,7 +254,7 @@ private:
 	class CBrickLearnedCB : public IBrickLearnedCallback
 	{
 	public:
-		virtual	void onBrickLearned()
+		virtual	void onBrickLearned() NL_OVERRIDE
 		{
 			CSkillManager::getInstance()->tryToUnblockTitleFromBricks();
 		}

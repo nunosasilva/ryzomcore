@@ -22,7 +22,7 @@ along with this program.  If not, see <http://www.gnu.org/licenses/>.
 // STL includes
 
 // Qt includes
-#include <QtOpenGL/QGLWidget>
+#include <QWidget>
 #include <QTimer>
 
 // NeL includes
@@ -46,6 +46,14 @@ namespace NL3D
 }
 
 class QIcon;
+
+// the type of the result of QWidget::nativeEvent
+#if QT_VERSION >= QT_VERSION_CHECK(6, 0, 0)
+#define NLQT_NATIVE_EVENT_RESULT qintptr
+#else
+#define NLQT_NATIVE_EVENT_RESULT long
+#endif
+
 /**
 namespace NLQT
 @brief namespace NLQT
@@ -57,6 +65,7 @@ namespace NLQT
 		public IObjectViewer
 	{
 		Q_OBJECT
+		Q_PLUGIN_METADATA(IID IObjectViewer_iid FILE "object_viewer.json")
 		Q_INTERFACES(NLQT::IObjectViewer)
 
 	public:
@@ -66,6 +75,7 @@ namespace NLQT
 
 		virtual QPaintEngine* paintEngine() const { return NULL; }
 		virtual void showEvent ( QShowEvent * event );
+		virtual void resizeEvent(QResizeEvent *resizeEvent);
 
 		void setNelContext(NLMISC::INelContext &nelContext);
 
@@ -166,19 +176,7 @@ namespace NLQT
 		virtual QString name() const {return ("ObjectViewerWidget");}
 
 	protected:
-#ifdef USE_QT5
-		virtual bool nativeEvent(const QByteArray &eventType, void *message, long *result);
-#else
-
-#if defined(NL_OS_WINDOWS)
-		virtual bool winEvent(MSG * message, long * result);
-#elif defined(NL_OS_MAC)
-		virtual bool macEvent(EventHandlerCallRef caller, EventRef event);
-#elif defined(NL_OS_UNIX)
-		virtual bool x11Event(XEvent *event);
-#endif
-
-#endif
+		virtual bool nativeEvent(const QByteArray &eventType, void *message, NLQT_NATIVE_EVENT_RESULT *result);
 
 	private Q_SLOTS:
 		void updateRender();

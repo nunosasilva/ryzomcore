@@ -81,7 +81,7 @@ void			CDriverUser::deleteScene(UScene	*scene)
 
 // ***************************************************************************
 
-void CDriverUser::beginDefaultRenderTarget(uint32 width, uint32 height)
+bool CDriverUser::beginDefaultRenderTarget(uint32 width, uint32 height)
 {
 	if (_MatRenderTarget.empty())
 	{
@@ -110,11 +110,13 @@ void CDriverUser::beginDefaultRenderTarget(uint32 width, uint32 height)
 	nlassert(!_EffectRenderTarget);
 	if (width == 0 || height == 0)
 		getWindowSize(width, height);
+	// A minimized window, or one resized to nothing, has no area: there is no picture to apply an effect to,
+	// and no texture can be made of that size. The frame goes to the back buffer as it is
+	if (width == 0 || height == 0)
+		return false;
 	_EffectRenderTarget = getRenderTargetManager().getRenderTarget(width, height);
 	setRenderTarget(*_EffectRenderTarget);
-	// A UI 3D scene can leave a sub-scissor behind; the scene target is the
-	// whole surface, so do not inherit it.
-	setScissor(CScissor());
+	return true;
 }
 
 // ***************************************************************************
@@ -139,8 +141,6 @@ void CDriverUser::endDefaultRenderTarget(UScene *scene)
 	setMatrixMode2D11();
 	bool fog = fogEnabled();
 	enableFog(false);
-	// Present over the whole window, not through a leftover UI sub-scissor.
-	setScissor(CScissor());
 	drawQuad(_RenderTargetQuad, _MatRenderTarget);
 	enableFog(fog);
 	setViewport(oldVp);

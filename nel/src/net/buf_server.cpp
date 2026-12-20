@@ -65,11 +65,14 @@ CBufServer::CBufServer( TThreadStategy strategy,
 	_ThreadStrategy( strategy ),
 	_MaxThreads( max_threads ),
 	_MaxSocketsPerThread( max_sockets_per_thread ),
-	_ListenTask( NULL ),
-	_ListenThread( NULL ),
+	_ListenTask(nullptr)
+    ,
+	_ListenThread(nullptr)
+    ,
 	_ThreadPool("CBufServer::_ThreadPool"),
-	_ConnectionCallback( NULL ),
-	_ConnectionCbArg( NULL ),
+	_ConnectionCallback(),
+	_ConnectionCbArg(nullptr)
+    ,
 	_BytesPushedOut( 0 ),
 	_BytesPoppedIn( 0 ),
 	_PrevBytesPoppedIn( 0 ),
@@ -104,7 +107,25 @@ void CBufServer::init( uint16 port )
 	}
 	else
 	{
-		LNETL1_DEBUG( "LNETL1: Binding listen socket to any address, port %hu", port );
+		LNETL1_DEBUG( "LNETL1: Binding listen socket to the default bind address, port %hu", port );
+	}
+}
+
+
+/*
+ * Listens on the specified address
+ */
+void CBufServer::init( const CInetAddress& addr )
+{
+	nlnettrace( "CBufServer::init" );
+	if ( ! _ReplayMode )
+	{
+		_ListenTask->init( addr, maxExpectedBlockSize() );
+		_ListenThread->start();
+	}
+	else
+	{
+		LNETL1_DEBUG( "LNETL1: Binding listen socket to %s", addr.asString().c_str() );
 	}
 }
 
@@ -116,6 +137,17 @@ void CListenTask::init( uint16 port, sint32 maxExpectedBlockSize )
 {
 	nlnettrace( "CListenTask::init" );
 	_ListenSock.init( port );
+	_MaxExpectedBlockSize = maxExpectedBlockSize;
+}
+
+
+/*
+ * Begins to listen on the specified address (call before running thread)
+ */
+void CListenTask::init( const CInetAddress& addr, sint32 maxExpectedBlockSize )
+{
+	nlnettrace( "CListenTask::init" );
+	_ListenSock.init( addr );
 	_MaxExpectedBlockSize = maxExpectedBlockSize;
 }
 
@@ -415,7 +447,7 @@ bool CBufServer::dataAvailable()
 					sockid->setConnectedState( false );
 
 					// Call callback if needed
-					if ( disconnectionCallback() != NULL )
+					if ( disconnectionCallback() != nullptr)
 					{
 						disconnectionCallback()( sockid, argOfDisconnectionCallback() );
 					}
@@ -441,7 +473,7 @@ bool CBufServer::dataAvailable()
 					sockid->setConnectedState( true );
 
 					// Call callback if needed
-					if ( connectionCallback() != NULL )
+					if ( connectionCallback() != nullptr)
 					{
 						connectionCallback()( sockid, argOfConnectionCallback() );
 					}
@@ -483,19 +515,17 @@ void	CBufServer::sleepUntilDataAvailable( uint usecMax )
 	if ( usecMax > 999999 ) // limit not told in Linux man but here: http://docs.hp.com/en/B9106-90009/select.2.html
 		usecMax = 999999;
 
+	fd_set readers;
+	timeval tv;
 	do
 	{
-		// poll() instead of select() so that the wait cannot abort in FD_SET()
-		// if the pipe descriptor is invalid or beyond FD_SETSIZE.
-		struct pollfd pfd;
-		pfd.fd = _DataAvailablePipeHandle[PipeRead];
-		pfd.events = POLLIN;
-		pfd.revents = 0;
-		int res = ::poll( &pfd, 1, (usecMax + 999) / 1000 );
+		FD_ZERO( &readers );
+		FD_SET( _DataAvailablePipeHandle[PipeRead], &readers );
+		tv.tv_sec = 0;
+		tv.tv_usec = usecMax;
+		int res = ::select( _DataAvailablePipeHandle[PipeRead]+1, &readers, nullptr, nullptr, &tv );
 		if ( res == -1 )
-			nlerror( "LNETL1: Poll failed in sleepUntilDataAvailable (code %u)", CSock::getLastError() );
-		if ( pfd.revents & POLLNVAL )
-			return;
+			nlerror( "LNETL1: Select failed in sleepUntilDataAvailable (code %u)", CSock::getLastError() );
 	}
 	while ( ! dataAvailable() ); // will loop if only a connection/disconnection event was read
 }
@@ -768,19 +798,10 @@ void CListenTask::run()
 			LNETL1_DEBUG( "LNETL1: Waiting incoming connection..." );
 			// Get and setup the new socket
 #ifdef NL_OS_UNIX
-			// FD_SET() aborts when a descriptor does not fit in an fd_set.
-			// Report the condition instead of crashing the listen thread.
-			if ( _ListenSock.descriptor() < 0 || _ListenSock.descriptor() >= FD_SETSIZE
-				|| _WakeUpPipeHandle[PipeRead] < 0 || _WakeUpPipeHandle[PipeRead] >= FD_SETSIZE )
-			{
-				nlwarning( "LNETL1: listen socket descriptor is out of select() range (FD_SETSIZE=%d)", FD_SETSIZE );
-				nlSleep( 100 );
-				continue;
-			}
 			FD_ZERO( &readers );
 			FD_SET( _ListenSock.descriptor(), &readers );
 			FD_SET( _WakeUpPipeHandle[PipeRead], &readers );
-			int res = ::select( descmax+1, &readers, NULL, NULL, NULL ); /// Wait indefinitely
+			int res = ::select( descmax+1, &readers, nullptr, nullptr, nullptr); /// Wait indefinitely
 
 			switch ( res )
 			{
@@ -818,7 +839,7 @@ void CListenTask::run()
 #endif
 			LNETL1_DEBUG( "LNETL1: Accepting an incoming connection..." );
 			CTcpSock *newSock = _ListenSock.accept();
-			if (newSock != NULL)
+			if (newSock != nullptr)
 			{
 				CServerBufSock *bufsock = new CServerBufSock( newSock );
 				LNETL1_DEBUG( "LNETL1: New connection : %s", bufsock->asString().c_str() );
@@ -1016,7 +1037,6 @@ void CServerReceiveTask::run()
 		FD_ZERO( &readers );
 		bool skip;
 		bool alldisconnected = true;
-		bool fdOutOfRange = false;
 		CConnections::iterator ipb;
 		{
 			// Lock _Connections
@@ -1035,57 +1055,28 @@ void CServerReceiveTask::run()
 					// Copy _Connections element
 					connections_copy.push_back( *ipb );
 
-					SOCKET sock = (*ipb)->Sock->descriptor();
-#ifdef NL_OS_UNIX
-					// FD_SET() aborts when the descriptor does not fit in an
-					// fd_set. Fail the wait gracefully instead of crashing;
-					// select() is not usable for this socket set.
-					if ( sock < 0 || sock >= FD_SETSIZE )
-					{
-						fdOutOfRange = true;
-						break;
-					}
-#endif
-
 					// Add socket descriptor to the select array
-					FD_SET( sock, &readers );
+					FD_SET( (*ipb)->Sock->descriptor(), &readers );
 
 					// Calculate descmax for select
-					if ( sock > descmax )
+					if ( (*ipb)->Sock->descriptor() > descmax )
 					{
-						descmax = sock;
+						descmax = (*ipb)->Sock->descriptor();
 					}
 				}
 			}
 
 #ifdef NL_OS_UNIX
 			// Add the wake-up pipe into the select array
-			SOCKET wakeUpSock = _WakeUpPipeHandle[PipeRead];
-			if ( wakeUpSock < 0 || wakeUpSock >= FD_SETSIZE )
+			FD_SET( _WakeUpPipeHandle[PipeRead], &readers );
+			if ( _WakeUpPipeHandle[PipeRead]>descmax )
 			{
-				fdOutOfRange = true;
-			}
-			else
-			{
-				FD_SET( wakeUpSock, &readers );
-				if ( wakeUpSock>descmax )
-				{
-					descmax = wakeUpSock;
-				}
+				descmax = _WakeUpPipeHandle[PipeRead];
 			}
 #endif
 
 			// Unlock _Connections, use connections_copy instead
 		}
-
-#ifdef NL_OS_UNIX
-		if ( fdOutOfRange )
-		{
-			nlwarning( "LNETL1: socket descriptor is out of select() range (FD_SETSIZE=%d)", FD_SETSIZE );
-			nlSleep( 100 );
-			continue;
-		}
-#endif
 
 #ifndef NL_OS_UNIX
 		// Avoid select if there is no connection (Windows only)
@@ -1107,7 +1098,7 @@ void CServerReceiveTask::run()
 #elif defined NL_OS_UNIX
 
 		// Call select
-		int res = ::select( descmax+1, &readers, NULL, NULL, NULL );
+		int res = ::select( descmax+1, &readers, nullptr, nullptr, nullptr);
 
 #endif // NL_OS_WINDOWS
 

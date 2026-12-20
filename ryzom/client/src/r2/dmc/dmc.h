@@ -68,7 +68,7 @@ namespace R2
 
 		void loadFeatures();
 
-		virtual ~CDynamicMapClient();
+		virtual ~CDynamicMapClient() NL_OVERRIDE;
 
 		void loadDefaultPalette();
 
@@ -76,7 +76,7 @@ namespace R2
 
 		virtual CObject* getPropertyValue(CObject* component, const std::string& attrName) const;
 
-		virtual CObject* getPaletteElement(const std::string& key)const;
+		virtual const CObject::TSmartPtr& getPaletteElement(const std::string& key)const;
 
 		virtual bool isInPalette(const std::string& key) const;
 
@@ -102,10 +102,10 @@ namespace R2
 		CActionHistoric &getActionHistoric() { return _ActionHistoric; }
 
 		// request commands -> send commands for real (not buffered)
-		virtual void doRequestInsertNode(const std::string& instanceId, const std::string& name, sint32 position, const std::string& key, CObject* value);
-		virtual void doRequestSetNode(const std::string& instanceId, const std::string& attrName, CObject* value);
-		virtual void doRequestEraseNode(const std::string& instanceId, const std::string& attrName, sint32 position);
-		virtual void doRequestMoveNode(const std::string& instanceId, const std::string& attrName, sint32 position, const std::string& destInstanceId, const std::string& destAttrName, sint32 destPosition);
+		virtual void doRequestInsertNode(const std::string& instanceId, const std::string& name, sint32 position, const std::string& key, CObject* value) NL_OVERRIDE;
+		virtual void doRequestSetNode(const std::string& instanceId, const std::string& attrName, CObject* value) NL_OVERRIDE;
+		virtual void doRequestEraseNode(const std::string& instanceId, const std::string& attrName, sint32 position) NL_OVERRIDE;
+		virtual void doRequestMoveNode(const std::string& instanceId, const std::string& attrName, sint32 position, const std::string& destInstanceId, const std::string& destAttrName, sint32 destPosition) NL_OVERRIDE;
 
 		// access to action historic
 
@@ -121,6 +121,15 @@ namespace R2
 		virtual void nodeMoved(
 				const std::string& instanceId, const std::string& attrName, sint32 position,
 				const std::string& destInstanceId, const std::string& destAttrName, sint32 destPosition);
+
+		/** Edits of another editor of the session, which the server forwards. The edits of this editor that
+		  * wait for the end of the frame are shown first, in the order the undo history has them; then the
+		  * undo history and the scenario take the edit.
+		  */
+		void otherEditorNodeSet(const std::string &instanceId, const std::string &attrName, CObject *value);
+		void otherEditorNodeInserted(const std::string &instanceId, const std::string &attrName, sint32 position, const std::string &key, CObject *value);
+		void otherEditorNodeErased(const std::string &instanceId, const std::string &attrName, sint32 position);
+		void otherEditorNodeMoved(const std::string &instanceId, const std::string &attrName, sint32 position, const std::string &destInstanceId, const std::string &destAttrName, sint32 destPosition);
 
 		virtual void scenarioUpdated(CObject* highLevel, bool willTP, uint32 startingActIndex);
 
@@ -146,7 +155,7 @@ namespace R2
 		void testConnectionAsCreator();
 
 		void updateScenario(CObject* scenario, bool willTP);
-		CObject *translateScenario(CObject* scenario);
+		CObject::TSmartPtr translateScenario(CObject* scenario);
 
 		void save(const std::string& filename);
 
@@ -161,9 +170,9 @@ namespace R2
 		void runLuaScript(const std::string& filename);
 
 		// find an object in the scenario from its instance ID
-		CObject *find(const std::string& instanceId, const std::string& attrName = "", sint32 position = -1, const std::string &key ="");
+		CObject *find(const std::string& instanceId, const std::string& attrName = "", sint32 position = -1, const std::string &key ="") NL_OVERRIDE;
 		virtual void disconnect();
-		const CObject *getHighLevel() const;
+		CObject *getHighLevel() const;
 
 		CPropertyAccessor &getPropertyAccessor() const;
 

@@ -1588,7 +1588,7 @@ static bool	setupATIMeminfo(const char *glext)
 
 // ***************************************************************************
 // Extension Check.
-void	registerGlExtensions(CGlExtensions &ext)
+bool registerGlExtensions(CGlExtensions &ext)
 {
 	H_AUTO_OGL(registerGlExtensions);
 
@@ -1625,6 +1625,12 @@ void	registerGlExtensions(CGlExtensions &ext)
 
 	// Extensions.
 	const char	*glext= (const char*)glGetString(GL_EXTENSIONS);
+	if (glext == NULL)
+	{
+		nlwarning("3D: glGetString(GL_EXTENSIONS) failed, there is no current OpenGL context");
+		return false;
+	}
+
 	GLint	ntext;
 
 	nldebug("3D: Available OpenGL Extensions:");
@@ -1830,8 +1836,10 @@ void	registerGlExtensions(CGlExtensions &ext)
 	}
 
 	// fix for radeon 7200 -> disable agp
+	ext.VertexBuffersOffForThreeStages = false;
 	if (ext.NbTextureStages == 3 && (ext.ATIVertexArrayObject || ext.ARBVertexBufferObject))
 	{
+		ext.VertexBuffersOffForThreeStages = true;
 		ext.ATIVertexArrayObject = false;
 		ext.ARBVertexBufferObject = false;
 		ext.ATIMapObjectBuffer = false;
@@ -1842,6 +1850,8 @@ void	registerGlExtensions(CGlExtensions &ext)
 	ext.NVXGPUMemoryInfo = setupNVXGPUMemoryInfo(glext);
 	ext.ATIMeminfo = setupATIMeminfo(glext);
 #endif
+
+	return true;
 }
 
 

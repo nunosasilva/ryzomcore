@@ -71,11 +71,8 @@ public:
 	 */
 	void registerClass(const KeyType &key, IFactoryRegister<BaseClass> *factoryRegister)
 	{
-		// TODO: Removed assert because of crash of fes in 2019. We need found why... (ulukyn)
-		//nlassert(_FactoryRegisters.find(key) == _FactoryRegisters.end());
-		//_FactoryRegisters.insert(std::make_pair(key, factoryRegister));
-		if (_FactoryRegisters.find(key) == _FactoryRegisters.end())
-			_FactoryRegisters.insert(std::make_pair(key, factoryRegister));
+		nlassert(_FactoryRegisters.find(key) == _FactoryRegisters.end());
+		_FactoryRegisters.insert(std::make_pair(key, factoryRegister));
 	}
 
 	/** Create a new instance of a factorable object.
@@ -87,7 +84,7 @@ public:
 	{
 		typename TRegisterCont::iterator it (_FactoryRegisters.find(key));
 		if (it == _FactoryRegisters.end())
-			return NULL;
+			return nullptr;
 		else
 			return it->second->createObject(ctorParam);
 	}
@@ -129,7 +126,7 @@ public:
 	/** Create an instance of the factorable class.
 	 *	Implements IFactoryRegister::createObject
 	 */
-	BaseClass *createObject(const typename BaseClass::TCtorParam &ctorParam)
+	BaseClass *createObject(const typename BaseClass::TCtorParam &ctorParam) NL_OVERRIDE
 	{
 		return new FactoredClass(ctorParam);
 	}
@@ -198,7 +195,7 @@ public:
 	{
 		typename TRegisterCont::const_iterator it (_FactoryRegisters.find(key));
 		if (it == _FactoryRegisters.end())
-			return NULL;
+			return nullptr;
 		else
 			return it->second->getFactory();
 	}
@@ -228,7 +225,7 @@ public:
 		IndirectFactoryClass::instance().registerClass(key, this);
 	}
 
-	BaseFactoryClass *getFactory()
+	BaseFactoryClass *getFactory() NL_OVERRIDE
 	{
 		return &_FactoryClass;
 	}

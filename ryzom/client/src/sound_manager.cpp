@@ -35,6 +35,12 @@
 #include "time_client.h"
 #include "weather.h"
 #include "global.h"
+#include "interface_v3/interface_manager.h"
+// misc
+#include "nel/misc/i18n.h"
+#include "nel/misc/algo.h"
+// sound
+#include "nel/sound/driver/sound_driver.h"
 // game share
 #include "game_share/cst_loader.h"
 
@@ -81,6 +87,9 @@ extern NL3D::UScene		*Scene;
 // The interpolation distance for the portals : 1 m
 const float PORTAL_INTERPOLATE = 1.0f;
 
+// The value of 'SoundDevice' the player was last told is not a device of the sound driver (CSoundManager::init)
+static std::string s_SoundDeviceNotFoundTold;
+
 // Filter mapping
 enum TFilterMapping
 {
@@ -114,11 +123,16 @@ enum TFilterMapping
 // constructor
 //-----------------------------------------------
 CSoundManager::CSoundManager(IProgressCallback * /* progressCallBack */)
-:	_AudioMixer(NULL),
-	_GroupControllerEffects(NULL),
-	_GroupControllerEffectsGame(NULL),
-	_EnvSoundRoot(NULL),
-	_Sources(NULL),
+:	_AudioMixer(nullptr)
+    ,
+	_GroupControllerEffects(nullptr)
+    ,
+	_GroupControllerEffectsGame(nullptr)
+    ,
+	_EnvSoundRoot(nullptr)
+    ,
+	_Sources(nullptr)
+    ,
 	_UserEntitySoundLevel(1.0f)
 {
 	_EnableBackgroundMusicAtTime= 0;
@@ -146,14 +160,14 @@ CSoundManager::~CSoundManager()
 	_AttachedSources.clear(); // attached sources already deleted (they are also in the _Sources map)
 
 	// detach the sound from the particule system
-	NL3D::UParticleSystemSound::setPSSound(NULL);
+	NL3D::UParticleSystemSound::setPSSound(nullptr);
 
-	_GroupControllerEffects = NULL;
-	_GroupControllerEffectsGame = NULL;
+	_GroupControllerEffects = nullptr;
+	_GroupControllerEffectsGame = nullptr;
 
 	// free the audio mixer (and delete all sources)
 	delete _AudioMixer;
-	_AudioMixer = NULL;
+	_AudioMixer = nullptr;
 
 	// release sound anim properly
 	releaseSoundAnim();
@@ -415,13 +429,13 @@ void CSoundManager::reset ()
 	if (!_AudioMixer)
 		return;
 
-	NL3D::UParticleSystemSound::setPSSound(NULL);
+	NL3D::UParticleSystemSound::setPSSound(nullptr);
 
-	_GroupControllerEffects = NULL;
-	_GroupControllerEffectsGame = NULL;
+	_GroupControllerEffects = nullptr;
+	_GroupControllerEffectsGame = nullptr;
 
 	delete _AudioMixer;
-	_AudioMixer = NULL;
+	_AudioMixer = nullptr;
 
 	// release sound anim properly
 	releaseSoundAnim();
@@ -438,7 +452,7 @@ void CSoundManager::reset ()
 //---------------------------------------------------
 void CSoundManager::init(IProgressCallback *progressCallBack)
 {
-	_EnvSoundRoot = NULL;
+	_EnvSoundRoot = nullptr;
 	_PlaySound = true;
 
 	_UserEntitySoundLevel = ClientCfg.UserEntitySoundLevel;
@@ -448,7 +462,7 @@ void CSoundManager::init(IProgressCallback *progressCallBack)
 //	try
 //	{
 		// reset particle sound
-		NL3D::UParticleSystemSound::setPSSound(NULL);
+		NL3D::UParticleSystemSound::setPSSound(nullptr);
 		/*
 		 * Create the audio mixer object and init it.
 		 * If the sound driver cannot be loaded, an exception is thrown.
@@ -467,14 +481,65 @@ void CSoundManager::init(IProgressCallback *progressCallBack)
 		else
 			_AudioMixer->setPackedSheetOption("", false);
 
-		UAudioMixer::TDriver	driverType= UAudioMixer::DriverAuto;
-		if(ClientCfg.DriverSound==CClientConfig::SoundDrvOpenAL)
-			driverType= UAudioMixer::DriverOpenAl;
+		// The driver, by the name the mixer knows it by
+		const char	*driverName= "Auto";
+		if(ClientCfg.DriverSound==CClientConfig::SoundDrvFMod)
+			driverName= "FMod";
+		else if(ClientCfg.DriverSound==CClientConfig::SoundDrvOpenAL)
+			driverName= "OpenAL";
 		else if(ClientCfg.DriverSound==CClientConfig::SoundDrvDirectSound)
-			driverType= UAudioMixer::DriverDSound;
+			driverName= "DSound";
 		else if(ClientCfg.DriverSound==CClientConfig::SoundDrvXAudio2)
-			driverType= UAudioMixer::DriverXAudio2;
-		_AudioMixer->init(ClientCfg.MaxTrack, ClientCfg.UseEax, ClientCfg.UseADPCM, progressCallBack, false, driverType, ClientCfg.SoundForceSoftwareBuffer);
+			driverName= "XAudio2";
+		_AudioMixer->initDriver(driverName);
+
+		// The devices of the driver go to the log: the SoundDevice key takes one of these names
+		std::vector<std::string>	devices;
+		_AudioMixer->getDevices(devices);
+		uint	numNamedDevices= 0;
+		for(uint i=0; i<devices.size(); i++)
+		{
+			if(!devices[i].empty())
+			{
+				nlinfo("SND: sound device '%s'", devices[i].c_str());
+				numNamedDevices++;
+			}
+		}
+		if(numNamedDevices==0)
+			nlinfo("SND: the sound driver lists no device by name, it only opens its default device ('SoundDevice' must be empty)");
+		if(!ClientCfg.SoundDevice.empty())
+			nlinfo("SND: the sound device asked by 'SoundDevice' is '%s'", ClientCfg.SoundDevice.c_str());
+
+		// Open the device: the default one when SoundDevice is empty. The mixer throws when the driver
+		// does not list the name (the default device is not taken in its place).
+		UAudioMixer::CInitInfo	initInfo;
+		initInfo.MaxTrack= ClientCfg.MaxTrack;
+		initInfo.EnableReverb= ClientCfg.UseEax;
+		initInfo.EnableOcclusionObstruction= ClientCfg.UseEax;
+		initInfo.UseADPCM= ClientCfg.UseADPCM;
+		initInfo.ForceSoftware= ClientCfg.SoundForceSoftwareBuffer;
+		initInfo.ManualRolloff= true;
+		initInfo.AutoLoadSample= false;
+		try
+		{
+			_AudioMixer->initDevice(ClientCfg.SoundDevice, initInfo, progressCallBack);
+		}
+		catch(const ESoundDriverDeviceNotFound &)
+		{
+			// The sound does not start (the caller logs the reason and deletes the manager): the player is
+			// told why in the interface, once for a name. The start of the client tries twice.
+			if(s_SoundDeviceNotFoundTold!=ClientCfg.SoundDevice)
+			{
+				s_SoundDeviceNotFoundTold= ClientCfg.SoundDevice;
+				string	text= CI18N::get("uiSoundDeviceNotFound");
+				strFindReplace(text, "%device", ClientCfg.SoundDevice);
+				// the system info window shows it, at once in game and else when the game interface starts
+				CInterfaceManager::getInstance()->displaySystemInfo(text, "SYS");
+			}
+			throw;
+		}
+		// the device is open: a later failure with the same name is told again
+		s_SoundDeviceNotFoundTold.clear();
 /*		int nbVoice = _AudioMixer->getPolyphony();
 		_AudioMixer->setPriorityReserve(HighPri, max(1, nbVoice /2));
 		nbVoice -= nbVoice /2;
@@ -638,7 +703,7 @@ CSoundManager::TSourceId CSoundManager::addSource(const NLMISC::TStringId &sound
 	USource *pSource = _AudioMixer->createSource(soundName);
 
 	// If the source is valid.
-	if(pSource == 0)
+	if(pSource == nullptr)
 	{
 		nlwarning("Sound '%s' not found !", CStringMapper::unmap(soundName).c_str());
 		return retValue;
@@ -684,10 +749,10 @@ bool CSoundManager::spawnSource(const NLMISC::TStringId &soundName, CSoundContex
 
 	// Create a source
 	// TODO : find the correct cluster
-	USource *pSource = _AudioMixer->createSource( soundName, true, NULL, NULL, NULL, &context);
+	USource *pSource = _AudioMixer->createSource( soundName, true, nullptr, nullptr, nullptr, &context);
 
 	// If the source is valid.
-	if(pSource == 0)
+	if(pSource == nullptr)
 	{
 		nlwarning("Sound '%s' not found !", soundName);
 		return false;
@@ -716,7 +781,7 @@ bool CSoundManager::spawnSource(const NLMISC::TStringId &soundName, const NLMISC
 	USource *pSource = _AudioMixer->createSource( soundName, true);
 
 	// If the source is valid.
-	if(pSource == 0)
+	if(pSource == nullptr)
 	{
 		nlwarning("Sound '%s' not found !", CStringMapper::unmap(soundName).c_str ());
 		return false;
@@ -1048,12 +1113,12 @@ void CSoundManager::loadProperties(const string &soundName, USource *source)
 			// Get a line (the line should not be more than _MAX_LINE_SIZE).
 			file.getline(tmpBuff, 260);
 			char *token = strtok(tmpBuff, delimiterBox);
-			while(token != NULL)
+			while(token != nullptr)
 			{
 				// Get the pitch.
 				if(strcmp(token, "Pitch:") == 0)
 				{
-					token = strtok(NULL, delimiterBox);
+					token = strtok(nullptr, delimiterBox);
 					if(token)
 					{
 						float pitch;
@@ -1065,7 +1130,7 @@ void CSoundManager::loadProperties(const string &soundName, USource *source)
 				// Get the Gain.
 				else if(strcmp(token, "Gain:") == 0)
 				{
-					token = strtok(NULL, delimiterBox);
+					token = strtok(nullptr, delimiterBox);
 					if(token)
 					{
 						float gain;
@@ -1076,7 +1141,7 @@ void CSoundManager::loadProperties(const string &soundName, USource *source)
 				}
 
 				// Next property.
-				token = strtok(NULL, delimiterBox);
+				token = strtok(nullptr, delimiterBox);
 			}
 		}
 		// Close the file.
@@ -1325,7 +1390,7 @@ void CSoundManager::update ()
 		CWeatherSetupSoundEnv("snow", WSESnow1),
 	};
 
-	const CWeatherSetupSoundEnv *weatherSetupSoundEnv = NULL;
+	const CWeatherSetupSoundEnv *weatherSetupSoundEnv = nullptr;
 	for(uint k = 0; k < sizeof(weatherSoundLUT) / sizeof(weatherSoundLUT[0]); ++k)
 	{
 		if (weatherSoundLUT[k].SetupName == weatherState.BestSetupName)

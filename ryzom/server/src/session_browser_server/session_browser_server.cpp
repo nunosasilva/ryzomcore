@@ -1,6 +1,9 @@
 // Ryzom - MMORPG Framework <http://dev.ryzom.com/projects/ryzom/>
 // Copyright (C) 2010  Winch Gate Property Limited
 //
+// This source file has been modified by the following contributors:
+// Copyright (C) 2023  Jan BOON (Kaetemi) <jan.boon@kaetemi.be>
+//
 // This program is free software: you can redistribute it and/or modify
 // it under the terms of the GNU Affero General Public License as
 // published by the Free Software Foundation, either version 3 of the
@@ -38,6 +41,12 @@ using namespace R2;
 
 
 CVariable<string>	MaxRingPoints("sbs", "MaxRingPoints", "A string that contains the maximum ring points in each ecosystem (e.g A3:D8:F5:J9:L2:R4)", "A1:D9:F9:J9:L9:R9", 0, true);
+CVariable<uint32> SBSAuthTimeout("sbs", "SBSAuthTimeout", "Seconds a client connection has to authenticate before it is dropped", 30, 0, true);
+CVariable<uint32> SBSAuthCheckPeriod("sbs", "SBSAuthCheckPeriod", "Seconds between two checks of the authenticated users against the ring database: a connection whose user has logged in again or out is dropped", 60, 0, true);
+
+// A message of more than 1 MB is dropped by the client (DefaultMaxExpectedBlockSize), and its send asserts here
+// (DefaultMaxSentBlockSize): a list of sessions stops before that, with a warning
+static const uint32 s_MaxSessionListBytes = 900 * 1024;
 
 #ifndef UNIT_TEST_ENV
 // force admin module and command executor to link in
@@ -70,6 +79,23 @@ void session_browser_force_link()
 	CHECK_AUTH_WITH_USERID(from, userId); \
 } \
 
+// for a request that names no user: the connection is one of an authenticated user
+#define CHECK_AUTH(from)                                                                                                                  \
+	{                                                                                                                                     \
+		if (_ClientAuths.getB(from) == NULL)                                                                                              \
+		{                                                                                                                                 \
+			nlwarning("Unauthorised access from %s, not authenticated, disconnect", from->getTcpSock()->remoteAddr().asString().c_str()); \
+			CSessionBrowserServerWebItf::_CallbackServer->disconnect(from);                                                               \
+			return;                                                                                                                       \
+		}                                                                                                                                 \
+	}
+
+/// The size a session takes in a list sent to a client, near enough: its texts and room for the rest of it
+static uint32 sessionDescSize(const TSessionDesc &sd)
+{
+	return (uint32)(sd.getOwnerName().size() + sd.getTitle().size() + sd.getDescription().size() + sd.getLanguage().size()) + 128;
+}
+
 
 // The session browser module
 class CSessionBrowserServerMod 
@@ -84,7 +110,7 @@ class CSessionBrowserServerMod
 	MSW::CConnection		_RingDB;
 
 	/// Address of the SU server
-	CInetAddress	_ServerAddress;
+	CInetHost	_ServerAddress;
 
 	// date of last SU connection attempt
 	time_t		_LastConnAttempt;
@@ -96,14 +122,26 @@ class CSessionBrowserServerMod
 	typedef CTwinMap<TSockId, TUserId>	TClientAuths;
 	/// client auth info
 	TClientAuths	_ClientAuths;
-	
+
+	typedef std::map<TSockId, CLoginCookie> TAuthCookies;
+	/// The cookie each authenticated connection authenticated with, checked against the database every SBSAuthCheckPeriod
+	TAuthCookies m_AuthCookies;
+
+	typedef std::map<TSockId, time_t> TPendingAuths;
+	/// The date of each connection that has not authenticated yet, dropped after SBSAuthTimeout
+	TPendingAuths m_PendingAuths;
+
+	/// The date of the last check of the authenticated users
+	time_t m_LastAuthCheck;
+
 	// Proxy to ServerEditionModule
 	NLNET::TModuleProxyPtr	_ServerEditionProxy;
 
 public:
 	CSessionBrowserServerMod()
-		:	_LastConnAttempt(0),
-			_ServerConnected(false)
+	    : _LastConnAttempt(0)
+	    , _ServerConnected(false)
+	    , m_LastAuthCheck(0)
 	{
 	}
 
@@ -115,8 +153,8 @@ public:
 		const TParsedCommandLine *sa = initInfo.getParam("suAddr");
 		BOMB_IF(sa == NULL, "Failed to find param 'suAddr' in init param", return false);
 
-		_ServerAddress = CInetAddress(sa->ParamValue);
-		nldebug("Initializing module, SU at %s", _ServerAddress.asString().c_str());
+		_ServerAddress = CInetHost(sa->ParamValue);
+		nldebug("Initializing module, SU at %s", _ServerAddress.toStringLong().c_str());
 		BOMB_IF(!_ServerAddress.isValid(), "Invalid server address in '"<<sa->ParamValue<<"'", return false);
 
 		const TParsedCommandLine *lp = initInfo.getParam("listenPort");
@@ -126,8 +164,11 @@ public:
 		NLMISC::fromString(lp->ParamValue, port);
 		BOMB_IF(port == 0, "Invalid listen port '"<<lp->ParamValue<<"'", return false);
 
-		// open the server
-		openItf(port);
+		// open the server on all network interfaces: the clients connect to this port (the port of their frontend plus
+		// SBSPortOffset), the BindAddress setting of the service only applies to the service ports
+		CInetAddress anyAddress; // the dual stack any address
+		anyAddress.setPort(port);
+		openItf(anyAddress);
 
 		// init ring db
 		const TParsedCommandLine *initRingDb = initInfo.getParam("ring_db");
@@ -160,7 +201,7 @@ public:
 
 			try
 			{
-				nldebug("Connecting to SU at %s...", _ServerAddress.asString().c_str());
+				nldebug("Connecting to SU at %s...", _ServerAddress.toStringLong().c_str());
 				CRingSessionManagerWebClientItf::connectItf(_ServerAddress);
 			}
 			catch(...)
@@ -176,6 +217,101 @@ public:
 			CRingSessionManagerWebClientItf::update();
 			CSessionBrowserServerWebItf::update();
 
+			checkClientAuths(now);
+		}
+	}
+
+	/// Drop the client connections that do not authenticate in time, and the authenticated ones whose user has a
+	/// cookie other than the one it authenticated with (it logged in again, or out, which clears it) or is no longer
+	/// logged in
+	void checkClientAuths(time_t now)
+	{
+		for (TPendingAuths::iterator it(m_PendingAuths.begin()); it != m_PendingAuths.end();)
+		{
+			if (now - it->second > (time_t)SBSAuthTimeout.get())
+			{
+				TSockId from = it->first;
+				nlinfo("SBS : connection %s did not authenticate within %u seconds, disconnect", from->getTcpSock()->remoteAddr().asString().c_str(), SBSAuthTimeout.get());
+				m_PendingAuths.erase(it++);
+				CSessionBrowserServerWebItf::_CallbackServer->disconnect(from);
+			}
+			else
+			{
+				++it;
+			}
+		}
+
+		if (now - m_LastAuthCheck < (time_t)SBSAuthCheckPeriod.get())
+			return;
+		m_LastAuthCheck = now;
+		if (m_AuthCookies.empty())
+			return;
+
+		// one request for all the authenticated users
+		CSString query;
+		query << "SELECT user_id, cookie, current_status FROM ring_users WHERE user_id IN (";
+		for (TAuthCookies::const_iterator it(m_AuthCookies.begin()); it != m_AuthCookies.end(); ++it)
+		{
+			const TUserId *userId = _ClientAuths.getB(it->first);
+			if (it != m_AuthCookies.begin())
+				query << ",";
+			query << (userId != NULL ? *userId : 0);
+		}
+		query << ")";
+		if (!_RingDB.query(query))
+		{
+			nlwarning("SBS : failed to read the ring users of the authenticated connections, they are checked again in %u seconds", SBSAuthCheckPeriod.get());
+			return;
+		}
+
+		// the cookie and the status of each user
+		typedef std::map<TUserId, std::pair<std::string, std::string>> TUserStates;
+		TUserStates users;
+		{
+			CUniquePtr<CStoreResult> result(_RingDB.storeResult());
+			for (uint32 i = 0; i < result->getNumRows(); ++i)
+			{
+				result->fetchRow();
+				TUserId userId;
+				std::pair<std::string, std::string> cookieAndStatus;
+				result->getField(0, userId);
+				result->getField(1, cookieAndStatus.first);
+				result->getField(2, cookieAndStatus.second);
+				users[userId] = cookieAndStatus;
+			}
+		}
+
+		std::vector<TSockId> dropped;
+		for (TAuthCookies::const_iterator it(m_AuthCookies.begin()); it != m_AuthCookies.end(); ++it)
+		{
+			const TUserId *userId = _ClientAuths.getB(it->first);
+			TUserStates::const_iterator user(userId != NULL ? users.find(*userId) : users.end());
+			const char *reason = NULL;
+			if (user == users.end())
+			{
+				reason = "has no ring user";
+			}
+			else
+			{
+				CLoginCookie cookie;
+				cookie.setFromString(user->second.first);
+				if (!cookie.isValid() || cookie != it->second)
+					reason = "has logged in again or out since";
+				else if (user->second.second != "cs_online" && user->second.second != "cs_logged")
+					reason = "is no longer logged in";
+			}
+			if (reason != NULL)
+			{
+				nlinfo("SBS : the user %u of connection %s %s, disconnect", userId != NULL ? *userId : 0, it->first->getTcpSock()->remoteAddr().asString().c_str(), reason);
+				dropped.push_back(it->first);
+			}
+		}
+		for (uint i = 0; i < dropped.size(); ++i)
+		{
+			m_AuthCookies.erase(dropped[i]);
+			if (_ClientAuths.getB(dropped[i]) != NULL)
+				_ClientAuths.removeWithA(dropped[i]);
+			CSessionBrowserServerWebItf::_CallbackServer->disconnect(dropped[i]);
 		}
 	}
 	 
@@ -252,6 +388,8 @@ public:
 	//                         2 : unknown session
 	//                         3 : char don't own the session
 	//                         4 : session is closed, no update allowed
+	//                         5 : invalid parameter (level, duration or language)
+	//                         6 : the session could not be updated
 	virtual void on_updateSessionInfo(NLNET::TSockId from, uint32 charId, TSessionId sessionId, const std::string &sessionTitle, uint32 plannedDate, const std::string &sessionDesc, const R2::TSessionLevel &sessionLevel, /*const TAccessType &accessType, */const TEstimatedDuration &estimatedDuration, uint32 subscriptionSlot, const TRaceFilter &raceFilter, const TReligionFilter &religionFilter, const TGuildFilter &guildFilter, const TShardFilter &shardFilter, const TLevelFilter &levelFilter, bool subscriptionClosed, bool autoInvite, const std::string &language, const TSessionOrientation &orientation)
 	{
 		CHECK_AUTH_WITH_CHARID(from, charId);
@@ -264,6 +402,7 @@ public:
 	//                         2 : unknown session
 	//                         3 : char don't own the session
 	//                         4 : session not in planned state
+	//                         5 : the session is being started
 	virtual void on_cancelSession(NLNET::TSockId from, uint32 charId, TSessionId sessionId)
 	{
 		CHECK_AUTH_WITH_CHARID(from, charId);
@@ -296,13 +435,26 @@ public:
 	}
 
 	// Close the current edit session of the character
-	// Return 'invokeResult' : 0 : ok, session closed (or about to close)
-	//                         1 : char not found
-	//                         2 : failed to close the session, internal error
+	// Return 'invokeResult' : 0 : ok, session closed (or about to close), or the removal of its saved file asked for
+	//                         2 : the edit session could not be looked up, database error
+	//                         3 : no session server to remove the saved file of a session that does not run
+	//                         4 : the character has no edit session
+	//                         5 : the edit session could not be loaded
 	virtual void on_closeEditSession(NLNET::TSockId from, uint32 charId)
 	{
 		CHECK_AUTH_WITH_CHARID(from, charId);
 		CRingSessionManagerWebClientItf::closeEditSession(charId);
+	}
+
+	// Close the animation sessions that the character owns and that are open, and nothing else
+	// Return 'invokeResult' : 0 : ok, sessions closed (or about to close)
+	//                         1 : char not found
+	//                         2 : failed to close the sessions, internal error
+	//                         3 : the character owns no open animation session
+	virtual void on_closeAnimSessions(NLNET::TSockId from, uint32 charId)
+	{
+		CHECK_AUTH_WITH_CHARID(from, charId);
+		CRingSessionManagerWebClientItf::closeAnimSessions(charId);
 	}
 
 	// Hibernat an edit session (if open)
@@ -404,6 +556,7 @@ public:
 	//                7 : charRole is invalid (must be sps_play_invited, sps_edit_invited or sps_anim_invited)
 	//                8 : database failure
 	//               11 : owner char is not animator in the session
+	//               15 : owner char is an animator kicked from the session
 	virtual void on_inviteCharacter(NLNET::TSockId from, uint32 ownerCharId, TSessionId sessionId, uint32 invitedCharId, const TSessionPartStatus &charRole)
 	{
 		CHECK_AUTH_WITH_CHARID(from, ownerCharId);
@@ -428,8 +581,8 @@ public:
 	//                1 : char not found
 	//                2 : session not found
 	//                3 : character already subscribed to or invited in the session
-	//                4 : session not public
-	//                5 : character banned
+	//                4 : session not public (not an animation session, not of public access, or its subscription is closed)
+	//                5 : character banned, or a character of its account is kicked from the session
 	//                6 : no place left, session is full
 	//                7 : session owner not found
 	//                8 : internal error
@@ -503,6 +656,7 @@ public:
 	//                3 : kicked character has no participation in the session
 	//                4 : internal error
 	//                5 : owner char don't own the session
+	//                6 : the owner of the session can't be kicked
 	virtual void on_kickCharacter(NLNET::TSockId from, uint32 ownerCharId, TSessionId sessionId, uint32 kickedCharId)
 	{
 		CHECK_AUTH_WITH_CHARID(from, ownerCharId);
@@ -599,7 +753,8 @@ public:
 	/// Connection callback : a new interface client connect
 	virtual void on_CSessionBrowserServerWeb_Connection(NLNET::TSockId from)
 	{
-
+		// the client authenticates first (see checkClientAuths)
+		m_PendingAuths[from] = CTime::getSecondsSince1970();
 	}
 
 	/// Disconnection callback : one of the interface client disconnect
@@ -611,6 +766,8 @@ public:
 		{
 			_ClientAuths.removeWithA(from);
 		}
+		m_AuthCookies.erase(from);
+		m_PendingAuths.erase(from);
 	}
 
 	// The client send it's cookie information to
@@ -622,20 +779,25 @@ public:
 	// online and still have the same cookie
 	virtual void on_authenticate(NLNET::TSockId from, uint32 userId, const NLNET::CLoginCookie &cookie)
 	{
-		nldebug("on_authenticate : connection %s : user %u send cookie %s",
-				from->getTcpSock()->remoteAddr().asString().c_str(),
-				userId,
-				cookie.toString().c_str());
+		// the cookie is a credential: the logs name the user and the address, never the cookie
+		nldebug("on_authenticate : connection %s : user %u sent a cookie", from->getTcpSock()->remoteAddr().asString().c_str(), userId);
+
+		// a connection authenticates once, for one user
+		const TUserId *authenticatedUserId = _ClientAuths.getB(from);
+		if (authenticatedUserId != NULL)
+		{
+			nlwarning("on_authenticate : connection %s is authenticated for user %u already, its authentication for user %u is ignored",
+			    from->getTcpSock()->remoteAddr().asString().c_str(), *authenticatedUserId, userId);
+			return;
+		}
+
 		// check with the database
 		CSString query;
 		query << "SELECT cookie, current_status FROM ring_users WHERE user_id = "<<userId;
 
 		if (!_RingDB.query(query))
 		{
-			nlinfo("Client from '%s' submited auth cookie '%s' for user %u, but DB request failed",
-				from->getTcpSock()->remoteAddr().asString().c_str(),
-				cookie.toString().c_str(),
-				userId);
+			nlinfo("Client from '%s' submited an auth cookie for user %u, but DB request failed", from->getTcpSock()->remoteAddr().asString().c_str(), userId);
 
 			// close the connection
 			_CallbackServer->disconnect(from);
@@ -645,11 +807,7 @@ public:
 		CUniquePtr<CStoreResult> result(_RingDB.storeResult());
 		if (result->getNumRows() != 1)
 		{
-			nlinfo("Client from '%s' submited auth cookie '%s' for user %u, but DB return %u row instead of 1",
-				from->getTcpSock()->remoteAddr().asString().c_str(),
-				cookie.toString().c_str(),
-				userId,
-				result->getNumRows());
+			nlinfo("Client from '%s' submited an auth cookie for user %u, but DB return %u row instead of 1", from->getTcpSock()->remoteAddr().asString().c_str(), userId, result->getNumRows());
 
 			// close the connection
 			_CallbackServer->disconnect(from);
@@ -666,11 +824,7 @@ public:
 		realCookie.setFromString(cookieStr);
 		if ((!realCookie.isValid()) || (realCookie != cookie))
 		{
-			nlinfo("Client from '%s' submited auth cookie '%s' for user %u, but cookie in DB is %s",
-				from->getTcpSock()->remoteAddr().asString().c_str(),
-				cookie.toString().c_str(),
-				userId,
-				realCookie.toString().c_str());
+			nlinfo("Client from '%s' submited an auth cookie for user %u, but it is not the cookie in DB", from->getTcpSock()->remoteAddr().asString().c_str(), userId);
 
 			// close the connection
 			_CallbackServer->disconnect(from);
@@ -679,10 +833,7 @@ public:
 		}
 		if (connStatus != "cs_online")
 		{	
-			nlinfo("Client from '%s' submited auth cookie '%s' for user %u, but user is not online",
-				from->getTcpSock()->remoteAddr().asString().c_str(),
-				cookie.toString().c_str(),
-				userId);
+			nlinfo("Client from '%s' submited an auth cookie for user %u, but user is not online", from->getTcpSock()->remoteAddr().asString().c_str(), userId);
 
 			// close the connection
 			_CallbackServer->disconnect(from);
@@ -691,15 +842,24 @@ public:
 		}
 
 		// ok, all check are done
-		// store the auth info
-		if (_ClientAuths.getA(userId) != NULL)
+		// The user authenticated with another connection before: that one is dropped (the client opens a new one when
+		// it has lost the old one, which can still look open here), and the answers of the session manager, which go
+		// by user, come to this one from now on
+		const TSockId *previousConnection = _ClientAuths.getA(userId);
+		if (previousConnection != NULL)
 		{
-			nldebug("on_authorized : client %u is already authenticated with connection %s, ignore new auth",
-					userId, from->getTcpSock()->remoteAddr().asString().c_str());
-			/// auth already done with another connection, refuse the new one
-			return;
+			TSockId previous = *previousConnection;
+			nlinfo("on_authenticate : user %u authenticates with connection %s, its previous connection %s is disconnected",
+			    userId, from->getTcpSock()->remoteAddr().asString().c_str(), previous->getTcpSock()->remoteAddr().asString().c_str());
+			_ClientAuths.removeWithA(previous);
+			m_AuthCookies.erase(previous);
+			CSessionBrowserServerWebItf::_CallbackServer->disconnect(previous);
 		}
+
+		// store the auth info
 		_ClientAuths.add(from, userId);
+		m_AuthCookies[from] = cookie;
+		m_PendingAuths.erase(from);
 	}
 	
 	// Ask for the list of session that are available
@@ -722,9 +882,14 @@ public:
 
 		{
 
+			// The participations of the character say where it is invited. A kick holds for the account, as at the
+			// join of the session manager: the kicks are those of every character of the account of the requester
+			// (the sixteen ids that follow its user id shifted by four bits). The answer goes to the requester
+			// alone.
+			uint32 firstCharIdOfAccount = (charId >> 4) << 4;
 			CSString query;
-			query << "SELECT session_id, kicked";
-			query << " FROM session_participant WHERE char_id = "<< charId;
+			query << "SELECT session_id, kicked, char_id";
+			query << " FROM session_participant WHERE char_id >= " << firstCharIdOfAccount << " AND char_id <= " << (firstCharIdOfAccount + 15);
 			BOMB_IF(!_RingDB.query(query), "error", CSessionBrowserServerWebItf::_CallbackServer->disconnect(from); return);
 			CUniquePtr<CStoreResult> result(_RingDB.storeResult());	
 			uint32 row = result->getNumRows();
@@ -736,11 +901,14 @@ public:
 				uint32 kicked;
 				
 				result->fetchRow();
+				uint32 partCharId;
 				result->getField(0, session_id);
 				result->getField(1, kicked);
+				result->getField(2, partCharId);
 				if (kicked == 0)
 				{
-					allowedSessions.insert(session_id);
+					if (partCharId == charId)
+						allowedSessions.insert(session_id);
 				}
 				else
 				{
@@ -837,6 +1005,7 @@ public:
 		// parse the result set and build the return vector
 		vector<TSessionDesc>	sessionDescs;
 		sessionDescs.reserve(result2->getNumRows());
+		uint32 listBytes = 0;
 
 		nlinfo("---- sessions ----");
 		for (uint i=0; i<result2->getNumRows(); ++i)
@@ -909,7 +1078,10 @@ public:
 			sd.setLaunchDate(startDate);
 			
 			sd.setRequesterCharInvited(allowedSessions.find(sessionNum) != allowedSessions.end() || accessType == TAccessType::at_public || autoInvite);
-			sd.setRequesterCharKicked(kickedSessions.find(sessionNum) != kickedSessions.end());
+			// (the owner of a session is not held back by a kick of another character of its account)
+			uint32 ownerCharId;
+			result2->getField(4, ownerCharId);
+			sd.setRequesterCharKicked(ownerCharId != charId && kickedSessions.find(sessionNum) != kickedSessions.end());
 			
 			// Calculate number of connected players
 			// TODO : do this a bit faster
@@ -918,7 +1090,7 @@ public:
 			query << " AND current_session="<< sd.getSessionId();
 			BOMB_IF(!_RingDB.query(query), "error", CSessionBrowserServerWebItf::_CallbackServer->disconnect(from); return);
 			CUniquePtr<CStoreResult> result3(_RingDB.storeResult());
-			BOMB_IF(result2->getNumRows()<1,"Expected 1 result from SQL nbPlayers request but retrieved none",return);
+			BOMB_IF(result3->getNumRows()<1,"Expected 1 result from SQL nbPlayers request but retrieved none",return);
 			uint32 nbPlayers;
 			result3->fetchRow();
 			result3->getField(0, nbPlayers);
@@ -928,6 +1100,13 @@ public:
 			if (!subscriptionClosed || allowedSessions.find(sessionNum) != allowedSessions.end())
 			{
 				// only display session with subscription open or where the player is invited
+				if (listBytes + sessionDescSize(sd) > s_MaxSessionListBytes)
+				{
+					nlwarning("SBS : getSessionList : the list for char %u stops at %u of %u sessions, it would not fit in a message to the client",
+					    charId, (uint32)sessionDescs.size(), result2->getNumRows());
+					break;
+				}
+				listBytes += sessionDescSize(sd);
 				sessionDescs.push_back(sd);
 			}
 		}
@@ -935,11 +1114,156 @@ public:
 		sessionList(from, charId, sessionDescs);
 	}
 
+	// Ask for the list of the edit sessions of other characters
+	// that the requesting character is invited to as an editor.
+	virtual void on_getEditSessionList(NLNET::TSockId from, uint32 charId)
+	{
+		nldebug("on_getEditSessionList : getting the edit sessions char %u is invited to", charId);
+		CHECK_AUTH_WITH_CHARID(from, charId);
+
+		// The edit session of another character is listed for the editors its owner invited: the session is open,
+		// the character has an editor's participation in it and no character of its account is kicked from it,
+		// which is what the session manager asks of the join (_joinSessionCommon). The edit session of the
+		// character itself is not listed: its owner enters it with the editor button, which also opens it again
+		// when it is closed. The filters of an animation session (newcomer, race, religion, guild, shard, level)
+		// are not for an edit session: the invitation is the access.
+		CSString query;
+		//                      0                1                   2                  3
+		query << "SELECT sessions.session_id, sessions.title, sessions.description, start_date,";
+		//                 4             5                   6                  7                   8
+		query << " sessions.lang, sessions.anim_mode, sessions.level, sessions.orientation, char_name,";
+		//                    9
+		query << " home_mainland_session_id";
+		query << " FROM sessions LEFT JOIN characters ON sessions.owner = char_id";
+		query << " WHERE session_type = 'st_edit'";
+		query << " AND state = 'ss_open'";
+		query << " AND sessions.owner <> " << charId;
+		query << " AND EXISTS (SELECT * FROM session_participant WHERE session_participant.session_id = sessions.session_id";
+		query << " AND session_participant.char_id = " << charId << " AND session_participant.kicked = 0";
+		query << " AND session_participant.status IN ('sps_edit_invited', 'sps_editing'))";
+		query << " AND NOT EXISTS (SELECT * FROM session_participant WHERE session_participant.session_id = sessions.session_id";
+		query << " AND session_participant.char_id >= " << ((charId >> 4) << 4) << " AND session_participant.char_id <= " << (((charId >> 4) << 4) + 15);
+		query << " AND session_participant.kicked <> 0)";
+
+		BOMB_IF(!_RingDB.query(query), "getEditSessionList : error executing request in database", editSessionList(from, charId, vector<TSessionDesc>()); return);
+		CUniquePtr<CStoreResult> result(_RingDB.storeResult());
+
+		vector<TSessionDesc> sessionDescs;
+		sessionDescs.resize(result->getNumRows());
+		uint32 listBytes = 0;
+		for (uint i = 0; i < result->getNumRows(); ++i)
+		{
+			result->fetchRow();
+			TSessionDesc &sd = sessionDescs[i];
+			uint32 sessionNum;
+			uint32 homeSessionId;
+			uint32 startDate;
+			string s;
+
+			result->getField(0, sessionNum);
+			sd.setSessionId(TSessionId(sessionNum));
+			result->getField(9, homeSessionId);
+			result->getField(8, s);
+			sd.setOwnerName(CShardNames::getInstance().makeFullName(s, homeSessionId));
+			result->getField(1, s);
+			sd.setTitle(s);
+			result->getField(2, s);
+			sd.setDescription(s);
+			result->getDateField(3, startDate);
+			sd.setLaunchDate(startDate);
+			result->getField(4, s);
+			sd.setLanguage(s);
+			// (what the session was scheduled with: an edit session has no use for these three)
+			result->getField(5, s);
+			sd.setAnimMode(TAnimMode(s));
+			result->getField(6, s);
+			sd.setSessionLevel(TSessionLevel(s));
+			result->getField(7, s);
+			sd.setOrientation(TSessionOrientation(s));
+
+			sd.setRequesterCharInvited(true);
+			sd.setRequesterCharKicked(false);
+			// the session manager holds a free trial account back from an animation session only
+			sd.setAllowFreeTrial(true);
+			sd.setNbRating(0);
+			sd.setRateFun(0);
+			sd.setRateDifficulty(0);
+			sd.setRateAccessibility(0);
+			sd.setRateOriginality(0);
+			sd.setRateDirection(0);
+			sd.setScenarioRRPTotal(0);
+			sd.setNbConnectedPlayer(0);
+
+			listBytes += sessionDescSize(sd);
+			if (listBytes > s_MaxSessionListBytes)
+			{
+				nlwarning("SBS : getEditSessionList : the list for char %u stops at %u of %u sessions, it would not fit in a message to the client",
+				    charId, i, result->getNumRows());
+				sessionDescs.resize(i);
+				break;
+			}
+		}
+
+		// the number of characters in each session (a request of its own, as for the animation sessions: the
+		// result of the list is read to its end first)
+		for (uint i = 0; i < sessionDescs.size(); ++i)
+		{
+			CSString countQuery;
+			countQuery << "SELECT COUNT(*) FROM ring_users";
+			countQuery << " WHERE current_status='cs_online'";
+			countQuery << " AND current_session=" << sessionDescs[i].getSessionId();
+			BOMB_IF(!_RingDB.query(countQuery), "getEditSessionList : error executing the count request in database", editSessionList(from, charId, vector<TSessionDesc>()); return);
+			CUniquePtr<CStoreResult> countResult(_RingDB.storeResult());
+			BOMB_IF(countResult->getNumRows() < 1, "getEditSessionList : the count request has no result", editSessionList(from, charId, vector<TSessionDesc>()); return);
+			uint32 nbPlayers;
+			countResult->fetchRow();
+			countResult->getField(0, nbPlayers);
+			sessionDescs[i].setNbConnectedPlayer(nbPlayers);
+		}
+
+		editSessionList(from, charId, sessionDescs);
+	}
+
 	// Ask for the list of players that are available
 	// for the requesting session.
 	virtual void on_getCharList(NLNET::TSockId from, uint32 charId, TSessionId sessionId)
 	{
 		CHECK_AUTH_WITH_CHARID(from, charId);
+
+		// The list is for the characters of the session: its owner, a character that has a participation in it and
+		// is not kicked from it, and a character that is in it (an account that enters by its privilege has no
+		// participation). The session id is the one the client names, so it is checked against the character.
+		// A participation counts as it does for the join of the session manager, when its role is one of the type
+		// of the session: an editor's in an edit session, an animator's or a player's in an animation session.
+		CSString check;
+		check << "SELECT COUNT(*) FROM sessions WHERE sessions.session_id = " << sessionId.asInt();
+		check << " AND (sessions.owner = " << charId;
+		check << " OR EXISTS (SELECT * FROM session_participant WHERE session_participant.session_id = sessions.session_id";
+		check << " AND session_participant.char_id = " << charId << " AND session_participant.kicked = 0";
+		check << " AND ((sessions.session_type = 'st_edit' AND session_participant.status IN ('sps_edit_invited', 'sps_editing'))";
+		check << " OR (sessions.session_type = 'st_anim' AND session_participant.status NOT IN ('sps_edit_invited', 'sps_editing'))";
+		check << " OR sessions.session_type NOT IN ('st_edit', 'st_anim'))";
+		// (a kick holds for the account, as at the join: no character of the account of the requester is kicked)
+		check << " AND NOT EXISTS (SELECT * FROM session_participant AS account_kick WHERE account_kick.session_id = sessions.session_id";
+		check << " AND account_kick.char_id >= " << ((charId >> 4) << 4) << " AND account_kick.char_id <= " << (((charId >> 4) << 4) + 15);
+		check << " AND account_kick.kicked <> 0))";
+		check << " OR EXISTS (SELECT * FROM characters WHERE characters.char_id = " << charId;
+		check << " AND characters.current_session = sessions.session_id))";
+		BOMB_IF(!_RingDB.query(check), "getCharList : error executing the access request in database", charList(from, charId, sessionId, vector<TCharDesc>()); return);
+		CUniquePtr<CStoreResult> checkResult(_RingDB.storeResult());
+		uint32 nbAllowed = 0;
+		if (checkResult->getNumRows() == 1)
+		{
+			checkResult->fetchRow();
+			checkResult->getField(0, nbAllowed);
+		}
+		if (nbAllowed == 0)
+		{
+			nlwarning("SBS : getCharList : char %u asks for the characters of session %u and is not one of them, an empty list is sent",
+			    charId, sessionId.asInt());
+			charList(from, charId, sessionId, vector<TCharDesc>());
+			return;
+		}
 
 		// do the 'request of the death' !
 		CSString query;
@@ -953,7 +1277,9 @@ public:
 		query << " characters.cult, session_participant.status, characters.home_mainland_session_id, ";
 		//                    11
 		query << " session_participant.kicked";
-		query << " FROM sessions, session_participant, characters, ring_users LEFT JOIN guilds ON characters.guild_id = guilds.guild_id";
+		// the comma joined tables go in parentheses: an outer join binds tighter than a comma, so its ON clause
+		// could only name ring_users and guilds, and the database refuses the request
+		query << " FROM (sessions, session_participant, characters, ring_users) LEFT JOIN guilds ON characters.guild_id = guilds.guild_id";
 		query << " WHERE sessions.session_id = "<<sessionId;
 		query << " AND sessions.session_id = session_participant.session_id";
 		query << " AND characters.char_id = session_participant.char_id";
@@ -1037,8 +1363,8 @@ public:
 	{
 		CHECK_AUTH_WITH_CHARID(from, charId);
 
-		nldebug ("SBS : inviteCharacterByName : char %u invite character '%s' in his session",
-			charId, invitedCharName.c_str());
+		nldebug("SBS : inviteCharacterByName : char %u invite character '%s' in his session",
+		    charId, textForLog(invitedCharName).c_str());
 
 		// we first need to retrieve the host character infos
 		CSString query;
@@ -1066,13 +1392,29 @@ public:
 		BOMB_IF(!_RingDB.query(query), "invitedCharacterByName : failed request 2 in database", invokeResult(from, charId >> 4, 103, "Database request failed"); return);
 		result = CUniquePtr<CStoreResult>(_RingDB.storeResult());
 
-		BOMB_IF (result->getNumRows() == 0, "invitedCharacterByName : can't find invited char '"<<shortName<<"' from shard "<<invitedCharHome.asInt()<<" in the characters table", invokeResult(from, charId >> 4, 104, "Invited char not found"); return);
+		BOMB_IF(result->getNumRows() == 0, "invitedCharacterByName : can't find invited char '" << textForLog(shortName) << "' from shard " << invitedCharHome.asInt() << " in the characters table", invokeResult(from, charId >> 4, 104, "Invited char not found"); return);
 		result->fetchRow();
 		uint32 invitedCharId;
 		result->getField(0, invitedCharId);
 
-		// do the real invitation with the SU
-		CRingSessionManagerWebClientItf::inviteCharacter(charId, sessionId, invitedCharId, TSessionPartStatus::sps_play_invited);
+		// The requester names no role: an edit session takes editors (the session manager only lets its owner
+		// invite them), any other session takes players
+		TSessionPartStatus role(TSessionPartStatus::sps_play_invited);
+		query = "";
+		query << "SELECT session_type FROM sessions WHERE session_id = " << sessionId.asInt();
+		BOMB_IF(!_RingDB.query(query), "invitedCharacterByName : failed request 3 in database", invokeResult(from, charId >> 4, 103, "Database request failed"); return);
+		result = CUniquePtr<CStoreResult>(_RingDB.storeResult());
+		if (result->getNumRows() != 0)
+		{
+			string sessionType;
+			result->fetchRow();
+			result->getField(0, sessionType);
+			if (TSessionType(sessionType) == TSessionType::st_edit)
+				role = TSessionPartStatus::sps_edit_invited;
+		}
+
+		// do the real invitation with the SU (which answers "session not found" when the requester is in none)
+		CRingSessionManagerWebClientItf::inviteCharacter(charId, sessionId, invitedCharId, role);
 
 		// the return is done with SU return
 	}
@@ -1122,6 +1464,8 @@ public:
 	// return sessionAverageScores.
 	virtual void on_getSessionAverageScores(NLNET::TSockId from, uint32 sessionId)
 	{
+		CHECK_AUTH(from);
+
 		CSString query;
 		//					0				1						2						3						4						5			6
 		query << "SELECT COUNT(rate_fun), AVG(rate_fun), AVG(rate_difficulty), AVG(rate_accessibility), AVG(rate_originality), AVG(rate_direction), rrp_scored";
@@ -1168,6 +1512,8 @@ public:
 	// return scessionAverageScores.
 	virtual void on_getScenarioAverageScores(NLNET::TSockId from, const std::string &md5)
 	{
+		CHECK_AUTH(from);
+
 		CSString query;
 		//					0				1					2						3						4						5				6
 		query << "SELECT COUNT(rate_fun), AVG(rate_fun), AVG(rate_difficulty), AVG(rate_accessibility), AVG(rate_originality), AVG(rate_direction), rrp_total";
@@ -1254,11 +1600,44 @@ public:
 
 
 
+	// Read the character that a part of a multi-part message for the DSS is for (its first field).
+	// Returns false if the message is not such a part.
+	static bool readMultiPartCharId(const NLNET::CMessage &msg, uint32 &msgCharId)
+	{
+		std::string name = msg.getName();
+		if (name != "DSS_HEAD" && name != "DSS_MSG" && name != "DSS_FOOT")
+			return false;
+
+		NLNET::CMessage body(msg);
+		if (!body.isReading())
+			body.invert();
+		try
+		{
+			body.serial(msgCharId);
+		}
+		catch (const NLMISC::EStream &)
+		{
+			return false;
+		}
+		return true;
+	}
+
 	// Send the Footer message of a multi-part message that will be forwarded to DSS via sbs
 	void on_forwardToDss(NLNET::TSockId from, uint32 charId, const NLNET::CMessage& msg)
 	{		
 		CHECK_AUTH_WITH_CHARID(from, charId);
 		BOMB_IF(_ServerEditionProxy == NULL, "Server Edition Module not connected", return);	
+
+		// The edition module takes the character of a multi-part message from the message itself, and gives the
+		// complete message to its handlers as sent by that character. Only the parts of a multi-part message are
+		// forwarded, and only for the character this connection is authenticated for.
+		uint32 msgCharId = 0;
+		if (!readMultiPartCharId(msg, msgCharId) || msgCharId != charId)
+		{
+			nlwarning("forwardToDss: %s (char %u) sent the message '%s' for char %u, only the parts of its own multi-part messages are forwarded, message refused",
+				from->getTcpSock()->remoteAddr().asString().c_str(), charId, msg.getName().c_str(), msgCharId);
+			return;
+		}
 
 		NLNET::CMessage message(msg);		
 		/*
@@ -1317,6 +1696,10 @@ public:
 	//             5 : invalid access type
 	//             6 : invalid rule type
 	//             7 : invalid duration
+	//             8 : invalid user
+	//            10 : user banned from ring animation sessions
+	//            11 : invalid language (a code of ASCII letters, digits, '_' and '-', 11 at most)
+	//            12 : the session could not be stored
 	virtual void on_scheduleSessionResult(NLNET::TSockId from, uint32 charId, TSessionId sessionId, uint8 result, const std::string &resultString)
 	{
 		// forward to the appropriate client

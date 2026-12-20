@@ -3,7 +3,7 @@
 //
 // This source file has been modified by the following contributors:
 // Copyright (C) 2013  Laszlo KIS-ADAM (dfighter) <dfighter1985@gmail.com>
-// Copyright (C) 2014-2020  Jan BOON (Kaetemi) <jan.boon@kaetemi.be>
+// Copyright (C) 2014-2023  Jan BOON (Kaetemi) <jan.boon@kaetemi.be>
 //
 // This program is free software: you can redistribute it and/or modify
 // it under the terms of the GNU Affero General Public License as
@@ -34,6 +34,7 @@
 #include "game_share/action_disconnection.h"
 #include "game_share/action_position.h"
 #include "game_share/action_sync.h"
+#include "game_share/stream_record.h"
 #include "game_share/action_association.h"
 #include "game_share/action_dummy.h"
 #include "game_share/action_login.h"
@@ -82,7 +83,12 @@
 #define SMOOTH_SERVER_TICK_ACCEL		4.0f
 
 
-const char * ConnectionStateCStr [9] = { "NotInitialised", "NotConnected", "Authenticate", "Login", "Synchronize", "Connected", "Probe", "Stalled", "Disconnect" };
+const char *ConnectionStateCStr[10] = { "NotInitialised", "NotConnected", "Authenticate", "Login", "Synchronize", "Connected", "Probe", "Stalled", "Disconnect", "Quit" };
+
+// How long the client waits in state Quit for the frontend to synchronize the connection again (after its limbo mode)
+// before disconnecting, in ms. Longer than the frontend's LimboTimeOut (1 min in the default configuration), so that the
+// frontend removes the session first.
+static const uint32 QuitTimeOut = 90000;
 
 
 // ***************************************************************************
@@ -237,8 +243,8 @@ extern NL3D::UDriver		*Driver;
 
 CVariable<bool>	CheckXMLSignature("client", "CheckXMLSignature", "enable client to check msg/database.xml signature", true, 0, true);
 
-CSlotGraph *PosUpdateIntervalGraph = NULL;
-CSlotGraph *PosUpdatePredictionGraph = NULL;
+CSlotGraph *PosUpdateIntervalGraph = nullptr;
+CSlotGraph *PosUpdatePredictionGraph = nullptr;
 
 CGraph MsPerTickGraph  ("mspertick (ms)",  10.0f, 570.0f, 400.0f, 100.0f, CRGBA(0,0,128,128), 1000, 400.0f, 2);
 CGraph PingGraph       ("ping (ms)",       10.0f, 460.0f, 400.0f, 100.0f, CRGBA(128,0,0,128), 100000, 1000.0f, 2);
@@ -314,13 +320,16 @@ CNetworkConnection::CNetworkConnection()
 #endif
 {
 	_ConnectionState = NotInitialised;
-	_ImpulseCallback = NULL;
-	_ImpulseArg = NULL;
-	_DataBase = NULL;
+	m_LoginNextAddress = false;
+	_ImpulseCallback = nullptr;
+	_ImpulseArg = nullptr;
+	_DataBase = nullptr;
 
 	reset();
+	m_UseQuic = ClientCfg.QuicConnection && m_QuicConnection.isSupported();
 
 	_QuitId = 0;
+	m_QuitTime = 0;
 
 	initTicks();
 }
@@ -338,7 +347,7 @@ CNetworkConnection::~CNetworkConnection()
 	{
 		_VisualPropertyTreeRoot->deleteBranches();
 		delete _VisualPropertyTreeRoot;
-		_VisualPropertyTreeRoot = NULL;
+		_VisualPropertyTreeRoot = nullptr;
 	}
 
 #ifdef ENABLE_INCOMING_MSG_RECORDER
@@ -347,29 +356,6 @@ CNetworkConnection::~CNetworkConnection()
 	else if ( _ReplayIncomingMessagesOn )
 		_RecordedMessagesIn.close();
 #endif
-}
-
-NLMISC::CHashKeyMD5	getTextMD5(const std::string& filename)
-{
-	CIFile	fi;
-	if (!fi.open(CPath::lookup(filename, false)))
-		return NLMISC::CHashKeyMD5();
-
-	std::vector<uint8>	buffer(fi.getFileSize());
-	fi.serialBuffer(&(buffer[0]), (uint)buffer.size());
-
-	std::vector<uint8>::iterator	it = buffer.begin();
-	do
-	{
-		while (it != buffer.end() && *it != '\015')
-			++it;
-
-		if (it != buffer.end())
-			it = buffer.erase(it);
-	}
-	while (it != buffer.end());
-
-	return NLMISC::getMD5((&buffer[0]), (uint32)buffer.size());
 }
 
 /*
@@ -424,12 +410,14 @@ void	CNetworkConnection::init(const string &cookie, const string &addr)
 	_NextClientTickToReplay = 0;
 #endif
 
+	// The signature of msg.xml leaves out what declares the stream classes of a frontend, on both sides: this file
+	// and the frontend's need not agree on those (see CGenericXmlMsgHeaderManager::getSignature)
 	// If the server run on window, those are the one to test
-	_AltMsgXmlMD5 = NLMISC::getMD5("msg.xml");
-	_AltDatabaseXmlMD5 = NLMISC::getMD5("database.xml");
+	_AltMsgXmlMD5 = CGenericXmlMsgHeaderManager::getSignature("msg.xml", false);
+	_AltDatabaseXmlMD5 = CGenericXmlMsgHeaderManager::getDatabaseSignature("database.xml", false);
 	// If the server run on UNIX, those are the one to test
-	_MsgXmlMD5 = getTextMD5("msg.xml");
-	_DatabaseXmlMD5 = getTextMD5("database.xml");
+	_MsgXmlMD5 = CGenericXmlMsgHeaderManager::getSignature("msg.xml", true);
+	_DatabaseXmlMD5 = CGenericXmlMsgHeaderManager::getDatabaseSignature("database.xml", true);
 }
 
 
@@ -448,16 +436,16 @@ void	CNetworkConnection::initCookie(const string &cookie, const string &addr)
 		_FrontendAddress = addr;
 
 		if (!cookie.empty ())
-			_LoginCookie.setFromString(cookie);
-		else if (ClientCfg.ConfigFile.exists("UserId"))
+			_LoginCookie.setFromString (cookie);
+		else if (ClientCfg.ConfigFile.exists ("UserId"))
 		{
-			uint32 uid = ClientCfg.ConfigFile.getVar("UserId").asInt();
+			uint32 uid = ClientCfg.ConfigFile.getVar ("UserId").asInt();
 			_LoginCookie.set(0, 0, uid);
 			Cookie = _LoginCookie.toString(); // to be able to do '/reconnect'
 			nlinfo ("Set the cookie with the UserId %d set in config file", uid);
 		}
 
-		nlinfo ("Network initialisation with front end '%s'",_FrontendAddress.c_str());
+		nlinfo ("Network initialisation with front end '%s' for user %u", _FrontendAddress.c_str(), (_LoginCookie.isValid() ? _LoginCookie.getUserId() : 0)); // the cookie is a credential: never in the log
 	}
 
 	_ConnectionState = NotConnected;
@@ -562,6 +550,26 @@ void	CNetworkConnection::setReplayingMode( bool onOff, const std::string& filena
 #endif
 
 
+// A path of the copy of the common files (shards.cfg) as it is compared: absolute, standardized, with one slash for a
+// run of them, and on Windows in lower case. Two spellings of one file (chat\chat_static.cdb, R:/code/...) must
+// compare equal, as the copy of a file onto itself would empty it.
+static string commonFileComparablePath(const string &path)
+{
+	const string absolute = CPath::makePathAbsolute(CPath::standardizePath(path, false), CPath::getCurrentPath(), true);
+	string result;
+	result.reserve(absolute.size());
+	for (string::size_type i = 0; i < absolute.size(); ++i)
+	{
+		// (the first two may be the slashes of a network share)
+		if (absolute[i] != '/' || i < 2 || result[result.size() - 1] != '/')
+			result += absolute[i];
+	}
+#ifdef NL_OS_WINDOWS
+	result = toLowerAscii(result);
+#endif
+	return result;
+}
+
 bool	CNetworkConnection::connect(string &result)
 {
 	if (_ConnectionState != NotConnected)
@@ -569,6 +577,11 @@ bool	CNetworkConnection::connect(string &result)
 		nlwarning("Unable to connect(): connection not properly initialised (maybe connection not closed).");
 		return false;
 	}
+
+	// The transport is chosen when a connection starts: the constructor runs before client.cfg is read
+	m_UseQuic = ClientCfg.QuicConnection && m_QuicConnection.isSupported();
+	// A fallback to the next frontend address left by an earlier connection would connect again over this one
+	m_LoginNextAddress = false;
 
 	// try to find where common data are located depending to where we'll connect
 	// the goal is to use the same database.txt as the server one
@@ -580,26 +593,26 @@ bool	CNetworkConnection::connect(string &result)
 		// do this process only if Use == 1
 		if (cfg.getVar("Use").asInt() == 1)
 		{
-			CInetAddress fsaddr (_FrontendAddress);
+			CInetHost fsaddr (_FrontendAddress);
 
 			fsaddr.setPort(0);
 
-			nlinfo ("Try to find a shard that have fsaddr = '%s'", fsaddr.asString().c_str());
+			nlinfo ("Try to find a shard that have fsaddr = '%s'", fsaddr.toStringLong().c_str());
 
 			CConfigFile::CVar &shards = cfg.getVar("Shards");
-			CInetAddress net;
+			CInetHost net;
 			uint i;
 			for (i = 0; i < shards.size(); i+=2)
 			{
 				try
 				{
-					net.setNameAndPort (shards.asString(i));
-					nlinfo ("testAddr = '%s'", net.asString().c_str());
+					net = CInetHost(shards.asString(i));
+					nlinfo ("testAddr = '%s'", net.toStringLong().c_str());
 					if (net == fsaddr)
 					{
 						// ok, we found it, now overwrite files
 
-						string srcPath = CPath::standardizeDosPath(CPath::getFullPath(shards.asString(i+1)));
+						string srcPath = CPath::getFullPath(shards.asString(i + 1));
 
 						nlinfo ("srcPath = '%s'", srcPath.c_str());
 
@@ -607,23 +620,25 @@ bool	CNetworkConnection::connect(string &result)
 						for (uint j = 0; j < needToCopy.size(); j++)
 						{
 							string arg1 = srcPath + needToCopy.asString(j);
-							string dstPath = CPath::standardizeDosPath(CPath::getFullPath(CPath::lookup (CFile::getFilename (needToCopy.asString(j))), false));
+							string dstPath = CPath::getFullPath(CPath::lookup(CFile::getFilename(needToCopy.asString(j))), false);
 							try
 							{
 								if(arg1.empty () || dstPath.empty ())
 								{
 									nlinfo ("Can't copy, src or dst is empty");
 								}
-								if(arg1 != dstPath)
+								else if (commonFileComparablePath(arg1) != commonFileComparablePath(dstPath))
 								{
+									// The files are copied by the client, never by a shell, which would run a command
+									// hidden in their names. The copy goes to a file beside the destination, which then
+									// replaces it: a spelling of the source that the comparison missed leaves it whole.
 									nlinfo ("Copying '%s' into '%s'", arg1.c_str(), dstPath.c_str());
-									nlinfo ("executing 'copy /Y %s %s", arg1.c_str(), dstPath.c_str());
-									string str = "copy /Y " + arg1 + " " + dstPath;
-									int ret = system (str.c_str ());
-									//int ret = _spawnlp (_P_WAIT, "copy", "copy", "/Y", arg1.c_str(), dstPath.c_str(), NULL);
-									if (ret != 0)
+									const string tmpPath = dstPath + ".tmp";
+									if (!CFile::copyFile(tmpPath, arg1) || !CFile::replaceFile(dstPath, tmpPath))
 									{
-										nlwarning ("the copy command seems failed with the error code %d, errno %d: %s", ret, errno, strerror(errno));
+										nlwarning("Can't copy '%s' into '%s'", arg1.c_str(), dstPath.c_str());
+										if (CFile::fileExists(tmpPath))
+											CFile::deleteFile(tmpPath);
 									}
 								}
 								else
@@ -641,12 +656,12 @@ bool	CNetworkConnection::connect(string &result)
 				}
 				catch (const Exception &e)
 				{
-					nlwarning (e.what ());
+					nlwarning ("%s", e.what ());
 				}
 			}
 			if (i == shards.size())
 			{
-				nlwarning ("the fsaddr '%s' is not in the shards.cfg, can't copy data_common files", fsaddr.asString().c_str());
+				nlwarning ("the fsaddr '%s' is not in the shards.cfg, can't copy data_common files", fsaddr.toStringLong().c_str());
 			}
 		}
 	}
@@ -655,23 +670,71 @@ bool	CNetworkConnection::connect(string &result)
 		nlinfo ("There's no shards.cfg, or bad file format, can't copy common files");
 	}
 
-	nlinfo ("CNET[%p]: Connecting to '%s'", this, _FrontendAddress.c_str());
+	nlinfo ("CNET[%p]: Connecting to '%s' for user %u", this, _FrontendAddress.c_str(), (_LoginCookie.isValid() ? _LoginCookie.getUserId() : 0));
 
 	// then connect to the frontend using the udp sock
 //ace faut faire la nouveau login client 	result = CLoginClient::connectToShard (_FrontendAddress, _Connection);
 
-	nlassert (!_Connection.connected());
-
+	m_QuicConnection.update();
+	nlassert((!m_Connection.connected()) && !(m_QuicConnection.state() == CQuicConnection::Connected));
+	
 	try
 	{
 		//
 		// S12: connect to the FES. Note: In UDP mode, it's the user that have to send the cookie to the front end
 		//
-		_Connection.connect (CInetAddress(_FrontendAddress));
+		CInetHost frontendHost(_FrontendAddress);
+		// Under UDP we need to connect one by one by ourselves
+		_FrontendHost = frontendHost;
+		_FrontendHostIndex = 0;
+		if (m_UseQuic)
+		{
+			// Only need one connection attempt on QUIC as it handles migration
+			_FrontendHost.setPort(_FrontendHost.port() - 5000); // Same trick as SBS, just use a port offset
+			nlinfo("Connecting to QUIC at port %d instead", _FrontendHost.port());
+			m_QuicConnection.connect(_FrontendHost);
+			m_DatagramLateness.reset();
+		}
+		else
+		{
+			m_QuicConnection.release(); // Do clean up any resources if we're no longer using QUIC
+			std::string tres = "No remaining FS connection addresses";
+			while (_FrontendHostIndex < _FrontendHost.size())
+			{
+				try
+				{
+					// Connect
+					m_Connection.connect(_FrontendHost.at(_FrontendHostIndex));
+					tres.clear();
+					break;
+				}
+				catch (const ESocket &e)
+				{
+					tres = toString("FS refused the connection (%s)", e.what());
+				}
+				++_FrontendHostIndex;
+
+				// Reuse the udp socket
+				m_Connection.~CUdpSimSock();
+#ifdef new
+#undef new
+#endif
+				new (&m_Connection) CUdpSimSock();
+
+#ifdef DEBUG_NEW
+#define new DEBUG_NEW
+#endif
+			}
+			if (!tres.empty())
+			{
+				result = tres;
+				return false;
+			}
+		}
 	}
 	catch (const ESocket &e)
 	{
-		result = toString ("FS refused the connection (%s)", e.what());
+		result = toString("FS hostname resolution failed (%s)", e.what());
 		return false;
 	}
 
@@ -744,6 +807,7 @@ bool	CNetworkConnection::update()
 	_TotalMessages = 0;
 
 	//nldebug("CNET[%d]: begin update()", this);
+	m_QuicConnection.update(); // Always update QUIC state
 
 	// If we are disconnected, bypass the real network update
 	if ( _ConnectionState == Disconnect )
@@ -787,11 +851,70 @@ bool	CNetworkConnection::update()
 	return res;
 #endif
 
-	if (!_Connection.connected())
+	if (m_UseQuic && m_LoginNextAddress)
 	{
-		//if(!ClientCfg.Local)
-		//	nlwarning("CNET[%p]: update() attempted whereas socket is not connected !", this);
-		return false;
+		// Early exit this attempt since we're switching to QUIC
+		_ConnectionState = Disconnect;
+		m_LoginNextAddress = false;
+	}
+
+	if (m_LoginNextAddress && _ConnectionState != Login)
+	{
+		nlwarning("Can only switch to next FS address while logging in");
+		m_LoginNextAddress = false;
+	}
+
+	if (m_LoginNextAddress)
+	{
+		// once: a next update must not connect again (and assert on the socket it connected)
+		m_LoginNextAddress = false;
+		nlassert(!m_Connection.connected());
+
+		std::string tres = "No remaining FS connection addresses";
+		while (_FrontendHostIndex < _FrontendHost.size())
+		{
+			// Reuse the udp socket
+			m_Connection.~CUdpSimSock();
+#ifdef new
+#undef new
+#endif
+			new (&m_Connection)CUdpSimSock();
+
+#ifdef DEBUG_NEW
+#define new DEBUG_NEW
+#endif
+			CInetHost frontendHost = _FrontendHost.at(_FrontendHostIndex);
+			nlinfo("CNET[%p]: Connecting to next FS host address '%s'", this, frontendHost.address().asIPString().c_str());
+			try
+			{
+				// Connect
+				m_Connection.connect(frontendHost);
+				tres.clear();
+				break;
+			}
+			catch (const ESocket &e)
+			{
+				tres = toString("FS refused the connection (%s)", e.what());
+			}
+			++_FrontendHostIndex;
+		}
+		if (tres.empty())
+		{
+			_ConnectionState = Login;
+
+			_LatestLoginTime = ryzomGetLocalTime ();
+			_LatestSyncTime = _LatestLoginTime;
+			_LatestProbeTime = _LatestLoginTime;
+			m_LoginAttempts = 0;
+
+			nlinfo("CNET[%p]: Client connected to shard again, attempting login", this);
+		}
+		else
+		{
+			nlwarning("CNET[%p]: %s", this, tres.c_str());
+
+			_ConnectionState = Disconnect;
+		}
 	}
 
 	try
@@ -865,6 +988,24 @@ bool	CNetworkConnection::update()
 	}
 	catch (const ESocket &)
 	{
+		if (!m_LoginNextAddress)
+		{
+			_ConnectionState = Disconnect;
+		}
+	}
+
+	if (m_UseQuic && (m_QuicConnection.state() == CQuicConnection::Disconnected))
+	{
+		// Bye
+		_ConnectionState = Disconnect;
+	}
+
+	// a receive error while logging in closed the socket to try the next frontend address at the next update: that
+	// update returns at once if the state is Disconnect
+	if (!m_UseQuic && !m_Connection.connected() && !m_LoginNextAddress)
+	{
+		//if(!ClientCfg.Local)
+		//	nlwarning("CNET[%p]: update() attempted whereas socket is not connected !", this);
 		_ConnectionState = Disconnect;
 	}
 
@@ -911,8 +1052,24 @@ bool	CNetworkConnection::buildStream( CBitMemStream &msgin )
 	}
 #endif
 
+	if (m_UseQuic)
+	{
+		if (m_QuicConnection.receiveDatagram(msgin))
+		{
+			// Compute some statistics
+			// FIXME: Also get protocol stats QUIC_PARAM_CONN_STATISTICS QUIC_PARAM_CONN_STATISTICS_V2
+			statsReceive(msgin.length());
+			
+			// We're good
+			return true;
+		}
+		// Under quic receiving a datagram never fails if a datagram is flagged as available
+		nlwarning("QUIC datagram available but receiving datagram failed, this is a bug.");
+		return false;
+	}
+
 	uint32 len = 65536;
-	if ( _Connection.receive( (uint8*)_ReceiveBuffer, len, false ) )
+	if ( m_Connection.receive( (uint8*)_ReceiveBuffer, len, false ) )
 	{
 		// Compute some statistics
 		statsReceive( len );
@@ -932,10 +1089,22 @@ bool	CNetworkConnection::buildStream( CBitMemStream &msgin )
 	}
 	else
 	{
+		// Try the next address if we're still logging in
+		bool tryNextAddress = (_ConnectionState == Login) && ((_FrontendHostIndex + 1) < _FrontendHost.size());
+
 		// A receiving error means the front-end is down
 		_ConnectionState = Disconnect;
 		disconnect(); // won't send a disconnection msg because state is already Disconnect
-		nlwarning( "DISCONNECTION" );
+		if (tryNextAddress)
+		{
+			_ConnectionState = Login;
+			m_LoginNextAddress = true;
+			++_FrontendHostIndex;
+		}
+		else
+		{
+			nlwarning("DISCONNECTION");
+		}
 		return false;
 	}
 }
@@ -954,6 +1123,19 @@ bool	CNetworkConnection::buildStream( CBitMemStream &msgin )
 // Login state
 //
 
+
+CNetworkConnection::TTransport CNetworkConnection::transport() const
+{
+	// (while it logs in, the frontend has not answered yet)
+	if (_ConnectionState == NotInitialised || _ConnectionState == NotConnected || _ConnectionState == Authenticate
+	    || _ConnectionState == Login || _ConnectionState == Disconnect)
+		return TransportNone;
+	if (!m_UseQuic)
+		return TransportUdp;
+	if (m_QuicConnection.state() != CQuicConnection::Connected)
+		return TransportNone;
+	return m_QuicConnection.streams() ? TransportQuicStreams : TransportQuicDatagrams;
+}
 
 // sends system login cookie
 void	CNetworkConnection::sendSystemLogin()
@@ -976,13 +1158,23 @@ void	CNetworkConnection::sendSystemLogin()
 	}
 	message.serial( ClientCfg.LanguageCode );
 
+	// On protocol level ryzomcore/4.2: what the player says the connection carries (0: nothing said)
+	if (m_UseQuic && m_QuicConnection.streams())
+	{
+		uint32 connectionRate = ClientCfg.ConnectionRate;
+		message.serial(connectionRate);
+	}
+
 	// Try to send login, and handle the case when a firewall blocks the sending
 	uint32 length = message.length();
 	static TTime attemptStartTime = CTime::getLocalTime();
 	try
 	{
 		//sendUDP (&(_Connection), message.buffer(), length);
-		_Connection.send( message.buffer(), length );
+		if (m_UseQuic)
+			m_QuicConnection.sendDatagramSwap(message, length);
+		else
+			m_Connection.send(message.buffer(), length);
 	}
 	catch (const ESocket &e)
 	{
@@ -1015,6 +1207,8 @@ void	CNetworkConnection::sendSystemLogin()
 	}
 
 	statsSend( length );
+	nlinfo( "CNET[%p]: sent LOGIN for user %u", this, (_LoginCookie.isValid() ? _LoginCookie.getUserId() : 0) );
+	//nlinfo( "CNET[%p]: sent LOGIN cookie=%s at attempt %u at %u ms", this, _LoginCookie.toString().c_str(), nbAttempts, (uint32)(CTime::getLocalTime()-attemptStartTime) );
 }
 
 bool	CNetworkConnection::stateLogin()
@@ -1030,7 +1224,7 @@ bool	CNetworkConnection::stateLogin()
 	while ( (_ReplayIncomingMessagesOn && dataToReplayAvailable()) ||
 			_Connection.dataAvailable() )
 #else
-	while ( _Connection.dataAvailable() )// && _TotalMessages<5)
+	while ( m_UseQuic ? m_QuicConnection.datagramAvailable() : m_Connection.dataAvailable() )// && _TotalMessages<5)
 #endif
 	{
 		_DecodedHeader = false;
@@ -1090,14 +1284,17 @@ bool	CNetworkConnection::stateLogin()
 	{
 		sendSystemLogin();
 		_LatestLoginTime = _UpdateTime;
+		// Time out the login after 24 attempts (every 300ms, so after 7.2 seconds)
+#if 1 // Disable login timeout here when debugging login messages
 		if (m_LoginAttempts > 24)
 		{
 			m_LoginAttempts = 0;
 			disconnect(); // will send disconnection message
-			nlwarning("CNET[%p]: Too many LOGIN attempts, connection problem", this);
+			nlwarning("CNET[%p]: Too many LOGIN attempts, connection problem (using %s)", this, m_UseQuic ? "QUIC" : "UDP");
 			return false; // exit now from loop, don't expect a new state
 		}
 		else
+#endif
 		{
 			++m_LoginAttempts;
 		}
@@ -1206,7 +1403,10 @@ void	CNetworkConnection::sendSystemAckSync()
 	message.serial(_LatestSync);
 
 	uint32	length = message.length();
-	_Connection.send (message.buffer(), length);
+	if (m_UseQuic)
+		m_QuicConnection.sendDatagramSwap(message, length);
+	else
+		m_Connection.send (message.buffer(), length);
 	//sendUDP (&(_Connection), message.buffer(), length);
 	statsSend(length);
 
@@ -1248,7 +1448,7 @@ bool	CNetworkConnection::stateSynchronize()
 	while ( (_ReplayIncomingMessagesOn && dataToReplayAvailable()) ||
 			_Connection.dataAvailable() )
 #else
-	while (_Connection.dataAvailable())// && _TotalMessages<5)
+	while (m_UseQuic ? m_QuicConnection.datagramAvailable() : m_Connection.dataAvailable())// && _TotalMessages<5)
 #endif
 	{
 		_DecodedHeader = false;
@@ -1603,7 +1803,7 @@ void	CNetworkConnection::decodeVisualProperties( CBitMemStream& msgin )
 				if ( ap->Position[0]==0 || ap->Position[1]==0 )
 					nlwarning( "S%hu: Receiving an invalid position", (uint16)slot );
 
-				if (_DataBase != NULL &&  (!IgnoreEntityDbUpdates || slot==0))
+				if (_DataBase != nullptr &&  (!IgnoreEntityDbUpdates || slot==0))
 				{
 					CCDBNodeBranch	*nodeRoot;
 					nodeRoot = dynamic_cast<CCDBNodeBranch*>(_DataBase->getNode((uint16)0));
@@ -1716,7 +1916,7 @@ void	CNetworkConnection::decodeVisualProperties( CBitMemStream& msgin )
 	#ifdef SHOW_PROPERTIES_RECEIVED
 					++propReceived[PROPERTY_ORIENTATION];
 	#endif
-					if (_DataBase != NULL &&  (!IgnoreEntityDbUpdates || slot==0))
+					if (_DataBase != nullptr &&  (!IgnoreEntityDbUpdates || slot==0))
 					{
 						CCDBNodeBranch	*nodeRoot;
 						nodeRoot = dynamic_cast<CCDBNodeBranch*>(_DataBase->getNode(0));
@@ -1774,7 +1974,7 @@ void	CNetworkConnection::decodeDiscreetProperty( CBitMemStream& msgin, TPropInde
 			msgin.serialBuffer(&(TargetSlotsList[0]), listSize);
 
 		// Set target list value in database
-		if (_DataBase != NULL && (!IgnoreEntityDbUpdates || slot==0))
+		if (_DataBase != nullptr && (!IgnoreEntityDbUpdates || slot==0))
 		{
 			CCDBNodeBranch	*nodeRoot;
 			nodeRoot = dynamic_cast<CCDBNodeBranch*>(_DataBase->getNode(0));
@@ -1796,7 +1996,7 @@ void	CNetworkConnection::decodeDiscreetProperty( CBitMemStream& msgin, TPropInde
 					++listSize;
 				}
 
-				CCDBNodeLeaf *nodeProp = NULL;
+				CCDBNodeLeaf *nodeProp = nullptr;
 
 				uint	i;
 				uint64	value = 0;
@@ -1893,7 +2093,7 @@ void	CNetworkConnection::decodeDiscreetProperty( CBitMemStream& msgin, TPropInde
 			_Changes.push_back( thechangeMode );
 
 			// Set mode value in database
-			if (_DataBase != NULL &&  (!IgnoreEntityDbUpdates || slot==0))
+			if (_DataBase != nullptr &&  (!IgnoreEntityDbUpdates || slot==0))
 			{
 				CCDBNodeBranch	*nodeRoot;
 				nodeRoot = dynamic_cast<CCDBNodeBranch*>(_DataBase->getNode(0));
@@ -1914,7 +2114,7 @@ void	CNetworkConnection::decodeDiscreetProperty( CBitMemStream& msgin, TPropInde
 			if ( modeEnum == MBEHAV::COMBAT_FLOAT )
 			{
 				// Set theta
-				if (_DataBase != NULL &&  (!IgnoreEntityDbUpdates || slot==0))
+				if (_DataBase != nullptr &&  (!IgnoreEntityDbUpdates || slot==0))
 				{
 					CCDBNodeBranch	*nodeRoot;
 					nodeRoot = dynamic_cast<CCDBNodeBranch*>(_DataBase->getNode(0));
@@ -1929,7 +2129,7 @@ void	CNetworkConnection::decodeDiscreetProperty( CBitMemStream& msgin, TPropInde
 			else
 			{
 				// Set 2D position (the position at TVPNodeClient::SlotContext.Timestamp is not sent at the same time as the position for Mode)
-				if ( _DataBase != NULL &&  (!IgnoreEntityDbUpdates || slot==0))
+				if ( _DataBase != nullptr &&  (!IgnoreEntityDbUpdates || slot==0))
 				{
 					uint16 x16 = (uint16)((ac->getValue() >> 12) & 0xFFFF);
 					uint16 y16 = (uint16)((ac->getValue() >> 28) & 0xFFFF);
@@ -1976,7 +2176,7 @@ void	CNetworkConnection::decodeDiscreetProperty( CBitMemStream& msgin, TPropInde
 			// Process property
 			CChange thechange( slot, propIndex, timeStamp );
 			_Changes.push_back( thechange );
-			if (_DataBase != NULL && (!IgnoreEntityDbUpdates || slot==0) )
+			if (_DataBase != nullptr && (!IgnoreEntityDbUpdates || slot==0) )
 			{
 				CCDBNodeBranch	*nodeRoot;
 				nodeRoot = dynamic_cast<CCDBNodeBranch*>(_DataBase->getNode(0));
@@ -2052,6 +2252,14 @@ void	CNetworkConnection::sendNormalMessage()
 	message.serial (_LastReceivedNumber);
 	message.serial (_AckBitMask);
 
+	if (m_UseQuic && m_QuicConnection.streams())
+	{
+		// Protocol level ryzomcore/4.2: how late the datagrams of the frontend arrive, which is what its stream data
+		// must not make worse
+		uint8 lateness = CLFECOMMON::encodeDatagramLateness(m_DatagramLateness.report());
+		message.serial (lateness);
+	}
+
 	uint			numPacked = 0;
 
 	// pack each block
@@ -2092,7 +2300,10 @@ void	CNetworkConnection::sendNormalMessage()
 
 	//_PropertyDecoder.send (_CurrentSendNumber, _LastReceivedNumber);
 	uint32	length = message.length();
-	_Connection.send (message.buffer(), length);
+	if (m_UseQuic)
+		m_QuicConnection.sendDatagramSwap(message, length);
+	else
+		m_Connection.send(message.buffer(), length);
 	//sendUDP (&(_Connection), message.buffer(), length);
 	statsSend(length);
 	// remember send time
@@ -2104,6 +2315,51 @@ void	CNetworkConnection::sendNormalMessage()
 }
 
 bool	CNetworkConnection::stateConnected()
+{
+	bool stateBroke = receiveConnectedDatagrams();
+
+	// The messages on the streams come after those of the datagrams of this update, and only in this state, as the
+	// impulses: in the other states they wait in their stream, which loses nothing
+	if (_ConnectionState == Connected)
+		dispatchStreamRecords();
+
+	return stateBroke;
+}
+
+void CNetworkConnection::dispatchStreamRecords()
+{
+	if (!m_UseQuic || !m_QuicConnection.streams())
+		return;
+
+	// The streams in the order the server opened them: it puts first what the messages of the others refer to (the
+	// strings). The server need not have opened them all.
+	// One message is taken out at a time and nothing of the stream is held while its handler runs: a handler may call
+	// update() again (the progress bar of a teleport does), which then goes on with the next message of the stream.
+	for (uint streamNumber = 0; streamNumber < CLFECOMMON::StreamClassMax; ++streamNumber)
+	{
+		while (_ConnectionState == Connected)
+		{
+			CBitMemStream msgin(true);
+			CQuicConnection::TStreamRecord res = m_QuicConnection.receiveStreamRecord(streamNumber, msgin);
+			if (res == CQuicConnection::NoStreamRecord)
+				break;
+			if (res == CQuicConnection::StreamError)
+			{
+				// Messages are missing for good (the reason is in the log)
+				nlwarning("CNET[%p]: a stream of the QUIC connection cannot be read any further, disconnecting", this);
+				disconnect();
+				return;
+			}
+
+			statsReceive(msgin.length());
+			++_TotalMessages;
+			if (_ImpulseCallback != nullptr)
+				_ImpulseCallback(msgin, _LastReceivedNumber, _ImpulseArg);
+		}
+	}
+}
+
+bool	CNetworkConnection::receiveConnectedDatagrams()
 {
 	// if receives System PROBE
 	//    immediate state Probe
@@ -2119,7 +2375,7 @@ bool	CNetworkConnection::stateConnected()
 		TTime now = ryzomGetLocalTime ();
 		TTime diff = now - previousTime;
 		previousTime = now;
-		if ( (diff > 3000) && (! _Connection.dataAvailable()) )
+		if ( (diff > 3000) && (! (m_UseQuic ? m_QuicConnection.datagramAvailable() : m_Connection.dataAvailable())) )
 		{
 			return false;
 		}
@@ -2135,7 +2391,7 @@ bool	CNetworkConnection::stateConnected()
 			_MachineTicksAtTick = _UpdateTicks;
 		}
 
-		if (_CurrentClientTick >= _CurrentServerTick && !_Connection.dataAvailable())
+		if (_CurrentClientTick >= _CurrentServerTick && !(m_UseQuic ? m_QuicConnection.datagramAvailable() : m_Connection.dataAvailable()))
 		{
 			return false;
 		}
@@ -2147,7 +2403,7 @@ bool	CNetworkConnection::stateConnected()
 	while ( (_ReplayIncomingMessagesOn && dataToReplayAvailable()) ||
 			_Connection.dataAvailable() )
 #else
-	while (_Connection.dataAvailable())// && _TotalMessages<5)
+	while (m_UseQuic ? m_QuicConnection.datagramAvailable() : m_Connection.dataAvailable())// && _TotalMessages<5)
 #endif
 	{
 		_DecodedHeader = false;
@@ -2253,7 +2509,10 @@ void	CNetworkConnection::sendSystemAckProbe()
 	_LatestProbes.clear();
 
 	uint32	length = message.length();
-	_Connection.send (message.buffer(), length);
+	if (m_UseQuic)
+		m_QuicConnection.sendDatagramSwap(message, length);
+	else
+		m_Connection.send(message.buffer(), length);
 	//sendUDP (&(_Connection), message.buffer(), length);
 	statsSend(length);
 
@@ -2273,7 +2532,7 @@ bool	CNetworkConnection::stateProbe()
 	while ( (_ReplayIncomingMessagesOn && dataToReplayAvailable()) ||
 			_Connection.dataAvailable() )
 #else
-	while (_Connection.dataAvailable())// && _TotalMessages<5)
+	while (m_UseQuic ? m_QuicConnection.datagramAvailable() : m_Connection.dataAvailable())// && _TotalMessages<5)
 #endif
 	{
 		_DecodedHeader = false;
@@ -2311,7 +2570,7 @@ bool	CNetworkConnection::stateProbe()
 					return false; // exit now from loop, don't expect a new state
 					break;
 				default:
-					nlwarning("CNET[%p]: received system %d in state Probe", message);
+					nlwarning("CNET[%p]: received system %d in state Probe", this, message);
 					break;
 				}
 			}
@@ -2330,7 +2589,10 @@ bool	CNetworkConnection::stateProbe()
 		_LatestProbeTime = _UpdateTime;
 	}
 	else
-		nlSleep(10);
+	{
+		// nlSleep(10);
+		nlYield();
+	}
 
 	return false;
 }
@@ -2362,7 +2624,7 @@ bool	CNetworkConnection::stateStalled()
 	while ( (_ReplayIncomingMessagesOn && dataToReplayAvailable()) ||
 			_Connection.dataAvailable() )
 #else
-	while (_Connection.dataAvailable())// && _TotalMessages<5)
+	while (m_UseQuic ? m_QuicConnection.datagramAvailable() : m_Connection.dataAvailable())// && _TotalMessages<5)
 #endif
 	{
 		_DecodedHeader = false;
@@ -2399,7 +2661,7 @@ bool	CNetworkConnection::stateStalled()
 					return false; // exit now from loop, don't expect a new state
 					break;
 				default:
-					nlwarning("CNET[%p]: received system %d in state Stalled", message);
+					nlwarning("CNET[%p]: received system %d in state Stalled", this, message);
 					break;
 				}
 			}
@@ -2438,6 +2700,17 @@ bool	CNetworkConnection::decodeHeader(CBitMemStream &msgin, bool checkMessageNum
 
 	msgin.serial (_CurrentReceivedNumber);
 	msgin.serial (_SystemMode);
+
+	if (m_UseQuic && m_QuicConnection.streams())
+	{
+		// Protocol level ryzomcore/4.2: when the frontend sent the datagram, and whether the path changed (see
+		// game_share/stream_record.h). With when it arrived, that tells how late it is.
+		uint16 sendTime = 0;
+		bool pathChanged = false;
+		msgin.serial (sendTime);
+		msgin.serial (pathChanged);
+		m_DatagramLateness.add(sendTime, m_QuicConnection.lastDatagramArrivalTime(), pathChanged);
+	}
 
 	if ((sint)_CurrentReceivedNumber > (sint)_LastReceivedPacketInBothModes && checkMessageNumber)
 	{
@@ -2590,7 +2863,7 @@ void	CNetworkConnection::push(CBitMemStream &msg)
 	sint32	maxImpulseBitSize = 230*8;
 
 	CActionGeneric *ag = (CActionGeneric *)CActionFactory::getInstance ()->create (INVALID_SLOT, ACTION_GENERIC_CODE);
-	if( ag == NULL ) //TODO: see that with oliver...
+	if( ag == nullptr) //TODO: see that with oliver...
 		return;
 
 	uint	bytelen = msg.length();
@@ -2606,7 +2879,7 @@ void	CNetworkConnection::push(CBitMemStream &msg)
 	{
 		CAction	*casted = ag;
 		CActionFactory::getInstance()->remove(casted);
-		ag = NULL;
+		ag = nullptr;
 
 		// MultiPart impulsion
 		CActionGenericMultiPart *agmp = (CActionGenericMultiPart *)CActionFactory::getInstance ()->create (INVALID_SLOT, ACTION_GENERIC_MULTI_PART_CODE);
@@ -2636,15 +2909,6 @@ void	CNetworkConnection::pushTarget(TCLEntityId slot, LHSTATE::TLHState targetOr
 	CActionTargetSlot *ats = (CActionTargetSlot*)CActionFactory::getInstance ()->create (INVALID_SLOT, ACTION_TARGET_SLOT_CODE);
 	nlassert (ats != NULL);
 	ats->Slot = slot;
-	switch ( targetOrPickup ) // ensure the value is good for the FE
-	{
-		case LHSTATE::NONE: ats->TargetOrPickup = 0; break;
-		case LHSTATE::LOOTABLE: ats->TargetOrPickup = 1; break;
-		case LHSTATE::HARVESTABLE: ats->TargetOrPickup = 2; break;
-		default:
-		break;
-	}
-
 	ats->TargetOrPickup = (uint32)targetOrPickup;
 	push(ats);
 }
@@ -2781,16 +3045,20 @@ void	CNetworkConnection::sendSystemDisconnection()
 
 	uint32	length = message.length();
 
-	if (_Connection.connected())
+	if (m_Connection.connected())
 	{
 		try
 		{
-			_Connection.send(message.buffer(), length);
+			m_Connection.send(message.buffer(), length);
 		}
 		catch (const ESocket &e)
 		{
 			nlwarning("Socket exception: %s", e.what());
 		}
+	}
+	if (m_QuicConnection.canSend())
+	{
+		m_QuicConnection.sendDatagramSwap(message, length);
 	}
 	//sendUDP (&(_Connection), message.buffer(), length);
 	statsSend(length);
@@ -2814,11 +3082,18 @@ void	CNetworkConnection::disconnect()
 		_ConnectionState == Disconnect)
 	{
 		//nlwarning("Unable to disconnect(): not connected yet, or already disconnected.");
+		m_QuicConnection.disconnect();
+		if (!m_UseQuic)
+			m_QuicConnection.release();
+		m_Connection.close();
 		return;
 	}
 
 	sendSystemDisconnection();
-	_Connection.close();
+	m_QuicConnection.disconnect();
+	if (!m_UseQuic)
+		m_QuicConnection.release();
+	m_Connection.close();
 	_ConnectionState = Disconnect;
 }
 
@@ -2844,7 +3119,7 @@ bool	CNetworkConnection::stateQuit()
 	while ( (_ReplayIncomingMessagesOn && dataToReplayAvailable()) ||
 			_Connection.dataAvailable() )
 #else
-	while (_Connection.dataAvailable())// && _TotalMessages<5)
+	while (m_UseQuic ? m_QuicConnection.datagramAvailable() : m_Connection.dataAvailable())// && _TotalMessages<5)
 #endif
 	{
 		_DecodedHeader = false;
@@ -2859,13 +3134,26 @@ bool	CNetworkConnection::stateQuit()
 				switch (message)
 				{
 				case SYSTEM_SYNC_CODE:
+				{
 					// receive sync, decode sync and state synchronize
+					// The session is new: its ticks and lag compensation are those of a new connection (reset() alone
+					// leaves _LCT at 100 ms instead of LCT). The packet numbers go on, so that a datagram of the
+					// previous session that arrives late is older than this session's on both sides: this client
+					// numbers its packets after the QUITs (the frontend takes its ACK_SYNC number as the start), and the
+					// frontend numbers this session after the previous one, starting at this SYNC (a frontend that
+					// starts again at 1 sends a SYNC numbered 1)
+					TPacketNumber sendNumber = _CurrentSendNumber;
 					reset();
+					initTicks();
+					_CurrentSendNumber = sendNumber;
+					_LastReceivedNumber = _CurrentReceivedNumber;
+					_LastReceivedPacketInBothModes = _CurrentReceivedNumber;
+					_LastAckInLongAck = _CurrentReceivedNumber;
 					_ConnectionState = Synchronize;
 					nldebug("CNET[%p]: quit->synchronize", this);
 					receiveSystemSync(msgin);
 					return true;
-					break;
+				}
 /*
 				case SYSTEM_PROBE_CODE:
 					// receive sync, decode sync
@@ -2890,15 +3178,25 @@ bool	CNetworkConnection::stateQuit()
 					receiveSystemAckQuit(msgin);
 					break;
 				default:
-					nlwarning("CNET[%p]: received system %d in state Stalled", message);
+					nlwarning("CNET[%p]: received system %d in state Quit", this, message);
 					break;
 				}
 			}
 			else
 			{
-				nlwarning("CNET[%p]: received normal in state Stalled", this);
+				// sent by the frontend before it received the QUIT
+				nldebug("CNET[%p]: received normal in state Quit", this);
 			}
 		}
+	}
+
+	if (_UpdateTime - m_QuitTime > QuitTimeOut)
+	{
+		// The frontend did not take the session back after its limbo mode: it timed out, the EGS refused the user, or
+		// the session was removed. Over UDP the frontend cannot tell the client, so this is the only way to find out.
+		nlwarning("CNET[%p]: no SYNC from the frontend %u ms after QUIT, disconnecting", this, QuitTimeOut);
+		disconnect();
+		return false;
 	}
 
 	// send quit if not yet received a ack quit
@@ -2916,12 +3214,21 @@ bool	CNetworkConnection::stateQuit()
  */
 void	CNetworkConnection::quit()
 {
+	if (_ConnectionState == NotInitialised || _ConnectionState == NotConnected || _ConnectionState == Authenticate
+	    || _ConnectionState == Disconnect)
+	{
+		// Same states as in disconnect(): there is no connection to send the QUIT on
+		nlwarning("CNET[%p]: cannot quit in state %s, the connection is not open", this, ConnectionStateCStr[_ConnectionState]);
+		return;
+	}
+
 	nlinfo("CNetworkConnection::quit() called, setting to quitting state.");
 
 	++_QuitId;
 	_ConnectionState = Quit;
 	_ReceivedAckQuit = false;
 	_LatestQuitTime = _UpdateTime;
+	m_QuitTime = _UpdateTime;
 
 	sendSystemQuit();
 }
@@ -2962,6 +3269,9 @@ void	CNetworkConnection::reset()
 	_TotalLostPackets = 0;
 	_ConnectionQuality = false;
 
+	// The send numbers start again at 0
+	_PacketStamps.clear();
+
 	_CurrentSmoothServerTick= 0;
 	_SSTLastLocalTime= 0;
 }
@@ -2976,30 +3286,51 @@ void	CNetworkConnection::initTicks()
 
 void	CNetworkConnection::reinit()
 {
+	resetSession();
+	// a new connection numbers its packets from 0
+	_CurrentSendNumber = 0;
+
+	// The transport is chosen for each new connection, never for one that is kept (see resetSession)
+	m_UseQuic = ClientCfg.QuicConnection && m_QuicConnection.isSupported();
+
+	// Reuse the udp socket
+	m_Connection.~CUdpSimSock();
+
+#ifdef new
+#undef new
+#endif
+	new (&m_Connection) CUdpSimSock();
+
+#ifdef DEBUG_NEW
+#define new DEBUG_NEW
+#endif
+
+	// Disconnect QUIC
+	m_QuicConnection.disconnect();
+	if (!m_UseQuic)
+		m_QuicConnection.release();
+}
+
+void CNetworkConnection::resetSession()
+{
+	// Through limbo mode the connection is kept, still quitting: its packet numbers go on (see stateQuit)
+	TPacketNumber sendNumber = _CurrentSendNumber;
+
+	// and so do its streams, which may still carry messages of the session that ends (a new connection has new ones)
+	m_QuicConnection.endStreamSession();
+
 	// Reset data
 	_ImpulseDecoder.reset();
 	if (_DataBase)
 		_DataBase->resetData(_CurrentServerTick, true);
 	_LongAckBitField.clearAll();
-	_PacketStamps.clear();
 	_Actions.clear();
 	_Changes.clear();
 	_GenericMultiPartTemp.clear();
 	_IdMap.clear();
 	reset();
 	initTicks();
-
-	// Reuse the udp socket
-	_Connection.~CUdpSimSock();
-
-#ifdef new
-#undef new
-#endif
-	new (&_Connection) CUdpSimSock();
-
-#ifdef DEBUG_NEW
-#define new DEBUG_NEW
-#endif
+	_CurrentSendNumber = sendNumber;
 }
 
 // sends system sync acknowledge
@@ -3015,12 +3346,28 @@ void	CNetworkConnection::sendSystemQuit()
 	message.serial(_QuitId);
 
 	uint32	length = message.length();
-	_Connection.send (message.buffer(), length);
+	if (m_UseQuic)
+	{
+		m_QuicConnection.sendDatagramSwap(message, length);
+	}
+	else
+	{
+		// as sendSystemDisconnection: quit() runs in the login co-task, where an exception would stop it, and the QUIT
+		// is sent again until the frontend answers or QuitTimeOut
+		try
+		{
+			m_Connection.send(message.buffer(), length);
+		}
+		catch (const ESocket &e)
+		{
+			nlwarning("CNET[%p]: QUIT not sent, socket exception: %s", this, e.what());
+		}
+	}
 	//sendUDP (&(_Connection), message.buffer(), length);
 	statsSend(length);
 
 	updateBufferizedPackets ();
-	nlinfo("CNET[%p]: sent QUIT", this);
+	nldebug("CNET[%p]: sent QUIT", this); // every 100 ms until the frontend answers
 }
 
 //
@@ -3050,7 +3397,7 @@ void CNetworkConnection::genericAction (CActionGeneric *ag)
 	//nldebug("CNET: Calling impulsion callback (size %u) :'%s'", this, bms.length(), toHexaString(bms.bufferAsVector()).c_str());
 	//nldebug("CNET[%p]: Calling impulsion callback (size %u)", this, bms.length());
 
-	if (_ImpulseCallback != NULL)
+	if (_ImpulseCallback != nullptr)
 		_ImpulseCallback(bms, _LastReceivedNumber, _ImpulseArg);
 }
 
@@ -3106,7 +3453,7 @@ void CNetworkConnection::CGenericMultiPartTemp::set (CActionGenericMultiPart *ag
 		//nldebug("CLMPNET[%p]: Received a generic action size %d", this, bms.length());
 		// todo interface api, call a user callback
 
-		if (parent->_ImpulseCallback != NULL)
+		if (parent->_ImpulseCallback != nullptr)
 			parent->_ImpulseCallback(bms, parent->_LastReceivedNumber, parent->_ImpulseArg);
 
 	}
@@ -3166,8 +3513,8 @@ NLMISC_COMMAND( displayPosUpdateGraph, "Display position update interval graph",
 	{
 		delete PosUpdateIntervalGraph;
 		delete PosUpdatePredictionGraph;
-		PosUpdateIntervalGraph = NULL;
-		PosUpdatePredictionGraph = NULL;
+		PosUpdateIntervalGraph = nullptr;
+		PosUpdatePredictionGraph = nullptr;
 	}
 
 	// Start graph if argument is not 0

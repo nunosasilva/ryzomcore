@@ -114,10 +114,12 @@ end
 
 function component:textAdapter(text)
 	assert(self)
+	-- a text that the component does not have (one of an older editor) is an empty text
+	if text == nil then text = "" end
 	assert(type(text) == "string")
 	local str =  text
 	
-	str=string.gsub(str, "<quest_name>", self.Name)
+	str = replaceTag(str, "<quest_name>", self.Name)
 	return str
 end
 
@@ -561,12 +563,12 @@ function component:getLogicTranslations()
 														text=i18n.get( "uiR2AA1CompleteQuest"				):toUtf8()},
 		},
 		["Events"] = {	
-				["activation"]			= { menu=i18n.get( "uiR2Event0Activation"			):toUtf8(), 
-											text=i18n.get( "uiR2Event1Activation"			):toUtf8()},
-				["deactivation"]		= { menu=i18n.get( "uiR2Event0Deactivation"			):toUtf8(), 
-											text=i18n.get( "uiR2Event1Deactivation"			):toUtf8()},
-				["success"]				= { menu=i18n.get( "uiR2Event0TaskSuccess"			):toUtf8(), 
-											text=i18n.get( "uiR2Event1TaskSuccess"			):toUtf8()},
+			["activation"]			= { menu=i18n.get( "uiR2Event0Activation"			):toUtf8(), 
+						text=i18n.get( "uiR2Event1Activation"			):toUtf8()},
+			["deactivation"]		= { menu=i18n.get( "uiR2Event0Deactivation"			):toUtf8(), 
+						text=i18n.get( "uiR2Event1Deactivation"			):toUtf8()},
+			["success"]				= { menu=i18n.get( "uiR2Event0TaskSuccess"			):toUtf8(), 
+						text=i18n.get( "uiR2Event1TaskSuccess"			):toUtf8()},
 		},
 		["Conditions"] = {	
 				["is active"]			= { menu=i18n.get( "uiR2Test0Active"				):toUtf8(), 

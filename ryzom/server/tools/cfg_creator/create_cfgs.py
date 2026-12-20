@@ -36,6 +36,11 @@ for ns,vs in config.items():
 	for ni, vi in vs.items():
 		config_vars[ns.upper()+"_"+ni.upper()] = vi
 
+# TLS to the databases: the optional [db_ring] ca (CA file of the server)
+# becomes " ca=<file>" at the end of the database lines (DBCaOpt of sql.cfg)
+ca = config_vars.get("DB_RING_CA", "")
+config_vars["DB_RING_CA_OPT"] = " ca="+ca if ca else ""
+
 config_vars["UC_SHARD_NAME"] = config_vars["SHARD_NAME"].title()
 config_vars["SHARD_WEB"] = "http://"+config_vars["SHARD_HOSTNAME"]+":55555/"
 config_vars["CHAT"] = "- deprecated -"
@@ -48,5 +53,5 @@ for f in os.listdir(templatepath):
 			for k, v in config_vars.items():
 				content = content.replace("#"+k+"#", v)
 			with open(finalpath+f, "w") as fd:
-				fd.write(content)
+						fd.write(content)
 			print(f)

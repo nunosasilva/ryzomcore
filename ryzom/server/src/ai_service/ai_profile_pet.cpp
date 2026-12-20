@@ -39,7 +39,7 @@ class CTopoPosValidator
 {
 public:
 	CTopoPosValidator(CWorldPosition const& startPos, TAStarFlag denyFlags);
-	bool check(CWorldPosition const& wpos) const;
+	bool check(CWorldPosition const& wpos) const NL_OVERRIDE;
 	
 private:
 	CWorldPosition _StartPos;
@@ -137,7 +137,8 @@ CAIPetProfileGotoPoint::CAIPetProfileGotoPoint(CSpawnBotPet* bot, CAIPos const& 
 		return;
 	}
 	_Pos.setXY(gotoPos.toAIVector());
-	_PathCont.setDestination((TVerticalPos)position.h(), _Pos);
+	// to the place found, on its layer (the height of a stable's exit is its primitive's, which has none)
+	_PathCont.setDestinationKeepingLayer(vp_auto, gotoPos);
 	_Valid = true;
 }
 

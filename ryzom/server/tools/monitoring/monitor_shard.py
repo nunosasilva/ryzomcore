@@ -25,6 +25,8 @@ import json
 import math
 import time
 import socket
+import configparser
+import urllib.request
 
 from pymemcache.client.base import Client
 from pymemcache.exceptions import MemcacheError
@@ -44,6 +46,33 @@ class MonitorServices():
 		self.shard = sys.argv[1].lower()
 		self.ryzomAS = CAdminServiceWeb()
 		self.ryzomAsStatus = self.ryzomAS.connect("127.0.0.1", 46700)
+
+	SHARD_INI = "/etc/ryzom/shard.ini"
+	OPEN_STATUS_REFRESH = 10
+
+	def openStatus(self):
+		"""The open status of the shard (ds_open, ds_dev...) from the status API of me
+		(GET <[status] url>?shard_id=<[status] shard_id>, Bearer [status] api_key of
+		SHARD_INI). Asked at most every OPEN_STATUS_REFRESH seconds; "?" when the
+		API cannot be read (the last known value is kept for the next try)."""
+		now = time.time()
+		if now - getattr(self, "open_status_time", 0) < self.OPEN_STATUS_REFRESH:
+			return self.open_status_value
+		self.open_status_time = now
+		try:
+			ini = configparser.ConfigParser(interpolation=None)
+			ini.read(self.SHARD_INI)
+			url = ini.get("status", "url")
+			shard_id = ini.get("status", "shard_id")
+			key = ini.get("status", "api_key")
+			request = urllib.request.Request(f"{url}?shard_id={shard_id}", headers={"Authorization": f"Bearer {key}"})
+			with urllib.request.urlopen(request, timeout=3) as response:
+				self.open_status_value = json.loads(response.read().decode("utf-8")).get("status", "?")
+		except Exception as e:
+			print(f"Open status not readable ({type(e).__name__}): {e}")
+			if not hasattr(self, "open_status_value"):
+				self.open_status_value = "?"
+		return self.open_status_value
 
 	def parseState(self, state):
 		values = {}
@@ -68,12 +97,11 @@ class MonitorServices():
 			if time.time() - last_ras_update > 1:
 				updates += 1
 
-				with open("/home/nevrax/www/login/status/server_open_status", "r") as f:
-					new_open_status = f.read().strip()
-					if server_open_status != new_open_status:
-						print("Server Open Status =", new_open_status)
-						self.client.set("Dag-MORS-Services", json.dumps([new_open_status]))
-					server_open_status = new_open_status
+				new_open_status = self.openStatus()
+				if server_open_status != new_open_status:
+					print("Server Open Status =", new_open_status)
+					self.client.set("Dag-MORS-Services", json.dumps([new_open_status]))
+				server_open_status = new_open_status
 
 				if self.ryzomAsStatus:
 					try:

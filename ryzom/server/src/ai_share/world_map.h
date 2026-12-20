@@ -2097,17 +2097,17 @@ class CComputeCell
 public:
 	CComputeCell(CWorldMap const& worldMapPtr);
 	
-	CCellLinkage getCellLink(CWorldPosition const& wpos) const;
+	CCellLinkage getCellLink(CWorldPosition const& wpos) const NL_OVERRIDE;
 	
-	uint32 nbUsedSlots(CMapPosition const& pos) const;
+	uint32 nbUsedSlots(CMapPosition const& pos) const NL_OVERRIDE;
 	
-	sint32 maxUsedSlot(CMapPosition const& pos) const;
+	sint32 maxUsedSlot(CMapPosition const& pos) const NL_OVERRIDE;
 	
-	bool isSlotUsed(CMapPosition const& pos, CSlot const& slot) const;
+	bool isSlotUsed(CMapPosition const& pos, CSlot const& slot) const NL_OVERRIDE;
 	
-	uint getTopology(CWorldPosition const& wpos) const;
+	uint getTopology(CWorldPosition const& wpos) const NL_OVERRIDE;
 	
-	sint getHeight(CWorldPosition const& wpos) const;
+	sint getHeight(CWorldPosition const& wpos) const NL_OVERRIDE;
 	
 	TCellUnit const& getCellUnitCst(CMapPosition const& pos) const;
 	
@@ -2117,9 +2117,9 @@ public:
 	
 	CUnitSlot& getUnitSlot(CWorldPosition const& wpos);
 	
-	void serial(NLMISC::IStream& f);
+	void serial(NLMISC::IStream& f) NL_OVERRIDE;
 
-	void clearHeightMap() { }
+	void clearHeightMap() NL_OVERRIDE { }
 	
 private:
 	TCellUnit const& getCellUnitCst(CWorldPosition const& wpos) const;
@@ -2231,21 +2231,21 @@ class CWhiteCell
 public:
 	CWhiteCell(CWorldMap const& worldMapPtr);
 	
-	CCellLinkage getCellLink(CWorldPosition const& wpos) const;
+	CCellLinkage getCellLink(CWorldPosition const& wpos) const NL_OVERRIDE;
 	
-	uint32 nbUsedSlots(CMapPosition const& pos) const;
+	uint32 nbUsedSlots(CMapPosition const& pos) const NL_OVERRIDE;
 	
-	sint32 maxUsedSlot(CMapPosition const& pos) const;
+	sint32 maxUsedSlot(CMapPosition const& pos) const NL_OVERRIDE;
 	
-	bool isSlotUsed(CMapPosition const& pos, CSlot const& slot) const;
+	bool isSlotUsed(CMapPosition const& pos, CSlot const& slot) const NL_OVERRIDE;
 	
-	uint getTopology(CWorldPosition const& wpos) const;
+	uint getTopology(CWorldPosition const& wpos) const NL_OVERRIDE;
 	
-	sint getHeight(CWorldPosition const& wpos) const;
+	sint getHeight(CWorldPosition const& wpos) const NL_OVERRIDE;
 	
-	void serial(NLMISC::IStream& f);
+	void serial(NLMISC::IStream& f) NL_OVERRIDE;
 	
-	void clearHeightMap();
+	void clearHeightMap() NL_OVERRIDE;
 	
 	void setHeightMap(I16x16Layer* heightMap);
 	
@@ -2337,17 +2337,17 @@ protected:
 public:
 	CSingleLayerCell(CWorldMap const& worldMapPtr);
 	
-	CCellLinkage getCellLink(CWorldPosition const& wpos) const;
+	CCellLinkage getCellLink(CWorldPosition const& wpos) const NL_OVERRIDE;
 	
-	uint32 nbUsedSlots(CMapPosition const& pos) const;
+	uint32 nbUsedSlots(CMapPosition const& pos) const NL_OVERRIDE;
 	
-	sint32 maxUsedSlot(CMapPosition const& pos) const;
+	sint32 maxUsedSlot(CMapPosition const& pos) const NL_OVERRIDE;
 	
-	bool isSlotUsed(CMapPosition const& pos, CSlot const& slot) const;
+	bool isSlotUsed(CMapPosition const& pos, CSlot const& slot) const NL_OVERRIDE;
 	
-	uint getTopology(CWorldPosition const& wpos) const;
+	uint getTopology(CWorldPosition const& wpos) const NL_OVERRIDE;
 	
-	sint getHeight(CWorldPosition const& wpos) const;
+	sint getHeight(CWorldPosition const& wpos) const NL_OVERRIDE;
 	
 	bool testPos(CMapPosition const& pos) const;
 	
@@ -2362,9 +2362,9 @@ public:
 	
 	void setHeightMap(I16x16Layer* heightMap);
 	
-	virtual void serial(NLMISC::IStream& f);
+	virtual void serial(NLMISC::IStream& f) NL_OVERRIDE;
 	
-	void clearHeightMap();
+	void clearHeightMap() NL_OVERRIDE;
 	
 private:
 	/// The map of accessible positions
@@ -2518,21 +2518,21 @@ protected:
 	
 public:
 	CMultiLayerCell(CWorldMap const& worldMapPtr);
-	virtual ~CMultiLayerCell();
+	virtual ~CMultiLayerCell() NL_OVERRIDE;
 	
-	CCellLinkage getCellLink(CWorldPosition const& wpos) const;
-	uint32 nbUsedSlots(CMapPosition const& pos) const;
-	sint32 maxUsedSlot(CMapPosition const& pos) const;
-	bool isSlotUsed(CMapPosition const& pos, CSlot const& slot) const;
-	uint getTopology(CWorldPosition const& wpos) const;
-	sint getHeight(CWorldPosition const& wpos) const;
+	CCellLinkage getCellLink(CWorldPosition const& wpos) const NL_OVERRIDE;
+	uint32 nbUsedSlots(CMapPosition const& pos) const NL_OVERRIDE;
+	sint32 maxUsedSlot(CMapPosition const& pos) const NL_OVERRIDE;
+	bool isSlotUsed(CMapPosition const& pos, CSlot const& slot) const NL_OVERRIDE;
+	uint getTopology(CWorldPosition const& wpos) const NL_OVERRIDE;
+	sint getHeight(CWorldPosition const& wpos) const NL_OVERRIDE;
 	
-	virtual void serial(NLMISC::IStream& f);
+	virtual void serial(NLMISC::IStream& f) NL_OVERRIDE;
 	
 	void setLinks(CWorldPosition const& wpos, CCellLinkage links);
 	void setTopology(CWorldPosition const& wpos, uint topology);
 	void setHeightMap(CSlot const& slot, I16x16Layer* heightMap);
-	void clearHeightMap();
+	void clearHeightMap() NL_OVERRIDE;
 	
 private:
 	// each layer is allocated in memory
@@ -3124,6 +3124,24 @@ public:
 	bool setWorldPosition(sint32 z, CWorldPosition& wpos, CAIVector const& pos, CRootCell const* originCell = NULL) const;
 	// Double version isn't tested !!! Verify it's the same than above sint32 version !
 	bool setWorldPosition(double z, CWorldPosition& wpos, CAIVector const& pos, CRootCell const* originCell = NULL) const;
+	// The slot nearest to z, a height in millimetres of the ground measured distance metres from pos (0 when it is the
+	// height of pos itself). A position given with the height of the ground it was placed on (one of a Ring scenario)
+	// stands on that layer, where a vertical pos rule takes the same layer whatever the height, and the version above
+	// refuses a slot more than 2 metres away. The height chooses only near where it was measured, within HeightReach,
+	// and only a layer within HeightTolerance of it plus the distance, as the ground climbs or falls about as much as one
+	// walks along it. Otherwise the vertical pos rule fallback takes the layer, and atHeight, when given, is false.
+	// Returns whether wpos is a valid position.
+	bool setWorldPositionNearestHeight(sint32 z, double distance, AITYPES::TVerticalPos fallback, CWorldPosition &wpos, CAIVector const &pos, CRootCell const *originCell = NULL, bool *atHeight = NULL) const;
+	// The height in millimetres of the layer of wpos as setWorldPositionNearestHeight compares it: the builder stores
+	// floor(z / 2 + 0.5) for a surface at z metres (pacs_scan.cpp), and getMetricHeight gives the lowest height of that
+	// step, a metre below its middle
+	static sint32 getLayerHeight(CWorldPosition const &wpos) { return wpos.getMetricHeight() + 1000; }
+	// How far in millimetres from the height of the ground at a place its layer may be: the ground of a Ring scenario
+	// is the height the client found under the point, the layer of the AI's map has its height in steps of 2 metres
+	static const sint32 HeightTolerance = 4000;
+	// How far in metres from where a height was measured it still says which layer is meant: further away, a layer at
+	// the same height (a tunnel under a hill, 200 metres from a GM in a valley) has nothing to do with it
+	static const uint32 HeightReach = 50;
 	
 	CTopology::TTopologyRef	getTopologyRef(CTopology::TTopologyId const& id) const;
 	

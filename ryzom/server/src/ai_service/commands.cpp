@@ -823,7 +823,7 @@ public:
 		}
 	}
 
-	void	doOnFamily(CFamilyBehavior	*fb)	const
+	void	doOnFamily(CFamilyBehavior	*fb)	const NL_OVERRIDE
 	{
 		if	(_value==-1)	//	not for affectation.
 		{
@@ -839,7 +839,7 @@ public:
 		fb->setModifier	(_value, (uint32)_index);
 	}
 
-	virtual	void	doOnCellZone(CCellZone	*cz)	const
+	virtual	void	doOnCellZone(CCellZone	*cz)	const NL_OVERRIDE
 	{
 		if	(_value==-1)
 			_stringWriter.append("");
@@ -1396,7 +1396,7 @@ void	execBufferedCommands()
 
 	// Show ret commands
 	FOREACHC(strIt, vector<string>, retStrings)
-		nlwarning(strIt->c_str());
+		nlwarning("%s", strIt->c_str());
 	bufferedRetStrings.insert(bufferedRetStrings.end(), retStrings.begin(), retStrings.end());
 }
 

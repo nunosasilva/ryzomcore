@@ -230,13 +230,15 @@ function component:textAdapter(text)
 		end
 		id = id + 1
 	end
+	-- a text that the component does not have (one of an older editor) is an empty text
+	if text == nil then text = "" end
 	local str = text
-	str=string.gsub (str, "<qt1>", tostring(qts[1]))
-	str=string.gsub (str, "<qt2>", tostring(qts[2]))
-	str=string.gsub (str, "<qt3>", tostring(qts[3]))
-	str=string.gsub (str, "<item1>", tostring(items[1]))
-	str=string.gsub (str, "<item2>", tostring(items[2]))
-	str=string.gsub (str, "<item3>", tostring(items[3]))
+	str = replaceTag(str, "<qt1>", numberText(qts[1]))
+	str = replaceTag(str, "<qt2>", numberText(qts[2]))
+	str = replaceTag(str, "<qt3>", numberText(qts[3]))
+	str = replaceTag(str, "<item1>", tostring(items[1]))
+	str = replaceTag(str, "<item2>", tostring(items[2]))
+	str = replaceTag(str, "<item3>", tostring(items[3]))
 
 	local mission_giver = ""
 	if self.MissionGiver == nil then return end
@@ -244,7 +246,7 @@ function component:textAdapter(text)
 	if npc then
 		mission_giver = npc.Name
 	end
-	str=string.gsub(str, "<mission_giver>", tostring(mission_giver))
+	str = replaceTag(str, "<mission_giver>", tostring(mission_giver))
 	return str
 end
 
@@ -483,24 +485,24 @@ function component:getLogicTranslations()
 											text=i18n.get( "uiR2AA1Deactivate"				):toUtf8()}
 		},
 		["Events"] = {	
-				["activation"]			= { menu=i18n.get( "uiR2Event0Activation"			):toUtf8(), 
-											text=i18n.get( "uiR2Event1Activation"			):toUtf8()},
-				["deactivation"]		= { menu=i18n.get( "uiR2Event0Deactivation"			):toUtf8(), 
-											text=i18n.get( "uiR2Event1Deactivation"			):toUtf8()},
-				["mission asked"]		= { menu=i18n.get( "uiR2Event0MissionGiven"			):toUtf8(), 
-											text=i18n.get( "uiR2Event1MissionGiven"			):toUtf8()},
-				["wait validation"]		= { menu=i18n.get( "uiR2Event0TaskWaitValidation"	):toUtf8(), 
-											text=i18n.get( "uiR2Event1TaskWaitValidation"	):toUtf8()},
-				["succeeded"]			= { menu=i18n.get( "uiR2Event0TaskSuccess"			):toUtf8(),
-											text=i18n.get( "uiR2Event1TaskSuccess"			):toUtf8()},
+			["activation"]			= { menu=i18n.get( "uiR2Event0Activation"			):toUtf8(), 
+						text=i18n.get( "uiR2Event1Activation"			):toUtf8()},
+			["deactivation"]		= { menu=i18n.get( "uiR2Event0Deactivation"			):toUtf8(), 
+						text=i18n.get( "uiR2Event1Deactivation"			):toUtf8()},
+			["mission asked"]		= { menu=i18n.get( "uiR2Event0MissionGiven"			):toUtf8(), 
+						text=i18n.get( "uiR2Event1MissionGiven"			):toUtf8()},
+			["wait validation"]		= { menu=i18n.get( "uiR2Event0TaskWaitValidation"	):toUtf8(), 
+						text=i18n.get( "uiR2Event1TaskWaitValidation"	):toUtf8()},
+			["succeeded"]			= { menu=i18n.get( "uiR2Event0TaskSuccess"			):toUtf8(),
+						text=i18n.get( "uiR2Event1TaskSuccess"			):toUtf8()},
 		},
 		["Conditions"] = {	
-				["is active"]			= { menu=i18n.get( "uiR2Test0Active"				):toUtf8(), 
-											text=i18n.get( "uiR2Test1Active"				):toUtf8()},
-				["is inactive"]			= { menu=i18n.get( "uiR2Test0Inactive"				):toUtf8(), 
-											text=i18n.get( "uiR2Test1Inactive"				):toUtf8()},
-				["is succeeded"]		= { menu=i18n.get( "uiR2Test0TaskSuccess"			):toUtf8(), 
-											text=i18n.get( "uiR2Test1TaskSuccess"			):toUtf8()},
+			["is active"]			= { menu=i18n.get( "uiR2Test0Active"				):toUtf8(), 
+						text=i18n.get( "uiR2Test1Active"				):toUtf8()},
+			["is inactive"]			= { menu=i18n.get( "uiR2Test0Inactive"				):toUtf8(), 
+						text=i18n.get( "uiR2Test1Inactive"				):toUtf8()},
+			["is succeeded"]		= { menu=i18n.get( "uiR2Test0TaskSuccess"			):toUtf8(), 
+						text=i18n.get( "uiR2Test1TaskSuccess"			):toUtf8()},
 
 		}
 	}

@@ -37,6 +37,10 @@
 #include "driver_opengl3_vertex_buffer.h"
 #include "driver_opengl3_uniform_buffer.h"
 
+#if NL3D_GL3_STREAM_STATS
+#include <typeinfo>
+#endif
+
 
 using namespace std;
 using namespace NLMISC;
@@ -172,7 +176,15 @@ CDriverGL3::CDriverGL3()
 	}
 #endif
 
-#if defined(NL_OS_WINDOWS)
+#if NL3D_GL3_EGL
+
+	m_EglDisplay = EGL_NO_DISPLAY;
+	m_EglConfig = nullptr;
+	m_EglSurface = EGL_NO_SURFACE;
+	m_EglContext = EGL_NO_CONTEXT;
+	m_EglSwapError = EGL_SUCCESS;
+
+#elif defined(NL_OS_WINDOWS)
 
 	_PBuffer = NULL;
 	_hRC = NULL;
@@ -182,8 +194,14 @@ CDriverGL3::CDriverGL3()
 
 	_ctx                = nil;
 	_glView             = nil;
+	m_WindowDelegate    = nil;
+	_WindowFocus        = true;
 	_backBufferHeight   = 0;
 	_backBufferWidth    = 0;
+	m_FullscreenWindow  = false;
+	m_WindowedStyleMask = 0;
+	m_WindowedFrame     = NSZeroRect;
+	m_WindowedPresentationOptions = 0;
 
 	// autorelease pool for memory management
 	_autoreleasePool = [[NSAutoreleasePool alloc] init];
@@ -200,6 +218,7 @@ CDriverGL3::CDriverGL3()
 #elif defined (NL_OS_UNIX) && !defined(__EMSCRIPTEN__)
 
 	_dpy = nullptr;
+	_WindowMinimized = false;
 	_visual_info = nullptr;
 
 #	ifdef XF86VIDMODE
@@ -208,6 +227,16 @@ CDriverGL3::CDriverGL3()
 #	endif //XF86VIDMODE
 
 #endif // NL_OS_UNIX
+
+#ifdef NL_OS_WINDOWS
+	m_MinimizedPictureMode = false;
+	m_MinimizedPictureWidth = 0;
+	m_MinimizedPictureHeight = 0;
+	m_MinimizedPictureColorBuffer = 0;
+	m_MinimizedPictureDepthStencilBuffer = 0;
+#endif // NL_OS_WINDOWS
+
+	m_WindowFrameBuffer = 0;
 
 	_ColorDepth = ColorDepth32;
 
@@ -266,6 +295,8 @@ CDriverGL3::CDriverGL3()
 	_FogColorOverrideBlack = false;
 
 	_RenderTargetFBO = nullptr;
+	m_ZeroAreaRenderTargetReported = false;
+	m_MegaCubeStageReported = false;
 
 	uint i;
 
@@ -317,30 +348,27 @@ CDriverGL3::CDriverGL3()
 	for (size_t i = 0; i < NL3D_GL3_FRAME_QUEUE_MAX; ++i)
 		_SwapBufferSync[i] = nullptr;
 	_PixelUploadPBO = 0;
-
-#ifdef USE_OPENGLES3
-	_ScratchElementBuffer = 0;
-	_ScratchElementBufferSize = 0;
-#endif
+	_StreamMode = false;
+	_VertexStorageFailureWarned = false;
 
 	_LightMapDynamicLightEnabled = false;
 	_LightMapDynamicLightDirty= false;
-	_LightMapDynUBOId = 0;
 	memset(&_LightMapDynUBOEntry, 0, sizeof(_LightMapDynUBOEntry));
+	memset(&_LightMapDynUBOWritten, 0, sizeof(_LightMapDynUBOWritten));
 	_LightMapDynUBODirty = false;
 	_UseLightMapDynUBO = false;
 	_LightTableMode= false;
-	_LightTableUBOId = 0;
 	_LightTableDirty = false;
+	_LightTableUBOWrittenCount = 0;
+	_UserLightUBOWrittenCount = 0;
 	_UserLightUBODirty = true;
-	_LightTableUBOCapacity = 0;
+	m_NbSetupLightCall = 0;
 	_MaxLightTableSize = NL_OPENGL3_MAX_LIGHT_TABLE_CAPACITY;
-	_CameraUBOId = 0;
 	_CameraUBODirty = true;
 	_CameraUBOUploadDirty = false;
-	_CameraUBOCapacity = 0;
 	_LightTableObjCount = 0;
 	_NumPerPixelLights = 0;
+	m_LightTableAttenuationInFactors = false;
 	for (uint i = 0; i < MaxLight; ++i)
 	{
 		_LightTableObjIndices[i] = -1;
@@ -364,34 +392,11 @@ CDriverGL3::CDriverGL3()
 
 	m_VPBuiltinTouched = true;
 	
-	// for GL ES 3.0 compatibility
-#ifdef USE_OPENGLES3
-	m_PPClipPlanes = true; // GL ES 3.0: use PP-based clip plane discard, no native gl_ClipDistance
-	m_LinkedMegaShaders = true; // GL ES 3.0: always use linked VP+PP programs, SSO not available
-	m_SupportSSO = false; // GL ES 3.0: SSO not available (no GL_ARB_separate_shader_objects)
-#else
-	m_PPClipPlanes = false; // GL 3.3: use native gl_ClipDistance
-	m_LinkedMegaShaders = true; // GL 3.3: also useful, set true for both
-	m_SupportSSO = true; // GL 3.3: separable shader objects supported
-#endif
-	_DriverGLStates.setPPClipPlanes(m_PPClipPlanes);
-	// There is deliberately no "strict UBO-only" switch (the old TODO here asked for
-	// m_SupportNonUBOs): the linked path already enforces it, per program, where it
-	// actually matters. CDriverGL3::compileProgram rejects any source compiled for the
-	// linked profile that still has a non-UBO uniform - "has non-UBO uniforms (linked
-	// path requires UBOs only)", driver_opengl3_program.cpp:384 - because m_LinkedMegaShaders
-	// is true on both GL 3.3 and ES 3.0 (:370/:374 above), so every program the engine
-	// builds goes through that check. The separable path (m_SupportSSO, desktop only, used
-	// as the fallback after a mega-program link failure) is exempt on purpose: a global
-	// switch would turn "this compiler could not link the mega program" into "the fallback
-	// is refused as well".
+	initDisplayChoices();
+	// m_SupportNonUBOs = false; // testing strict mode, linked-only always implies ubo-only // TODO
 
-#if !FINAL_VERSION && defined(NL_DEBUG)
-	m_BuildUnusedPrograms = false; // set true to test every expressible mega variant
-#else
-	m_BuildUnusedPrograms = false; // set true to test every expressible mega variant (see the skip in initMegaVertexPrograms)
-#endif
-	m_UseMegaShaders = true;
+	m_Diagnostics = 0;
+	resetProgramBuilds();
 	m_UseMegaLightTableUBO = true;  // implied by m_UseMegaObjectUBO
 	m_UseMegaCameraUBO = true;      // implied by m_UseMegaObjectUBO
 	m_UseMegaObjectUBO = true;
@@ -408,16 +413,14 @@ CDriverGL3::CDriverGL3()
 	memset(m_ProgramUsesObjectUBO, 0, sizeof(m_ProgramUsesObjectUBO));
 	memset(m_ProgramUsesMaterialUBO, 0, sizeof(m_ProgramUsesMaterialUBO));
 	m_NelvpActiveUB = nullptr;
-	_ObjectUBOId = 0;
-	_LastObjectUBOValid = false;
-	_ObjectUBOCapacity = 0;
+	memset(&_ObjectUBOWritten, 0, sizeof(_ObjectUBOWritten));
 	// _OverrideMaterialUBOId = 0; // Replaced by per-material UBO slots
 	for (sint i = 0; i < UBBindingCount; ++i)
-	{
 		_BoundUserUB[i] = nullptr;
-		_UserUBBoundId[i] = 0;
-	}
 	memset(&_LightMapUBOOverride, 0, sizeof(_LightMapUBOOverride));
+#if NL3D_GL3_STREAM_STATS
+	memset(&_StreamStats, 0, sizeof(_StreamStats));
+#endif
 }
 
 // ***************************************************************************
@@ -433,42 +436,224 @@ CDriverGL3::~CDriverGL3()
 }
 
 // --------------------------------------------------
+// The text of the compiler of a shader that setupDisplay compiles to learn what the context has, on one line: the
+// end of the reason of what the driver chose from it
+static std::string probeTextReason(const std::string &text)
+{
+	std::string reason;
+	std::vector<std::string> lines;
+	explode(text, std::string("\n"), lines, true);
+	for (size_t i = 0; i < lines.size(); ++i)
+	{
+		std::string line = lines[i];
+		while (!line.empty() && (line[line.size() - 1] == '\r' || line[line.size() - 1] == ' '))
+			line.resize(line.size() - 1);
+		if (line.empty())
+			continue;
+		reason += reason.empty() ? ", the compiler says: " : " / ";
+		reason += line;
+	}
+	return reason.empty() ? std::string(", the compiler gives no text") : reason;
+}
+
+// --------------------------------------------------
+void CDriverGL3::initDisplayChoices()
+{
+	// What a display chooses for itself, from what its context has, the diagnostics and what failed: each display
+	// starts from here, also a display set again on the same driver after a refused or a lesser one
+#ifdef USE_OPENGLES3
+	m_PPClipPlanes = true; // GL ES 3.0: PP-based clip plane discard, unless setupDisplay finds gl_ClipDistance
+	m_LinkedMegaShaders = true; // GL ES 3.0: always use linked VP+PP programs, SSO not available
+	m_LinkedDesktopGLSL = false; // GL ES 3.0: the linked programs are in the shading language of the context
+	m_SupportSSO = false; // GL ES 3.0: SSO not available (no GL_ARB_separate_shader_objects)
+#else
+	m_PPClipPlanes = false; // GL 3.3: use native gl_ClipDistance (in GLSL 3.30 where ES shaders lack it)
+	m_LinkedMegaShaders = true; // GL 3.3: also useful, set true for both
+	m_LinkedDesktopGLSL = false; // GL 3.3: chosen by setupDisplay
+	m_SupportSSO = true; // GL 3.3: separable shader objects supported
+#endif
+	_DriverGLStates.setPPClipPlanes(m_PPClipPlanes);
+	// every variant of the mega programs is built for IDriver::DiagnosticAllPrograms, see setupDisplay
+	m_BuildUnusedPrograms = false;
+	m_UseMegaShaders = true;
+	// the release of the display before let its combined programs go: a display set again without it keeps none
+	// of them, which would stand for variants that this one did not build
+	releaseCombinedPrograms();
+}
+
+// --------------------------------------------------
+void CDriverGL3::releaseCombinedPrograms()
+{
+	for (size_t i = 0; i < sizeof(m_MegaVP) / sizeof(m_MegaVP[0][0][0][0][0][0][0]); ++i)
+		(&m_MegaVP[0][0][0][0][0][0][0])[i] = nullptr;
+	for (size_t i = 0; i < sizeof(m_MegaPP) / sizeof(m_MegaPP[0][0][0][0][0][0][0][0][0]); ++i)
+		(&m_MegaPP[0][0][0][0][0][0][0][0][0])[i] = nullptr;
+	for (size_t i = 0; i < sizeof(m_MegaLinked) / sizeof(m_MegaLinked[0][0][0][0][0]); ++i)
+		(&m_MegaLinked[0][0][0][0][0])[i] = nullptr;
+}
+
+// --------------------------------------------------
+uint32 CDriverGL3::countCombinedPrograms() const
+{
+	uint32 count = 0;
+	for (size_t i = 0; i < sizeof(m_MegaVP) / sizeof(m_MegaVP[0][0][0][0][0][0][0]); ++i)
+		if ((&m_MegaVP[0][0][0][0][0][0][0])[i])
+			++count;
+	for (size_t i = 0; i < sizeof(m_MegaPP) / sizeof(m_MegaPP[0][0][0][0][0][0][0][0][0]); ++i)
+		if ((&m_MegaPP[0][0][0][0][0][0][0][0][0])[i])
+			++count;
+	for (size_t i = 0; i < sizeof(m_MegaLinked) / sizeof(m_MegaLinked[0][0][0][0][0]); ++i)
+		if ((&m_MegaLinked[0][0][0][0][0])[i])
+			++count;
+	return count;
+}
+
+// --------------------------------------------------
+std::string CDriverGL3::describeCombinedProgramError(const char *kind, const char *consequence)
+{
+	const char *renderer = (const char *)glGetString(GL_RENDERER);
+	const char *version = (const char *)glGetString(GL_VERSION);
+	return NLMISC::toString("The combined %s program %s that this context needs cannot be built: %s. Renderer %s, version %s. %s. "
+	                        "Update the graphics driver; if the warning stays, report it with this log and the name of the graphics card",
+	    kind, m_CombinedProgramName.empty() ? "(unnamed)" : ("'" + m_CombinedProgramName + "'").c_str(),
+	    m_CombinedProgramError.empty() ? "no compiler text (see the log above)" : m_CombinedProgramError.c_str(),
+	    renderer ? renderer : "unknown", version ? version : "unknown", consequence);
+}
+
+// --------------------------------------------------
+void CDriverGL3::warnMissingMegaProgram(const std::string &variant)
+{
+	if (!m_MissingMegaWarned.insert(variant).second)
+		return;
+	nlwarning("3D: The combined program '%s' that a draw selects is not there and the draws that select it fail: "
+	          "setupDisplay did not build it for this context", variant.c_str());
+}
+
+// --------------------------------------------------
+void CDriverGL3::refuseDisplayForCombinedProgram(const char *kind)
+{
+	const char *renderer = (const char *)glGetString(GL_RENDERER);
+	const char *version = (const char *)glGetString(GL_VERSION);
+#ifdef USE_OPENGLES3
+	const char *without = "an OpenGL ES context has no separable programs";
+#else
+	const char *without = "this context has no separable programs (GL_ARB_separate_shader_objects)";
+#endif
+	nlwarning("3D: The display is refused: the combined %s program %s cannot be built, and %s to draw with instead. "
+	          "Compiler: %s. Renderer %s, version %s. Update the graphics driver, or use another 3D driver; if the display "
+	          "stays refused, report it with this log and the name of the graphics card",
+	    kind, m_CombinedProgramName.empty() ? "(unnamed)" : ("'" + m_CombinedProgramName + "'").c_str(), without,
+	    m_CombinedProgramError.empty() ? "no compiler text (see the log above)" : m_CombinedProgramError.c_str(),
+	    renderer ? renderer : "unknown", version ? version : "unknown");
+	// what the display made so far goes with it, as when a display is released
+	_Initialized = true;
+	release();
+}
+
+// --------------------------------------------------
+void CDriverGL3::recordContextForReport()
+{
+	// (the display is refused when the context is not the one the driver requires, also when there is none: the
+	// report then has what there is to tell)
+	const char *vendor = (const char *)glGetString(GL_VENDOR);
+	const char *renderer = (const char *)glGetString(GL_RENDERER);
+	const char *version = (const char *)glGetString(GL_VERSION);
+	recordReportEntry(CDriverReportEntry::Identity, "vendor", "Vendor", vendor ? vendor : "");
+	recordReportEntry(CDriverReportEntry::Identity, "renderer", "Renderer", renderer ? renderer : "");
+	recordReportEntry(CDriverReportEntry::Identity, "version", "Version", version ? version : "");
+	const char *language = (const char *)glGetString(GL_SHADING_LANGUAGE_VERSION);
+	recordReportEntry(CDriverReportEntry::Identity, "shading_language_version", "Shading language version", language ? language : "");
+
+	GLint maxTextureSize = 0;
+	glGetIntegerv(GL_MAX_TEXTURE_SIZE, &maxTextureSize);
+	recordReportEntry(CDriverReportEntry::Limit, "texture_size", "Largest texture", NLMISC::toString("%dx%d", (sint)maxTextureSize, (sint)maxTextureSize));
+	recordReportEntry(CDriverReportEntry::Limit, "pixel_program_textures", "Textures of a pixel program", NLMISC::toString("%d", (sint)_Extensions.MaxFragmentTextureImageUnits));
+	recordReportEntry(CDriverReportEntry::Capability, "texture_compression_s3tc", "S3TC texture compression (DXTC)", _Extensions.EXTTextureCompressionS3TC ? "yes" : "no",
+	    _Extensions.EXTTextureCompressionS3TC ? "" : "the compressed textures of the game are decompressed when they are loaded, and take more memory");
+	recordReportEntry(CDriverReportEntry::Capability, "buffer_storage", "Buffer storage that stays mapped", _Extensions.ARBBufferStorage ? "yes" : "no");
+
+	// the extensions of the context, and those of its window system. A context that is not the one the driver
+	// requires (the display is about to be refused) may not have the function that lists them.
+	std::vector<std::string> lists;
+	GLint numExt = 0;
+	if (_Extensions.GLCore)
+		glGetIntegerv(GL_NUM_EXTENSIONS, &numExt);
+	for (GLint i = 0; i < numExt; ++i)
+	{
+		const char *name = (const char *)nglGetStringi(GL_EXTENSIONS, i);
+		if (name)
+			lists.push_back(name);
+	}
+#if NL3D_GL3_EGL
+	const char *windowSystem = eglQueryString(m_EglDisplay, EGL_EXTENSIONS);
+#elif defined(NL_OS_WINDOWS)
+	const char *windowSystem = nwglGetExtensionsStringARB ? nwglGetExtensionsStringARB(_hDC) : nullptr;
+#elif defined(NL_OS_UNIX) && !defined(NL_OS_MAC) && !defined(__EMSCRIPTEN__)
+	const char *windowSystem = glXQueryExtensionsString(_dpy, DefaultScreen(_dpy));
+#else
+	const char *windowSystem = nullptr;
+#endif
+	if (windowSystem)
+		lists.push_back(windowSystem);
+	recordExtensions(lists);
+}
+
 bool CDriverGL3::setupDisplay()
 {
 	H_AUTO_OGL(CDriverGL3_setupDisplay)
 
+	// what the display before chose for itself is not this one's
+	initDisplayChoices();
+	// the compiles and links are counted from here to the first buffer swap of the display (logProgramBuildSummary)
+	resetProgramBuilds();
+
 	// Driver caps.
 	//=============
 	// Retrieve the extensions for the current context.
-	registerGlExtensions (_Extensions);
+	if (!registerGlExtensions (_Extensions))
+		return false;
 	vector<string> lines;
 	explode(_Extensions.toString(), string("\n"), lines);
 	for (uint i = 0; i < lines.size(); i++)
 		nlinfo("3D: %s", lines[i].c_str());
 
-#if defined(NL_OS_WINDOWS)
+	// Diagnostics: from here on the debug messages of the context, if asked for, and the draws of this display
+	if (m_Diagnostics & DiagnosticDebugOutput)
+		enableDebugOutput();
+	m_BuildUnusedPrograms = (m_Diagnostics & DiagnosticAllPrograms) != 0;
+	m_ProgramStats = CProgramStats();
+	// the warnings of the pairs of programs that cannot be linked are said again for this display, and those of
+	// the combined programs that are not there
+	m_UnlinkedWarned.clear();
+	m_MissingMegaWarned.clear();
+
+#if NL3D_GL3_EGL
+#elif defined(NL_OS_WINDOWS)
 	registerWGlExtensions(_Extensions, _hDC);
 #elif defined(NL_OS_MAC)
 #elif defined(NL_OS_UNIX) && !defined(__EMSCRIPTEN__)
 	registerGlXExtensions(_Extensions, _dpy, DefaultScreen(_dpy));
 #endif // NL_OS_WINDOWS
 
-	// Determine runtime light table size based on ANGLE/platform detection
+	// The light table has its full size, and with it the other large arrays in uniform blocks are
+	// on (the bones of the skeletons, see supportLargeUBOArrays). ANGLE on Direct3D takes them
+	// since the shaders read the lights of the table member by member
+	// (NL3D_GL3_REWRITE_BLOCK_STRUCT_READS): a program that reads a light as a whole struct took it
+	// about a minute to link, with the skinning in it or not.
 	_MaxLightTableSize = NL_OPENGL3_MAX_LIGHT_TABLE_CAPACITY;
-#ifdef __EMSCRIPTEN__
-	if (_Extensions.IsWindowsPlatform || _Extensions.IsAndroidPlatform) // WebGL on Windows/Android: assume poor GLES translation
-		_MaxLightTableSize = NL_OPENGL3_ANGLE_MAX_LIGHT_TABLE;
-#else
-	if (_Extensions.IsANGLE) // Desktop: only if ANGLE detected via GL_RENDERER
-		_MaxLightTableSize = NL_OPENGL3_ANGLE_MAX_LIGHT_TABLE;
+#if !NL3D_GL3_REWRITE_BLOCK_STRUCT_READS
+	if (_Extensions.IsANGLE) // only if ANGLE is detected via GL_RENDERER
+		_MaxLightTableSize = NL_OPENGL3_REDUCED_LIGHT_TABLE;
 #endif
-	nlinfo("3D: Light table size: %d (ANGLE: %s, Windows: %s, Android: %s)",
-		_MaxLightTableSize,
-		_Extensions.IsANGLE ? "yes" : "no",
-		_Extensions.IsWindowsPlatform ? "yes" : "no",
-		_Extensions.IsAndroidPlatform ? "yes" : "no");
+	recordDecision("light_table", "Light table", NLMISC::toString("%u lights", (uint)_MaxLightTableSize),
+	    NLMISC::toString("%s; ANGLE: %s, Windows: %s, Android: %s",
+	        _MaxLightTableSize == NL_OPENGL3_MAX_LIGHT_TABLE_CAPACITY ? "the whole table" : "a smaller table, as ANGLE links the programs that read the whole one too slowly",
+	        _Extensions.IsANGLE ? "yes" : "no",
+	        _Extensions.IsWindowsPlatform ? "yes" : "no",
+	        _Extensions.IsAndroidPlatform ? "yes" : "no"));
 
 	// Check required extensions!!
+	recordContextForReport();
 	if (!_Extensions.GLCore)
 	{
 		nlwarning("Missing required GL 3.30 Core features. Update your driver");
@@ -476,7 +661,12 @@ bool CDriverGL3::setupDisplay()
 	}
 	if (m_SupportSSO)
 	{
-		if (!_Extensions.ARBSeparateShaderObjects)
+		if (_Extensions.ARBSeparateShaderObjects && (m_Diagnostics & DiagnosticNoSeparablePrograms))
+		{
+			m_SupportSSO = false;
+			recordDecision("separable_programs", "Separable programs", "not used", "the driver does as on a context without them, as its diagnostics ask");
+		}
+		else if (!_Extensions.ARBSeparateShaderObjects)
 		{
 			m_SupportSSO = false;
 			if (!m_UseMegaShaders || !m_LinkedMegaShaders)
@@ -486,10 +676,74 @@ bool CDriverGL3::setupDisplay()
 			}
 			else
 			{
-				nlwarning("Missing recommended GL extension: GL_ARB_separate_shader_objects. Update your driver");
+				recordDecision("separable_programs", "Separable programs", "no",
+				    "missing recommended GL extension: GL_ARB_separate_shader_objects, the driver draws with its linked programs only. Update your driver", true);
 			}
 		}
+		else
+		{
+			recordDecision("separable_programs", "Separable programs", "yes", "GL_ARB_separate_shader_objects");
+		}
 	}
+	else
+	{
+		recordDecision("separable_programs", "Separable programs", "no", "an OpenGL ES context has none");
+	}
+#ifndef USE_OPENGLES3
+	// The shading language of the linked programs. Their text is OpenGL ES 3.00, the language of the
+	// OpenGL ES and WebGL builds of this driver, and their clip variants write gl_ClipDistance, which
+	// ES 3.00 has only from GL_EXT_clip_cull_distance, an OpenGL ES extension. Whether a desktop
+	// context gives it to the ES shaders it compiles is up to the implementation:
+	// GL_ARB_ES3_compatibility says nothing of the ES extensions, and AMD lists the extension for its
+	// desktop context while its ES compiler refuses it (with "enable" that is only a warning, and
+	// gl_ClipDistance is then undeclared). There, and where the context has no ES 3.00 at all
+	// (OpenGL 4.1 on macOS), the linked programs are compiled as GLSL 3.30, whose gl_ClipDistance is
+	// core: the ES 3.00 text of every linked stage, the driver's and the engine's, is a 3.30 shader
+	// once its #version line says so (see compileProgram). The choice is one for the context: an ES
+	// stage cannot be linked with a desktop one (GLSL 4.60, section 3.3). The clip distances are
+	// the vertex programs' on a desktop context either way; only OpenGL ES clips in the pixel programs.
+	m_LinkedMegaShaders = true;
+	m_PPClipPlanes = false;
+	_DriverGLStates.setPPClipPlanes(m_PPClipPlanes);
+	{
+		std::string esLog;
+		if (!_Extensions.ARBES3Compatibility)
+		{
+			m_LinkedDesktopGLSL = true;
+			recordDecision("linked_program_language", "Shading language of the linked programs", "GLSL 3.30",
+			    "the context has no OpenGL ES 3.00 shading language (OpenGL 4.3 or GL_ARB_ES3_compatibility)");
+		}
+		else if (!supportESShaderClipDistance(esLog))
+		{
+			m_LinkedDesktopGLSL = true;
+			recordDecision("linked_program_language", "Shading language of the linked programs", "GLSL 3.30",
+			    "the OpenGL ES 3.00 shaders of this context have no gl_ClipDistance (GL_EXT_clip_cull_distance): a shader that requires it does not compile" + probeTextReason(esLog));
+		}
+		else
+		{
+			m_LinkedDesktopGLSL = false;
+			recordDecision("linked_program_language", "Shading language of the linked programs", "OpenGL ES 3.00", "with gl_ClipDistance from GL_EXT_clip_cull_distance");
+		}
+		recordDecision("clip_planes", "Clip planes", "in the vertex programs", "gl_ClipDistance");
+	}
+#else
+	// An OpenGL ES context: the vertex programs write the clip distances where the ES shaders have
+	// them (GL_EXT_clip_cull_distance), the pixel programs discard what is behind the planes elsewhere
+	// (WebGL names its extension otherwise, and ANGLE on Direct3D has none)
+	{
+		std::string esLog;
+		m_PPClipPlanes = !supportESShaderClipDistance(esLog);
+		_DriverGLStates.setPPClipPlanes(m_PPClipPlanes);
+		recordDecision("linked_program_language", "Shading language of the linked programs", "OpenGL ES 3.00", "the shading language of the context");
+		if (m_PPClipPlanes)
+		{
+			recordDecision("clip_planes", "Clip planes", "in the pixel programs",
+			    "the shaders of this context have no gl_ClipDistance (GL_EXT_clip_cull_distance): a shader that requires it does not compile" + probeTextReason(esLog));
+		}
+		else
+			recordDecision("clip_planes", "Clip planes", "in the vertex programs", "gl_ClipDistance from GL_EXT_clip_cull_distance");
+	}
+#endif
 
 	// All User Light are disabled by Default
 	for (uint i = 0; i < MaxLight; ++i)
@@ -519,9 +773,8 @@ bool CDriverGL3::setupDisplay()
 	glEnable(GL_DITHER);
 	glEnable(GL_DEPTH_TEST);
 	_DriverGLStates.polygonMode(GL_FILL);
-	// No glDisable(GL_NORMALIZE) / (GL_COLOR_SUM_EXT) here: neither is GL 3.3 core state.
-	// Normalisation happens in the vertex programs and colour sum is an extension the GL3
-	// driver never enables.
+	//glDisable(GL_NORMALIZE);
+	//glDisable(GL_COLOR_SUM_EXT); // FIXME GL3
 
 	_CurrViewport.init(0.f, 0.f, 1.f, 1.f);
 	_CurrScissor.initFullScreen();
@@ -569,90 +822,203 @@ bool CDriverGL3::setupDisplay()
 	if (!initProgramPipeline())
 		nlerror("Failed to create Pipeline Object");
 
-	// Create UBOs
-	nglGenBuffers(1, &_LightTableUBOId);
-	nglGenBuffers(1, &_LightMapDynUBOId);
-	nglGenBuffers(1, &_CameraUBOId);
-	nglGenBuffers(1, &_ObjectUBOId);
-	// nglGenBuffers(1, &_OverrideMaterialUBOId); // Replaced by per-material UBO slots
-	nglGenBuffers(1, &_PixelUploadPBO);
-
-#ifdef USE_OPENGLES3
-	// WebGL 2.0 does not support client-side index arrays.
-	// Create a scratch element buffer for uploading index data before draw calls.
-	nglGenBuffers(1, &_ScratchElementBuffer);
-#endif
-
-	// Pre-allocate UBOs to their full declared sizes.
-	// WebGL 2.0 requires bound UBOs to be at least as large as the
-	// corresponding uniform block in the shader, even before first use.
+	// Stream mode or per-buffer mode (see _StreamMode), for as long as the display lasts.
+	// Stream mode needs buffer storage with a persistent mapping: a write into a stream
+	// buffer is then a memory copy. Without it, every owner of data keeps a GL buffer.
+	// In both modes a uniform block is bound with its full declared size, also when only
+	// a part of it has data (see useUniformBlock): WebGL 2.0 requires what is bound to
+	// be at least as large as the corresponding uniform block in the shader.
+	_StreamMode = false;
+	_VertexStorageFailureWarned = false;
 	{
-		// NlLightTable: _MaxLightTableSize × NlLightInfo (96 bytes each)
-		_DriverGLStates.forceBindUniformBuffer(_LightTableUBOId);
-		nglBufferData(GL_UNIFORM_BUFFER, _MaxLightTableSize * sizeof(CLightTableUBOEntry), nullptr, GL_STREAM_DRAW);
-		_LightTableUBOCapacity = _MaxLightTableSize;
-
-		// NlLightTable binding for lightmap dynamic UBO (1 entry)
-		_DriverGLStates.forceBindUniformBuffer(_LightMapDynUBOId);
-		nglBufferData(GL_UNIFORM_BUFFER, sizeof(CLightTableUBOEntry), nullptr, GL_STREAM_DRAW);
-
-		// NlCamera UBO
-		_DriverGLStates.forceBindUniformBuffer(_CameraUBOId);
-		nglBufferData(GL_UNIFORM_BUFFER, sizeof(CCameraUBOData), nullptr, GL_STREAM_DRAW);
-		_CameraUBOCapacity = sizeof(CCameraUBOData);
-
-		// NlModel (object) UBO
-		_DriverGLStates.forceBindUniformBuffer(_ObjectUBOId);
-		nglBufferData(GL_UNIFORM_BUFFER, sizeof(CObjectUBOData), nullptr, GL_STREAM_DRAW);
-
-		_DriverGLStates.forceBindUniformBuffer(0);
+		const char *reason;
+#if defined(USE_OPENGLES3)
+		reason = "OpenGL ES 3.0 has no buffer storage";
+#elif defined(NL3D_GL3_STREAM_FORCE_PER_BUFFER)
+		reason = "NL3D_GL3_STREAM_FORCE_PER_BUFFER is defined";
+#else
+		if (!_Extensions.ARBBufferStorage)
+		{
+			reason = "the context has no buffer storage (OpenGL 4.4 or GL_ARB_buffer_storage)";
+		}
+		else
+		{
+			// The offset of a range bound to a uniform block is a multiple of this
+			GLint uniformAlignment = 0;
+			glGetIntegerv(GL_UNIFORM_BUFFER_OFFSET_ALIGNMENT, &uniformAlignment);
+			if (uniformAlignment < 1)
+			{
+				nlwarning("3D: GL_UNIFORM_BUFFER_OFFSET_ALIGNMENT is %d, 256 is used, the largest value an implementation may ask for", (int)uniformAlignment);
+				uniformAlignment = 256;
+			}
+			// The mode is one for all the data: a stream that cannot be created has logged
+			// why, and the ones that were created are given up
+			_StreamMode = _UniformStream.init(&_DriverGLStates, "uniform", GL_UNIFORM_BUFFER,
+			                  NL3D_GL3_UNIFORM_STREAM_CHUNK_SIZE, (uint32)uniformAlignment,
+			                  NL3D_GL3_UNIFORM_STREAM_MIN_CHUNKS, NL3D_GL3_UNIFORM_STREAM_MAX_CHUNKS,
+			                  _SwapBufferCounter, _SwapBufferInFlight)
+			    && _IndexStream.init(&_DriverGLStates, "index", GL_ELEMENT_ARRAY_BUFFER,
+			        NL3D_GL3_INDEX_STREAM_CHUNK_SIZE, NL3D_GL3_INDEX_STREAM_ALIGNMENT,
+			        NL3D_GL3_INDEX_STREAM_MIN_CHUNKS, NL3D_GL3_INDEX_STREAM_MAX_CHUNKS,
+			        _SwapBufferCounter, _SwapBufferInFlight)
+			    && _VertexStream.init(&_DriverGLStates, "vertex", GL_ARRAY_BUFFER,
+			        NL3D_GL3_VERTEX_STREAM_CHUNK_SIZE, NL3D_GL3_VERTEX_STREAM_ALIGNMENT,
+			        NL3D_GL3_VERTEX_STREAM_MIN_CHUNKS, NL3D_GL3_VERTEX_STREAM_MAX_CHUNKS,
+			        _SwapBufferCounter, _SwapBufferInFlight)
+#if NL3D_GL3_TEXTURE_UPLOAD_STREAM
+			    && _PixelStream.init(&_DriverGLStates, "pixel", GL_PIXEL_UNPACK_BUFFER,
+			        NL3D_GL3_PIXEL_STREAM_CHUNK_SIZE, NL3D_GL3_PIXEL_STREAM_ALIGNMENT,
+			        NL3D_GL3_PIXEL_STREAM_MIN_CHUNKS, NL3D_GL3_PIXEL_STREAM_MAX_CHUNKS,
+			        _SwapBufferCounter, _SwapBufferInFlight)
+#endif
+			    ;
+			if (!_StreamMode)
+			{
+				_UniformStream.release();
+				_IndexStream.release();
+				_VertexStream.release();
+				_PixelStream.release();
+			}
+			// The first chunk of the pixel stream is bound where GL takes the pixels of
+			// uploads from: nothing stays bound there
+			_DriverGLStates.bindPixelUnpackBuffer(0);
+			reason = "a stream buffer could not be created";
+		}
+#endif
+		if (_StreamMode)
+			recordDecision("buffer_mode", "Buffer mode", "stream",
+			    "the uniform blocks, the indices of the draws and the vertices of the stream vertex buffers are written into stream buffers");
+		else
+			recordDecision("buffer_mode", "Buffer mode", "per-buffer",
+			    std::string("the uniform blocks, the indices of the draws and the stream vertex buffers have GL buffers of their own: ") + reason);
 	}
 
+	// The uniform buffer ranges that change for a draw go out in one call where the context
+	// has the command for it (see CDriverGLStates3::flushUniformBufferBindings)
+#if NL3D_GL3_MULTI_BIND && !defined(USE_OPENGLES3)
+	_DriverGLStates.enableMultiBind(_Extensions.ARBMultiBind);
+	// (ranges are only bound in stream mode)
+	if (_StreamMode)
+		recordDecision("uniform_range_binding", "Uniform buffer ranges", _Extensions.ARBMultiBind ? "bound several in one call" : "bound one per call",
+		    _Extensions.ARBMultiBind ? "glBindBuffersRange" : "the context has no glBindBuffersRange (OpenGL 4.4 or GL_ARB_multi_bind)");
+#else
+	_DriverGLStates.enableMultiBind(false);
+#ifndef USE_OPENGLES3
+	if (_StreamMode)
+		recordDecision("uniform_range_binding", "Uniform buffer ranges", "bound one per call", "NL3D_GL3_MULTI_BIND is 0");
+#endif
+#endif
+
+	// The vertex buffers that are written where they are drawn from (see CVertexBufferGL3)
+#ifndef USE_OPENGLES3
+	if (_StreamMode)
+	{
+#if NL3D_GL3_PERSISTENT_VERTEX_BUFFERS
+		recordDecision("rewritten_vertex_buffers", "Vertex buffers that are rewritten", "storage that stays mapped", "the vertex buffers of the FullRewrite and UnsynchronizedWrite usages");
+#else
+		recordDecision("rewritten_vertex_buffers", "Vertex buffers that are rewritten", "mapped for every lock",
+		    "the vertex buffers of the FullRewrite and UnsynchronizedWrite usages, NL3D_GL3_PERSISTENT_VERTEX_BUFFERS is 0");
+#endif
+	}
+#endif
+
+	// The rectangles of the textures that are updated in part (see setupTextureEx)
+#ifndef USE_OPENGLES3
+	if (_StreamMode)
+	{
+#if NL3D_GL3_TEXTURE_UPLOAD_STREAM
+		recordDecision("partial_texture_updates", "Textures that are updated in part", "through a stream buffer", "the pixels of the rectangles are written into a stream buffer");
+#else
+		recordDecision("partial_texture_updates", "Textures that are updated in part", "through a buffer mapped for each",
+		    "the pixels of the rectangles go through a buffer that is mapped for each, NL3D_GL3_TEXTURE_UPLOAD_STREAM is 0");
+#endif
+	}
+#endif
+
+	nglGenBuffers(1, &_PixelUploadPBO);
+
+	// The combined programs. Where one that the context needs cannot be built, a context with separable programs
+	// still draws: with the programs generated for each material instead of the combined ones, with the separable
+	// combined programs instead of the linked ones. A context without them (OpenGL ES, a desktop context without
+	// GL_ARB_separate_shader_objects) has nothing else to draw with: the display is refused.
+	m_CombinedProgramError.clear();
+	m_CombinedProgramName.clear();
+	// IDriver::DiagnosticPerMaterialPrograms: the display draws with the programs generated for each material, as a
+	// reference of what the combined ones draw; nothing failed, so nothing is said but that
+	const char *combinedReason = "the programs of the driver, each for many materials";
+	// (the diagnostics that are not followed: the reason of the choice when the combined programs are built, and
+	// said by itself when the display is refused before that)
+	const char *diagnosticsNotFollowed = nullptr;
+	if (m_Diagnostics & DiagnosticPerMaterialPrograms)
+	{
+		if (m_SupportSSO)
+		{
+			m_UseMegaShaders = false;
+			recordDecision("material_programs", "Programs of the materials", "generated for each material", "as the diagnostics of the driver ask");
+		}
+		else
+		{
+			diagnosticsNotFollowed = "the diagnostics of the driver ask for the programs generated for each material, which need separable programs";
+			combinedReason = diagnosticsNotFollowed;
+		}
+	}
 	if (m_UseMegaShaders)
 	{
+		const char *failed = nullptr;
 		if (!initMegaVertexPrograms())
-		{
-			nlwarning("GL3: Failed to init mega vertex programs, falling back to per-material shaders");
-#ifdef NL_DEBUG
-			nlerror("GL3: Mega vertex program init failed");
-#endif
-			m_UseMegaShaders = false;
-		}
+			failed = "vertex";
 		else if (!initMegaPixelPrograms())
+			failed = "pixel";
+		if (failed)
 		{
-			nlwarning("GL3: Failed to init mega pixel programs, falling back to per-material shaders");
-#ifdef NL_DEBUG
-			nlerror("GL3: Mega pixel program init failed");
-#endif
+			if (!m_SupportSSO)
+			{
+				if (diagnosticsNotFollowed)
+					nlinfo("3D: Programs of the materials: combined (%s)", diagnosticsNotFollowed);
+				refuseDisplayForCombinedProgram(failed);
+				return false;
+			}
+			recordDecision("material_programs", "Programs of the materials", "generated for each material",
+			    describeCombinedProgramError(failed, "The driver draws with the programs it generates for each material instead, which are slower"), true);
 			m_UseMegaShaders = false;
 		}
 		else
-			nlinfo("GL3: Mega shaders initialized");
+			recordDecision("material_programs", "Programs of the materials", "combined", combinedReason);
 	}
+	// Without the combined programs nothing is linked (a program of the user is linked with a combined one, or with a
+	// program of the user, by setupUserLinkedPrograms, which the draws of the programs generated for each material do
+	// not go through): the programs of the user are compiled from their separable sources, which are stages of the
+	// pipeline the programs of each material draw with
+	if (!m_UseMegaShaders)
+		m_LinkedMegaShaders = false;
 
 	if (m_LinkedMegaShaders && m_UseMegaShaders)
 	{
 		if (!initMegaLinkedPrograms())
 		{
-			nlwarning("GL3: Failed to link mega programs, falling back to SSO");
-#ifdef NL_DEBUG
-			nlerror("GL3: Mega linked program init failed");
-#endif
+			if (!m_SupportSSO)
+			{
+				if (diagnosticsNotFollowed)
+					nlinfo("3D: Programs of the materials: combined (%s)", diagnosticsNotFollowed);
+				refuseDisplayForCombinedProgram("linked");
+				return false;
+			}
+			recordDecision("combined_program_linking", "Combined programs", "separable programs in a pipeline",
+			    describeCombinedProgramError("linked", "The driver draws with the separable combined programs instead"), true);
 			m_LinkedMegaShaders = false;
 		}
 		else
-			nlinfo("GL3: Linked mega shaders initialized");
+			recordDecision("combined_program_linking", "Combined programs", "linked programs", "the vertex and the pixel program of a draw are one linked program");
 	}
 
 	_PPLExponent = 1.f;
 	_PPLightDiffuseColor = NLMISC::CRGBA::White;
 	_PPLightSpecularColor = NLMISC::CRGBA::White;
 
-	// Backward compatibility: the default light is the fixed-function Light0 - direction
-	// (0,1,0) in eye space. In GL3 there is no fixed-function light to enable: the same default
-	// is expressed by setting light 0 up as a directional light from Null and letting the mega
-	// vertex program do the lighting, which is what the two lines below and enableLighting(0)
-	// on the caller side produce.
+	// Backward compatibility: default lighting is Light0 default openGL
+	// meaning that light direction is always (0,1,0) in eye-space
+	// use enableLighting(0....), to get normal behaviour
+	// _DriverGLStates.enableLight(0, true); // FIXME GL3 VERTEX PROGRAM
 	_LightMode[0] = CLight::DirectionalLight;
 	_WorldLightDirection[0] = CVector::Null;
 
@@ -668,6 +1034,7 @@ bool CDriverGL3::setupDisplay()
 	_PrimitiveProfileOut.reset();
 	_NbSetupMaterialCall = 0;
 	_NbSetupModelMatrixCall = 0;
+	m_NbSetupLightCall = 0;
 
 	// Reset the vbl interval
 	setSwapVBLInterval(_Interval);
@@ -722,19 +1089,8 @@ bool CDriverGL3::activeFrameBufferObject(ITexture * tex)
 		}
 		else
 		{
-			// Invalidate depth/stencil attachments before unbinding the FBO.
-			// On ANGLE (Windows/Android WebGL), switching away from an FBO without
-			// invalidating forces an expensive depth/stencil resolve/copy. This hint
-			// tells the driver the data is no longer needed, avoiding the stall.
-			// (STORE_OP_DONT_CARE on Vulkan, DiscardView on D3D11)
-			const GLenum attachments[2] = { GL_DEPTH_ATTACHMENT, GL_STENCIL_ATTACHMENT };
-#ifdef USE_OPENGLES3
-			nglInvalidateFramebuffer(GL_FRAMEBUFFER, 2, attachments);
-#else
-			if (_Extensions.ARBInvalidateSubdata)
-				nglInvalidateFramebuffer(GL_FRAMEBUFFER, 2, attachments);
-#endif
-			_DriverGLStates.forceBindFramebuffer(0);
+			// the frame buffer of the window, or what stands for it (see getWindowFrameBuffer)
+			_DriverGLStates.forceBindFramebuffer(m_WindowFrameBuffer);
 			return true;
 		}
 	}
@@ -777,8 +1133,7 @@ bool CDriverGL3::clearZBuffer(float zval)
 {
 	H_AUTO_OGL(CDriverGL3_clearZBuffer);
 
-	// glClearBufferfv is not affected by the depth write mask (GL spec),
-	// so enableZWrite(true) is not needed here.
+	_DriverGLStates.enableZWrite(true);
 	nglClearBufferfv(GL_DEPTH, 0, &zval);
 
 	return true;
@@ -790,19 +1145,6 @@ bool CDriverGL3::clearStencilBuffer(sint stencilval)
 	H_AUTO_OGL(CDriverGL3_clearStencilBuffer)
 
 	nglClearBufferiv(GL_STENCIL, 0, &stencilval);
-
-	return true;
-}
-
-// --------------------------------------------------
-bool CDriverGL3::clearDepthStencil(float zval, sint stencilval)
-{
-	H_AUTO_OGL(CDriverGL3_clearDepthStencil)
-
-	// Combined depth/stencil clear: one GL call instead of two.
-	// On ANGLE/D3D11 this maps to a single ClearDepthStencilView with
-	// D3D11_CLEAR_DEPTH | D3D11_CLEAR_STENCIL, avoiding two separate calls.
-	nglClearBufferfi(GL_DEPTH_STENCIL, 0, zval, stencilval);
 
 	return true;
 }
@@ -834,6 +1176,10 @@ bool CDriverGL3::isFrameReady()
 bool CDriverGL3::swapBuffers()
 {
 	H_AUTO_OGL(CDriverGL3_swapBuffers);
+
+	// The first frame of the display ends: what was compiled and linked for it
+	if (!m_ProgramBuildSummaryLogged)
+		logProgramBuildSummary();
 
 	// Set fence
 	size_t syncI = _SwapBufferCounter % NL3D_GL3_FRAME_QUEUE_MAX;
@@ -876,21 +1222,6 @@ bool CDriverGL3::swapBuffers()
 	_SwapBufferSync[syncI] = nglFenceSync(GL_SYNC_GPU_COMMANDS_COMPLETE, 0);
 	nlassert(_SwapBufferSync[syncI]);
 
-	// Invalidate the default framebuffer's depth/stencil before the swap.
-	// The depth/stencil data is never needed across frames. Without this hint,
-	// ANGLE stores the depth/stencil during present (an expensive resolve/copy
-	// on D3D11, and STORE_OP_STORE on Vulkan). With invalidation, ANGLE can
-	// skip the store (DiscardView on D3D11, STORE_OP_DONT_CARE on Vulkan).
-	{
-		const GLenum attachments[2] = { GL_DEPTH, GL_STENCIL };
-#ifdef USE_OPENGLES3
-		nglInvalidateFramebuffer(GL_FRAMEBUFFER, 2, attachments);
-#else
-		if (_Extensions.ARBInvalidateSubdata)
-			nglInvalidateFramebuffer(GL_FRAMEBUFFER, 2, attachments);
-#endif
-	}
-
 	++_SwapBufferCounter;
 
 	if (!_WndActive)
@@ -900,7 +1231,37 @@ bool CDriverGL3::swapBuffers()
 
 #if defined(NL_OS_WINDOWS)
 
+	// In the picture mode of a minimized window the frame that ends was drawn into the frame buffer object
+	// that stands for the window: it is the picture of the window, when the desktop compositor waits for one
+	if (m_MinimizedPictureMode)
+		endMinimizedPictureFrame();
+
+#if NL3D_GL3_EGL
+	// a swap that fails (a lost Direct3D device, a surface that is gone) is said once per error
+	if (_CurrentMode.OffScreen)
+	{
+		// an off-screen surface has no swap: the commands of the frame are sent, the fence of
+		// the frame among them
+		glFlush();
+	}
+	else if (eglSwapBuffers(m_EglDisplay, m_EglSurface))
+	{
+		m_EglSwapError = EGL_SUCCESS;
+	}
+	else
+	{
+		EGLint swapError = eglGetError();
+		if (swapError != m_EglSwapError)
+			nlwarning("3D: eglSwapBuffers failed (0x%x), the frames are not shown", (uint)swapError);
+		m_EglSwapError = swapError;
+	}
+#else
 	SwapBuffers(_hDC);
+#endif
+
+	// Between two frames: picture mode is entered or left, for the frame to come
+	if (m_MinimizedPictureMode || m_MinimizedPicture.isSupplied())
+		updateMinimizedPictureMode();
 
 #elif defined(NL_OS_MAC)
 
@@ -934,6 +1295,12 @@ bool CDriverGL3::swapBuffers()
 		setTexGenModeVP(stage, TexGenDisabled);
 	}
 
+#ifdef NL3D_GLSTATE_CHECK_BINDINGS
+	// With NL3D_GL3_STATE_CHECKS: the bindings that the state cache carries from frame to
+	// frame, and that nothing issues again on its own, are compared with those of GL
+	_DriverGLStates.checkBindings();
+#endif
+
 	// Activate the default material.
 	//===========================================================
 	// Same reasoning as textures :)
@@ -946,6 +1313,7 @@ bool CDriverGL3::swapBuffers()
 	_PrimitiveProfileOut.reset();
 	_NbSetupMaterialCall= 0;
 	_NbSetupModelMatrixCall= 0;
+	m_NbSetupLightCall = 0;
 
 	// Reset the texture set
 	_TextureUsed.clear();
@@ -998,8 +1366,162 @@ bool CDriverGL3::swapBuffers()
 	nldebug("Swap buffer: %u, in flight: %u", (unsigned int)_SwapBufferCounter, (unsigned int)_SwapBufferInFlight);
 #endif
 
+	// The streams go on to the new frame, and learn which frames the GPU has finished:
+	// their chunks can be written again. Nothing to do for a stream that is not in use.
+	_UniformStream.frameSwapped(_SwapBufferCounter, _SwapBufferInFlight);
+	_IndexStream.frameSwapped(_SwapBufferCounter, _SwapBufferInFlight);
+	_VertexStream.frameSwapped(_SwapBufferCounter, _SwapBufferInFlight);
+	_PixelStream.frameSwapped(_SwapBufferCounter, _SwapBufferInFlight);
+#if NL3D_GL3_STREAM_STATS
+	displayStreamStats();
+#endif
+
 	return true;
 }
+
+#if NL3D_GL3_STREAM_STATS
+// --------------------------------------------------
+static void displayOneStreamStats(const char *name, CStreamBufferGL3 &stream, float perFrame, bool copies)
+{
+	CStreamBufferGL3::CStats stats = stream.fetchStats();
+	if (copies)
+	{
+		nlinfo("3D: %s stream, per frame: %.1f writes, %.0f bytes copied, %.0f bytes reserved; "
+		       "%u chunks, %u written again in place, %u freed of kept handles, %u discarded",
+		    name, (float)stats.Writes * perFrame, (float)stats.Bytes * perFrame, (float)stats.Reserved * perFrame,
+		    stream.getChunkCount(), stats.Reuses, stats.Evacuations, stats.Discards);
+	}
+	else
+	{
+		// The ranges are written by their owners through lock(): the stream knows what it reserved for them, not what they wrote
+		nlinfo("3D: %s stream, per frame: %.1f reservations, %.0f bytes reserved; "
+		       "%u chunks, %u written again in place, %u freed of kept handles, %u discarded",
+		    name, (float)stats.Writes * perFrame, (float)stats.Reserved * perFrame,
+		    stream.getChunkCount(), stats.Reuses, stats.Evacuations, stats.Discards);
+	}
+}
+
+// --------------------------------------------------
+// Orders the names of textures by their uploads, most first; names with as many by name
+static bool textureUploadStatsMore(const std::pair<uint32, const std::string *> &a, const std::pair<uint32, const std::string *> &b)
+{
+	if (a.first != b.first)
+		return a.first > b.first;
+	return *a.second < *b.second;
+}
+
+// --------------------------------------------------
+void CDriverGL3::displayStreamStats()
+{
+	++_StreamStats.Frames;
+	NLMISC::TTime now = NLMISC::CTime::getLocalTime();
+	if (now - _StreamStats.LastTime < 1000)
+		return;
+
+	// Per frame, over the frames since the last lines
+	float perFrame = 1.0f / (float)_StreamStats.Frames;
+	nlinfo("3D: stream stats over %u frames, per frame: object blocks %.1f written, %.1f skipped; material blocks %.1f written",
+	    _StreamStats.Frames,
+	    (float)_StreamStats.ObjectWritten * perFrame, (float)_StreamStats.ObjectSkipped * perFrame,
+	    (float)_StreamStats.MaterialWritten * perFrame);
+	if (_StreamMode)
+	{
+		displayOneStreamStats("uniform", _UniformStream, perFrame, true);
+		nlinfo("3D: uniform stream by kind of block, per frame, writes / bytes reserved: camera %.1f / %.0f, light table %.1f / %.0f, "
+		       "user lights %.1f / %.0f, lightmap light %.1f / %.0f, object %.1f / %.0f, material %.1f / %.0f, user %.1f / %.0f; "
+		       "light table entries added in place: %.1f times, %.0f bytes",
+		    (float)_StreamStats.BlockWrites[CStreamStats::BlockCamera] * perFrame, (float)_StreamStats.BlockReserved[CStreamStats::BlockCamera] * perFrame,
+		    (float)_StreamStats.BlockWrites[CStreamStats::BlockLightTable] * perFrame, (float)_StreamStats.BlockReserved[CStreamStats::BlockLightTable] * perFrame,
+		    (float)_StreamStats.BlockWrites[CStreamStats::BlockUserLights] * perFrame, (float)_StreamStats.BlockReserved[CStreamStats::BlockUserLights] * perFrame,
+		    (float)_StreamStats.BlockWrites[CStreamStats::BlockLightMapLight] * perFrame, (float)_StreamStats.BlockReserved[CStreamStats::BlockLightMapLight] * perFrame,
+		    (float)_StreamStats.BlockWrites[CStreamStats::BlockObject] * perFrame, (float)_StreamStats.BlockReserved[CStreamStats::BlockObject] * perFrame,
+		    (float)_StreamStats.BlockWrites[CStreamStats::BlockMaterial] * perFrame, (float)_StreamStats.BlockReserved[CStreamStats::BlockMaterial] * perFrame,
+		    (float)_StreamStats.BlockWrites[CStreamStats::BlockUser] * perFrame, (float)_StreamStats.BlockReserved[CStreamStats::BlockUser] * perFrame,
+		    (float)_StreamStats.LightTableAppends * perFrame, (float)_StreamStats.LightTableAppendBytes * perFrame);
+		displayOneStreamStats("index", _IndexStream, perFrame, true);
+		displayOneStreamStats("vertex", _VertexStream, perFrame, false);
+		if (_PixelStream.isInitialized())
+			displayOneStreamStats("pixel", _PixelStream, perFrame, false);
+	}
+	else
+	{
+		nlinfo("3D: uniform blocks in GL buffers, per frame: %.1f writes, %.0f bytes; indices in a GL buffer, per frame: %.1f writes, %.0f bytes",
+		    (float)_StreamStats.BufferWrites * perFrame, (float)_StreamStats.BufferBytes * perFrame,
+		    (float)_StreamStats.IndexBufferWrites * perFrame, (float)_StreamStats.IndexBufferBytes * perFrame);
+	}
+
+	// Both modes: where the indices of the render calls with an index buffer came from
+	nlinfo("3D: index buffers, per frame: %.1f render calls drawn from the GL buffer of their index buffer, "
+	       "%.1f with their indices written for them (%.0f bytes); %.1f times an index buffer gave its GL buffer its indices (%.0f bytes); "
+	       "vertex buffers with a shadow copy, per frame: %.1f uploads (%.0f bytes)",
+	    (float)_StreamStats.IndexObjectDraws * perFrame,
+	    (float)_StreamStats.IndexStreamDraws * perFrame, (float)_StreamStats.IndexStreamDrawBytes * perFrame,
+	    (float)_StreamStats.IndexObjectUploads * perFrame, (float)_StreamStats.IndexObjectUploadBytes * perFrame,
+	    (float)_StreamStats.ShadowUploads * perFrame, (float)_StreamStats.ShadowUploadBytes * perFrame);
+
+	// Both modes: what the locks of the vertex buffers without a shadow copy cost. (The
+	// SmallStream and FullStream ones have a GL buffer of their own in per-buffer mode only.)
+	nlinfo("3D: vertex buffer locks, per frame: %.1f of storage that stays mapped, without a GL call; with a map of the GL buffer: "
+	       "%.1f Immutable, %.1f FullRewrite, %.1f UnsynchronizedWrite, %.1f SmallStream and FullStream; "
+	       "rings of FullRewrite vertex buffers with storage that stays mapped: %u buffers added, %u given new storage at the limit of the ring",
+	    (float)_StreamStats.VertexLocksPersistent * perFrame,
+	    (float)_StreamStats.VertexLocksMapped[CVertexBuffer::Immutable] * perFrame,
+	    (float)_StreamStats.VertexLocksMapped[CVertexBuffer::FullRewrite] * perFrame,
+	    (float)_StreamStats.VertexLocksMapped[CVertexBuffer::UnsynchronizedWrite] * perFrame,
+	    (float)(_StreamStats.VertexLocksMapped[CVertexBuffer::SmallStream] + _StreamStats.VertexLocksMapped[CVertexBuffer::FullStream]) * perFrame,
+	    _StreamStats.VertexRingAdds, _StreamStats.VertexRingDiscards);
+
+	// Both modes: the pixels of textures that were given to GL, by the three ways they get there
+	nlinfo("3D: texture uploads, per frame: %.1f whole textures in setupTextureEx (%.0f bytes); "
+	       "%.1f textures in part, in %.1f rectangles of a mipmap (%.0f bytes), of which %.1f read from the pixel stream "
+	       "and %.1f that it did not take (more bytes than a chunk, or no storage); %.1f calls of uploadTexture (%.0f bytes)",
+	    (float)_StreamStats.TextureWholeUploads * perFrame, (float)_StreamStats.TextureWholeBytes * perFrame,
+	    (float)_StreamStats.TexturePartUploads * perFrame, (float)_StreamStats.TexturePartRects * perFrame, (float)_StreamStats.TexturePartBytes * perFrame,
+	    (float)_StreamStats.TexturePartStreamRects * perFrame, (float)_StreamStats.TexturePartRefusedRects * perFrame,
+	    (float)_StreamStats.TextureDirectUploads * perFrame, (float)_StreamStats.TextureDirectBytes * perFrame);
+	if (!_TextureUploadStats.empty())
+	{
+		// The names with the most uploads since the last lines
+		std::vector<std::pair<uint32, const std::string *> > most;
+		most.reserve(_TextureUploadStats.size());
+		for (std::map<std::string, CTextureUploadStats>::const_iterator it = _TextureUploadStats.begin(); it != _TextureUploadStats.end(); ++it)
+			most.push_back(std::make_pair(it->second.Uploads, &it->first));
+		std::sort(most.begin(), most.end(), textureUploadStatsMore);
+		std::string line;
+		for (size_t i = 0; i < most.size() && i < 6; ++i)
+		{
+			const CTextureUploadStats &stats = _TextureUploadStats[*most[i].second];
+			if (i)
+				line += "; ";
+			line += NLMISC::toString("'%s' %u uploads, %" NL_I64 "u bytes, %u textures",
+			    most[i].second->c_str(), stats.Uploads, stats.Bytes, (uint)stats.Textures.size());
+		}
+		nlinfo("3D: textures uploaded most often over these %u frames, of %u names: %s",
+		    _StreamStats.Frames, (uint)_TextureUploadStats.size(), line.c_str());
+		_TextureUploadStats.clear();
+	}
+
+	memset(&_StreamStats, 0, sizeof(_StreamStats));
+	_StreamStats.LastTime = now;
+}
+
+// --------------------------------------------------
+void CDriverGL3::countTextureUpload(ITexture &tex, uint64 bytes)
+{
+	// A texture that is shared has a name of its own. One that is not is named by its
+	// class, which says who fills it, and its size.
+	std::string name;
+	if (tex.supportSharing())
+		name = tex.getShareName();
+	else
+		name = NLMISC::toString("%s %ux%u", typeid(tex).name(), (uint)tex.getWidth(), (uint)tex.getHeight());
+
+	CTextureUploadStats &stats = _TextureUploadStats[name];
+	++stats.Uploads;
+	stats.Bytes += bytes;
+	stats.Textures.insert(&tex);
+}
+#endif
 
 // --------------------------------------------------
 bool CDriverGL3::release()
@@ -1007,7 +1529,31 @@ bool CDriverGL3::release()
 	H_AUTO_OGL(CDriverGL3_release)
 
 	// release only if the driver was initialized
-	if (!_Initialized) return true;
+	if (!_Initialized)
+	{
+#if NL3D_GL3_EGL
+		// a display that was refused after its context was made
+		releaseEglContext();
+#endif
+#if defined(NL_OS_UNIX) && !defined(NL_OS_MAC) && !defined(__EMSCRIPTEN__)
+		// a display that was refused, or never set up, still has the X connection and the error
+		// handler of init(), and what setDisplay did before it stopped
+		if (_dpy)
+		{
+			destroyWindow();
+			unInit();
+		}
+#endif
+		return true;
+	}
+
+	// The objects of the display are deleted in its own context: the current one can be another driver's, whose
+	// objects of the same names would go instead. That one, another driver's or the application's, is current again
+	// once the display is released (makeCurrentAgain)
+	CCurrentContext previous;
+	getCurrentContext(previous);
+	activate();
+	m_WhiteTexture = nullptr;
 
 	// hide window
 	showWindow(false);
@@ -1027,28 +1573,25 @@ bool CDriverGL3::release()
 	for (CHashSet<CPPBuiltin, CPPBuiltinHashTraits>::iterator it(m_PPBuiltinCache.begin()), end(m_PPBuiltinCache.end()); it != end; ++it)
 		delete it->PixelProgram;
 	m_PPBuiltinCache.clear();
+	releaseCombinedPrograms();
 
-	// Delete UBOs
-	if (_LightTableUBOId)
-	{
-		nglDeleteBuffers(1, &_LightTableUBOId);
-		_LightTableUBOId = 0;
-	}
-	if (_LightMapDynUBOId)
-	{
-		nglDeleteBuffers(1, &_LightMapDynUBOId);
-		_LightMapDynUBOId = 0;
-	}
-	if (_CameraUBOId)
-	{
-		nglDeleteBuffers(1, &_CameraUBOId);
-		_CameraUBOId = 0;
-	}
-	if (_ObjectUBOId)
-	{
-		nglDeleteBuffers(1, &_ObjectUBOId);
-		_ObjectUBOId = 0;
-	}
+	// Delete the buffers of the uniform blocks and of the indices: the ones of the
+	// driver itself in per-buffer mode, the streams in stream mode. The handles into
+	// a stream go stale with it. The blocks of the materials and of the uniform
+	// buffers go with their owners.
+	releaseUniformBlock(_CameraUBOBlock);
+	releaseUniformBlock(_LightTableUBOBlock);
+	releaseUniformBlock(_UserLightUBOBlock);
+	releaseUniformBlock(_LightMapDynUBOBlock);
+	releaseUniformBlock(_ObjectUBOBlock);
+	releaseIndexBlock(_ScratchIndices);
+	releaseIndexBlock(_QuadIndices);
+	_UniformStream.release();
+	_IndexStream.release();
+	// The vertex buffers that have their vertices in the vertex stream are destroyed
+	// below. Their ranges go stale here, and they have nothing of their own to delete.
+	_VertexStream.release();
+	_PixelStream.release();
 	// Replaced by per-material UBO slots
 	// if (_OverrideMaterialUBOId)
 	// {
@@ -1059,42 +1602,6 @@ bool CDriverGL3::release()
 	{
 		nglDeleteBuffers(1, &_PixelUploadPBO);
 		_PixelUploadPBO = 0;
-	}
-
-#ifdef USE_OPENGLES3
-	if (_ScratchElementBuffer)
-	{
-		nglDeleteBuffers(1, &_ScratchElementBuffer);
-		_ScratchElementBuffer = 0;
-	}
-#endif
-
-	// Delete the GL program objects and the program pipeline here, while the GL context
-	// is still current (destroyWindow() comes later). CProgramDrvInfosGL3's destructor
-	// cannot do it: some program owners are file-scope CRefPtr statics (for instance
-	// CMeshVPWindTree::_VertexProgramUBO in meshvp_wind_tree.cpp), so a drv-info can be
-	// destroyed during static destruction, long after this context is gone, and
-	// nglDeleteProgram would then run against no context. Here the context is
-	// guaranteed, and zeroing the ids keeps those late destructors harmless.
-	{
-		uint numPrograms = 0;
-		for (TGPUPrgDrvInfoPtrList::iterator it = _GPUPrgDrvInfos.begin(); it != _GPUPrgDrvInfos.end(); ++it)
-		{
-			CProgramDrvInfosGL3 *di = static_cast<CProgramDrvInfosGL3 *>(*it);
-			if (di != nullptr && di->getProgramId() != 0)
-			{
-				nglDeleteProgram(di->getProgramId());
-				di->setProgramId(0);
-				++numPrograms;
-			}
-		}
-		if (ppoId != 0)
-		{
-			nglDeleteProgramPipelines(1, &ppoId);
-			ppoId = 0;
-		}
-		if (numPrograms != 0)
-			nlinfo("GL3: released %u program object(s) and the program pipeline", numPrograms);
 	}
 
 	// Call IDriver::release() before, to destroy textures, shaders and VBs...
@@ -1122,24 +1629,18 @@ bool CDriverGL3::release()
 	// release caustic cube map
 //	_CauticCubeMap = NULL;
 
-	// Vertex buffers: measured 2026-11-10 on the landscape scene (tile streaming on, 200 frames),
-	// counting nglGenBuffers/nglDeleteBuffers in CVBDrvInfosGL3: 1358 created / 1350 deleted and
-	// the live count flat at 8 from frame 60 to frame 200. So the streaming path frees its buffers
-	// as tiles go out; what is left here are the buffers still referenced by engine objects, which
-	// die with them - and, like the uniform buffers, after the GL context is gone. Nothing
-	// accumulates per frame, which is the part that matters. (The old FIXME asked whether they are
-	// "really all gone" at this point; this release path is not reached by zviewer, so that half
-	// stays unverified rather than assumed.)
-
-	// The object-UBO contents cache describes a buffer that is about to go away; a later context
-	// must upload unconditionally.
-	_LastObjectUBOValid = false;
+	// Make sure vertex buffers are really all gone
+	// FIXME VERTEXBUFFER
 
 	// Delete default VAO
 	_DriverGLStates.release();
 
 	// destroy window and associated ressources
 	destroyWindow();
+
+	// the context that was current before the release, when it was not the one that is gone (before unInit, which
+	// closes the connection of the driver to its display)
+	makeCurrentAgain(previous);
 
 	// other uninitializations
 	unInit();
@@ -1155,7 +1656,7 @@ void CDriverGL3::setupViewport (const class CViewport& viewport)
 {
 	H_AUTO_OGL(CDriverGL3_setupViewport)
 
-	if (_win == EmptyWindow) return;
+	if (!hasDrawable()) return;
 
 	// Setup gl viewport
 	uint32 clientWidth, clientHeight;
@@ -1210,7 +1711,7 @@ void CDriverGL3::setupScissor (const class CScissor& scissor)
 {
 	H_AUTO_OGL(CDriverGL3_setupScissor)
 
-	if (_win == EmptyWindow) return;
+	if (!hasDrawable()) return;
 
 	// Setup gl viewport
 	uint32 clientWidth, clientHeight;
@@ -1325,6 +1826,18 @@ void CDriverGL3::getZBufferPart (std::vector<float>  &zbuffer, NLMISC::CRect &re
 	H_AUTO_OGL(CDriverGL3_getZBufferPart)
 	zbuffer.clear();
 
+#ifdef USE_OPENGLES3
+	// glReadPixels of OpenGL ES 3.0 reads the colour buffer only (OpenGL ES 3.0, section 4.3.2):
+	// GL_DEPTH_COMPONENT is a GL error there (ANGLE: "Invalid format and type combination") and
+	// returns nothing
+	static bool s_Warned = false;
+	if (!s_Warned)
+	{
+		nlwarning("3D: The depth buffer cannot be read back under OpenGL ES 3.0, getZBuffer returns no values");
+		s_Warned = true;
+	}
+	(void)rect;
+#else
 	if (clipRect(rect))
 	{
 		zbuffer.resize(rect.Width*rect.Height);
@@ -1333,6 +1846,7 @@ void CDriverGL3::getZBufferPart (std::vector<float>  &zbuffer, NLMISC::CRect &re
 		// in GL 3.3 core profile. Depth readback returns raw values without transfer.
 		glReadPixels (rect.X, rect.Y, rect.Width, rect.Height, GL_DEPTH_COMPONENT , GL_FLOAT, &(zbuffer[0]));
 	}
+#endif
 }
 
 void CDriverGL3::getZBuffer (std::vector<float>  &zbuffer)
@@ -1341,6 +1855,16 @@ void CDriverGL3::getZBuffer (std::vector<float>  &zbuffer)
 	CRect	rect(0,0);
 	getWindowSize(rect.Width, rect.Height);
 	getZBufferPart(zbuffer, rect);
+
+	// OpenGL reads the rows from the bottom of the window: the first row is the top one, as in getBuffer
+	if (zbuffer.size() == (size_t)rect.Width * rect.Height)
+	{
+		for (uint32 y = 0; y < rect.Height / 2; ++y)
+		{
+			std::swap_ranges(zbuffer.begin() + (size_t)y * rect.Width, zbuffer.begin() + (size_t)(y + 1) * rect.Width,
+			    zbuffer.begin() + (size_t)(rect.Height - 1 - y) * rect.Width);
+		}
+	}
 }
 
 void CDriverGL3::getBuffer (CBitmap &bitmap)
@@ -1382,8 +1906,12 @@ void CDriverGL3::copyFrameBufferToTexture(ITexture *tex,
 	//	gltext->activeFrameBufferObject(NULL);
 	_DriverGLStates.activeTexture(0);
 	// setup texture mode, after activeTexture()
+	// FIXME GL3 TEXTUREMODE CDriverGLStates3::TTextureMode textureMode= CDriverGLStates3::Texture2D;
 
+	// FIXME GL3 TEXTUREMODE if (gltext->TextureMode == GL_TEXTURE_RECTANGLE)
+	// FIXME GL3 TEXTUREMODE 	textureMode = CDriverGLStates3::TextureRect;
 
+	// FIXME GL3 TEXTUREMODE _DriverGLStates.setTextureMode(textureMode);
 	if (tex->isTextureCube())
 	{
 		_DriverGLStates.forceBindTexture(GL_TEXTURE_CUBE_MAP, gltext->ID);
@@ -1395,6 +1923,7 @@ void CDriverGL3::copyFrameBufferToTexture(ITexture *tex,
 		glCopyTexSubImage2D(gltext->TextureMode, level, offsetx, offsety, x, y, width, height);
 	}
 	// disable texturing.
+	// FIXME GL3 TEXTUREMODE _DriverGLStates.setTextureMode(CDriverGLStates3::TextureDisabled);
 	_CurrentTexture[0] = nullptr;
 	_CurrentTextureInfoGL[0] = nullptr;
 	//if (_RenderTargetFBO)
@@ -1434,6 +1963,11 @@ uint32			CDriverGL3::profileSetupedModelMatrix() const
 	return _NbSetupModelMatrixCall;
 }
 
+// ***************************************************************************
+uint32 CDriverGL3::profileSetupedLights() const
+{
+	return m_NbSetupLightCall;
+}
 
 // ***************************************************************************
 void			CDriverGL3::enableUsedTextureMemorySum (bool enable)
@@ -1589,7 +2123,9 @@ void	CDriverGL3::setSwapVBLInterval(uint interval)
 
 	bool res = true;
 
-#if defined(NL_OS_WINDOWS)
+#if NL3D_GL3_EGL
+	res = eglSwapInterval(m_EglDisplay, (EGLint)interval) == EGL_TRUE;
+#elif defined(NL_OS_WINDOWS)
 	if (_Extensions.WGLEXTSwapControl)
 	{
 		res = nwglSwapIntervalEXT(interval) == TRUE;
@@ -1625,7 +2161,9 @@ uint	CDriverGL3::getSwapVBLInterval()
 {
 	H_AUTO_OGL(CDriverGL3_getSwapVBLInterval)
 
-#if defined(NL_OS_WINDOWS)
+#if NL3D_GL3_EGL
+	// EGL has no query: the interval is the last one that was set
+#elif defined(NL_OS_WINDOWS)
 	if (_Extensions.WGLEXTSwapControl)
 	{
 		return nwglGetSwapIntervalEXT();
@@ -1903,6 +2441,155 @@ void CDriverGL3::displayBench (class NLMISC::CLog *log)
 	CHTimer::displayByExecutionPath(log, CHTimer::TotalTime);
 	CHTimer::display(log, CHTimer::TotalTime);
 	CHTimer::display(log, CHTimer::TotalTimeWithoutSons);
+}
+
+// ***************************************************************************
+uint32 CDriverGL3::setDiagnostics(uint32 options)
+{
+	uint32 supported = DiagnosticDebugOutput | DiagnosticAllPrograms | DiagnosticProgramSources | DiagnosticNoSeparablePrograms
+	    | DiagnosticFailCombinedVertexProgram | DiagnosticFailLinkedProgram | DiagnosticUniqueProgramSources;
+#ifndef USE_OPENGLES3
+	// the programs generated for each material are separable GLSL 3.30 programs, which OpenGL ES has not
+	supported |= DiagnosticPerMaterialPrograms;
+#endif
+	m_Diagnostics = options & supported;
+	return supported;
+}
+
+// ***************************************************************************
+bool CDriverGL3::getProgramStats(CProgramStats &stats) const
+{
+	stats = m_ProgramStats;
+	stats.CombinedPrograms = m_UseMegaShaders;
+	stats.LinkedPrograms = m_UseMegaShaders && m_LinkedMegaShaders;
+	stats.PixelClipPlanes = m_PPClipPlanes;
+	stats.HeldPrograms = countCombinedPrograms() + (uint32)m_VPBuiltinCache.size() + (uint32)m_PPBuiltinCache.size();
+	return true;
+}
+
+// ***************************************************************************
+void CDriverGL3::resetProgramBuilds()
+{
+	for (uint i = 0; i < ProgramBuildCount; ++i)
+	{
+		m_ProgramBuilds[i] = 0;
+		m_ProgramBuildTicks[i] = 0;
+	}
+	m_SlowestProgramBuildTicks = 0;
+	m_SlowestProgramBuild.clear();
+	m_DisplaySetupTicks = NLMISC::CTime::getPerformanceTime();
+	m_ProgramBuildSummaryLogged = false;
+}
+
+// ***************************************************************************
+NLMISC::TTicks CDriverGL3::noteProgramBuild(TProgramBuild build, NLMISC::TTicks start, const char *stageName, const std::string &name, const std::string *partner)
+{
+	const NLMISC::TTicks ticks = NLMISC::CTime::getPerformanceTime() - start;
+	++m_ProgramBuilds[build];
+	m_ProgramBuildTicks[build] += ticks;
+	// (a text is made for the build that is slower than every one before it only)
+	if (ticks <= m_SlowestProgramBuildTicks && !m_SlowestProgramBuild.empty())
+		return ticks;
+	m_SlowestProgramBuildTicks = ticks;
+	if (build == ProgramBuildPairLink)
+		m_SlowestProgramBuild = NLMISC::toString("the link of VP '%s' with PP '%s'", name.c_str(), partner ? partner->c_str() : "?");
+	else if (build == ProgramBuildStageLink)
+		m_SlowestProgramBuild = NLMISC::toString("the link of %s '%s' by itself", stageName, name.c_str());
+	else
+		m_SlowestProgramBuild = NLMISC::toString("the compile of %s '%s'", stageName, name.c_str());
+	return ticks;
+}
+
+// ***************************************************************************
+void CDriverGL3::logProgramBuildSummary()
+{
+	m_ProgramBuildSummaryLogged = true;
+	const double compileMs = NLMISC::CTime::ticksToSecond(m_ProgramBuildTicks[ProgramBuildCompile]) * 1000.0;
+	const double stageLinkMs = NLMISC::CTime::ticksToSecond(m_ProgramBuildTicks[ProgramBuildStageLink]) * 1000.0;
+	const double pairLinkMs = NLMISC::CTime::ticksToSecond(m_ProgramBuildTicks[ProgramBuildPairLink]) * 1000.0;
+	const double sinceSetupMs = NLMISC::CTime::ticksToSecond(NLMISC::CTime::getPerformanceTime() - m_DisplaySetupTicks) * 1000.0;
+	std::string slowest;
+	if (!m_SlowestProgramBuild.empty())
+		slowest = NLMISC::toString("; the slowest was %s, %.1f ms", m_SlowestProgramBuild.c_str(), NLMISC::CTime::ticksToSecond(m_SlowestProgramBuildTicks) * 1000.0);
+	nlinfo("GL3: Programs until the first buffer swap of the display: %u shader texts compiled in %.1f ms, %u stages linked by themselves in %.1f ms, "
+	       "%u pairs linked in %.1f ms, together %.1f ms of the %.1f ms since the setup of the display began%s. "
+	       "What the display compiles after this swap is not counted here%s",
+	    m_ProgramBuilds[ProgramBuildCompile], compileMs, m_ProgramBuilds[ProgramBuildStageLink], stageLinkMs,
+	    m_ProgramBuilds[ProgramBuildPairLink], pairLinkMs, compileMs + stageLinkMs + pairLinkMs, sinceSetupMs, slowest.c_str(),
+	    (m_Diagnostics & DiagnosticUniqueProgramSources) ? ". Every shader text was made unique to this run (IDriver::DiagnosticUniqueProgramSources)" : "");
+}
+
+// ***************************************************************************
+namespace {
+
+const char *debugSourceName(GLenum source)
+{
+	switch (source)
+	{
+	case NL_GL_DEBUG_SOURCE_API: return "API";
+	case NL_GL_DEBUG_SOURCE_WINDOW_SYSTEM: return "window system";
+	case NL_GL_DEBUG_SOURCE_SHADER_COMPILER: return "shader compiler";
+	case NL_GL_DEBUG_SOURCE_THIRD_PARTY: return "third party";
+	case NL_GL_DEBUG_SOURCE_APPLICATION: return "application";
+	default: return "other source";
+	}
+}
+
+const char *debugTypeName(GLenum type)
+{
+	switch (type)
+	{
+	case NL_GL_DEBUG_TYPE_ERROR: return "error";
+	case NL_GL_DEBUG_TYPE_DEPRECATED_BEHAVIOR: return "deprecated behavior";
+	case NL_GL_DEBUG_TYPE_UNDEFINED_BEHAVIOR: return "undefined behavior";
+	case NL_GL_DEBUG_TYPE_PORTABILITY: return "portability";
+	case NL_GL_DEBUG_TYPE_PERFORMANCE: return "performance";
+	default: return "other";
+	}
+}
+
+const char *debugSeverityName(GLenum severity)
+{
+	switch (severity)
+	{
+	case NL_GL_DEBUG_SEVERITY_HIGH: return "high";
+	case NL_GL_DEBUG_SEVERITY_MEDIUM: return "medium";
+	case NL_GL_DEBUG_SEVERITY_LOW: return "low";
+	case NL_GL_DEBUG_SEVERITY_NOTIFICATION: return "notification";
+	default: return "unknown";
+	}
+}
+
+// Called by the implementation in the thread of the GL call that has the message (synchronous output)
+void NL_GL_DEBUG_APIENTRY debugOutputCallback(GLenum source, GLenum type, GLuint id, GLenum severity, GLsizei length, const GLchar *message, const void * /* userParam */)
+{
+	std::string text;
+	if (message)
+		text = (length >= 0) ? std::string(message, (size_t)length) : std::string(message);
+	if (type == NL_GL_DEBUG_TYPE_ERROR || type == NL_GL_DEBUG_TYPE_UNDEFINED_BEHAVIOR || severity == NL_GL_DEBUG_SEVERITY_HIGH)
+		nlwarning("3D: GL debug, %s from the %s (id %u, severity %s): %s", debugTypeName(type), debugSourceName(source), (uint)id, debugSeverityName(severity), text.c_str());
+	else
+		nlinfo("3D: GL debug, %s from the %s (id %u, severity %s): %s", debugTypeName(type), debugSourceName(source), (uint)id, debugSeverityName(severity), text.c_str());
+}
+
+} // namespace
+
+void CDriverGL3::enableDebugOutput()
+{
+	bool khrDebug = false;
+	if (!setupDebugOutput(khrDebug))
+	{
+		nlwarning("3D: The debug output is asked for, the context has none (OpenGL 4.3, GL_KHR_debug or GL_ARB_debug_output)");
+		return;
+	}
+	// GL_DEBUG_OUTPUT is the switch of GL_KHR_debug, on by default only in a debug context;
+	// GL_ARB_debug_output has no such state
+	if (khrDebug)
+		glEnable(NL_GL_DEBUG_OUTPUT);
+	glEnable(NL_GL_DEBUG_OUTPUT_SYNCHRONOUS);
+	nglDebugMessageControl(NL_GL_DONT_CARE, NL_GL_DONT_CARE, NL_GL_DONT_CARE, 0, nullptr, GL_TRUE);
+	nglDebugMessageCallback(debugOutputCallback, this);
+	nlinfo("3D: The debug messages of the context go into the log, synchronously");
 }
 
 #ifdef NL_DEBUG

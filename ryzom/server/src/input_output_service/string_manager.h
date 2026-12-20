@@ -63,6 +63,7 @@ public:
 		french,
 		russian,
 		spanish,
+		japanese,
 		NB_LANGUAGES
 	};
 
@@ -653,6 +654,8 @@ public:
 	uint32	storeString(const ucstring &str);
 	/// Retreive a string in the string base
 	const ucstring &getString(uint32 stringId);
+	/// Return true if the id is one a string was stored with, and so one a client may have been sent
+	bool	isStoredStringId(uint32 stringId) const;
 
 	// TODO : temp, remove when dyndb removed.
 //	ucstring	getEntityDisplayName(const NLMISC::CEntityId &eid);
@@ -736,7 +739,7 @@ extern	CStringManager *SM;
 // Local sender
 class CIosLocalSender : public STRING_MANAGER::ISender
 {
-	void send(NLNET::CMessage &message, bool debug)
+	void send(NLNET::CMessage &message, bool debug) NL_OVERRIDE
 	{
 		if (SM)
 		{

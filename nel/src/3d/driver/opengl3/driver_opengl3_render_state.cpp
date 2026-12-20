@@ -344,6 +344,110 @@ void CDriverGL3::setClipPlane(uint index, const NLMISC::CPlane &plane)
 }
 
 // ***************************************************************************
+// Uniform blocks, in the uniform stream or in a GL buffer each
+// ***************************************************************************
+
+bool CDriverGL3::useUniformBlock(GLuint binding, CUniformBlockGL3 &block, const void *data, uint32 size, uint32 allocSize, bool write)
+{
+	H_AUTO_OGL(CDriverGL3_useUniformBlock)
+
+	nlassert(size <= allocSize);
+
+	bool written = false;
+
+	if (_StreamMode)
+	{
+		// The stream gives the chunk of a handle to other data without telling, so a kept
+		// handle is asked for on every use, and the data written again when it is gone
+		if (write || !_UniformStream.isValid(block.Handle))
+		{
+			block.Handle = _UniformStream.write(data, size, allocSize);
+			if (!_UniformStream.isValid(block.Handle))
+				return false; // the stream has logged what failed; the binding point keeps what it has
+			written = true;
+#if NL3D_GL3_STREAM_STATS
+			{
+				CStreamStats::TBlockKind kind = CStreamStats::BlockUser;
+				if (&block == &_CameraUBOBlock) kind = CStreamStats::BlockCamera;
+				else if (&block == &_LightTableUBOBlock) kind = CStreamStats::BlockLightTable;
+				else if (&block == &_UserLightUBOBlock) kind = CStreamStats::BlockUserLights;
+				else if (&block == &_LightMapDynUBOBlock) kind = CStreamStats::BlockLightMapLight;
+				else if (&block == &_ObjectUBOBlock) kind = CStreamStats::BlockObject;
+				else if (binding == NL_BUILTIN_MATERIAL_BINDING) kind = CStreamStats::BlockMaterial;
+				++_StreamStats.BlockWrites[kind];
+				_StreamStats.BlockReserved[kind] += allocSize;
+			}
+#endif
+		}
+
+		// The chunk now belongs to the current frame, and the shader reads the range
+		GLuint buffer = _UniformStream.use(block.Handle);
+		_DriverGLStates.bindUniformBufferRange(binding, buffer, block.Handle.Offset, block.Handle.Size);
+		return written;
+	}
+
+	// Per-buffer mode: the block has a GL buffer of its own, which keeps its data until
+	// the next write. A write gives the buffer new storage, so that nothing waits for the
+	// draws that still read the old one.
+	if (write || !block.Buffer)
+	{
+		if (!block.Buffer)
+		{
+			// a new name becomes a buffer with its first bind to the general target
+			nglGenBuffers(1, &block.Buffer);
+			_DriverGLStates.bindUniformBuffer(block.Buffer);
+		}
+		// The binding point first: the indexed bind sets the general binding too, so for
+		// a block that is not at its binding point the bind to the general target, which
+		// the write needs, costs no GL call
+		_DriverGLStates.bindUniformBufferBase(binding, block.Buffer);
+		_DriverGLStates.bindUniformBuffer(block.Buffer);
+		if (size == allocSize)
+		{
+			// the storage and the data in one call
+			nglBufferData(GL_UNIFORM_BUFFER, allocSize, data, GL_STREAM_DRAW);
+		}
+		else
+		{
+			// The block is larger than what is known of it: storage of the whole size, then the known part
+			nglBufferData(GL_UNIFORM_BUFFER, allocSize, nullptr, GL_STREAM_DRAW);
+			if (size)
+				nglBufferSubData(GL_UNIFORM_BUFFER, 0, size, data);
+		}
+		written = true;
+#if NL3D_GL3_STREAM_STATS
+		++_StreamStats.BufferWrites;
+		_StreamStats.BufferBytes += size;
+#endif
+	}
+	else
+	{
+		_DriverGLStates.bindUniformBufferBase(binding, block.Buffer);
+	}
+	return written;
+}
+
+bool CDriverGL3::isUniformBlockStale(const CUniformBlockGL3 &block) const
+{
+	return _StreamMode ? !_UniformStream.isValid(block.Handle) : block.Buffer == 0;
+}
+
+void CDriverGL3::releaseUniformBlock(CUniformBlockGL3 &block)
+{
+	H_AUTO_OGL(CDriverGL3_releaseUniformBlock)
+
+	if (block.Buffer)
+	{
+		// GL sets the bindings of a deleted buffer back to zero, the state cache follows
+		_DriverGLStates.uniformBufferDeleted(block.Buffer);
+		nglDeleteBuffers(1, &block.Buffer);
+		block.Buffer = 0;
+	}
+	// A range of the stream is not given back: the stream writes over it when its chunk comes round again
+	block.Handle = CStreamHandleGL3();
+}
+
+// ***************************************************************************
 // Camera UBO
 // ***************************************************************************
 
@@ -383,10 +487,6 @@ void CDriverGL3::stageCameraUBO()
 	}
 
 	// Clip planes
-	// GCC 15 -Wstringop-overflow= "writing 16 bytes into a region of size 0 / at offset 112..192
-	// into 'viewMatrix' of size 64" is a false positive: it binds the float* destination to the
-	// struct's first member, not the 352-byte CCameraUBOData. clipPlane = 112 (64+16+12+4+8+4+4),
-	// stride 16, writes span 112..208, inside sizeof==352 (nlctassert in driver_opengl3.h).
 	for (uint i = 0; i < MaxClipPlanes; ++i)
 		memcpy(data.clipPlane[i], _ClipPlaneEye[i], 4 * sizeof(float));
 
@@ -420,25 +520,8 @@ void CDriverGL3::uploadCameraUBO()
 {
 	H_AUTO_OGL(CDriverGL3_uploadCameraUBO)
 
-	if (!_CameraUBOId || !_CameraUBOUploadDirty)
-		return;
-
-	const GLsizeiptr dataSize = sizeof(CCameraUBOData);
-	_DriverGLStates.forceBindUniformBuffer(_CameraUBOId);
-
-	if (_CameraUBOCapacity < (sint)dataSize)
-	{
-		nglBufferData(GL_UNIFORM_BUFFER, dataSize, &_CameraUBOData, GL_STREAM_DRAW);
-		_CameraUBOCapacity = (sint)dataSize;
-	}
-	else
-	{
-		nglBufferData(GL_UNIFORM_BUFFER, _CameraUBOCapacity, nullptr, GL_STREAM_DRAW);
-		nglBufferSubData(GL_UNIFORM_BUFFER, 0, dataSize, &_CameraUBOData);
-	}
-
-	_DriverGLStates.forceBindUniformBuffer(0);
-	_DriverGLStates.forceBindUniformBufferBase(NL_BUILTIN_CAMERA_BINDING, _CameraUBOId);
+	useUniformBlock(NL_BUILTIN_CAMERA_BINDING, _CameraUBOBlock,
+	    &_CameraUBOData, sizeof(CCameraUBOData), sizeof(CCameraUBOData), _CameraUBOUploadDirty);
 
 	_CameraUBOUploadDirty = false;
 }
@@ -450,9 +533,6 @@ void CDriverGL3::uploadCameraUBO()
 void CDriverGL3::uploadObjectUBO()
 {
 	H_AUTO_OGL(CDriverGL3_uploadObjectUBO)
-
-	if (!_ObjectUBOId)
-		return;
 
 	CMaterial &mat = *_CurrentMaterial;
 	CMaterialDrvInfosGL3 *matDrv = static_cast<CMaterialDrvInfosGL3 *>((IMaterialDrvInfos *)(mat._MatDrvInfo));
@@ -489,20 +569,9 @@ void CDriverGL3::uploadObjectUBO()
 	{
 		sint32 lightIdx;
 		float lightFactor;
-		if (_LightTableMode)
-		{
-			lightIdx = (sint32)_LightTableObjIndices[i];
-			lightFactor = _LightMapUBOOverride.Active && _LightMapUBOOverride.ZeroLightFactors
-			    ? 0.0f
-			    : _LightTableObjFactors[i];
-		}
-		else
-		{
-			lightIdx = _LightEnable[i] ? (sint32)i : -1;
-			lightFactor = _LightMapUBOOverride.Active && _LightMapUBOOverride.ZeroLightFactors
-			    ? 0.0f
-			    : 1.0f;
-		}
+		getDrawLight(i, lightIdx, lightFactor);
+		if (_LightMapUBOOverride.Active && _LightMapUBOOverride.ZeroLightFactors)
+			lightFactor = 0.0f;
 
 		if (i < 4)
 		{
@@ -516,17 +585,26 @@ void CDriverGL3::uploadObjectUBO()
 		}
 	}
 
-	// Self illumination (precomputed on CPU, or overridden for lightmap passes)
+	// Self illumination (precomputed on CPU, or overridden for lightmap passes). The ambient of a point or spot
+	// light is attenuated with the light, by distance and cone, as the fixed function lighting does: the programs
+	// that read this block light it with the light, times the ambient of the material, in the slots after the
+	// first that they light per vertex (w = 1). The ambient of the global ambient, of the first slot (the ambient
+	// of the object with the light table), of a directional light and of a light lit per pixel is summed here.
+	// Two of these are added without the attenuation of their light, where the fixed function lighting attenuates
+	// them: the ambient of a point or spot light lit per pixel, also one with the local attenuation of the light
+	// table, and that of a point or spot light that the user put in the first slot without the light table.
+	// A lightmap pass has its own (w = 0).
 	if (_LightMapUBOOverride.Active)
 	{
 		memcpy(data.selfIllumination, _LightMapUBOOverride.SelfIllumination, sizeof(data.selfIllumination));
+		data.selfIllumination[3] = 0.0f;
 	}
 	else
 	{
 		NLMISC::CRGBAF selfIllumination = NLMISC::CRGBAF(_AmbientGlobal);
 		for (uint i = 0; i < NL_OPENGL3_MAX_LIGHT; ++i)
 		{
-			if (_LightEnable[i])
+			if (_LightEnable[i] && (i == 0 || _LightMode[i] == CLight::DirectionalLight || i < m_VPBuiltinCurrent.NumPerPixelLights))
 				selfIllumination += NLMISC::CRGBAF(_UserLight[i].getAmbiant());
 		}
 		selfIllumination *= matDrv->Ambient;
@@ -535,29 +613,15 @@ void CDriverGL3::uploadObjectUBO()
 		data.selfIllumination[0] = selfIllumination.R;
 		data.selfIllumination[1] = selfIllumination.G;
 		data.selfIllumination[2] = selfIllumination.B;
-		data.selfIllumination[3] = 0.0f;
+		data.selfIllumination[3] = 1.0f;
 	}
 
 	// UV routing (from vertex buffer, only first 4 stages used by materials)
-	if (_CurrentVertexBufferGL)
 	{
-		const uint8 *uvr = _CurrentVertexBufferGL->VB->getUVRouting();
+		uint8 uvr[IDRV_MAT_MAXTEXTURES];
+		getUVRoutingVP(uvr);
 		for (uint i = 0; i < IDRV_MAT_MAXTEXTURES; ++i)
 			data.uvRouting[i] = (sint32)uvr[i];
-	}
-	else
-	{
-		for (uint i = 0; i < IDRV_MAT_MAXTEXTURES; ++i)
-			data.uvRouting[i] = (sint32)i;
-	}
-
-	// LightMap draws sample the lightmap with UV1 and the diffuse texture with
-	// UV0, like the GL2 driver. The vertex buffer's generic routing can map the
-	// lightmap stage to UV0, which bleeds the lightmap atlas over the surface.
-	if (_LightMapUBOOverride.Active)
-	{
-		data.uvRouting[0] = 0;
-		data.uvRouting[1] = 1;
 	}
 
 	// TexGen modes
@@ -567,59 +631,32 @@ void CDriverGL3::uploadObjectUBO()
 	// Scalar state
 	data.lighting = m_VPBuiltinCurrent.Lighting ? 1 : 0;
 	data.vertexColorLighted = m_VPBuiltinCurrent.VertexColorLighted ? 1 : 0;
-	// nlVertexFormat is read by BOTH stages: the vertex program uses it to guard attribute
-	// usage, the pixel program uses it to pick which texture coordinate to sample for a stage.
-	// That second use needs the stages whose coordinates are *generated* by the vertex program
-	// (texgen: sphere map, reflection map, eye linear), because those have no vertex attribute
-	// of their own - without these bits the pixel program falls back to texCoord0 and the
-	// generated coordinate is computed and then never sampled. That was the state of the
-	// Specular shader in this driver: measured with nl_sample_specular, disabling the specular
-	// texgen changed the frame by 0 px, i.e. it was already unused. Adding the bits is harmless
-	// for the vertex program, which decides per stage from its own descriptor and only consults
-	// this mask for normals/colours/skinning.
-	uint16 vertexFormat = m_VPBuiltinCurrent.VertexFormat;
-	for (sint stage = 0; stage < IDRV_MAT_MAXTEXTURES; ++stage)
-		if (m_VPBuiltinCurrent.TexGenMode[stage] >= 0)
-			vertexFormat |= g_VertexFlags[TexCoord0 + stage];
-	data.vertexFormat = (sint32)vertexFormat;
+	data.vertexFormat = (sint32)m_VPBuiltinCurrent.VertexFormat;
 	data.worldSpaceNormal = m_VPNormalOutput ? 1 : 0;
 	data.worldSpacePosition = m_VPWorldSpacePositionOutput ? 1 : 0;
 	data.numPerPixelLights = (sint32)m_VPBuiltinCurrent.NumPerPixelLights;
 	data.fogEnabled = m_VPBuiltinCurrent.Fog ? 1 : 0;
-	data._pad[0] = 0;
+	data.attenuationInFactors = drawLightAttenuationInFactors() ? 1 : 0;
 
-	// Bind the base point first: the cache decides whether the *contents* need rewriting, never
-	// whether the buffer is bound. Today this is the only place that binds a buffer to the model
-	// point, so a skipped upload would leave the previous binding in place and still be correct -
-	// but making the binding unconditional means the skip cannot turn into "not bound" if another
-	// site ever rebinds this point.
-	_DriverGLStates.forceBindUniformBufferBase(NL_BUILTIN_MODEL_BINDING, _ObjectUBOId);
-
-	// Upload - only when the staged block actually differs from what is already in the buffer.
-	// Every input above feeds `data`, so comparing the staged struct cannot miss a change the way
-	// a hand-maintained dirty flag can.
-	if (_LastObjectUBOValid && memcmp(&_LastObjectUBO, &data, sizeof(CObjectUBOData)) == 0)
-		return;
-
-	const GLsizeiptr dataSize = sizeof(CObjectUBOData);
-	_DriverGLStates.forceBindUniformBuffer(_ObjectUBOId);
-
-	if (_ObjectUBOCapacity < (sint)dataSize)
+	// Upload. Draws that follow each other often have the same block (the passes of
+	// a material, interface draws with one matrix): the block of the draw before is
+	// then used again, which costs no write and no change of the binding. Every
+	// byte of the struct is set above, so the blocks can be compared as memory.
+	bool changed = memcmp(&data, &_ObjectUBOWritten, sizeof(CObjectUBOData)) != 0;
+	if (useUniformBlock(NL_BUILTIN_MODEL_BINDING, _ObjectUBOBlock,
+	        &data, sizeof(CObjectUBOData), sizeof(CObjectUBOData), changed))
 	{
-		nglBufferData(GL_UNIFORM_BUFFER, dataSize, &data, GL_STREAM_DRAW);
-		_ObjectUBOCapacity = (sint)dataSize;
+		_ObjectUBOWritten = data;
+#if NL3D_GL3_STREAM_STATS
+		++_StreamStats.ObjectWritten;
+#endif
 	}
+#if NL3D_GL3_STREAM_STATS
 	else
 	{
-		// Orphan + rewrite
-		nglBufferData(GL_UNIFORM_BUFFER, _ObjectUBOCapacity, nullptr, GL_STREAM_DRAW);
-		nglBufferSubData(GL_UNIFORM_BUFFER, 0, dataSize, &data);
+		++_StreamStats.ObjectSkipped;
 	}
-
-	_DriverGLStates.forceBindUniformBuffer(0);
-
-	_LastObjectUBO = data;
-	_LastObjectUBOValid = true;
+#endif
 }
 
 // ***************************************************************************
@@ -638,19 +675,26 @@ void CDriverGL3::uploadMaterialUBO()
 	// Slot 0 = base material (from setupMaterial/setupNormalPass).
 	// Slots 1..N = per-pass overrides (from setupLightMapPass, etc.).
 	uint slot = matDrv->MaterialUBOCurrent;
-	if (matDrv->MaterialUBOTouched[slot])
+	const CMaterialUBOData &data = matDrv->MaterialUBO[slot];
+
+	// A slot that was touched often has the bytes that its block has: a texture of the
+	// material was replaced and the same stages are in use, or a lightmap pass built
+	// the slot again as it built it for the draw before. The block is written only when
+	// a byte differs; a block that stays is bound where it is, which costs no GL call
+	// when the draw before used it. The struct has no padding that is not a member,
+	// so the slots can be compared as memory.
+	const bool changed = matDrv->MaterialUBOTouched[slot]
+	    && memcmp(&data, &matDrv->MaterialUBOWritten[slot], sizeof(CMaterialUBOData)) != 0;
+	if (useUniformBlock(NL_BUILTIN_MATERIAL_BINDING, matDrv->MaterialUBOBlock[slot],
+	        &data, sizeof(CMaterialUBOData), sizeof(CMaterialUBOData), changed))
 	{
-		if (!matDrv->MaterialUBOId[slot])
-			nglGenBuffers(1, &matDrv->MaterialUBOId[slot]);
-
-		const GLsizeiptr dataSize = sizeof(CMaterialUBOData);
-		_DriverGLStates.forceBindUniformBuffer(matDrv->MaterialUBOId[slot]);
-		nglBufferData(GL_UNIFORM_BUFFER, dataSize, &matDrv->MaterialUBO[slot], GL_STREAM_DRAW);
-		_DriverGLStates.forceBindUniformBuffer(0);
-		matDrv->MaterialUBOTouched[slot] = false;
+		// Written because it changed, or because the block was stale
+		matDrv->MaterialUBOWritten[slot] = data;
+#if NL3D_GL3_STREAM_STATS
+		++_StreamStats.MaterialWritten;
+#endif
 	}
-
-	_DriverGLStates.bindUniformBufferBase(NL_BUILTIN_MATERIAL_BINDING, matDrv->MaterialUBOId[slot]);
+	matDrv->MaterialUBOTouched[slot] = false;
 }
 
 } // NLDRIVERGL3

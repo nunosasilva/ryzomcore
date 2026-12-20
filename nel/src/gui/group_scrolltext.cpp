@@ -41,12 +41,16 @@ namespace NLGUI
 	//========================================================================
 	CGroupScrollText::CGroupScrollText(const TCtorParam &param) :
 											CInterfaceGroup(param),
-											_List(NULL),
-											_ScrollBar(NULL),
-											_ButtonAdd(NULL),
-											_ButtonSub(NULL),
-											_ButtonNewest(NULL),
-											_ButtonUnread(NULL),
+											_List(nullptr)
+    ,
+											_ScrollBar(nullptr)
+    ,
+											_ButtonAdd(nullptr)
+    ,
+											_ButtonSub(nullptr)
+    ,
+											_ButtonNewest(nullptr),
+											_ButtonUnread(nullptr),
 											_UnreadSeen(false),
 											_LastCheckMs(0),
 											_Settuped(false),
@@ -91,8 +95,8 @@ namespace NLGUI
 	xmlNodePtr CGroupScrollText::serialize( xmlNodePtr parentNode, const char *type ) const
 	{
 		xmlNodePtr node = CInterfaceGroup::serialize( parentNode, type );
-		if( node == NULL )
-			return NULL;
+		if( node == nullptr)
+			return nullptr;
 
 		xmlSetProp( node, BAD_CAST "type", BAD_CAST "scroll_text" );
 		xmlSetProp( node, BAD_CAST "invert_scroll_bar", BAD_CAST NLMISC::toString( _InvertScrollBar ).c_str() );
@@ -186,17 +190,17 @@ namespace NLGUI
 		_LastCheckMs = times.thisFrameMs;
 
 		const uint count = _List->getNumChildren();
-		CViewBase *last = count ? _List->getChild(count - 1) : NULL;
+		CViewBase *last = count ? _List->getChild(count - 1) : nullptr;
 		if (last != _LastLine)
 		{
 			if (displayed && isAtNewest())
-				_FirstUnread = NULL;
-			else if (!firstCheck && (_FirstUnread == NULL || _UnreadSeen))
+				_FirstUnread = nullptr;
+			else if (!firstCheck && (_FirstUnread == nullptr || _UnreadSeen))
 			{
 				uint first = count;
 				while (first > 0 && _List->getChild(first - 1) != _LastLine)
 					--first;
-				markUnread(first < count ? _List->getChild(first) : NULL);
+				markUnread(first < count ? _List->getChild(first) : nullptr);
 			}
 			_LastLine = last;
 		}
@@ -206,7 +210,7 @@ namespace NLGUI
 		if (_ButtonNewest)
 			_ButtonNewest->setActive(!isAtNewest());
 		if (_ButtonUnread)
-			_ButtonUnread->setActive(_FirstUnread != NULL && !_UnreadSeen && !isLineVisible(_FirstUnread));
+			_ButtonUnread->setActive(_FirstUnread != nullptr && !_UnreadSeen && !isLineVisible(_FirstUnread));
 	}
 
 	//========================================================================
@@ -216,7 +220,7 @@ namespace NLGUI
 		if (!_ButtonNewest && !_ButtonUnread)
 			return;
 		// Lines read before stay above the new marker.
-		if (_FirstUnread == NULL || _UnreadSeen)
+		if (_FirstUnread == nullptr || _UnreadSeen)
 		{
 			_FirstUnread = line;
 			_UnreadSeen = false;
@@ -338,7 +342,7 @@ namespace NLGUI
 		_ButtonUnread = dynamic_cast<CCtrlBaseButton *>(CInterfaceGroup::getCtrl("button_unread"));
 		_List	   = dynamic_cast<CGroupList *>(CInterfaceGroup::getGroup("text_list"));
 
-		if(_ScrollBar == NULL)
+		if(_ScrollBar == nullptr)
 			nlwarning("<setup> scroll bar 'scroll_bar' missing or bad type.(%s)",this->_Id.c_str());
 		// Add and sub button are not required
 		/*
@@ -347,7 +351,7 @@ namespace NLGUI
 		if(buttonSub == NULL)
 			nlwarning("Interface: CGroupScrollText: button 'button_sub' missing or bad type");
 		*/
-		if(_List == NULL)
+		if(_List == nullptr)
 			nlwarning("<setup> group list 'text_list' missing or bad type");
 
 		// actions
@@ -387,13 +391,13 @@ namespace NLGUI
 	class CSTUp : public IActionHandler
 	{
 	public:
-		virtual void execute (CCtrlBase *pCaller, const std::string &/* Params */)
+		virtual void execute (CCtrlBase *pCaller, const std::string &/* Params */) NL_OVERRIDE
 		{
 			const CWidgetManager::SInterfaceTimes &times = CWidgetManager::getInstance()->getInterfaceTimes();
 
 			CGroupScrollText *pST = dynamic_cast<CGroupScrollText*>(pCaller->getParent());
-			if (pST == NULL) return;
-			if (pST->getList() == NULL) return;
+			if (pST == nullptr) return;
+			if (pST->getList() == nullptr) return;
 			// get the font height from the text template of the list
 			const CViewText *vt = pST->getList()->getTextTemplatePtr();
 			if (!vt) return;
@@ -409,13 +413,13 @@ namespace NLGUI
 	class CSTDown : public IActionHandler
 	{
 	public:
-		virtual void execute (CCtrlBase *pCaller, const std::string &/* Params */)
+		virtual void execute (CCtrlBase *pCaller, const std::string &/* Params */) NL_OVERRIDE
 		{
 			const CWidgetManager::SInterfaceTimes &times = CWidgetManager::getInstance()->getInterfaceTimes();
 
 			CGroupScrollText *pST = dynamic_cast<CGroupScrollText*>(pCaller->getParent());
-			if (pST == NULL) return;
-			if (pST->getList() == NULL) return;
+			if (pST == nullptr) return;
+			if (pST->getList() == nullptr) return;
 			// get the font height from the text template of the list
 			const CViewText *vt = pST->getList()->getTextTemplatePtr();
 			if (!vt) return;
@@ -431,11 +435,11 @@ namespace NLGUI
 	class CSTNewest : public IActionHandler
 	{
 	public:
-		virtual void execute (CCtrlBase *pCaller, const std::string &/* Params */)
+		virtual void execute (CCtrlBase *pCaller, const std::string &/* Params */) NL_OVERRIDE
 		{
 			CGroupScrollText *pST = dynamic_cast<CGroupScrollText*>(pCaller->getParent());
 			if (pST) pST->scrollToNewest();
-		}
+}
 	};
 	REGISTER_ACTION_HANDLER (CSTNewest, "gst_newest");
 
@@ -443,7 +447,7 @@ namespace NLGUI
 	class CSTUnread : public IActionHandler
 	{
 	public:
-		virtual void execute (CCtrlBase *pCaller, const std::string &/* Params */)
+		virtual void execute (CCtrlBase *pCaller, const std::string &/* Params */) NL_OVERRIDE
 		{
 			CGroupScrollText *pST = dynamic_cast<CGroupScrollText*>(pCaller->getParent());
 			if (pST) pST->scrollToUnread();

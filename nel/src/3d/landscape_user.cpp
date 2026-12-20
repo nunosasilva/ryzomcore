@@ -360,6 +360,20 @@ void	CLandscapeUser::setupStaticLight (const CRGBA &diffuse, const CRGBA &ambian
 	_Landscape->Landscape.setupStaticLight(diffuse, ambiant, multiply);
 }
 
+// ****************************************************************************
+void CLandscapeUser::setLightScale(float scale)
+{
+	NL3D_HAUTO_UI_LANDSCAPE;
+	_Landscape->Landscape.setLightScale(scale);
+}
+
+// ****************************************************************************
+float CLandscapeUser::getLightScale() const
+{
+	NL3D_HAUTO_UI_LANDSCAPE;
+	return _Landscape->Landscape.getLightScale();
+}
+
 
 
 // ****************************************************************************
@@ -517,6 +531,18 @@ void		CLandscapeUser::updateLightingAll()
 {
 	NL3D_HAUTO_LANDSCAPE_UPDATE_LIGHTING_ALL;
 	_Landscape->Landscape.updateLightingAll();
+}
+// ****************************************************************************
+bool	CLandscapeUser::isUpdateLightingComplete() const
+{
+	NL3D_HAUTO_UI_LANDSCAPE;
+	return _Landscape->Landscape.isUpdateLightingComplete();
+}
+// ****************************************************************************
+void	CLandscapeUser::updateLighting()
+{
+	NL3D_HAUTO_UI_LANDSCAPE;
+	_Landscape->Landscape.updateLighting(NLMISC::CTime::ticksToSecond(NLMISC::CTime::getPerformanceTime()));
 }
 // ****************************************************************************
 void		CLandscapeUser::postfixTileFilename (const char *postfix)

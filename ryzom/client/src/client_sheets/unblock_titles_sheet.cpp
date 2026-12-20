@@ -64,7 +64,7 @@ void CUnblockTitlesSheet::build(const UFormElm &item)
 {
 	TitlesUnblock.resize (CHARACTER_TITLE::NB_CHARACTER_TITLE);
 
-	const UFormElm *arrayTUElt = NULL;
+	const UFormElm *arrayTUElt = nullptr;
 	if( item.getNodeByName( &arrayTUElt, "Titles" ) )
 	{
 		if( arrayTUElt )
@@ -75,7 +75,7 @@ void CUnblockTitlesSheet::build(const UFormElm &item)
 
 			for (uint i = 0; i < NbTitlesUnblock; ++i)
 			{
-				const UFormElm* TUElt = NULL;
+				const UFormElm* TUElt = nullptr;
 				if( ! ( arrayTUElt->getArrayNode( &TUElt, i ) && TUElt ) )
 				{
 					nlwarning("<CSkillsTreeSheet::build> can't get array node of TitleUnblock in sheet");
@@ -88,7 +88,10 @@ void CUnblockTitlesSheet::build(const UFormElm &item)
 					CHARACTER_TITLE::ECharacterTitle title = CHARACTER_TITLE::toCharacterTitle ( TitleName );
 					//nlassert( skill != SKILLS::unknown );
 					if (title >= CHARACTER_TITLE::NB_CHARACTER_TITLE)
+					{
+						nlwarning("ASSET ERROR: entry %u of the titles sheet names the title '%s', which is not a character title, the entry is skipped", i, TitleName.c_str());
 						continue;
+					}
 
 					bool bReserved = false;
 					if( ! TUElt->getValueByName( bReserved, "Reserved" ) )

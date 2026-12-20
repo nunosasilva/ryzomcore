@@ -1,5 +1,8 @@
 // Ryzom - MMORPG Framework <http://dev.ryzom.com/projects/ryzom/>
-// Copyright (C) 2010-2019  Winch Gate Property Limited
+// Copyright (C) 2010-2021  Winch Gate Property Limited
+//
+// This source file has been modified by the following contributors:
+// Copyright (C) 2021  Jan BOON (Kaetemi) <jan.boon@kaetemi.be>
 //
 // This program is free software: you can redistribute it and/or modify
 // it under the terms of the GNU Affero General Public License as
@@ -37,7 +40,8 @@ namespace NLGUI
 		m_BorderX(0), m_BorderY(0), m_BorderW(0), m_BorderH(0),
 		m_PaddingX(0), m_PaddingY(0), m_PaddingW(0), m_PaddingH(0),
 		m_ContentX(0), m_ContentY(0), m_ContentW(0), m_ContentH(0),
-		m_RootFontSize(16.f), m_FontSize(16.f), m_Viewport(NULL),
+		m_RootFontSize(16.f), m_FontSize(16.f), m_Viewport(nullptr)
+    ,
 		m_RenderLayer(0), m_ModulateGlobalColor(false), m_FillViewport(false),
 		m_Dirty(false)
 	{
@@ -70,16 +74,14 @@ namespace NLGUI
 		// TODO: CSSBackground should keep track of TextureId
 		CViewRenderer &rVR = *CViewRenderer::getInstance();
 		if (bg.image != m_Background.image && TextureId != -1)
-			rVR.deleteTexture(TextureId);
-
-		m_Background = bg;
-		// TODO: does not accept urls
-		if (TextureId == -1 && !bg.image.empty())
 		{
-			// TODO: make CViewRenderer accept urls
-			if (bg.image.find("://") != std::string::npos)
-				TextureId = rVR.createTexture(bg.image, 0, 0, -1, -1, false);
+			rVR.deleteTexture(TextureId);
+			TextureId = -1;
 		}
+
+		// The owner sets TextureId (CGroupHTML::addTextureDownload): the image is a url or name from a web page, which
+		// CViewRenderer::createTexture would look up as a local path
+		m_Background = bg;
 	}
 
 	// ----------------------------------------------------------------------------
@@ -93,14 +95,8 @@ namespace NLGUI
 			rVR.deleteTexture(TextureId);
 			TextureId = -1;
 		}
+		// the owner sets TextureId, as in setBackground
 		m_Background.image = bgtex;
-
-		if (TextureId == -1 && !bgtex.empty())
-		{
-			// TODO: make CViewRenderer accept urls
-			if (bgtex.find("://") != std::string::npos)
-				TextureId = rVR.createTexture(bgtex, 0, 0, -1, -1, false);
-		}
 	}
 
 	// ----------------------------------------------------------------------------
@@ -428,7 +424,7 @@ namespace NLGUI
 
 		if (bg.repeatX == CSS_VALUE_ROUND)
 		{
-			sint numTiles = std::max(1, (sint)std::round((float)areaW / texW));
+			sint numTiles = std::max(1, (sint)std::ceil(((float)areaW / texW) - 0.5f));
 			texW = areaW / numTiles;
 			if (bg.height.isAuto() && bg.repeatY != CSS_VALUE_ROUND)
 			{
@@ -439,7 +435,7 @@ namespace NLGUI
 
 		if (bg.repeatY == CSS_VALUE_ROUND)
 		{
-			sint numTiles = std::max(1, (sint)std::round((float)areaH / texH));
+			sint numTiles = std::max(1, (sint)std::ceil(((float)areaH / texH) - 0.5f));
 			texH = areaH / numTiles;
 			if (bg.width.isAuto() && bg.repeatX != CSS_VALUE_ROUND)
 			{

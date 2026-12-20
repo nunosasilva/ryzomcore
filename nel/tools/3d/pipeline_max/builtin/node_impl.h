@@ -3,6 +3,8 @@
  * \brief CNodeImpl
  * \date 2012-08-22 20:01GMT
  * \author Jan Boon (Kaetemi)
+ * \author Claude Fable 5
+ * \author Claude Opus 5.5
  * CNodeImpl
  */
 
@@ -30,6 +32,7 @@
 #include <nel/misc/types_nl.h>
 
 // STL includes
+#include <string>
 
 // NeL includes
 
@@ -50,7 +53,7 @@ class CNodeImpl : public INode
 {
 public:
 	CNodeImpl(CScene *scene);
-	virtual ~CNodeImpl();
+	virtual ~CNodeImpl() NL_OVERRIDE;
 
 	// class desc
 	static const ucstring DisplayName;
@@ -59,34 +62,102 @@ public:
 	static const TSClassId SuperClassId;
 
 	// inherited
-	virtual void parse(uint16 version, uint filter = 0);
-	virtual void clean();
-	virtual void build(uint16 version, uint filter = 0);
-	virtual void disown();
-	virtual void init();
-	virtual bool inherits(const NLMISC::CClassId classId) const;
-	virtual const ISceneClassDesc *classDesc() const;
-	virtual void toStringLocal(std::ostream &ostream, const std::string &pad = "", uint filter = 0) const;
+	virtual void parse(uint16 version, uint filter = 0) NL_OVERRIDE;
+	virtual void clean() NL_OVERRIDE;
+	virtual void build(uint16 version, uint filter = 0) NL_OVERRIDE;
+	virtual void disown() NL_OVERRIDE;
+	virtual void init() NL_OVERRIDE;
+	virtual bool inherits(const NLMISC::CClassId classId) const NL_OVERRIDE;
+	virtual const ISceneClassDesc *classDesc() const NL_OVERRIDE;
+	virtual void toStringLocal(std::ostream &ostream, const std::string &pad = "", uint filter = 0) const NL_OVERRIDE;
+
+	/// The reference slot of the material of a node
+	static const uint MaterialReference = 3;
 
 	// node interface
-	virtual INode *parent();
-	virtual void setParent(INode *node);
+	virtual INode *parent() NL_OVERRIDE;
+	virtual void setParent(INode *node) NL_OVERRIDE;
 	// virtual void addChild(INode *node);
 	// virtual void removeChild(INode *node); // does not delete
-	virtual const ucstring &userName() const;
+	virtual const ucstring &userName() const NL_OVERRIDE;
 
 	// read access
 	inline uint32 nodeVersion() const { return m_NodeVersion; }
 
+	//! \name Typed overlay over the node's optional state chunks (valid between parse and
+	//! clean/disown). These decode from the orphaned chunks WITHOUT claiming them (the raw
+	//! chunks stay authoritative and re-emit verbatim in position), the CParamBlock/CParamBlock2
+	//! discipline — CNodeImpl's own claimed trio (version/parent/name) is rebuilt from typed
+	//! state on build, but the optional chunks sit among other orphans (AppData, material refs)
+	//! whose relative order a claim-and-re-put would disturb.
+	//@{
+	/// Node state flags (chunk 0x0963, first dword; observed 8 bytes = 2 dwords). Bit 0x40 =
+	/// node hidden (byte-validated on max_top.max, swt export).
+	bool nodeFlags(uint32 &flags) const;
+	/// True when the node is hidden (flags bit 0x40); false when the flags chunk is absent.
+	bool isHidden() const;
+	/// Rendering-control flags (chunk 0x099c, first dword; e.g. bit 0x200 = cast shadows).
+	bool renderFlags(uint32 &flags) const;
+	/// Object-offset PRS (chunks 0x096a pos CVector / 0x096b rot Quat x,y,z,w as stored /
+	/// 0x096c ScaleValue: CVector scale + Quat axis system) — the GetObjOffset{Pos,Rot,Scale}
+	/// the reference exporter composes into objectTM = offsetTM * nodeTM. Each returns false
+	/// when its chunk is absent (identity applies).
+	bool objectOffsetPos(float pos[3]) const;
+	bool objectOffsetRot(float rot[4]) const;
+	bool objectOffsetScale(float s[3], float q[4]) const;
+	/// The CVector head of 0x096c alone (biped bone dimensions ride this chunk on biped rigs;
+	/// requires only the first 12 bytes where the full ScaleValue read requires 28).
+	bool objectOffsetScaleVec(float s[3]) const;
+	//@}
+
+	//! \name The material of the node: reference 3 (valid between parse and disown). Corpus census of
+	//! the graphics repository: every node stores its references in the sparse 0x2035 form (slot 0 the
+	//! transform controller, 1 the object, 3 the material when it has one, 6 the layer), a node without a
+	//! material has no pair for slot 3; the shape exporter reads the material from this reference.
+	//@{
+	/// The material (a material object, superclass 0xc00, or a Multi/Sub-Object), NULL when the node
+	/// has none
+	CReferenceMaker *material() const;
+	/// Whether setMaterial can give the node this material (NULL: take its material away), with the
+	/// reason when not: the node stores a reference chunk with a place for slot 3 (the sparse form, or
+	/// a flat array that has the slot), it does not show an XRef object, neither its material nor the new
+	/// one is an XRef material (those come from another file), slot 3 holds nothing or a material, and the
+	/// material is a material object of the same scene
+	bool canSetMaterial(const CReferenceMaker *material, std::string &why) const;
+	/// The object of the node (reference 1), through the modifier wrappers, is an XRef object
+	bool showsXRefObject() const;
+	/// The object is of the XRef material class
+	static bool isXRefMaterial(const CSceneClass *material);
+	/// Sets reference 3 (NULL takes it away). Only the reference chunk changes, rebuilt in the form it
+	/// was read (the sparse form gains or loses the pair of slot 3, a flat array keeps its length)
+	bool setMaterial(CReferenceMaker *material, std::string &why);
+	//@}
+
 protected:
 	// inherited
-	virtual IStorageObject *createChunkById(uint16 id, bool container);
+	virtual IStorageObject *createChunkById(uint16 id, bool container) NL_OVERRIDE;
 
 private:
+	void decodeStateChunks();
+
 	uint32 m_NodeVersion;
 	NLMISC::CRefPtr<INode> m_Parent;
 	uint32 m_ParentFlags;
 	ucstring m_UserName;
+
+	// typed overlay over the optional node state chunks (presence + first-match values)
+	bool m_HasNodeFlags;
+	uint32 m_NodeFlags;
+	bool m_HasRenderFlags;
+	uint32 m_RenderFlags;
+	bool m_HasObjOffsetPos;
+	float m_ObjOffsetPos[3];
+	bool m_HasObjOffsetRot;
+	float m_ObjOffsetRot[4];
+	bool m_HasObjOffsetScaleVec; // 0x096c first 12 bytes
+	bool m_HasObjOffsetScale;    // 0x096c full 28 bytes
+	float m_ObjOffsetScaleS[3];
+	float m_ObjOffsetScaleQ[4];
 
 }; /* class CNodeImpl */
 

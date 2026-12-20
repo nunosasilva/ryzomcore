@@ -210,6 +210,8 @@ CMeshMRMGeom::CMeshMRMGeom()
 	_MBRCurrentLodId= 0;
 	_SupportShadowSkinGrouping= false;
 	_GPUSkinBuilt= false;
+	m_GPUSkinMorphStart = 0;
+	m_GPUSkinRefused = false;
 }
 
 
@@ -947,18 +949,17 @@ void	CMeshMRMGeom::render(IDriver *drv, CTransformShape *trans, float polygonCou
 		CVertexProgram *skinVP = getGPUSkinInsertVP();
 		drv->activeVertexProgram(skinVP);
 
-		// Morph UBO with useSkeleton = 0
-		sint32 morphThreshold;
-		if (numLod > 0)
-			morphThreshold = (sint32)_Lods[numLod - 1].NWedges;
-		else
-			morphThreshold = (sint32)lod.NWedges;
+		// Morph UBO with useSkeleton = 0, the vertices from the morph start on blending (see renderGPUSkin())
+		sint32 morphThreshold = (sint32)m_GPUSkinMorphStart;
 
 		CUniformBuffer *ub = getGPUSkinMorphUBO();
 		ub->lock();
 		ub->setSInt(ub->Format.offset(GPUSkinMorphThreshold), morphThreshold);
 		ub->set(ub->Format.offset(GPUSkinMorphAlpha), alphaLod);
 		ub->setSInt(ub->Format.offset(GPUSkinUseSkeleton), 0);
+		float scales[4];
+		getGPUSkinScales(scales[0], scales[1], scales[2], scales[3]);
+		setGPUSkinMorphScales(ub, scales);
 		ub->unlock();
 		drv->bindUniformBuffer(UBBindingVertexProgram, ub);
 
@@ -1613,17 +1614,8 @@ void	CMeshMRMGeom::updateShiftedTriangleCache(CMeshMRMInstance *mi, sint curLodI
 			totalTri+= pbList[i]->getNumIndexes()/3;
 		}
 
-		// Allocate triangles indices. The source PBlocks can be 32-bit (runtime
-		// built or upgraded on load), and baseVertex shifts every index; keep
-		// the shifted cache 32-bit in either case instead of reinterpreting a
-		// 32-bit source as 16-bit or truncating the shift.
-		bool need32 = (baseVertex != 0);
-		for (i = 0; i < pbList.size() && !need32; ++i)
-		{
-			if (pbList[i]->getFormat() == CIndexBuffer::Indices32)
-				need32 = true;
-		}
-		mi->_ShiftedTriangleCache->RawIndices.setFormat(need32 ? CIndexBuffer::Indices32 : NL_MESH_MRM_INDEX_FORMAT);
+		// Allocate triangles indices.
+		mi->_ShiftedTriangleCache->RawIndices.setFormat(NL_MESH_MRM_INDEX_FORMAT);
 		mi->_ShiftedTriangleCache->RawIndices.setNumIndexes(totalTri*3);
 
 		// Lock the index buffer
@@ -1647,19 +1639,11 @@ void	CMeshMRMGeom::updateShiftedTriangleCache(CMeshMRMInstance *mi, sint curLodI
 					// index, and fill
 					CIndexBufferRead ibaRead;
 					pbList[i]->lock (ibaRead);
+					nlassert(ibaRead.getFormat() == CIndexBuffer::Indices32);
+					const uint32	*pSrcTri= (const uint32 *) ibaRead.getPtr();
 					uint32	*pDstTri= dstPtr+dstRdrPass.Triangles;
-					if (ibaRead.getFormat() == CIndexBuffer::Indices32)
-					{
-						const uint32	*pSrcTri= (const uint32 *) ibaRead.getPtr();
-						for(;nIds>0;nIds--,pSrcTri++,pDstTri++)
-							*pDstTri= *pSrcTri + baseVertex;
-					}
-					else
-					{
-						const uint16	*pSrcTri= (const uint16 *) ibaRead.getPtr();
-						for(;nIds>0;nIds--,pSrcTri++,pDstTri++)
-							*pDstTri= *pSrcTri + baseVertex;
-					}
+					for(;nIds>0;nIds--,pSrcTri++,pDstTri++)
+						*pDstTri= *pSrcTri + baseVertex;
 				}
 
 				// Next
@@ -1930,7 +1914,18 @@ void	CMeshMRMGeom::save(NLMISC::IStream &f)
 	f.serial(_LevelDetail.DistanceCoarsest);
 	f.serial(_LevelDetail.OODistanceDelta);
 	f.serial(_LevelDetail.DistancePow);
-	f.serialCont(_LodInfos);
+	// The range of wedges each lod adds. A lod that adds none (the finest steps of an MRM whose last collapses make no
+	// new wedge, or every step after the first of an MRM that reduces nothing) has an empty range, at the end of the
+	// wedges: it is written as 0..0, the same empty range, so that the subset check of every reader takes it. Only the
+	// serial reads these ranges, the render does not.
+	std::vector<CLodInfo> lodInfos(_LodInfos);
+	const uint32 numWedges = _VBufferFinal.getNumVertices();
+	for (i = 0; i < lodInfos.size(); i++)
+	{
+		if (lodInfos[i].StartAddWedge == lodInfos[i].EndAddWedges && lodInfos[i].StartAddWedge >= numWedges)
+			lodInfos[i].StartAddWedge = lodInfos[i].EndAddWedges = 0;
+	}
+	f.serialCont(lodInfos);
 
 	// save number of wedges.
 	uint32	nWedges;
@@ -1992,7 +1987,7 @@ void	CMeshMRMGeom::save(NLMISC::IStream &f)
 		// write the lod face data.
 		f.serial(_Lods[i]);
 		// write the lod vertex data.
-		serialLodVertexData(f, _LodInfos[i].StartAddWedge, _LodInfos[i].EndAddWedges);
+		serialLodVertexData(f, lodInfos[i].StartAddWedge, lodInfos[i].EndAddWedges);
 	}
 
 
@@ -2408,6 +2403,10 @@ void	CMeshMRMGeom::computeBonesId (CSkeletonModel *skeleton)
 				v.MatrixId= remap[v.MatrixId];
 			}
 
+			// GPU skinning buffers made before (by a draw without a skeleton) have the bone ids of the mesh: they are
+			// made again with those of the skeleton at the next draw that uses them
+			releaseGPUSkinVB();
+
 			// Computed
 			_BoneIdComputed = true;
 		}
@@ -2450,8 +2449,8 @@ void	CMeshMRMGeom::computeBonesId (CSkeletonModel *skeleton)
 		_BoneIdExtended= true;
 	}
 
-	// Build GPU skinning VB now that bone indices are remapped
-	buildGPUSkinVB();
+	// The GPU skinning buffers are made at the first draw that uses them (prepareGPUSkinning(), render()): a scene
+	// without GPU skinning, or a driver without it, never makes them
 }
 
 
@@ -2661,26 +2660,13 @@ bool	CMeshMRMGeom::buildGeometryForLod(uint lodId, std::vector<CVector> &vertice
 			return false;
 		CIndexBufferRead iba;
 		pb.lock (iba);
-		const uint32 numIndices = pb.getNumIndexes();
-		if (iba.getFormat() == CIndexBuffer::Indices32)
+		nlassert(iba.getFormat()==NL_MESH_MRM_INDEX_FORMAT);
+		TMeshMRMIndexType *src= (TMeshMRMIndexType *) iba.getPtr();
+		for(uint n= pb.getNumIndexes();n>0;n--, src++)
 		{
-			const uint32 *src = (const uint32 *)iba.getPtr();
-			for (uint32 n = numIndices; n > 0; --n, ++src)
-			{
-				const uint32 idx = *src;
-				// Flag the vertex with its own index => used.
-				vertexRemap[idx] = (sint)idx;
-			}
-		}
-		else
-		{
-			const uint16 *src = (const uint16 *)iba.getPtr();
-			for (uint32 n = numIndices; n > 0; --n, ++src)
-			{
-				const uint32 idx = *src;
-				// Flag the vertex with its own index => used.
-				vertexRemap[idx] = (sint)idx;
-			}
+			uint	idx= *src;
+			// Flag the vertex with its own index => used.
+			vertexRemap[idx]= idx;
 		}
 
 		// total num indices
@@ -2769,28 +2755,14 @@ bool	CMeshMRMGeom::buildGeometryForLod(uint lodId, std::vector<CVector> &vertice
 		const CIndexBuffer &pb = getRdrPassPrimitiveBlock(lodId, i);
 		CIndexBufferRead iba;
 		pb.lock (iba);
-		const uint32 numIndices = pb.getNumIndexes();
-		if (iba.getFormat() == CIndexBuffer::Indices32)
+		TMeshMRMIndexType *src= (TMeshMRMIndexType *) iba.getPtr();
+		for(uint n= pb.getNumIndexes();n>0;n--, src++)
 		{
-			const uint32 *src = (const uint32 *)iba.getPtr();
-			for (uint32 n = numIndices; n > 0; --n, ++src)
-			{
-				// resolve any geomorph, and final remapping
-				uint remapedIdx = vertexRemap[*src];
-				nlassert(remapedIdx < vertices.size());
-				*pDstIndex++ = remapedIdx;
-			}
-		}
-		else
-		{
-			const uint16 *src = (const uint16 *)iba.getPtr();
-			for (uint32 n = numIndices; n > 0; --n, ++src)
-			{
-				// resolve any geomorph, and final remapping
-				uint remapedIdx = vertexRemap[*src];
-				nlassert(remapedIdx < vertices.size());
-				*pDstIndex++ = remapedIdx;
-			}
+			// resolve any geomorph, and final remapping
+			uint	remapedIdx= vertexRemap[*src];
+			nlassert(remapedIdx<vertices.size());
+			*pDstIndex= remapedIdx;
+			pDstIndex++;
 		}
 	}
 	// should have filled the entire buffer
@@ -3008,7 +2980,7 @@ bool	CMeshMRMGeom::isActiveInstanceNeedVBFill() const
 
 void CMeshMRMGeom::buildGPUSkinVB()
 {
-	if (_GPUSkinBuilt)
+	if (_GPUSkinBuilt || m_GPUSkinRefused)
 		return;
 
 	// Only build when no blend shapes (CPU morpher needed otherwise)
@@ -3034,7 +3006,11 @@ void CMeshMRMGeom::buildGPUSkinVB()
 				if (_SkinWeights[v].Weights[w] > 0 || w == 0)
 				{
 					if (_SkinWeights[v].MatrixId[w] >= NL3D_GPU_SKIN_MAX_BONES)
-						return; // Fall back to CPU skinning
+					{
+						// Fall back to CPU skinning (the ids of the skeleton are not lower: not tried again)
+						m_GPUSkinRefused = true;
+						return;
+					}
 				}
 				else
 					break;
@@ -3042,34 +3018,51 @@ void CMeshMRMGeom::buildGPUSkinVB()
 		}
 	}
 
-	// Compute geomorph space (max geomorph count across all LODs)
-	uint nGeomSpace = 0;
+	// The vertices of the GPU geomorph: each wedge the faces of the levels read directly, then each geomorph of each
+	// level, with the values of its Start and the values of its End as its morph target
+	CGPUGeomorphLayout layout;
+	layout.init(numVertices, (uint)_Lods.size());
 	for (uint lod = 0; lod < _Lods.size(); lod++)
-		nGeomSpace = std::max(nGeomSpace, (uint)_Lods[lod].Geomorphs.size());
-
-	// Build morph target map: for each vertex, which vertex it morphs toward.
-	std::vector<sint32> morphTarget(numVertices, -1);
-	for (sint lod = (sint)_Lods.size() - 1; lod > 0; lod--)
 	{
-		const std::vector<CMRMWedgeGeom> &geoms = _Lods[lod].Geomorphs;
-		for (uint g = 0; g < geoms.size(); g++)
+		layout.addGeomorphs(lod, _Lods[lod].Geomorphs);
+		for (uint rp = 0; rp < _Lods[lod].RdrPass.size(); rp++)
 		{
-			uint32 start = geoms[g].Start;
-			uint32 end = geoms[g].End;
-			if (start < numVertices && end < numVertices && morphTarget[start] < 0)
+			const CIndexBuffer &pblock = _Lods[lod].RdrPass[rp].PBlock;
+			CIndexBufferRead ibaRead;
+			pblock.lock(ibaRead);
+			for (uint32 i = 0; i < pblock.getNumIndexes(); i++)
 			{
-				morphTarget[start] = (sint32)end;
+				if (ibaRead.getFormat() == CIndexBuffer::Indices16)
+					layout.addIndex(lod, ((const uint16 *)ibaRead.getPtr())[i]);
+				else
+					layout.addIndex(lod, ((const uint32 *)ibaRead.getPtr())[i]);
 			}
 		}
 	}
+	uint32 badIndex;
+	if (!layout.finish(badIndex))
+	{
+		nlwarning("ASSET ERROR: a level of an MRM of %u vertices reads vertex %u, beyond them: it has no GPU skinning", numVertices, badIndex);
+		m_GPUSkinRefused = true;
+		return;
+	}
+	const uint numGPUVertices = layout.getNumVertices();
 
 	// Read from original VB (positions/normals/UVs)
 	CVertexBufferRead vbaOri;
 	_VBufferOriginal.lock(vbaOri);
-	bool hasUV = (_VBufferOriginal.getVertexFormat() & CVertexBuffer::TexCoord0Flag) != 0;
 	bool hasNormal = (_VBufferOriginal.getVertexFormat() & CVertexBuffer::NormalFlag) != 0;
+	// A skin keeps original normals when its final buffer has normals (_OriginalSkinNormals is empty without them)
+	const bool hasSkinNormal = (_VBufferFinal.getVertexFormat() & CVertexBuffer::NormalFlag) != 0;
+	// The texture coordinates of a skinned mesh are those of the final buffer, whose skinning writes the positions and
+	// the normals of its wedges only (the original buffer is the one of the blend shapes, empty without them)
+	const CVertexBuffer &uvSource = _Skinned ? _VBufferFinal : _VBufferOriginal;
+	CVertexBufferRead vbaUV;
+	uvSource.lock(vbaUV);
+	bool hasUV = (uvSource.getVertexFormat() & CVertexBuffer::TexCoord0Flag) != 0;
 
 	// Setup the VB format (same as CMeshMRMSkinnedGeom)
+	// clang-format off
 	_GPUSkinVB.clearValueEx();
 	_GPUSkinVB.addValueEx(CVertexBuffer::Position, CVertexBuffer::Float3);
 	_GPUSkinVB.addValueEx(CVertexBuffer::Normal, CVertexBuffer::Float3);
@@ -3078,28 +3071,39 @@ void CMeshMRMGeom::buildGPUSkinVB()
 	_GPUSkinVB.addValueEx(CVertexBuffer::PaletteSkin, CVertexBuffer::UChar4);
 	_GPUSkinVB.addValueEx(CVertexBuffer::TexCoord4, CVertexBuffer::Float3);    // Morph target position
 	_GPUSkinVB.addValueEx(CVertexBuffer::TexCoord5, CVertexBuffer::Float3);    // Morph target normal
-	_GPUSkinVB.addValueEx(CVertexBuffer::TexCoord6, CVertexBuffer::Float2);    // Morph target UV
+	_GPUSkinVB.addValueEx(CVertexBuffer::TexCoord6, CVertexBuffer::Float4);    // Morph target UV, and its bone indices two to a value
+	_GPUSkinVB.addValueEx(CVertexBuffer::TexCoord7, CVertexBuffer::Float4);    // Morph target bone weights
+	// clang-format on
 	_GPUSkinVB.initEx();
 	_GPUSkinVB.setBufferUsage(CVertexBuffer::Immutable, false);
-	_GPUSkinVB.setNumVertices(numVertices);
+	_GPUSkinVB.setNumVertices(numGPUVertices);
 
 	{
 		CVertexBufferReadWrite vba;
 		_GPUSkinVB.lock(vba);
 
-		for (uint v = 0; v < numVertices; v++)
+		for (uint v = 0; v < numGPUVertices; v++)
 		{
+			// The wedge whose values the vertex has, and its morph target: the End of a geomorph, the wedge itself for a
+			// wedge read directly (which does not blend)
+			const uint32 src = layout.getSource(v);
+			const uint32 endV = layout.getTarget(v);
+
 			// Position and Normal
-			CVector pos, norm;
+			CVector pos, norm, endPos, endNorm;
 			if (_Skinned)
 			{
-				pos = _OriginalSkinVertices[v];
-				norm = _OriginalSkinNormals[v];
+				pos = _OriginalSkinVertices[src];
+				norm = hasSkinNormal ? _OriginalSkinNormals[src] : CVector::K;
+				endPos = _OriginalSkinVertices[endV];
+				endNorm = hasSkinNormal ? _OriginalSkinNormals[endV] : CVector::K;
 			}
 			else
 			{
-				pos = *(const CVector *)vbaOri.getVertexCoordPointer(v);
-				norm = hasNormal ? *(const CVector *)vbaOri.getNormalCoordPointer(v) : CVector::K;
+				pos = *(const CVector *)vbaOri.getVertexCoordPointer(src);
+				norm = hasNormal ? *(const CVector *)vbaOri.getNormalCoordPointer(src) : CVector::K;
+				endPos = *(const CVector *)vbaOri.getVertexCoordPointer(endV);
+				endNorm = hasNormal ? *(const CVector *)vbaOri.getNormalCoordPointer(endV) : CVector::K;
 			}
 			vba.setValueFloat3Ex(CVertexBuffer::Position, v, pos);
 			vba.setValueFloat3Ex(CVertexBuffer::Normal, v, norm);
@@ -3108,7 +3112,7 @@ void CMeshMRMGeom::buildGPUSkinVB()
 			float u = 0, vCoord = 0;
 			if (hasUV)
 			{
-				const CUV *uv = vbaOri.getTexCoordPointer(v, 0);
+				const CUV *uv = vbaUV.getTexCoordPointer(src, 0);
 				u = uv->U;
 				vCoord = uv->V;
 			}
@@ -3117,7 +3121,7 @@ void CMeshMRMGeom::buildGPUSkinVB()
 			// Bone weights and indices
 			if (_Skinned)
 			{
-				const CMesh::CSkinWeight &sw = _SkinWeights[v];
+				const CMesh::CSkinWeight &sw = _SkinWeights[src];
 				vba.setValueFloat4Ex(CVertexBuffer::Weight, v,
 					sw.Weights[0], sw.Weights[1], sw.Weights[2], sw.Weights[3]);
 				vba.setValueUChar4Ex(CVertexBuffer::PaletteSkin, v,
@@ -3132,44 +3136,34 @@ void CMeshMRMGeom::buildGPUSkinVB()
 			}
 
 			// Morph target data
-			if (morphTarget[v] >= 0)
+			vba.setValueFloat3Ex(CVertexBuffer::TexCoord4, v, endPos);
+			vba.setValueFloat3Ex(CVertexBuffer::TexCoord5, v, endNorm);
+			float endU = 0, endVCoord = 0;
+			if (hasUV)
 			{
-				uint32 endV = (uint32)morphTarget[v];
-				CVector endPos, endNorm;
-				if (_Skinned)
-				{
-					endPos = _OriginalSkinVertices[endV];
-					endNorm = _OriginalSkinNormals[endV];
-				}
-				else
-				{
-					endPos = *(const CVector *)vbaOri.getVertexCoordPointer(endV);
-					endNorm = hasNormal ? *(const CVector *)vbaOri.getNormalCoordPointer(endV) : CVector::K;
-				}
-				vba.setValueFloat3Ex(CVertexBuffer::TexCoord4, v, endPos);
-				vba.setValueFloat3Ex(CVertexBuffer::TexCoord5, v, endNorm);
-
-				float endU = 0, endVCoord = 0;
-				if (hasUV)
-				{
-					const CUV *endUV = vbaOri.getTexCoordPointer(endV, 0);
-					endU = endUV->U;
-					endVCoord = endUV->V;
-				}
-				vba.setValueFloat2Ex(CVertexBuffer::TexCoord6, v, endU, endVCoord);
+				const CUV *endUV = vbaUV.getTexCoordPointer(endV, 0);
+				endU = endUV->U;
+				endVCoord = endUV->V;
+			}
+			// with the bone indices: the first plus 256 times the second, exact in a float (the skinning insert takes them
+			// apart), and the weights, so that the morph target is skinned as its End
+			if (_Skinned)
+			{
+				const CMesh::CSkinWeight &endSw = _SkinWeights[endV];
+				vba.setValueFloat4Ex(CVertexBuffer::TexCoord6, v, endU, endVCoord, (float)((uint8)endSw.MatrixId[0] + 256 * (uint8)endSw.MatrixId[1]),
+				    (float)((uint8)endSw.MatrixId[2] + 256 * (uint8)endSw.MatrixId[3]));
+				vba.setValueFloat4Ex(CVertexBuffer::TexCoord7, v, endSw.Weights[0], endSw.Weights[1], endSw.Weights[2], endSw.Weights[3]);
 			}
 			else
 			{
-				// No geomorph — identity morph (mix(self, self, alpha) = self)
-				vba.setValueFloat3Ex(CVertexBuffer::TexCoord4, v, pos);
-				vba.setValueFloat3Ex(CVertexBuffer::TexCoord5, v, norm);
-				vba.setValueFloat2Ex(CVertexBuffer::TexCoord6, v, u, vCoord);
+				vba.setValueFloat4Ex(CVertexBuffer::TexCoord6, v, endU, endVCoord, 0.f, 0.f);
+				vba.setValueFloat4Ex(CVertexBuffer::TexCoord7, v, 0.f, 0.f, 0.f, 0.f);
 			}
 		}
 	}
 
-	// Build combined IB from all LODs' render passes.
-	// Remap geomorph destination indices to Start vertices for GPU path.
+	// Build combined IB from all LODs' render passes, each corner reading its vertex of the layout: a geomorph slot of
+	// the level the geomorph of that level, a wedge its vertex
 	uint32 totalIndices = 0;
 	_GPULodPasses.resize(_Lods.size());
 	for (uint lod = 0; lod < _Lods.size(); lod++)
@@ -3181,9 +3175,8 @@ void CMeshMRMGeom::buildGPUSkinVB()
 		}
 	}
 
-	// Combined IB over every LOD, same 65,535-vertex risk as CMeshGeom's
-	// _GPUSkinIB. Keep it 32-bit; the source PBlocks may be 16 or 32-bit.
-	_GPUSkinIB.setFormat(CIndexBuffer::Indices32);
+	// (a geomorph of each level is a vertex of its own: their number can pass the 16-bit indices of the levels)
+	_GPUSkinIB.setFormat(numGPUVertices <= 0x10000 ? CIndexBuffer::Indices16 : CIndexBuffer::Indices32);
 	_GPUSkinIB.setBufferUsage(CIndexBuffer::Immutable, false);
 	_GPUSkinIB.setNumIndexes(totalIndices);
 
@@ -3193,11 +3186,9 @@ void CMeshMRMGeom::buildGPUSkinVB()
 		uint32 offset = 0;
 		for (uint lod = 0; lod < _Lods.size(); lod++)
 		{
-			const std::vector<CMRMWedgeGeom> &geoms = _Lods[lod].Geomorphs;
-
 			for (uint rp = 0; rp < _Lods[lod].RdrPass.size(); rp++)
 			{
-				CIndexBuffer &srcIB = _Lods[lod].RdrPass[rp].PBlock;
+				const CIndexBuffer &srcIB = _Lods[lod].RdrPass[rp].PBlock;
 				uint32 numIdx = srcIB.getNumIndexes();
 				_GPULodPasses[lod][rp].IBOffset = offset;
 				_GPULodPasses[lod][rp].IBCount = numIdx;
@@ -3219,24 +3210,48 @@ void CMeshMRMGeom::buildGPUSkinVB()
 						const uint32 *p = (const uint32*)ibaRead.getPtr(t * 3);
 						i0 = p[0]; i1 = p[1]; i2 = p[2];
 					}
-
-					// Remap geomorph destination indices to Start vertex
-					if (i0 < nGeomSpace && i0 < (uint32)geoms.size())
-						i0 = geoms[i0].Start;
-					if (i1 < nGeomSpace && i1 < (uint32)geoms.size())
-						i1 = geoms[i1].Start;
-					if (i2 < nGeomSpace && i2 < (uint32)geoms.size())
-						i2 = geoms[i2].Start;
-					iba.setTri(offset + t * 3, i0, i1, i2);
+					iba.setTri(offset + t * 3, layout.getVertex(lod, i0), layout.getVertex(lod, i1), layout.getVertex(lod, i2));
 				}
 				offset += numIdx;
 			}
 		}
 	}
 
+	m_GPUSkinMorphStart = layout.getMorphStart();
 	_GPUSkinBuilt = true;
 }
 
+// ***************************************************************************
+bool CMeshMRMGeom::prepareGPUSkinning()
+{
+	buildGPUSkinVB();
+	return _GPUSkinBuilt;
+}
+
+// ***************************************************************************
+void CMeshMRMGeom::getGPUSkinScales(float &position, float &uv, float &morphNormal, float &morphWeight) const
+{
+	// the values are floats
+	position = uv = morphNormal = morphWeight = 1.f;
+}
+
+// ***************************************************************************
+void CMeshMRMGeom::releaseGPUSkinVB()
+{
+	_GPUSkinVB = CVertexBuffer();
+	_GPUSkinIB = CIndexBuffer();
+	_GPULodPasses.clear();
+	m_GPUSkinMorphStart = 0;
+	_GPUSkinBuilt = false;
+}
+
+// ***************************************************************************
+void CMeshMRMGeom::getGPUSkinRdrPass(uint lodId, uint renderPass, uint32 &firstIndex, uint32 &numIndexes) const
+{
+	const GPULodPass &pass = _GPULodPasses[lodId][renderPass];
+	firstIndex = pass.IBOffset;
+	numIndexes = pass.IBCount;
+}
 
 // ***************************************************************************
 void CMeshMRMGeom::renderGPUSkin(CMeshMRMInstance *mi, float alphaMRM, CSkeletonModel *skeleton)
@@ -3259,12 +3274,9 @@ void CMeshMRMGeom::renderGPUSkin(CMeshMRMInstance *mi, float alphaMRM, CSkeleton
 	if (lod.RdrPass.empty())
 		return;
 
-	// Compute morphThreshold
-	sint32 morphThreshold;
-	if (numLod > 0)
-		morphThreshold = (sint32)_Lods[numLod - 1].NWedges;
-	else
-		morphThreshold = (sint32)_Lods[numLod].NWedges;
+	// The vertices from the morph start on are the geomorphs of the levels: those the faces of this level read are its
+	// own, which blend at its alphaLod
+	sint32 morphThreshold = (sint32)m_GPUSkinMorphStart;
 
 	// Fill NlMorph UBO (bones are already bound by the skeleton at UBBindingSkeleton)
 	CUniformBuffer *ub = getGPUSkinMorphUBO();
@@ -3272,6 +3284,9 @@ void CMeshMRMGeom::renderGPUSkin(CMeshMRMInstance *mi, float alphaMRM, CSkeleton
 	ub->setSInt(ub->Format.offset(GPUSkinMorphThreshold), morphThreshold);
 	ub->set(ub->Format.offset(GPUSkinMorphAlpha), alphaLod);
 	ub->setSInt(ub->Format.offset(GPUSkinUseSkeleton), 1);
+	float scales[4];
+	getGPUSkinScales(scales[0], scales[1], scales[2], scales[3]);
+	setGPUSkinMorphScales(ub, scales);
 	ub->unlock();
 
 	// Bind morph UBO at user VP binding
@@ -3572,10 +3587,7 @@ void		CMeshMRMGeom::updateRawSkinNormal(bool enabled, CMeshMRMInstance *mi, sint
 			}
 
 			// The remap from old index in _VBufferFinal to RawSkin vertices (without Geomorphs).
-			// Keep this 32-bit: the remapped index plus numGeoms can exceed 65,535
-			// even when the source PBlock is 16-bit, and a 32-bit source block can
-			// carry indices above 65,535 directly.
-			static	vector<uint32>	vertexRemap;
+			static	vector<TMeshMRMIndexType>	vertexRemap;
 			vertexRemap.resize( _VBufferFinal.getNumVertices() );
 			sint	softSize[4];
 			sint	hardSize[4];
@@ -3756,37 +3768,42 @@ void		CMeshMRMGeom::updateRawSkinNormal(bool enabled, CMeshMRMInstance *mi, sint
 				// NB: since RawSkin is possible only with SkinGrouping, and since SkniGrouping is
 				// possible only with no Quads/Lines, we should have only Tris here.
 				// remap tris.
-				const uint32 numIndices = lod.RdrPass[i].PBlock.getNumIndexes();
-				const bool src32 = (lod.RdrPass[i].PBlock.getFormat() == CIndexBuffer::Indices32);
-				// The destination format must cover both the source indices and
-				// vertexRemap[vid] + numGeoms. Do not choose the branch from the
-				// destination: a 32-bit source reinterpreted as uint16 silently
-				// corrupts the remap in release.
-				const bool dst32 = src32 ||
-					((uint64)_VBufferFinal.getNumVertices() + numGeoms > 0xffff);
-				skinLod.RdrPass[i].setFormat(dst32 ? CIndexBuffer::Indices32 : NL_DEFAULT_INDEX_BUFFER_FORMAT);
-				skinLod.RdrPass[i].setNumIndexes(numIndices);
+				skinLod.RdrPass[i].setFormat(NL_DEFAULT_INDEX_BUFFER_FORMAT);
+				skinLod.RdrPass[i].setNumIndexes(lod.RdrPass[i].PBlock.getNumIndexes());
 				CIndexBufferRead ibaRead;
 				lod.RdrPass[i].PBlock.lock (ibaRead);
 				CIndexBufferReadWrite ibaWrite;
 				skinLod.RdrPass[i].lock (ibaWrite);
-				const bool read32 = (ibaRead.getFormat() == CIndexBuffer::Indices32);
-				const bool write32 = (ibaWrite.getFormat() == CIndexBuffer::Indices32);
-				const uint8 *srcBytes = (const uint8 *)ibaRead.getPtr();
-				uint8 *dstBytes = (uint8 *)ibaWrite.getPtr();
-				for(uint32 j=0;j<numIndices;j++)
+				if (skinLod.RdrPass[i].getFormat() == CIndexBuffer::Indices32)
 				{
-					const uint32 vid = read32
-						? ((const uint32 *)srcBytes)[j]
-						: ((const uint16 *)srcBytes)[j];
-					// If this index refers to a Geomorphed vertex, don't modify!
-					const uint32 out = (vid < numGeoms) ? vid : (vertexRemap[vid] + numGeoms);
-					if (write32)
-						((uint32 *)dstBytes)[j] = out;
-					else
+					nlassert(ibaRead.getFormat() == CIndexBuffer::Indices32);
+					const uint32	*srcTriPtr= (const uint32 *) ibaRead.getPtr();
+					uint32	*dstTriPtr= (uint32	*) ibaWrite.getPtr();
+					uint32	numIndices= lod.RdrPass[i].PBlock.getNumIndexes();
+					for(uint j=0;j<numIndices;j++, srcTriPtr++, dstTriPtr++)
 					{
-						nlassert(out <= 0xffff);
-						((uint16 *)dstBytes)[j] = (uint16)out;
+						uint	vid= *srcTriPtr;
+						// If this index refers to a Geomorphed vertex, don't modify!
+						if(vid<numGeoms)
+							*dstTriPtr= vid;
+						else
+							*dstTriPtr= vertexRemap[vid] + numGeoms;
+					}
+				}
+				else
+				{
+					nlassert(ibaRead.getFormat() == CIndexBuffer::Indices16);
+					const uint16	*srcTriPtr= (const uint16 *) ibaRead.getPtr();
+					uint16	*dstTriPtr= (uint16	*) ibaWrite.getPtr();
+					uint32	numIndices= lod.RdrPass[i].PBlock.getNumIndexes();
+					for(uint j=0;j<numIndices;j++, srcTriPtr++, dstTriPtr++)
+					{
+						uint	vid= *srcTriPtr;
+						// If this index refers to a Geomorphed vertex, don't modify!
+						if(vid<numGeoms)
+							*dstTriPtr= vid;
+						else
+							*dstTriPtr= vertexRemap[vid] + numGeoms;
 					}
 				}
 			}

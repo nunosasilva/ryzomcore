@@ -46,7 +46,7 @@ using namespace STRING_MANAGER;
 sint FAME_MIN_DBVALUE  = -100;
 sint FAME_MAX_DBVALUE  = 100;
 
-CSkillManager* CSkillManager::_Instance = NULL;
+CSkillManager* CSkillManager::_Instance = nullptr;
 
 extern CUserEntity	*UserEntity;
 
@@ -58,19 +58,19 @@ extern CUserEntity	*UserEntity;
 // ***************************************************************************
 CSkillManager::CSkillManager()
 {
-	_UnblockTitle = NULL;
-	_Tree= NULL;
+	_UnblockTitle = nullptr;
+	_Tree = nullptr;
 
 	for(uint i=0;i< (sint)SKILLS::NUM_SKILLS;i++)
 	{
-		_SkillValues[i]= NULL;
-		_SkillBaseValues[i]= NULL;
+		_SkillValues[i] = nullptr;
+		_SkillBaseValues[i] = nullptr;
 		_MaxChildBaseSkillValue[i] = 0;
 		_CacheSkillValues[i]= 0;
 		_CacheSkillBaseValues[i]= 0;
 	}
 
-	_TrackSkillChange= NULL;
+	_TrackSkillChange = nullptr;
 }
 
 // ***************************************************************************
@@ -88,12 +88,12 @@ void CSkillManager::initInGame()
 	{
 		CEntitySheet *pES = itSheet->second.EntitySheet;
 		CSkillsTreeSheet *pSTS = dynamic_cast<CSkillsTreeSheet*>(pES);
-		if (pSTS != NULL)
+		if (pSTS != nullptr)
 		{
 			_Tree = pSTS;
 		}
 		CUnblockTitlesSheet *pUTS = dynamic_cast<CUnblockTitlesSheet*>(pES);
-		if (pUTS != NULL)
+		if (pUTS != nullptr)
 		{
 			_UnblockTitle = pUTS;
 		}
@@ -168,20 +168,20 @@ void CSkillManager::initInGame()
 // ***************************************************************************
 void CSkillManager::uninitInGame()
 {
-	_UnblockTitle = NULL;
-	_Tree= NULL;
+	_UnblockTitle = nullptr;
+	_Tree = nullptr;
 
 	uint i;
 	for(i=0;i< (sint)SKILLS::NUM_SKILLS;i++)
 	{
-		_SkillValues[i]= NULL;
-		_SkillBaseValues[i]= NULL;
+		_SkillValues[i] = nullptr;
+		_SkillBaseValues[i] = nullptr;
 		_MaxChildBaseSkillValue[i] = 0;
 		_CacheSkillValues[i]= 0;
 		_CacheSkillBaseValues[i]= 0;
 	}
 
-	_TrackSkillChange= NULL;
+	_TrackSkillChange = nullptr;
 
 	contReset(_TitlesUnblocked);
 
@@ -398,6 +398,13 @@ bool	CSkillManager::checkBaseSkillMetRequirement(SKILLS::ESkills eSkill, uint32 
 		return false;
 	}
 
+	if ((uint)eSkill >= SKILLS::NUM_SKILLS)
+	{
+		// item info from the server names a skill the client does not know
+		nlwarning("checkBaseSkillMetRequirement: skill %u out of %u", (uint)eSkill, (uint)SKILLS::NUM_SKILLS);
+		return false;
+	}
+
 	if (_MaxChildBaseSkillValue[eSkill] >= value)
 		return true;
 
@@ -583,13 +590,17 @@ void CSkillManager::checkTitleUnblocked(CHARACTER_TITLE::ECharacterTitle i, bool
 		if (!IngameDbMngr.initInProgress())
 		{
 			CInterfaceManager *pIM = CInterfaceManager::getInstance();
-			if (bAllUnblocked && show_message)
+			if (bAllUnblocked)
 			{
-				// This is a new title, send a message
-				string titleStr = CHARACTER_TITLE::toString((CHARACTER_TITLE::ECharacterTitle)i);
-				bool womenTitle = (UserEntity && UserEntity->getGender() == GSGENDER::female);
-				const char *newtitle(CStringManagerClient::getTitleLocalizedName(titleStr, womenTitle));
-				CAHManager::getInstance()->runActionHandler("message_popup", NULL, string("text1=") + newtitle + "|text0=" + CI18N::get("uiNewTitleBold"));
+				// This is a new title, send a message. Without one it may still be the worn title, unblocked late after a
+				// relog: the civ, cult and item checks only run once the database is in, and it must not be taken off
+				if (show_message)
+				{
+					string titleStr = CHARACTER_TITLE::toString((CHARACTER_TITLE::ECharacterTitle)i);
+					bool womenTitle = (UserEntity && UserEntity->getGender() == GSGENDER::female);
+					string newtitle = CStringManagerClient::getTitleLocalizedName(titleStr, womenTitle);
+					CAHManager::getInstance()->runActionHandler("message_popup", nullptr, string("text1=") + newtitle + "|text0=" + CI18N::get("uiNewTitleBold"));
+				}
 			}
 			else
 			{
@@ -614,7 +625,7 @@ void CSkillManager::checkTitleUnblocked(CHARACTER_TITLE::ECharacterTitle i, bool
 			}
 
 			// Update title combo box
-			CAHManager::getInstance()->runActionHandler("title_init_combobox", NULL);
+			CAHManager::getInstance()->runActionHandler("title_init_combobox", nullptr);
 		}
 	}
 }
@@ -844,6 +855,11 @@ void CSkillManager::tryToUnblockTitleFromCult(bool show_message)
 // ***************************************************************************
 void CSkillManager::unblockTitleFromServer(CHARACTER_TITLE::ECharacterTitle ct)
 {
+	if ((uint)ct >= CHARACTER_TITLE::NB_CHARACTER_TITLE)
+	{
+		nlwarning("server tries to unblock title %u, out of %u", (uint)ct, (uint)CHARACTER_TITLE::NB_CHARACTER_TITLE);
+		return;
+	}
 	if ( ! isTitleReserved(ct))
 	{
 		nlwarning("server tries to unblock a title that is not reserved");
@@ -1018,6 +1034,11 @@ void CSkillManager::tryToUnblockTitleFromItems(bool show_message)
 // ***************************************************************************
 void CSkillManager::blockTitleFromServer(CHARACTER_TITLE::ECharacterTitle ct)
 {
+	if ((uint)ct >= CHARACTER_TITLE::NB_CHARACTER_TITLE)
+	{
+		nlwarning("server tries to block title %u, out of %u", (uint)ct, (uint)CHARACTER_TITLE::NB_CHARACTER_TITLE);
+		return;
+	}
 	if ( ! isTitleReserved(ct))
 	{
 		nlwarning("server tries to block a title that is not reserved");
@@ -1034,7 +1055,7 @@ void CSkillManager::blockTitleFromServer(CHARACTER_TITLE::ECharacterTitle ct)
 void CSkillManager::setPlayerTitle(const std::string &name)
 {
 	setCurrentTitle(CHARACTER_TITLE::toCharacterTitle(name));
-	CAHManager::getInstance()->runActionHandler("title_init_combobox", NULL);
+	CAHManager::getInstance()->runActionHandler("title_init_combobox", nullptr);
 }
 
 
@@ -1050,10 +1071,10 @@ void CSkillManager::setPlayerTitle(const std::string &name)
 class CHandlerTitleInit: public IActionHandler
 {
 public:
-	virtual void execute(CCtrlBase * /* pCaller */, const string &/* Params */)
+	virtual void execute(CCtrlBase * /* pCaller */, const string &/* Params */) NL_OVERRIDE
 	{
 		CInterfaceManager *pIM = CInterfaceManager::getInstance();
-		CAHManager::getInstance()->runActionHandler("title_combobox_button", NULL);
+		CAHManager::getInstance()->runActionHandler("title_combobox_button", nullptr);
 
 		// Setup UI:TITLE from current title
 		CSkillManager *pSM = CSkillManager::getInstance();
@@ -1076,7 +1097,7 @@ REGISTER_ACTION_HANDLER( CHandlerTitleInit, "title_init_combobox");
 class CHandlerTitleButton: public IActionHandler
 {
 public:
-	virtual void execute(CCtrlBase * /* pCaller */, const string &/* Params */)
+	virtual void execute(CCtrlBase * /* pCaller */, const string &/* Params */) NL_OVERRIDE
 	{
 		CSkillManager *pSM = CSkillManager::getInstance();
 		// Try to unblock titles without showing the new title message
@@ -1087,7 +1108,7 @@ public:
 
 		CInterfaceManager *pIM = CInterfaceManager::getInstance();
 		CDBGroupComboBox *pCB = dynamic_cast<CDBGroupComboBox*>(CWidgetManager::getInstance()->getElementFromId(GROUP_TITLE_COMBO));
-		if (pCB != NULL)
+		if (pCB != nullptr)
 		{
 			pCB->resetTexts();
 			pSM->_UIUnblockedTitles.clear();
@@ -1097,7 +1118,7 @@ public:
 				{
 					string titleStr = CHARACTER_TITLE::toString((CHARACTER_TITLE::ECharacterTitle)i);
 					bool womenTitle = (UserEntity && UserEntity->getGender() == GSGENDER::female);
-					const char *s = CStringManagerClient::getTitleLocalizedName(titleStr, womenTitle);
+					string s = CStringManagerClient::getTitleLocalizedName(titleStr, womenTitle);
 					pCB->addText(s);
 					pSM->_UIUnblockedTitles.push_back((CHARACTER_TITLE::ECharacterTitle)i);
 				}
@@ -1112,14 +1133,14 @@ REGISTER_ACTION_HANDLER( CHandlerTitleButton, "title_combobox_button");
 class CHandlerTitleChanged: public IActionHandler
 {
 public:
-	virtual void execute(CCtrlBase * /* pCaller */, const string &/* Params */)
+	virtual void execute(CCtrlBase * /* pCaller */, const string &/* Params */) NL_OVERRIDE
 	{
 		CSkillManager *pSM = CSkillManager::getInstance();
 		uint8 nNewTitle = 0;
 
 		CInterfaceManager *pIM = CInterfaceManager::getInstance();
 		CDBGroupComboBox *pCB = dynamic_cast<CDBGroupComboBox*>(CWidgetManager::getInstance()->getElementFromId(GROUP_TITLE_COMBO));
-		if (pCB == NULL) return;
+		if (pCB == nullptr) return;
 		if ((pCB->getSelection() < 0) || (pCB->getSelection() >= (sint32)pSM->_UIUnblockedTitles.size())) return;
 
 		nNewTitle = (uint8)pSM->_UIUnblockedTitles[pCB->getSelection()];

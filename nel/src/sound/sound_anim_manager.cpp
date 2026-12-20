@@ -1,6 +1,9 @@
 // NeL - MMORPG Framework <http://dev.ryzom.com/projects/nel/>
 // Copyright (C) 2010  Winch Gate Property Limited
 //
+// This source file has been modified by the following contributors:
+// Copyright (C) 2023  Jan BOON (Kaetemi) <jan.boon@kaetemi.be>
+//
 // This program is free software: you can redistribute it and/or modify
 // it under the terms of the GNU Affero General Public License as
 // published by the Free Software Foundation, either version 3 of the
@@ -27,13 +30,13 @@ using namespace NLMISC;
 
 namespace NLSOUND {
 
-CSoundAnimManager*	CSoundAnimManager::_Instance = 0;
+CSoundAnimManager*	CSoundAnimManager::_Instance = nullptr;
 
 // ********************************************************
 
 CSoundAnimManager::CSoundAnimManager(NLSOUND::UAudioMixer* mixer) : _Mixer(mixer)
 {
-	if (_Instance != 0)
+	if (_Instance != nullptr)
 	{
 		throw Exception("Duplicate instanciation of CSoundAnimManager singleton");
 	}
@@ -46,7 +49,7 @@ CSoundAnimManager::CSoundAnimManager(NLSOUND::UAudioMixer* mixer) : _Mixer(mixer
 
 CSoundAnimManager::~CSoundAnimManager()
 {
-	if (_Instance == NULL)
+	if (_Instance == nullptr)
 		return;
 	/*
 	set<CSoundAnimPlayer*>::iterator iter;
@@ -60,7 +63,7 @@ CSoundAnimManager::~CSoundAnimManager()
 	_Players.clear();
 	*/
 
-	_Instance = NULL;
+	_Instance = nullptr;
 }
 
 // ********************************************************
@@ -96,7 +99,7 @@ TSoundAnimId CSoundAnimManager::loadAnimation(std::string& name)
 
 	CSoundAnimation* anim = _Animations[id];
 
-	if (anim == NULL)
+	if (anim == nullptr)
 		return CSoundAnimationNoId;
 
 	anim->setFilename(filename);
@@ -134,7 +137,7 @@ TSoundAnimId CSoundAnimManager::createAnimation(std::string& name)
 CSoundAnimation* CSoundAnimManager::findAnimation(std::string& name)
 {
 	TSoundAnimMap::iterator iter = _IdMap.find(name.c_str());
-	return (iter == _IdMap.end())? 0 : _Animations[(*iter).second];
+	return (iter == _IdMap.end())? nullptr : _Animations[(*iter).second];
 }
 
 // ********************************************************
@@ -178,7 +181,10 @@ TSoundAnimPlayId CSoundAnimManager::playAnimation(TSoundAnimId id, float time, C
 }
 */
 
-struct TFindId : std::unary_function<TSoundAnimMap::value_type, bool>
+struct TFindId 
+#ifndef NL_CPP17
+	: std::unary_function<TSoundAnimMap::value_type, bool>
+#endif
 {
 	TSoundAnimId	Id;
 

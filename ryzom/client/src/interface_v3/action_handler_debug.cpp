@@ -74,7 +74,7 @@ void	endMovieShooting();
 // ***************************************************************************
 class CAHDisplayInfos : public IActionHandler
 {
-	void execute(CCtrlBase * /* pCaller */, const std::string &/* params */)
+	void execute(CCtrlBase * /* pCaller */, const std::string &/* params */) NL_OVERRIDE
 	{
 		// can only be used by devs and CSR or in local mode
 #if FINAL_VERSION
@@ -193,7 +193,7 @@ class CAHProfileTexture : public IActionHandler
 			log.displayRawNL("********* TEXTURE PROFILE **********");
 			for(uint i=0;i<res.size();i++)
 			{
-				log.displayRawNL(res[i].c_str());
+				log.displayRawNL("%s", res[i].c_str());
 			}
 			log.displayRawNL("************************************");
 		}

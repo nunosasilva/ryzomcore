@@ -23,10 +23,11 @@
  *   - fogOrPpl (on/off): fogOrPpl=0 for UI/sky (no ecPos/fog/PPL code).
  *     fogOrPpl=1 for world geometry where fog and PPL are runtime-gated
  *     via nlFogEnabled and nlNumPerPixelLights uniforms. Free split.
- *   - Cubemap (has any vs none): sampler2D vs samplerCube is a static GLSL
- *     type. Only Specular shader uses cubemaps, always a separate material
- *     group. In the cube variant, sampler1 is declared as samplerCube.
- *     Free split.
+ *   - Cubemap (none, stage 1, stage 0): sampler2D vs samplerCube is a static
+ *     GLSL type. The Specular shader reads its cubemap on stage 1, always a
+ *     separate material group; a plain material may read one on stage 0 (the
+ *     projection pass of the water envmap). The cube variant declares that
+ *     stage's sampler as samplerCube (see MegaCubeVariants). Free split.
  *   - Specular separate (on/off): Whether VP outputs specularColor varying.
  *     Mega VP always outputs it; user VPs may not. Free split.
  *   - tableUBO (on/off): Whether lights are read from NlLightTable UBO with
@@ -38,7 +39,7 @@
  *     fogOrPpl=1 (needs ecPos varying). Uses nlClipPlaneMask and clipPlane0-5
  *     from camera UBO or individual uniforms. Free split.
  *
- *   Result: m_MegaPP[fogOrPpl][cube][specular][ppClip][tableUBO] (max 20 base variants)
+ *   Result: m_MegaPP[fogOrPpl][cube][specular][ppClip][tableUBO] (max 30 base variants)
  *
  *   FOLDS (uniform-controlled branching — zero GPU cost):
  *   - Shader type (Normal/UserColor/Specular/LightMap): 4 short paths in
@@ -80,91 +81,11 @@ static const char *s_LightFacAccess[8] = {
 	"nlLightFactors45.x", "nlLightFactors45.y", "nlLightFactors45.z", "nlLightFactors45.w"
 };
 
-static bool identifierIsUsed(const std::string &src, const char *name)
+void megaPPGenerate(std::string &result, bool fogOrPpl, int cube, bool specular, bool ppClip, bool tableUBO, bool cameraUBO, bool objectUBO, bool materialUBO, bool linked = false)
 {
-	const std::string n(name);
-	size_t at = 0;
-	while ((at = src.find(n, at)) != std::string::npos)
-	{
-		const bool leftOk = at == 0 || !(isalnum((unsigned char)src[at - 1]) || src[at - 1] == '_');
-		const size_t after = at + n.size();
-		const bool rightOk = after >= src.size() || !(isalnum((unsigned char)src[after]) || src[after] == '_');
-		if (leftOk && rightOk)
-			return true;
-		at = after;
-	}
-	return false;
-}
+	// The stage whose sampler is a samplerCube (see MegaCubeVariants), -1 for none
+	const int cubeStage = (cube == 1) ? 1 : ((cube == 2) ? 0 : -1);
 
-/** Declare exactly the varyings the generated body reads.
-
-	`src` still contains the marker line emitted where the declarations belong; the marker is
-	replaced by the declaration list. Order and locations follow the original scheme so the SSO
-	locations keep matching what the vertex programs write.
-*/
-static std::string emitUsedVaryings(const std::string &src)
-{
-	const char *marker = "//@@NLPPVARYINGS linked=";
-	const size_t mPos = src.find(marker);
-	if (mPos == std::string::npos)
-		return src;
-
-	// mode flag -> the SSO build needs layout(location)
-	const size_t flagPos = mPos + strlen(marker);
-	const bool linked = src[flagPos] == '1';
-	const size_t mEnd = src.find("@@", flagPos) + 2;
-	const size_t lineEnd = src.find('\n', mEnd);
-
-	// The body is everything that is not the marker line; asking about identifiers from the
-	// whole source would match the declarations themselves once they are inserted.
-	const std::string body = src.substr(0, mPos) + src.substr(lineEnd + 1);
-
-	std::string decls;
-	for (int i = Weight; i < NumOffsets; ++i)
-	{
-		if (i == PrimaryColor || i == SecondaryColor)
-			continue; // never varyings: the VP may skip them
-		const char *name = g_AttribNames[i];
-		if (!identifierIsUsed(body, name))
-			continue;
-		if (!linked)
-			decls += "layout(location = " + NLMISC::toString(i) + ") ";
-		decls += std::string("smooth in vec4 ") + name + ";\n";
-	}
-	// The three PPL/fog slots replace generic ones above; declare them only when read.
-	struct { const char *name; int location; } specials[] = {
-		{ "ecPos",       VaryingLocationEcPos },        // never a varying slot of its own
-		{ "vertexColor", VaryingLocationVertexColor },
-		{ "worldPos",    VaryingLocationWorldPos }
-	};
-	for (uint i = 0; i < sizeof(specials) / sizeof(specials[0]); ++i)
-	{
-		if (!identifierIsUsed(body, specials[i].name))
-			continue;
-		if (!linked)
-			decls += "layout(location = " + NLMISC::toString(specials[i].location) + ") ";
-		decls += std::string("smooth in vec4 ") + specials[i].name + ";\n";
-	}
-	struct { const char *name; int location; } colors[] = {
-		{ "diffuseColor",  VaryingLocationDiffuseColor },
-		{ "specularColor", VaryingLocationSpecularColor }
-	};
-	for (uint i = 0; i < sizeof(colors) / sizeof(colors[0]); ++i)
-	{
-		if (!identifierIsUsed(body, colors[i].name))
-			continue;
-		if (!linked)
-			decls += "layout(location = " + NLMISC::toString(colors[i].location) + ") ";
-		decls += std::string("smooth in vec4 ") + colors[i].name + ";\n";
-	}
-
-	std::string out = src;
-	out.replace(mPos, lineEnd - mPos, decls);
-	return out;
-}
-
-void megaPPGenerate(std::string &result, bool fogOrPpl, bool cube, bool specular, bool ppClip, bool tableUBO, bool cameraUBO, bool objectUBO, bool materialUBO, bool linked = false)
-{
 	// Object UBO implies camera UBO
 	if (objectUBO) { cameraUBO = true; }
 	// ppClip implies fogOrPpl (needs ecPos varying)
@@ -198,21 +119,49 @@ void megaPPGenerate(std::string &result, bool fogOrPpl, bool cube, bool specular
 	ss << "out vec4 fragColor;" << std::endl;
 	ss << std::endl;
 
-	// Varying inputs are emitted by the post-pass at the end of this function, which declares
-	// exactly the ones the generated body reads. Declaring the whole vertex format cost this
-	// driver up to 8 unused vec4 slots per variant (measured: 14-15 declared, 6-9 read), and
-	// GL 3.3 core only guarantees 16 VP->PP varying locations. Deriving the list from the body
-	// itself is what keeps it from drifting: whatever the body references is declared, and
-	// nothing else can be.
-	// layout(location) qualifiers are required for SSO (glsl330f) and allowed in linked
-	// glsl300esf, so the post-pass needs to know which mode it is in.
-	ss << "//@@NLPPVARYINGS linked=" << (int)linked << "@@" << std::endl;
+	// Varying inputs (all declared unconditionally)
+	// layout(location) qualifiers required for SSO (glsl330f), not allowed for linked (glsl300esf)
+	for (int i = Weight; i < NumOffsets; ++i)
+	{
+		if (i == PrimaryColor || i == SecondaryColor)
+			continue;
+		if (fogOrPpl && i == VaryingLocationVertexColor)
+			continue; // Slot used by vertexColor
+		if (fogOrPpl && i == VaryingLocationWorldPos)
+			continue; // Slot used by worldPos
+		if (!linked)
+			ss << "layout(location = " << i << ") ";
+		ss << "smooth in vec4 " << g_AttribNames[i] << ";" << std::endl;
+	}
+	ss << std::endl;
+
+	if (fogOrPpl)
+	{
+		if (!linked)
+			ss << "layout(location = " << VaryingLocationEcPos << ") ";
+		ss << "smooth in vec4 ecPos;" << std::endl;
+		if (!linked)
+			ss << "layout(location = " << VaryingLocationVertexColor << ") ";
+		ss << "smooth in vec4 vertexColor;" << std::endl;
+		if (!linked)
+			ss << "layout(location = " << VaryingLocationWorldPos << ") ";
+		ss << "smooth in vec4 worldPos;" << std::endl;
+	}
+	if (!linked)
+		ss << "layout(location = " << VaryingLocationDiffuseColor << ") ";
+	ss << "smooth in vec4 diffuseColor;" << std::endl;
+	if (specular)
+	{
+		if (!linked)
+			ss << "layout(location = " << VaryingLocationSpecularColor << ") ";
+		ss << "smooth in vec4 specularColor;" << std::endl;
+	}
 	ss << std::endl;
 
 	// Samplers
 	for (int i = 0; i < MEGA_PP_MAX_SAMPLERS; ++i)
 	{
-		if (cube && i == 1)
+		if (i == cubeStage)
 			ss << "uniform samplerCube sampler" << i << ";" << std::endl;
 		else
 			ss << "uniform sampler2D sampler" << i << ";" << std::endl;
@@ -301,6 +250,7 @@ void megaPPGenerate(std::string &result, bool fogOrPpl, bool cube, bool specular
 					ss << "uniform int nlLightIndex" << i << ";" << std::endl;
 					ss << "uniform float nlLightFactor" << i << ";" << std::endl;
 				}
+				ss << "uniform int nlAttenuationInFactors;" << std::endl;
 			}
 			if (!materialUBO)
 			{
@@ -432,12 +382,6 @@ void megaPPGenerate(std::string &result, bool fogOrPpl, bool cube, bool specular
 	if (fogOrPpl)
 	{
 		ss << "vec4 applyFog(vec4 col) {" << std::endl;
-		// NeL eye space is X=right, Y=INTO THE SCREEN, Z=up: the view matrix is built
-		// with columns (right, viewDirection, up) - see the sample camera in
-		// nel/samples/3d/landscape/main.cpp (jj = target-eye is the SECOND column).
-		// So the fog depth is ecPos.y, NOT ecPos.z (GL convention would be -z). setupFog
-		// start/end are WORLD-UNIT eye distances (legacy: glFogf(GL_FOG_START, start)
-		// at driver_opengl.cpp:1504), so z here is in world units too.
 		ss << "  float z = abs(ecPos.y / ecPos.w);" << std::endl;
 		ss << "  float fogFactor;" << std::endl;
 		ss << "  if (nlFogMode == 1) fogFactor = clamp(exp(-fogDensity * z), 0.0, 1.0);" << std::endl;
@@ -472,7 +416,8 @@ void megaPPGenerate(std::string &result, bool fogOrPpl, bool cube, bool specular
 		ss << "    attnFactor = 1.0 / (constAttn + linAttn * d + quadAttn * d * d);" << std::endl;
 		ss << "    if (lightMode == " << (int)CLight::SpotLight << ") {" << std::endl;
 		ss << "      float sd = dot(-lightDir, normalize(spotDir));" << std::endl;
-		ss << "      attnFactor *= (sd >= spotCutoff) ? pow(sd, spotExp) : 0.0;" << std::endl;
+		// the spot factor of fixed-function OpenGL, max(dot, 0) ^ exponent (see megaVPGenerate)
+		ss << "      attnFactor *= (sd >= spotCutoff) ? (spotExp > 0.0 ? pow(max(sd, 0.0), spotExp) : 1.0) : 0.0;" << std::endl;
 		ss << "    }" << std::endl;
 		ss << "  }" << std::endl;
 		ss << "  float diff = max(0.0, dot(lightDir, wsNormal));" << std::endl;
@@ -522,7 +467,9 @@ void megaPPGenerate(std::string &result, bool fogOrPpl, bool cube, bool specular
 
 		if (tableUBO)
 		{
-			// Table PPL: light data from nlLights[idx] UBO
+			// Table PPL: light data from nlLights[idx] UBO. The factors may hold the attenuation of the
+			// point and spot lights by distance and cone: then they are lit as point lights without attenuation
+			ss << "    bool attInFactors = nlAttenuationInFactors != 0;" << std::endl;
 			for (int i = 0; i < NL_OPENGL3_MAX_LIGHT; ++i)
 			{
 				const char *idxAccess = objectUBO ? s_LightIdxAccess[i] : nullptr;
@@ -539,11 +486,17 @@ void megaPPGenerate(std::string &result, bool fogOrPpl, bool cube, bool specular
 					ss << "        float factor = " << facAccess << ";" << std::endl;
 				else
 					ss << "        float factor = nlLightFactor" << i << ";" << std::endl;
-				ss << "        computeLightPP(li.mode, li.dirOrPos," << std::endl;
+				ss << "        int mode = li.mode;" << std::endl;
+				ss << "        vec3 attn = vec3(li.constAttn, li.linAttn, li.quadAttn);" << std::endl;
+				ss << "        if (attInFactors && mode != " << (int)CLight::DirectionalLight << ") {" << std::endl;
+				ss << "          mode = " << (int)CLight::PointLight << ";" << std::endl;
+				ss << "          attn = vec3(1.0, 0.0, 0.0);" << std::endl;
+				ss << "        }" << std::endl;
+				ss << "        computeLightPP(mode, li.dirOrPos," << std::endl;
 				ss << "          li.diffuse * factor * pplMatDiff," << std::endl;
 				ss << "          li.specular * factor * " << matSpecStr << "," << std::endl;
 				ss << "          " << matShinStr << "," << std::endl;
-				ss << "          li.constAttn, li.linAttn, li.quadAttn," << std::endl;
+				ss << "          attn.x, attn.y, attn.z," << std::endl;
 				ss << "          li.spotDir, li.spotCutoff, li.spotExp," << std::endl;
 				ss << "          wsNormal, wsPos, eyeDir, pzbCameraPos," << std::endl;
 				ss << "          pplDiff, pplSpecAccum);" << std::endl;
@@ -615,8 +568,10 @@ void megaPPGenerate(std::string &result, bool fogOrPpl, bool cube, bool specular
 				else
 					ss << "      tc = texCoord0.st;" << std::endl;
 				ss << "    } else {" << std::endl;
-				// Non-lightmap: use texCoordN, fallback to texCoord0
-				ss << "      tc = ((nlVertexFormat & NL_PP_TEXCOORD" << std::min(i, (int)IDRV_MAT_MAXTEXTURES - 1) << "_FLAG) != 0) ? texCoord" << i << ".st : texCoord0.st;" << std::endl;
+				// Non-lightmap: the coordinates of the stage, as the vertex program gives them: those the stage is
+				// routed to, or generated, or for a vertex buffer without them the default (0, 0, 0, 1) through the
+				// texture matrix, as the fixed function texture units of legacy OpenGL and Direct3D have them
+				ss << "      tc = texCoord" << i << ".st;" << std::endl;
 				ss << "    }" << std::endl;
 			}
 		}
@@ -631,7 +586,7 @@ void megaPPGenerate(std::string &result, bool fogOrPpl, bool cube, bool specular
 		}
 
 		// Sample
-		if (cube && i == 1)
+		if (i == cubeStage)
 			ss << "    texel" << i << " = texture(sampler" << i << ", texCoord" << i << ".stp);" << std::endl;
 		else
 			ss << "    texel" << i << " = texture(sampler" << i << ", tc);" << std::endl;
@@ -670,13 +625,13 @@ void megaPPGenerate(std::string &result, bool fogOrPpl, bool cube, bool specular
 		ss << "      if (prevEMBM) {" << std::endl;
 		if (i < IDRV_MAT_MAXTEXTURES)
 		{
-			ss << "        vec2 rtc = ((nlVertexFormat & NL_PP_TEXCOORD" << i << "_FLAG) != 0) ? texCoord" << i << ".st : texCoord0.st;" << std::endl;
+			ss << "        vec2 rtc = texCoord" << i << ".st;" << std::endl;
 		}
 		else
 		{
 			ss << "        vec2 rtc = texCoord0.st;" << std::endl;
 		}
-		if (cube && i == 1)
+		if (i == cubeStage)
 			ss << "        t" << i << " = texture(sampler" << i << ", vec3(rtc + embmOfs, 0.0));" << std::endl;
 		else
 			ss << "        t" << i << " = texture(sampler" << i << ", rtc + embmOfs);" << std::endl;
@@ -727,11 +682,12 @@ void megaPPGenerate(std::string &result, bool fogOrPpl, bool cube, bool specular
 		ss << "      if (" << i << " < lastStage && (nlTextureActive & " << (1 << i) << ") != 0)" << std::endl;
 		ss << "        lmAccum += texel" << i << " * constant" << i << ";" << std::endl;
 	}
-	// Last stage is diffuse texture
+	// Last stage is diffuse texture. The lightmaps of the pass with the vertex lighting are summed up to white, as the
+	// texture stages of legacy OpenGL sum them
 	for (int i = 0; i < MEGA_PP_MAX_SAMPLERS; ++i)
 	{
 		ss << "      if (lastStage == " << i << ") {" << std::endl;
-		ss << "        fragColor.rgb = texel" << i << ".rgb * nlLightMapScale * (fragColor.rgb + lmAccum.rgb);" << std::endl;
+		ss << "        fragColor.rgb = texel" << i << ".rgb * nlLightMapScale * clamp(fragColor.rgb + lmAccum.rgb, 0.0, 1.0);" << std::endl;
 		ss << "        fragColor.a = texel" << i << ".a;" << std::endl;
 		ss << "      }" << std::endl;
 	}
@@ -757,14 +713,9 @@ void megaPPGenerate(std::string &result, bool fogOrPpl, bool cube, bool specular
 
 	ss << "}" << std::endl;
 
-	result = emitUsedVaryings(ss.str());
+	result = ss.str();
 }
 
-
-/** True if `name` occurs in `src` as a whole identifier (not as part of a longer one).
-
-	Used by the varying post-pass below: substring matching alone would count `normalize(` as
-	a read of `normal`. */
 } /* anonymous namespace */
 
 bool CDriverGL3::initMegaPixelPrograms()
@@ -777,6 +728,7 @@ bool CDriverGL3::initMegaPixelPrograms()
 	int activePPClip = m_PPClipPlanes ? 1 : 0;
 
 #ifdef __EMSCRIPTEN__
+	// clang-format off
 	{
 		int ppCount = 0;
 		for (int linked = 0; linked < 2; ++linked)
@@ -784,7 +736,7 @@ bool CDriverGL3::initMegaPixelPrograms()
 			if (!linked && !m_SupportSSO) continue;
 			if (linked && !m_LinkedMegaShaders) continue;
 			for (int fogOrPpl = 0; fogOrPpl < 2; ++fogOrPpl)
-			for (int cube = 0; cube < 2; ++cube)
+			for (int cube = 0; cube < MegaCubeVariants; ++cube)
 			for (int specular = 0; specular < 2; ++specular)
 			for (int ppClip = 0; ppClip < 2; ++ppClip)
 			for (int tableUBO = 0; tableUBO < 2; ++tableUBO)
@@ -796,17 +748,18 @@ bool CDriverGL3::initMegaPixelPrograms()
 				if (tableUBO && !fogOrPpl) continue;
 				if (objectUBO && !cameraUBO) continue;
 				if (objectUBO && !tableUBO && fogOrPpl) continue;
+				if (linked && (tableUBO != (fogOrPpl ? 1 : 0) || !cameraUBO || !objectUBO || !materialUBO)) continue;
 				if (!m_BuildUnusedPrograms)
 				{
 					if (ppClip && !m_PPClipPlanes) continue;
-					if (linked) { if (tableUBO != (fogOrPpl ? 1 : 0) || !cameraUBO || !objectUBO || !materialUBO) continue; }
-					else { if (tableUBO != (fogOrPpl ? activeTableUBO : 0) || cameraUBO != activeCameraUBO || objectUBO != activeObjectUBO || materialUBO != activeMaterialUBO) continue; }
+					if (!linked && (tableUBO != (fogOrPpl ? activeTableUBO : 0) || cameraUBO != activeCameraUBO || objectUBO != activeObjectUBO || materialUBO != activeMaterialUBO)) continue;
 				}
 				ppCount++;
 			}
 		}
 		EM_ASM({ window.nlBeginTask('Compiling pixel shaders', $0); }, ppCount);
 	}
+	// clang-format on
 #endif
 
 	for (int linked = 0; linked < 2; ++linked)
@@ -818,7 +771,7 @@ bool CDriverGL3::initMegaPixelPrograms()
 
 		for (int fogOrPpl = 0; fogOrPpl < 2; ++fogOrPpl)
 		{
-			for (int cube = 0; cube < 2; ++cube)
+			for (int cube = 0; cube < MegaCubeVariants; ++cube)
 			{
 				for (int specular = 0; specular < 2; ++specular)
 				{
@@ -849,31 +802,22 @@ bool CDriverGL3::initMegaPixelPrograms()
 										if (objectUBO && !tableUBO && fogOrPpl)
 											continue;
 
-										// Skip variants that won't be selected at runtime
-										if (!m_BuildUnusedPrograms)
-										{
-											// ppClip=1 is never selected when m_PPClipPlanes is off
-											if (ppClip && !m_PPClipPlanes) continue;
-											if (linked)
-											{
-												// Linked programs are always fully UBO-backed;
-												// ensure the all-UBO variant is built.
-												// tableUBO folds to 0 when !fogOrPpl (no lighting code).
-												if (tableUBO != (fogOrPpl ? 1 : 0)) continue;
-												if (!cameraUBO || !objectUBO || !materialUBO) continue;
-											}
-											else
-											{
-												// tableUBO folds to 0 when !fogOrPpl (no lighting code).
-												if (tableUBO != (fogOrPpl ? activeTableUBO : 0)) continue;
-												if (cameraUBO != activeCameraUBO) continue;
-												if (objectUBO != activeObjectUBO) continue;
-												if (materialUBO != activeMaterialUBO) continue;
-											}
-										}
+										// Linked programs are always fully UBO-backed: a variant with
+										// other uniforms cannot be one (compileProgram refuses it).
+										// tableUBO folds to 0 when !fogOrPpl (no lighting code).
+										if (linked && (tableUBO != (fogOrPpl ? 1 : 0) || !cameraUBO || !objectUBO || !materialUBO))
+											continue;
+
+										// Skip variants that won't be selected at runtime, unless all
+										// are built (IDriver::DiagnosticAllPrograms)
+										// ppClip=1 is never selected when m_PPClipPlanes is off
+										const bool used = !(ppClip && !m_PPClipPlanes)
+										    && (linked || (tableUBO == (fogOrPpl ? activeTableUBO : 0) && cameraUBO == activeCameraUBO && objectUBO == activeObjectUBO && materialUBO == activeMaterialUBO));
+										if (!used && !m_BuildUnusedPrograms)
+											continue;
 
 										std::string result;
-										megaPPGenerate(result, fogOrPpl != 0, cube != 0, specular != 0, ppClip != 0, tableUBO != 0, cameraUBO != 0, objectUBO != 0, materialUBO != 0, linked != 0);
+										megaPPGenerate(result, fogOrPpl != 0, cube, specular != 0, ppClip != 0, tableUBO != 0, cameraUBO != 0, objectUBO != 0, materialUBO != 0, linked != 0);
 
 										CPixelProgram *pp = new CPixelProgram();
 										IProgram::CSource *src = new IProgram::CSource();
@@ -888,16 +832,19 @@ bool CDriverGL3::initMegaPixelPrograms()
 
 										nldebug("GL3: Compile '%s'", src->DisplayName.c_str());
 
+										m_LastProgramError.clear();
 										if (!compilePixelProgram(pp))
 										{
-											nlwarning("GL3: Mega PP compilation failed (%s)", src->DisplayName.c_str());
+											if (!used)
+											{
+												nlwarning("GL3: Mega PP compilation failed (%s), a variant this context never selects: left out", src->DisplayName.c_str());
+												delete pp;
+												continue;
+											}
+											m_CombinedProgramName = src->DisplayName;
+											m_CombinedProgramError = m_LastProgramError.empty() ? (src->DisplayName + " was refused before it was compiled (see the log above)") : m_LastProgramError;
 											delete pp;
-											// Same rule as the vertex loop: while testing every
-											// variant, an unbuildable combination is reported and
-											// skipped; for selectable variants it fails the init.
-											if (!m_BuildUnusedPrograms)
-												return false;
-											continue;
+											return false;
 										}
 #ifdef __EMSCRIPTEN__
 										EM_ASM({ window.nlStepTask('Compiling pixel shaders'); });
@@ -952,8 +899,7 @@ bool CDriverGL3::setupMegaPixelProgram()
 	}
 	int ppClip = m_VPBuiltinCurrent.PPClipPlane ? 1 : 0;
 	int fogOrPpl = (m_VPBuiltinCurrent.Fog || pplActive || ppClip) ? 1 : 0;
-	// Cube variant: any cubemap in the material's sampler modes
-	int cube = (matDrv->PPBuiltin.TexSamplerMode != 0) ? 1 : 0;
+	int cube = getMegaCubeVariant(matDrv->PPBuiltin.Shader, matDrv->PPBuiltin.TexSamplerMode);
 	int specular = m_VPSpecularOutput ? 1 : 0;
 	int tableUBO = (m_UseMegaLightTableUBO || m_UseMegaObjectUBO) ? 1 : 0;
 	int cameraUBO = (m_UseMegaCameraUBO || m_UseMegaObjectUBO) ? 1 : 0;
@@ -970,8 +916,14 @@ bool CDriverGL3::setupMegaPixelProgram()
 	m_ProgramUsesObjectUBO[PixelProgram] = objectUBO;
 	m_ProgramUsesMaterialUBO[PixelProgram] = materialUBO;
 
+	// The separable variant: setupDisplay built every one the context selects, or refused the display
 	CPixelProgram *pp = m_MegaPP[0][fogOrPpl][cube][specular][ppClip][tableUBO][cameraUBO][objectUBO][materialUBO];
-	nlassert(pp);
+	if (!pp)
+	{
+		warnMissingMegaProgram(NLMISC::toString("Mega PP (linked=0, fogOrPpl=%d, cube=%d, spec=%d, ppClip=%d, tableUBO=%d, cam=%d, obj=%d, mat=%d)",
+		    fogOrPpl, cube, specular, ppClip, tableUBO, cameraUBO, objectUBO, materialUBO));
+		return false;
+	}
 
 	if (!activePixelProgram(pp, true))
 		return false;
@@ -983,6 +935,30 @@ bool CDriverGL3::setupMegaPixelProgram()
 void CDriverGL3::setupMegaPPUniforms()
 {
 	// All mega PP uniforms are uploaded by setupUniforms(PixelProgram).
+}
+
+int CDriverGL3::getMegaCubeVariant(CMaterial::TShader shader, uint64 texSamplerMode)
+{
+	// Sampler modes take two bits per stage
+	const uint64 stage0Cube = SamplerCube;
+	const uint64 stage1Cube = SamplerCube << 2;
+	// A UserColor material holds its texture on stages 0 and 1, and the program reads it once, on stage 0
+	if (shader == CMaterial::UserColor)
+		texSamplerMode &= ~stage1Cube;
+	if ((texSamplerMode & ~(stage0Cube | stage1Cube)) != 0
+	    || ((texSamplerMode & stage0Cube) != 0 && (texSamplerMode & stage1Cube) != 0))
+	{
+		if (!m_MegaCubeStageReported)
+		{
+			m_MegaCubeStageReported = true;
+			nlwarning("GL3: A material reads cube textures that the mega shaders cannot sample (sampler modes 0x%04x): they read one cube texture, on stage 0 or 1 (reported once)", (uint)texSamplerMode);
+		}
+	}
+	if ((texSamplerMode & stage1Cube) != 0)
+		return 1;
+	if ((texSamplerMode & stage0Cube) != 0)
+		return 2;
+	return 0;
 }
 
 } // NLDRIVERGL3

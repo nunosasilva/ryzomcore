@@ -93,10 +93,59 @@ if ! command -v cmake >/dev/null 2>&1; then
 	exit 1
 fi
 
-if [ ! -f "${EXTERNAL_PATH}/lib/libz.a" ]; then
-	echo ">>> External dependencies not found under ${EXTERNAL_PATH}, building them first..."
-	"${SCRIPT_DIR}/build-externals.sh"
+# Always run: it skips every dependency that is already built, so this only
+# costs time when one is missing, and a dependency added later (OpenAL Soft,
+# 2026-12) also reaches checkouts whose externals were built before.
+echo ">>> Checking external dependencies under ${EXTERNAL_PATH}..."
+"${SCRIPT_DIR}/build-externals.sh"
+
+# True when version $1 >= $2 (numeric major.minor[.patch]), as in
+# build-externals.sh.
+version_ge()
+{
+	local IFS=.
+	local a=($1) b=($2) i x y
+	for i in 0 1 2; do
+		x="${a[$i]:-0}"
+		y="${b[$i]:-0}"
+		[ "$x" -gt "$y" ] && return 0
+		[ "$x" -lt "$y" ] && return 1
+	done
+	return 0
+}
+
+# OpenAL. build-externals.sh builds a static OpenAL Soft for a deployment
+# target of 10.14 or later, and only installs its headers below that.
+# - static: only for a driver that can link it. core4's
+#   nel/src/sound/driver/openal/CMakeLists.txt defines AL_ALEXT_PROTOTYPES for
+#   a static OPENAL_LIBRARY; the older driver defines its own alGenEffects,
+#   ... pointers in ext_al.cpp, which collide with the library's functions.
+#   A static library does not bring the frameworks of its CoreAudio backend:
+#   they go through LDFLAGS, which nel.cmake folds into the linker flags (it
+#   overwrites CMAKE_EXE_LINKER_FLAGS, like CMAKE_CXX_FLAGS).
+# - headers: core4 below 10.14. OpenAL Soft's headers (its <efx.h>, which
+#   needs its own al.h/alc.h) with Apple's OpenAL.framework at run time.
+# - framework: the older driver, Apple's OpenAL.framework and headers as
+#   before; the include dir is given so CMake cannot pick OpenAL Soft's al.h
+#   from the externals instead.
+OPENAL_DRIVER_CMAKE="${REPO_ROOT}/nel/src/sound/driver/openal/CMakeLists.txt"
+OPENAL_FRAMEWORK_HEADERS="${SDK_PATH}/System/Library/Frameworks/OpenAL.framework/Headers"
+if grep -q AL_ALEXT_PROTOTYPES "${OPENAL_DRIVER_CMAKE}" && version_ge "${MACOS_DEPLOYMENT_TARGET}" 10.14 && [ -f "${EXTERNAL_PATH}/lib/libopenal.a" ]; then
+	OPENAL_MODE=static
+	OPENAL_CMAKE_ARGS=(-DOPENAL_INCLUDE_DIR="${EXTERNAL_PATH}/include/AL" -DOPENAL_LIBRARY="${EXTERNAL_PATH}/lib/libopenal.a")
+	export LDFLAGS="${LDFLAGS:+${LDFLAGS} }-framework AudioToolbox -framework AudioUnit -framework ApplicationServices -framework CoreAudio"
+elif grep -q AL_ALEXT_PROTOTYPES "${OPENAL_DRIVER_CMAKE}"; then
+	if [ ! -f "${EXTERNAL_PATH}/include/AL/efx.h" ]; then
+		echo "ERROR: ${EXTERNAL_PATH}/include/AL/efx.h not found (OpenAL Soft headers, see build-externals.sh)." >&2
+		exit 1
+	fi
+	OPENAL_MODE=headers
+	OPENAL_CMAKE_ARGS=(-DOPENAL_INCLUDE_DIR="${EXTERNAL_PATH}/include/AL")
+else
+	OPENAL_MODE=framework
+	OPENAL_CMAKE_ARGS=(-DOPENAL_INCLUDE_DIR="${OPENAL_FRAMEWORK_HEADERS}")
 fi
+echo ">>> OpenAL: ${OPENAL_MODE}"
 
 mkdir -p "${BUILD_DIR}"
 
@@ -107,6 +156,10 @@ mkdir -p "${BUILD_DIR}"
 # actually get a flag through to the compiler. libc++ must be explicit:
 # below a 10.9 deployment target clang defaults to libstdc++, which recent
 # SDKs no longer ship (nel.cmake only adds it for non-Xcode generators).
+# CMake's own compiler check (at PROJECT(), before nel.cmake) only sees the
+# -DCMAKE_CXX_FLAGS below, so CXXFLAGS is passed there too: without it, a
+# fresh build dir with a 10.8 target (old-arch build) links the check against
+# libstdc++ and fails with "ld: library not found for -lstdc++".
 export CXXFLAGS="-stdlib=libc++"
 
 # A configure rewrites config.h (BUILD_DATE), recompiling the files that
@@ -115,8 +168,29 @@ export CXXFLAGS="-stdlib=libc++"
 # covers everything that feeds the cmake command below, including this
 # script itself, so changing any of it reconfigures. A cached DESCRIBE would
 # override the build-time value, so it also forces a configure that drops it.
+# The OpenGL3 driver is built (Driver3D = "OpenGL3"), but Auto takes the classic OpenGL driver on macOS: with
+# OpenGL 4.1 at most there is no buffer storage, and the per-buffer mode of the OpenGL3 driver is slower there.
+# The configuration tool (RyzomConfiguration in the bundle, which Ryztart
+# starts): built with the client when build-externals.sh built Qt 6 (not on
+# the old-arch VM). Qt 6.8 runs from macOS 12 on: the tool is built for that
+# version (QT_MACOS_MIN, also for crash_report), the client keeps its own.
+QT6_PREFIX="${EXTERNAL_PATH}/qt6"
+CMAKE_PREFIX="${EXTERNAL_PATH}"
+QT_CMAKE_ARGS=(-DWITH_QT5=OFF -DWITH_QT6=OFF)
+if [ -f "${QT6_PREFIX}/lib/cmake/Qt6/Qt6Config.cmake" ]; then
+	echo ">>> Qt 6 found (${QT6_PREFIX}): the configuration tool is built"
+	CMAKE_PREFIX="${EXTERNAL_PATH};${QT6_PREFIX}"
+	# LIBRESOLV: Qt Network looks for libresolv with find_library, and with
+	# WITH_STATIC_EXTERNAL nel.cmake lets it find only .a files; the SDK has a
+	# libresolv.tbd only (without it: no Qt::Network, CMake error on
+	# crash_report, which is built whenever Qt is on).
+	QT_CMAKE_ARGS=(-DWITH_QT5=OFF -DWITH_QT6=ON -DQT_MACOS_MIN=12.0 "-DLIBRESOLV=${SDK_PATH}/usr/lib/libresolv.tbd")
+else
+	echo ">>> No Qt 6 under ${QT6_PREFIX}: no configuration tool in this build"
+fi
+
 CONFIGURE_SIGNATURE_FILE="${BUILD_DIR}/.configure_signature"
-CONFIGURE_SIGNATURE="${RYZOM_CLIENT_TYPE}|${MACOS_ARCHITECTURES}|${MACOS_DEPLOYMENT_TARGET}|${CXXFLAGS}|${EXTERNAL_PATH}|${STEAM_DIR:-}|$(shasum -a 256 "${BASH_SOURCE[0]}" | cut -d' ' -f1)"
+CONFIGURE_SIGNATURE="${RYZOM_CLIENT_TYPE}|${MACOS_ARCHITECTURES}|${MACOS_DEPLOYMENT_TARGET}|${CXXFLAGS}|${EXTERNAL_PATH}|${STEAM_DIR:-}|${OPENAL_MODE}|${LDFLAGS:-}|${QT_CMAKE_ARGS[*]}|$(shasum -a 256 "${BASH_SOURCE[0]}" | cut -d' ' -f1)"
 NEED_CONFIGURE=0
 if [ "${FORCE_CONFIGURE:-0}" = "1" ] \
 	|| [ ! -f "${BUILD_DIR}/CMakeCache.txt" ] \
@@ -125,8 +199,26 @@ if [ "${FORCE_CONFIGURE:-0}" = "1" ] \
 	NEED_CONFIGURE=1
 fi
 
+# The list of the files of ryzom-core (names only, git ls-files) also
+# configures again when it changed (2026-12-13): ryzom-core lists its sources
+# with FILE(GLOB ...) without CONFIGURE_DEPENDS, so Xcode alone never sees a
+# new or removed .cpp (left out, the link fails). An edit of a file does not
+# change the list.
+SOURCE_FILES_FILE="${BUILD_DIR}/.source_files"
+SOURCE_FILES_SIGNATURE="$( (git -C "${REPO_ROOT}" ls-files 2>/dev/null || true) | shasum -a 256 | cut -d' ' -f1)"
+if [ "${SOURCE_FILES_SIGNATURE}" != "$(cat "${SOURCE_FILES_FILE}" 2>/dev/null)" ]; then
+	NEED_CONFIGURE=1
+fi
+
 if [ "${NEED_CONFIGURE}" = "1" ]; then
 echo ">>> Configuring with CMake..."
+# LIBXML2_STATIC_DEPENDENCIES: core4's CMakeLists.txt needs the libraries the
+# static libxml2 links against and otherwise asks pkg-config for them. This
+# script empties PKG_CONFIG_LIBDIR/PKG_CONFIG_PATH (see above), so on a Mac
+# without pkg-config the configure stops, and one with MacPorts/Homebrew
+# pkg-config may answer with a foreign libxml-2.0.pc. Our libxml2 is built
+# without iconv, ICU and lzma (build-externals.sh): `nm -u` shows it needs only
+# zlib and libSystem (2026-12-12). Older branches ignore the variable.
 cmake -S "${REPO_ROOT}" -B "${BUILD_DIR}" \
 	-GXcode \
 	-Wno-deprecated \
@@ -134,7 +226,8 @@ cmake -S "${REPO_ROOT}" -B "${BUILD_DIR}" \
 	-DCMAKE_OSX_ARCHITECTURES="${MACOS_ARCHITECTURES}" \
 	-DCMAKE_OSX_DEPLOYMENT_TARGET=${MACOS_DEPLOYMENT_TARGET} \
 	-DCMAKE_SYSTEM_IGNORE_PATH="${CMAKE_SYSTEM_IGNORE_PATH}" \
-	-DCMAKE_PREFIX_PATH="${EXTERNAL_PATH}" \
+	-DCMAKE_PREFIX_PATH="${CMAKE_PREFIX}" \
+	"${QT_CMAKE_ARGS[@]}" \
 	-DWITH_RYZOM_CLIENT=ON \
 	-DWITH_RYZOM_LIVE=ON \
 	-DFINAL_VERSION=${FINAL_VERSION} \
@@ -154,6 +247,7 @@ cmake -S "${REPO_ROOT}" -B "${BUILD_DIR}" \
 	-DZLIB_INCLUDE_DIR="${EXTERNAL_PATH}/include" \
 	-DLIBXML2_LIBRARY="${EXTERNAL_PATH}/lib/libxml2.a" \
 	-DLIBXML2_INCLUDE_DIR="${EXTERNAL_PATH}/include/libxml2" \
+	-DLIBXML2_STATIC_DEPENDENCIES="${EXTERNAL_PATH}/lib/libz.a;m" \
 	-DPNG_LIBRARY="${EXTERNAL_PATH}/lib/libpng16.a" \
 	-DPNG_PNG_INCLUDE_DIR="${EXTERNAL_PATH}/include" \
 	-DGIF_LIBRARY="${EXTERNAL_PATH}/lib/libgif.a" \
@@ -172,6 +266,7 @@ cmake -S "${REPO_ROOT}" -B "${BUILD_DIR}" \
 	-DLUABIND_DIR="${EXTERNAL_PATH}" \
 	-DCURL_INCLUDE_DIR="${EXTERNAL_PATH}/include" \
 	-DCURL_LIBRARY="${EXTERNAL_PATH}/lib/libcurl.a" \
+	"${OPENAL_CMAKE_ARGS[@]}" \
 	-DWITH_PCH=OFF \
 	-DWITH_SYMBOLS=ON \
 	-DWITH_UNIX_STRUCTURE=OFF \
@@ -181,12 +276,14 @@ cmake -S "${REPO_ROOT}" -B "${BUILD_DIR}" \
 	-DWITH_SSE3=OFF \
 	-DWITH_STATIC=ON \
 	-DWITH_STATIC_DRIVERS=ON \
+	-DWITH_DRIVER_OPENGL3=ON \
 	-UDESCRIBE \
 	-DCMAKE_C_FLAGS="-Wno-everything" \
-	-DCMAKE_CXX_FLAGS="-Wno-everything" \
+	-DCMAKE_CXX_FLAGS="${CXXFLAGS} -Wno-everything" \
 	-DCMAKE_XCODE_ATTRIBUTE_GCC_WARN_INHIBIT_ALL_WARNINGS=YES \
 	-DCMAKE_XCODE_ATTRIBUTE_ENABLE_USER_SCRIPT_SANDBOXING=NO
 echo "${CONFIGURE_SIGNATURE}" >"${CONFIGURE_SIGNATURE_FILE}"
+echo "${SOURCE_FILES_SIGNATURE}" >"${SOURCE_FILES_FILE}"
 else
 	echo ">>> Existing CMake configuration found, skipping reconfigure (FORCE_CONFIGURE=1 to force one)."
 fi

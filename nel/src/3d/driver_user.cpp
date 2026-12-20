@@ -96,13 +96,20 @@ void					UDriver::setMatrixMode2D43()
 // ***************************************************************************
 UDriver					*UDriver::createDriver(uintptr_t windowIcon, bool direct3d, emptyProc exitFunc)
 {
-	return new CDriverUser (windowIcon, direct3d ? CDriverUser::Direct3d:CDriverUser::OpenGl, exitFunc);
+	return createDriver(windowIcon, direct3d ? UDriver::Direct3d : UDriver::OpenGl, exitFunc);
 }
 
 // ***************************************************************************
 UDriver					*UDriver::createDriver(uintptr_t windowIcon, TDriver driver, emptyProc exitFunc)
 {
-	return new CDriverUser (windowIcon, (CDriverUser::TDriver)driver, exitFunc);
+	CDriverUser *driverUser = new CDriverUser (windowIcon, (CDriverUser::TDriver)driver, exitFunc);
+	// the driver asked for is not in this build or cannot be loaded
+	if (!driverUser->getDriver())
+	{
+		delete driverUser;
+		return nullptr;
+	}
+	return driverUser;
 }
 
 // ***************************************************************************
@@ -133,32 +140,43 @@ CDriverUser::CDriverUser (uintptr_t windowIcon, TDriver driver, emptyProc exitFu
 	NL3D::init3d();
 
 	_Driver = nullptr;
+	_WindowInit= false;
 
-	// Create/Init Driver.
+	// Create/Init Driver. A driver that is not in this build (static drivers) or whose library cannot be
+	// loaded leaves _Driver null: UDriver::createDriver() then returns null, so that the application can
+	// choose another driver or say so, instead of stopping on an assert
+	try
+	{
 #if defined(NL_OS_WINDOWS)
-	if (driver == Direct3d)
-		_Driver= CDRU::createD3DDriver();
+		if (driver == Direct3d)
+			_Driver= CDRU::createD3DDriver();
 #endif
 
-	if (!_Driver && driver == OpenGl)
-		_Driver= CDRU::createGlDriver();
+		if (!_Driver && driver == OpenGl)
+			_Driver= CDRU::createGlDriver();
 
-	if (!_Driver && driver == OpenGlEs)
-		_Driver= CDRU::createGlEsDriver();
+		if (!_Driver && driver == OpenGlEs)
+			_Driver= CDRU::createGlEsDriver();
 
-	if( !_Driver && driver == OpenGl3 )
-		_Driver = CDRU::createGl3Driver();
+		if( !_Driver && driver == OpenGl3 )
+			_Driver = CDRU::createGl3Driver();
 
-	if( !_Driver && driver == OpenGlEs3 )
-		_Driver = CDRU::createGlEs3Driver();
+		if( !_Driver && driver == OpenGlEs3 )
+			_Driver = CDRU::createGlEs3Driver();
+	}
+	catch (const EDru &e)
+	{
+		nlwarning("3D: The driver %u cannot be created: %s", (uint)driver, e.what());
+		_Driver = nullptr;
+	}
 
-	if( !_Driver && driver == Vulkan )
-		_Driver = CDRU::createVkDriver();
+	if (!_Driver)
+	{
+		nlwarning("3D: The driver %u is not available in this build", (uint)driver);
+		return;
+	}
 
-	nlassert(_Driver);
 	_Driver->init (windowIcon, exitFunc);
-
-	_WindowInit= false;
 
 	// Init of VBuffers/PBs for 2D/3D interface.
 	_VBFlat.setVertexFormat(CVertexBuffer::PositionFlag);
@@ -378,6 +396,13 @@ void CDriverUser::showWindow(bool show)
 }
 
 // ***************************************************************************
+void CDriverUser::setWindowActivation(bool activate)
+{
+	NL3D_HAUTO_UI_DRIVER;
+	_Driver->setWindowActivation(activate);
+}
+
+// ***************************************************************************
 void			CDriverUser::release()
 {
 	NL3D_HAUTO_UI_DRIVER;
@@ -421,6 +446,22 @@ bool			CDriverUser::isActive()
 	return _Driver->isActive();
 }
 
+// ***************************************************************************
+bool			CDriverUser::isWindowMinimized() const
+{
+	NL3D_HAUTO_UI_DRIVER;
+
+	return _Driver->isWindowMinimized();
+}
+
+// ***************************************************************************
+void			CDriverUser::restoreWindow()
+{
+	NL3D_HAUTO_UI_DRIVER;
+
+	_Driver->restoreWindow();
+}
+
 
 // ***************************************************************************
 nlWindow		CDriverUser::getDisplay ()
@@ -428,6 +469,22 @@ nlWindow		CDriverUser::getDisplay ()
 	NL3D_HAUTO_UI_DRIVER;
 
 	return _Driver->getDisplay ();
+}
+
+// ***************************************************************************
+void			CDriverUser::setMinimizedWindowPictureSupplied(bool supplied)
+{
+	NL3D_HAUTO_UI_DRIVER;
+
+	_Driver->setMinimizedWindowPictureSupplied(supplied);
+}
+
+// ***************************************************************************
+bool			CDriverUser::isMinimizedWindowPictureWanted() const
+{
+	NL3D_HAUTO_UI_DRIVER;
+
+	return _Driver->isMinimizedWindowPictureWanted();
 }
 
 
@@ -1323,6 +1380,18 @@ void			CDriverUser::drawWiredQuad (float xcenter, float ycenter, float radius, C
 UDriver::TMessageBoxId	CDriverUser::systemMessageBox (const char* message, const char* title, TMessageBoxType type, TMessageBoxIcon icon)
 {
 
+	// a window that is not activated has no message box either: it would take the focus on the desktop shown, or switch
+	// the screen to the desktop of the window (setWindowActivation). The message goes to the log, with the answer
+	// that changes nothing.
+	if (!_Driver->getWindowActivation())
+	{
+		static const TMessageBoxId s_Answers[] = { okId, cancelId, noId, ignoreId, cancelId, cancelId };
+		static const char *const s_Names[] = { "ok", "cancel", "no", "ignore", "cancel", "cancel" };
+		uint answer = (uint)type < sizeof(s_Answers) / sizeof(s_Answers[0]) ? (uint)type : 0;
+		nlwarning("Message box '%s', not shown as the window is not activated, answered %s: %s", title ? title : "", s_Names[answer], message ? message : "");
+		return s_Answers[answer];
+	}
+
 	IDriver::TMessageBoxId		dret;
 	IDriver::TMessageBoxType	dtype= (IDriver::TMessageBoxType)(uint32)type;
 	IDriver::TMessageBoxIcon	dicon= (IDriver::TMessageBoxIcon)(uint32)icon;
@@ -1360,7 +1429,8 @@ void			CDriverUser::clearBuffers(CRGBA col)
 	NL3D_HAUTO_CLEAR_DRIVER;
 
 	_Driver->clear2D(col);
-	_Driver->clearDepthStencil();
+	_Driver->clearZBuffer();
+	_Driver->clearStencilBuffer();
 }
 // ***************************************************************************
 void			CDriverUser::swapBuffers()
@@ -1830,7 +1900,7 @@ bool CDriverUser::supportGPUSkinning() const
 {
 	NL3D_HAUTO_UI_DRIVER
 
-	return _Driver->supportGPUSkinning();
+	return _Driver->supportVertexProgram(CVertexProgram::glsl3vi) && _Driver->supportLargeUBOArrays();
 }
 
 // ***************************************************************************
@@ -1839,6 +1909,14 @@ bool CDriverUser::supportLargeUBOArrays() const
 	NL3D_HAUTO_UI_DRIVER
 
 	return _Driver->supportLargeUBOArrays();
+}
+
+// ***************************************************************************
+void CDriverUser::getDriverReport(CDriverReport &report)
+{
+	NL3D_HAUTO_UI_DRIVER
+
+	_Driver->getDriverReport(report);
 }
 
 // ***************************************************************************
@@ -1895,6 +1973,13 @@ bool CDriverUser::isLost() const
 {
 	NL3D_HAUTO_UI_DRIVER
 	return _Driver->isLost();
+}
+
+// ***************************************************************************
+bool CDriverUser::flushTextureUploads()
+{
+	NL3D_HAUTO_UI_DRIVER
+	return _Driver->flushTextureUploads();
 }
 
 // ***************************************************************************
@@ -1981,9 +2066,6 @@ bool CDriverUser::stretchRect(UScene * scene, class UTexture & srcUText, NLMISC:
 	if(!_Driver->stretchRect(srcText, srcRect, destText, destRect))
 	{
 		setRenderTarget(destUText, 0, 0, destRect.Width, destRect.Height);
-		// A render target is stretched over its whole surface; the previous
-		// sub-viewport must not leak into the destination.
-		setViewport(CViewport());
 
 		// init quad
 		NLMISC::CQuadUV		quad;

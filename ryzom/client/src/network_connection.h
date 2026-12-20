@@ -3,7 +3,7 @@
 //
 // This source file has been modified by the following contributors:
 // Copyright (C) 2013  Laszlo KIS-ADAM (dfighter) <dfighter1985@gmail.com>
-// Copyright (C) 2015-2020  Jan BOON (Kaetemi) <jan.boon@kaetemi.be>
+// Copyright (C) 2015-2023  Jan BOON (Kaetemi) <jan.boon@kaetemi.be>
 //
 // This program is free software: you can redistribute it and/or modify
 // it under the terms of the GNU Affero General Public License as
@@ -40,6 +40,8 @@
 #include <nel/misc/vectord.h>
 #include <nel/misc/md5.h>
 
+#include "quic_connection.h"
+#include "game_share/datagram_lateness.h"
 #include "time_client.h"
 #include "game_share/entity_types.h"
 #include "property_decoder.h"
@@ -79,7 +81,7 @@ H_AUTO_DECL ( RZ_Client_Network_Connection_Set_Reference_Position )
 
 //#define MEASURE_FE_SENDING
 
-extern const char * ConnectionStateCStr [9];
+extern const char *ConnectionStateCStr[10];
 
 
 /**
@@ -316,7 +318,7 @@ public:
 	/**
 	 * Sets the callback called when	a generic impulse comes
 	 */
-	void			setImpulseCallback(TImpulseCallback callback, void *argument = NULL);
+	void			setImpulseCallback(TImpulseCallback callback, void *argument = nullptr);
 
 	//@}
 
@@ -511,14 +513,30 @@ public:
 	/// Get local IP address
 	const NLNET::CInetAddress&	getAddress()
 	{
-		return _Connection.localAddr();
+		return m_Connection.localAddr(); // FIXME: QUIC
 	}
 
 	/// Get socket
 	NLNET::CUdpSock&			getConnection()
 	{
-		return _Connection.UdpSock;
+		return m_Connection.UdpSock; // FIXME: QUIC
 	}
+
+	/// Get the QUIC connection, to tell why it could not be established
+	const CQuicConnection&		getQuicConnection() const
+	{
+		return m_QuicConnection;
+	}
+
+	/// What the connection to the frontend is made of
+	enum TTransport
+	{
+		TransportNone, ///< there is no connection
+		TransportUdp, ///< UDP, not encrypted
+		TransportQuicDatagrams, ///< QUIC, datagrams only (protocol level ryzomcore/4.1)
+		TransportQuicStreams ///< QUIC, datagrams and streams (protocol level ryzomcore/4.2)
+	};
+	TTransport					transport() const;
 
 	/// Get userId
 	uint32						getUserId()
@@ -561,18 +579,30 @@ public:
 protected:
 	/// The current state of the connection
 	TConnectionState			_ConnectionState;
+	bool						m_LoginNextAddress;
 
 	/// Connection Quality check
 	bool						_ConnectionQuality;
 
 	/// The address of the frontend service
 	std::string					_FrontendAddress;
+	NLNET::CInetHost			_FrontendHost;
+	size_t						_FrontendHostIndex;
 
 	/// The cookie for the login service
 	NLNET::CLoginCookie			_LoginCookie;
 
 	/// The UDP connection to the frontend
-	NLNET::CUdpSimSock			_Connection;
+	NLNET::CUdpSimSock			m_Connection;
+
+	/// The QUIC connection to the frontend
+	CQuicConnection				m_QuicConnection;
+
+	/// How late the datagrams of the frontend arrive (protocol level ryzomcore/4.2), which the client reports
+	CDatagramLateness			m_DatagramLateness;
+	
+	/// Whether to use QUIC or not
+	bool						m_UseQuic;
 
 	/// The receive buffer
 	uint32						_ReceiveBuffer[65536];
@@ -804,7 +834,13 @@ protected:
 	void						updateSmoothServerTick();
 	// @}
 
+	// clang-format off
 	void						reinit();
+
+	/// Reset the data of the session but keep the connection, for going back to the character selection on it after
+	/// quit() (the frontend's limbo mode); reinit() also resets the connection
+	void						resetSession();
+	// clang-format on
 
 private:
 
@@ -815,6 +851,7 @@ private:
 	/// Builds the CBitMemStream from the next incoming packet
 	bool						buildStream(NLMISC::CBitMemStream &msgin);
 
+	// clang-format off
 	/// @name Client automaton states and actions
 	//@{
 
@@ -835,6 +872,10 @@ private:
 	void						receiveNormalMessage(NLMISC::CBitMemStream &msgin);
 	void						sendNormalMessage();
 	bool						stateConnected();
+	/// Receive the datagrams in the Connected state, returns true if the state changed
+	bool						receiveConnectedDatagrams();
+	/// Give the messages that arrived on the streams of a QUIC connection to the impulse callback (Connected state)
+	void						dispatchStreamRecords();
 	CLFECOMMON::TPacketNumber	_LastReceivedAck;
 	uint						_NormalPacketsReceived;
 
@@ -860,12 +901,14 @@ private:
 	uint32						_QuitId;
 	bool						_ReceivedAckQuit;
 	NLMISC::TTime				_LatestQuitTime;
+	NLMISC::TTime				m_QuitTime; // when quit() was called, for QuitTimeOut
 
 	//
 	void						reset();
 	void						initTicks();
 
 	//@}
+	// clang-format on
 
 	//
 	bool						decodeHeader(NLMISC::CBitMemStream &msgin, bool checkMessageNumber = true);

@@ -1,5 +1,5 @@
 // Ryzom - MMORPG Framework <http://dev.ryzom.com/projects/ryzom/>
-// Copyright (C) 2010  Winch Gate Property Limited
+// Copyright (C) 2010-2021  Winch Gate Property Limited
 //
 // This source file has been modified by the following contributors:
 // Copyright (C) 2013  Laszlo KIS-ADAM (dfighter) <dfighter1985@gmail.com>
@@ -83,7 +83,7 @@ std::string CVerfiyRightRtScenarioError::toString() const
 		type = None;
 	}
 
-	std::string typeStr( typeTrad[static_cast<uint>(Type)]);
+	std::string typeStr( typeTrad[static_cast<uint>(type)]);
 
 	return NLMISC::toString("Type: '%s' '%s'  : Package: '%s' needed: %d, user: %d)", typeStr.c_str(), Name.c_str(), Package.c_str(), Level, CharLevel );
 
@@ -147,7 +147,7 @@ void CRingAccess::init()
 		xmlNodePtr entitiesAccess = input.getRootNode();
 		xmlNodePtr entityAccess = input.getFirstChildNode(entitiesAccess, "entityAccess");
 
-		while (entityAccess != 0)
+		while (entityAccess != nullptr)
 		{
 
 			// island name

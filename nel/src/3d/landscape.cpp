@@ -193,6 +193,8 @@ CLandscape::CLandscape() :
 
 	// Init far lighting with White/black
 	setupStaticLight (CRGBA(255,255,255), CRGBA(0,0,0), 1.f);
+	// Default: the light on the ground is not scaled at render
+	m_LightScale = 1.f;
 	// Default material for pointLights
 	_PointLightDiffuseMaterial= CRGBA::White;
 
@@ -250,6 +252,9 @@ CLandscape::CLandscape() :
 	_ULNearPixelsToUpdate= 0;
 	_ULRootNearPatch = nullptr;
 	_ULNearCurrentTessBlockId= 0;
+	// Default: no lighting pass asked (isUpdateLightingComplete() true).
+	_ULFarPixelsToComplete= 0;
+	_ULNearPixelsToComplete= 0;
 
 
 	// Dynamic Lighting.
@@ -580,29 +585,16 @@ void			CLandscape::setDriver(IDriver *drv)
 		_Driver= drv;
 
 		// Does the driver support VertexShader???
-		// Use exactly the same predicate as CLandscapeVBAllocator::updateDriver(): the
-		// landscape programs exist both as nelvp and as hand-written GLSL/UBO twins, so a
-		// driver that can take a UBO can run them even when nelvp is unavailable (the
-		// Vulkan white-horizon workaround). If the two predicates disagree, the allocator
-		// builds the VP vertex layout while the fill takes the non-VP branch, and the
-		// lightmap pass reads the unwritten GeomInfo/TEX2 attribute (black landscape).
-		const bool vpNotEmulated = !_Driver->isVertexProgramEmulated();
-		const bool nelvpOk = vpNotEmulated && _Driver->supportVertexProgram(CVertexProgram::nelvp);
-		_VertexShaderOk = vpNotEmulated && (nelvpOk || _Driver->supportBuiltinUBO());
+		// only if VP supported by GPU.
+		_VertexShaderOk = (!_Driver->isVertexProgramEmulated() && (
+			_Driver->supportVertexProgram(CVertexProgram::nelvp)
+			// || _Driver->supportVertexProgram(CVertexProgram::glsl330v) // TODO_VP_GLSL
+			));
+
 
 		// Does the driver has sufficient requirements for Vegetable???
 		// only if VP supported by GPU, and Only if max vertices allowed.
-		// Vegetables are still nelvp-only: vegetablevb_allocator.cpp:112 hard-asserts
-		// supportVertexProgram(nelvp). Keep them on the narrow predicate until the lit
-		// passes have a UBO variant (the wind tree already has one,
-		// meshvp_wind_tree.cpp:446).
-		// The hard cap is 512000 now, but the gate keeps the legacy 65530
-		// minimum so old GL2/NV (65535) and D3D devices do not lose vegetation.
-		const uint32 driverMaxVertices= _Driver->getMaxVerticesByVertexBufferHard();
-		_DriverOkForVegetable = nelvpOk && (driverMaxVertices>=(uint32)NL3D_LANDSCAPE_VEGETABLE_MIN_AGP_VERTEX);
-		const uint32 unlitHardCap= driverMaxVertices < (uint32)NL3D_LANDSCAPE_VEGETABLE_MAX_AGP_VERTEX_UNLIT
-			? driverMaxVertices : (uint32)NL3D_LANDSCAPE_VEGETABLE_MAX_AGP_VERTEX_UNLIT;
-		_VegetableManager->setMaxVertexInBufferHard(unlitHardCap);
+		_DriverOkForVegetable = _VertexShaderOk && (_Driver->getMaxVerticesByVertexBufferHard()>=(uint)NL3D_LANDSCAPE_VEGETABLE_MAX_AGP_VERTEX_MAX);
 
 		// Enable unsynchronized write mode if VP and triple-buffered frame pipeline are available.
 		bool unsyncMode = _VertexShaderOk && _Driver->isTripleBufferPipelined();
@@ -749,10 +741,7 @@ void			CLandscape::refine(const CVector &refineCenter)
 		CLandscapeVegetableBlock	*vegetBlock= _VegetableBlockList.begin();
 		for(;vegetBlock != nullptr; vegetBlock= (CLandscapeVegetableBlock*)vegetBlock->Next)
 		{
-			// Most blocks stay in the same distance bucket every frame; skip the
-			// call (and its instance-group work) when the bucket cannot change.
-			if (!vegetBlock->isInCurrentDistanceType(refineCenter))
-				vegetBlock->update(refineCenter, _VegetableManager);
+			vegetBlock->update(refineCenter, _VegetableManager);
 		}
 
 		// update lighting for vegetables
@@ -875,6 +864,10 @@ void			CLandscape::updateGlobalsAndLockBuffers (const CVector &refineCenter)
 
 	// PZBModelPosition
 	CLandscapeGlobals::PZBModelPosition= _PZBModelPosition;
+
+	// The light scale, as a diffuse color
+	uint8 lightScale = (uint8)(m_LightScale * 255.f + 0.5f);
+	CLandscapeGlobals::LightScaleColor.set(lightScale, lightScale, lightScale, 255);
 
 	// VB Allocators.
 	CLandscapeGlobals::CurrentFar0VBAllocator= &_Far0VB;
@@ -1247,6 +1240,15 @@ void			CLandscape::render(const CVector &refineCenter, const CVector &frontVecto
 	unlockBuffers(true);
 
 
+	// The light scale (see setLightScale()) is the diffuse color of the vertices, which the tile and
+	// far materials modulate their texture with when the light is scaled. With a VertexProgram the diffuse color
+	// is a constant of the program. Without, it is the color of the materials, and the color of the vertices in
+	// the Far1 VB (see CPatch::computeGeomorphAlphaFar1VertexListVB()).
+	bool scaleLight = m_LightScale < 1.f;
+	TileMaterial.setColor(CLandscapeGlobals::LightScaleColor);
+	FarMaterial.setColor(CLandscapeGlobals::LightScaleColor);
+
+
 	// If VertexShader enabled, setup VertexProgram Constants.
 	if (_VertexShaderOk)
 	{
@@ -1269,32 +1271,11 @@ void			CLandscape::render(const CVector &refineCenter, const CVector &frontVecto
 			for (uint i = 0; i < nbvp; ++i)
 			{
 				CVertexProgramLandscape *program = vb.getVP(i);
-				CVertexProgramLandscapeUBO *uboProgram = vb.getUBOVP(i);
-				if (program || uboProgram)
+				if (program)
 				{
 					// activate the program to set the uniforms in the program state for all programs
 					// note: when uniforms are driver state, the indices must be the same across programs
 					vb.activateVP(i);
-
-					if (uboProgram)
-					{
-						// UBO path (GL3): the landscape data goes to the NlLandscape
-						// UBO. The modelViewProjection matrix and the projection
-						// basis are read by the shader from the builtin NlModel/NlCamera
-						// UBOs, and fog is computed per fragment by the mega pixel
-						// program, so only the landscape specific data is uploaded.
-						CUniformBuffer *ub = vb.getUBOBuffer();
-						nlassert(ub);
-						const CLandscapeVBAllocator::CLandscapeUBOOffsets &off =
-							CLandscapeVBAllocator::uboOffsets();
-						ub->lock();
-						ub->set(off.RefineCenter, refineCenter);
-						ub->set(off.TileDist, NLMISC::CVector2f(CLandscapeGlobals::TileDistFarSqr, CLandscapeGlobals::OOTileDistDeltaSqr));
-						ub->set(off.PZBModelPosition, _PZBModelPosition);
-						ub->unlock();
-						driver->bindUniformBuffer(UBBindingVertexProgram, ub);
-						continue;
-					}
 
 					// c[0..3] take the ModelViewProjection Matrix.
 					driver->setUniformMatrix(IDriver::VertexProgram, program->getUniformIndex(CProgramIndex::ModelViewProjection), IDriver::ModelViewProjection, IDriver::Identity);
@@ -1304,6 +1285,8 @@ void			CLandscape::render(const CVector &refineCenter, const CVector &frontVecto
 					driver->setUniform3f(IDriver::VertexProgram, program->idx().RefineCenter, refineCenter);
 					// c[6] take info for Geomorph trnasition to TileNear.
 					driver->setUniform2f(IDriver::VertexProgram, program->idx().TileDist, CLandscapeGlobals::TileDistFarSqr, CLandscapeGlobals::OOTileDistDeltaSqr);
+					// c[7] take the light scale, the diffuse color of the vertices
+					driver->setUniform4f(IDriver::VertexProgram, program->idx().LightScale, m_LightScale, m_LightScale, m_LightScale, 1);
 					// c[10] take the fog vector.
 					driver->setUniformFog(IDriver::VertexProgram, program->getUniformIndex(CProgramIndex::Fog));
 					// c[12] take the current landscape Center / delta Pos to apply
@@ -1395,10 +1378,20 @@ void			CLandscape::render(const CVector &refineCenter, const CVector &frontVecto
 		TileMaterial.texEnvOpAlpha(0, CMaterial::Replace);
 		TileMaterial.texEnvArg0Alpha(0, CMaterial::Texture, CMaterial::SrcAlpha);
 		// NB: important to set Replace and not modulate, because in case of VerexProgram enabled,
-		// Diffuse o[COL0] is undefined.
+		// Diffuse o[COL0] is undefined in the lightmap pass, and is the light scale in the others.
 
 		// Copy from stage 0 to stage 1.
 		TileMaterial.setTexEnvMode(1, TileMaterial.getTexEnvMode(0));
+
+		// If the light is scaled, the RGB passes modulate the tile with the diffuse color, which is the
+		// scale. Hence the lightmap pass, which modulates the result, lights a darker tile. The additive pass
+		// is not scaled.
+		if (scaleLight && (passOrder == NL3D_TILE_PASS_RGB0 || passOrder == NL3D_TILE_PASS_RGB1 || passOrder == NL3D_TILE_PASS_RGB2))
+		{
+			// NB: the previous of stage 0 is the diffuse color
+			TileMaterial.texEnvOpRGB(0, CMaterial::Modulate);
+			TileMaterial.texEnvArg1RGB(0, CMaterial::Previous, CMaterial::SrcColor);
+		}
 
 		// setup multitex / blending.
 		if(passOrder==NL3D_TILE_PASS_RGB0)
@@ -1665,6 +1658,18 @@ void			CLandscape::render(const CVector &refineCenter, const CVector &frontVecto
 	FarMaterial.setBlend(false);
 	// set the DLM texture.
 	FarMaterial.setTexture(1, _TextureDLM);
+	// If the light is scaled, modulate the far texture with the diffuse color, which is the scale. The
+	// dynamic lightmap is added after it. Else replace, as a landscape without scale (for Far0 and Far1).
+	if (scaleLight)
+	{
+		// NB: the previous of stage 0 is the diffuse color
+		FarMaterial.texEnvOpRGB(0, CMaterial::Modulate);
+		FarMaterial.texEnvArg1RGB(0, CMaterial::Previous, CMaterial::SrcColor);
+	}
+	else
+	{
+		FarMaterial.texEnvOpRGB(0, CMaterial::Replace);
+	}
 
 	// Render All material RdrPass0.
 	itFar=_TextureFars.begin();
@@ -2961,6 +2966,19 @@ void			CLandscape::setupStaticLight (const CRGBA &diffuse, const CRGBA &ambiant,
 		_LightValue[i].B=uint8(b);
 		_LightValue[i].A=255;
 	}
+
+	// A new static light must reach every patch: ask a full cycle of the incremental lighting, which the caller
+	// paces with setUpdateLightingFrequency(). Until the cycle has run, the patches it has not reached yet keep
+	// the light of before, and the caller should not stop the incremental update (isUpdateLightingComplete()).
+	_ULFarPixelsToComplete= (float)_ULTotalFarPixels;
+	_ULNearPixelsToComplete= (float)_ULTotalNearPixels;
+}
+
+// ***************************************************************************
+void CLandscape::setLightScale(float scale)
+{
+	clamp(scale, 0.f, 1.f);
+	m_LightScale = scale;
 }
 
 // ***************************************************************************
@@ -3454,23 +3472,6 @@ bool		CLandscape::isVegetableActive() const
 }
 
 // ***************************************************************************
-void		CLandscape::setVegetableExtra(bool enable)
-{
-	// A vegetable block caches the bucket bounds of the layout that was active
-	// when it was created. Only login (or a MicroVeget off/on cycle, which
-	// deletes every block first) may change this; warn instead of rebuilding.
-	if(_VegetableManager->getExtra().isEnabled() == enable)
-		return;
-	if(_VegetableBlockList.size() != 0)
-	{
-		nlwarning("VEGETABLE: MicroVegetExtra set to %s while %d vegetable block(s) are alive; "
-			"existing blocks keep the old distance layout until they are recreated (next login)",
-			enable ? "on" : "off", _VegetableBlockList.size());
-	}
-	_VegetableManager->setExtraEnabled(enable);
-}
-
-// ***************************************************************************
 void		CLandscape::loadVegetableTexture(const string &textureFileName)
 {
 	// load the texture in the manager
@@ -3564,8 +3565,10 @@ void		CLandscape::setVegetableDensity(float density)
 				// then recreate vegetable Igs of this patch
 				pa->recreateAllVegetableIgs();
 			}
+
 		}
 	}
+
 }
 
 // ***************************************************************************
@@ -3671,6 +3674,11 @@ void			CLandscape::updateLighting(double time)
 	// compute delta time from last update.
 	float dt= float(_ULTime - _ULPrecTime);
 	_ULPrecTime= _ULTime;
+	// A frame that follows a long stop (a minimized window, a lost device) would touch the whole landscape at once,
+	// and the next draws would upload all of it in one go. The update keeps its gradual pace instead: the pass of
+	// the last setupStaticLight() still completes (it runs until isUpdateLightingComplete()), at the rate the
+	// frames really allow.
+	dt= min(dt, 0.25f);
 
 
 	// If not disabled
@@ -3681,6 +3689,12 @@ void			CLandscape::updateLighting(double time)
 		updateLightingTextureNear(dt * _ULFrequency);
 	}
 
+}
+
+// ***************************************************************************
+bool			CLandscape::isUpdateLightingComplete() const
+{
+	return _ULFarPixelsToComplete <= 0.f && _ULNearPixelsToComplete <= 0.f;
 }
 
 
@@ -3767,10 +3781,13 @@ void			CLandscape::updateLightingTextureFar(float ratio)
 	}*/
 
 	// while there is still some pixels to update.
+	float	pixelsTouched= 0;
 	while(_ULFarPixelsToUpdate > 0 && _ULRootTextureFar)
 	{
 		// update patch (if not null) in the textureFar.
-		_ULFarPixelsToUpdate-= _ULRootTextureFar->touchPatchULAndNext();
+		uint	touched= _ULRootTextureFar->touchPatchULAndNext();
+		_ULFarPixelsToUpdate-= touched;
+		pixelsTouched+= touched;
 
 		// last patch in the texture??
 		if( _ULRootTextureFar->endPatchULTouch() )
@@ -3783,6 +3800,13 @@ void			CLandscape::updateLightingTextureFar(float ratio)
 	}
 
 	// Now, _ULFarPixelsToUpdate should be <=0. (most of the time < 0)
+
+	// what was really touched advances the lighting pass of the last setupStaticLight(). A full cycle of the
+	// textureFars touches exactly _ULTotalFarPixels lumels, hence the pass completes when every patch was
+	// reached once, even if the frames (and with them the update) were missing for a while.
+	_ULFarPixelsToComplete-= pixelsTouched;
+	if(_ULFarPixelsToComplete < 0)
+		_ULFarPixelsToComplete= 0;
 }
 
 
@@ -3796,10 +3820,13 @@ void			CLandscape::updateLightingTextureNear(float ratio)
 
 
 	// while there is still some pixels to update.
+	float	pixelsTouched= 0;
 	while(_ULNearPixelsToUpdate > 0 && _ULRootNearPatch)
 	{
 		// update tessBlock (if lightmap exist for this tessBlock) in the patch.
-		_ULNearPixelsToUpdate-= _ULRootNearPatch->updateTessBlockLighting(_ULNearCurrentTessBlockId);
+		uint	touched= _ULRootNearPatch->updateTessBlockLighting(_ULNearCurrentTessBlockId);
+		_ULNearPixelsToUpdate-= touched;
+		pixelsTouched+= touched;
 		// Next tessBlock to process.
 		_ULNearCurrentTessBlockId++;
 
@@ -3813,6 +3840,11 @@ void			CLandscape::updateLightingTextureNear(float ratio)
 		}
 	}
 
+	// what was really touched advances the lighting pass of the last setupStaticLight(). A full cycle of the
+	// patches touches exactly _ULTotalNearPixels lumels: the tessBlocks without a lightmap are not in the total.
+	_ULNearPixelsToComplete-= pixelsTouched;
+	if(_ULNearPixelsToComplete < 0)
+		_ULNearPixelsToComplete= 0;
 }
 
 

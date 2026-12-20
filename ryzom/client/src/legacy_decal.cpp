@@ -19,7 +19,7 @@
 // along with this program.  If not, see <http://www.gnu.org/licenses/>.
 
 #include "stdpch.h"
-#include "legacy_decal.h"
+#include "decal.h"
 //
 #include "nel/3d/shadow_map.h"
 #include "nel/3d/texture_file.h"
@@ -49,12 +49,12 @@ using namespace NLMISC;
 #define new DEBUG_NEW
 #endif
 
-CLegacyDecalRenderList DecalRenderList;
+CDecalRenderList DecalRenderList;
 
 extern uint	SkipFrame;
 
-NL3D::CVertexBuffer CLegacyDecal::_VB;
-bool CLegacyDecal::_VBInitialized = false;
+NL3D::CVertexBuffer CDecal::_VB;
+bool CDecal::_VBInitialized = false;
 
 
 
@@ -92,7 +92,7 @@ static const char *DecalAttenuationVertexProgramCode =
 	MUL o[COL0].w, v[3].w, R0.w;														\n\
 	END \n";
 
-class CLegacyVertexProgramDecalAttenuation : public CVertexProgram
+class CVertexProgramDecalAttenuation : public CVertexProgram
 {
 public:
 	struct CIdx
@@ -107,7 +107,7 @@ public:
 		// 10
 		uint BlendScale; // 11
 	};
-	CLegacyVertexProgramDecalAttenuation()
+	CVertexProgramDecalAttenuation()
 	{
 		// nelvp
 		{
@@ -126,11 +126,11 @@ public:
 		}
 		// TODO_VP_GLSL
 	}
-	~CLegacyVertexProgramDecalAttenuation()
+	~CVertexProgramDecalAttenuation() NL_OVERRIDE
 	{
 		
 	}
-	virtual void buildInfo()
+	virtual void buildInfo() NL_OVERRIDE
 	{
 		m_Idx.WorldToUV0 = getUniformIndex("worldToUV0");
 		nlassert(m_Idx.WorldToUV0 != std::numeric_limits<uint>::max());
@@ -150,21 +150,21 @@ private:
 	CIdx m_Idx;
 };
 
-static NLMISC::CSmartPtr<CLegacyVertexProgramDecalAttenuation> DecalAttenuationVertexProgram;
+static NLMISC::CSmartPtr<CVertexProgramDecalAttenuation> DecalAttenuationVertexProgram;
 
 
 typedef CShadowPolyReceiver::CRGBAVertex CRGBAVertex;
 
 // ****************************************************************************
-CLegacyDecal::CLegacyDecal()
+CDecal::CDecal()
 {
 	if (!DecalAttenuationVertexProgram)
 	{
-		DecalAttenuationVertexProgram = new CLegacyVertexProgramDecalAttenuation();
+		DecalAttenuationVertexProgram = new CVertexProgramDecalAttenuation();
 	}
 
 	// initialized in render() as depends on scene
-	_ShadowMap = NULL;
+	_ShadowMap = nullptr;
 	_Material.initUnlit();
 	_Diffuse = CRGBA::White;
 	_Emissive = CRGBA::Black;
@@ -207,7 +207,7 @@ CLegacyDecal::CLegacyDecal()
 }
 
 // ****************************************************************************
-void CLegacyDecal::setCustomUVMatrix(bool on, const NLMISC::CMatrix &matrix)
+void CDecal::setCustomUVMatrix(bool on, const NLMISC::CMatrix &matrix)
 {
 	if (_CustomUVMatrix.set(on, matrix))
 	{
@@ -216,7 +216,7 @@ void CLegacyDecal::setCustomUVMatrix(bool on, const NLMISC::CMatrix &matrix)
 }
 
 // ****************************************************************************
-const std::string &CLegacyDecal::getTextureFileName() const
+const std::string &CDecal::getTextureFileName() const
 {
 	CTextureFile *tf = dynamic_cast<CTextureFile *>(_Material.getTexture(0));
 	if (tf) return tf->getFileName();
@@ -225,56 +225,56 @@ const std::string &CLegacyDecal::getTextureFileName() const
 }
 
 // ****************************************************************************
-void CLegacyDecal::setupMaterialColor()
+void CDecal::setupMaterialColor()
 {
 	_Material.texConstantColor(1,  NLMISC::CRGBA(_Emissive.R, _Emissive.G, _Emissive.B, _Diffuse.A));
 }
 
 // ****************************************************************************
-void CLegacyDecal::setEmissive(NLMISC::CRGBA emissive)
+void CDecal::setEmissive(NLMISC::CRGBA emissive)
 {
 	_Emissive = emissive;
 	setupMaterialColor();
 }
 
 // ****************************************************************************
-void CLegacyDecal::setDiffuse(NLMISC::CRGBA diffuse)
+void CDecal::setDiffuse(NLMISC::CRGBA diffuse)
 {
 	_Diffuse = diffuse;
 	setupMaterialColor();
 }
 
 // ****************************************************************************
-CRGBA CLegacyDecal::getDiffuse() const
+CRGBA CDecal::getDiffuse() const
 {
 	return _Diffuse;
 }
 
 // ****************************************************************************
-CLegacyDecal::~CLegacyDecal()
+CDecal::~CDecal()
 {
 	if (_ShadowMap)
 	{
 		delete _ShadowMap;
-		_ShadowMap = NULL;
+		_ShadowMap = nullptr;
 	}
 }
 
 // ****************************************************************************
-void CLegacyDecal::setTexture(const std::string &fileName,   bool clampU,   bool clampV, bool filtered)
+void CDecal::setTexture(const std::string &fileName,   bool clampU,   bool clampV, bool filtered)
 {
 	if (getTextureFileName() != fileName)
 	{
 		CInterfaceManager *im = CInterfaceManager::getInstance();
 		CViewRenderer &vr = *CViewRenderer::getInstance();
 		UTexture *tex = vr.getGlobalTexture(fileName);
-		if (tex != NULL)
+		if (tex != nullptr)
 		{
 			_Material.setTexture(0,  (dynamic_cast<NL3D::CTextureUser *>(tex))->getITexture());
 		}
 		else
 		{
-			_Material.setTexture(0,  fileName.empty() ? NULL : new CTextureFile(fileName));
+			_Material.setTexture(0,  fileName.empty() ? nullptr : new CTextureFile(fileName));
 		}
 		if (_Material.getTexture(0))
 		{
@@ -297,12 +297,12 @@ void CLegacyDecal::setTexture(const std::string &fileName,   bool clampU,   bool
 	}
 	else
 	{
-		_Material.setTexture(1, NULL);
+		_Material.setTexture(1, nullptr);
 	}
 }
 
 // ****************************************************************************
-void CLegacyDecal::setWorldMatrix(const NLMISC::CMatrix &matrix)
+void CDecal::setWorldMatrix(const NLMISC::CMatrix &matrix)
 {
 	float newMat[16];
 	matrix.get(newMat);
@@ -330,7 +330,7 @@ void CLegacyDecal::setWorldMatrix(const NLMISC::CMatrix &matrix)
 }
 
 // ****************************************************************************
-bool CLegacyDecal::clipFront(const NLMISC::CPlane &p) const
+bool CDecal::clipFront(const NLMISC::CPlane &p) const
 {
 	for(uint k = 0; k < 8; ++k)
 	{
@@ -340,7 +340,7 @@ bool CLegacyDecal::clipFront(const NLMISC::CPlane &p) const
 }
 
 // ****************************************************************************
-void CLegacyDecal::setWorldMatrixForArrow(const NLMISC::CVector2f &start,    const NLMISC::CVector2f &end,    float halfWidth)
+void CDecal::setWorldMatrixForArrow(const NLMISC::CVector2f &start,    const NLMISC::CVector2f &end,    float halfWidth)
 {
 	CMatrix matrix;
 	CVector I = CVector(end.x,    end.y,    0.f) - CVector(start.x,    start.y,    0.f);
@@ -351,7 +351,7 @@ void CLegacyDecal::setWorldMatrixForArrow(const NLMISC::CVector2f &start,    con
 }
 
 // ****************************************************************************
-void CLegacyDecal::setWorldMatrixForSpot(const NLMISC::CVector2f &pos,  float radius, float angleInRadians)
+void CDecal::setWorldMatrixForSpot(const NLMISC::CVector2f &pos,  float radius, float angleInRadians)
 {
 	CMatrix matrix;
 	matrix.rotateZ(angleInRadians);
@@ -365,7 +365,7 @@ NLMISC::CVector r2MaskOffset(1.f / 4.f,  1.f / 4.f,  0.f);
 
 
 // ****************************************************************************
-void CLegacyDecal::renderTriCache(NL3D::IDriver &drv,   NL3D::CShadowPolyReceiver &/* receiver */, bool useVertexProgram)
+void CDecal::renderTriCache(NL3D::IDriver &drv,   NL3D::CShadowPolyReceiver &/* receiver */, bool useVertexProgram)
 {
 	if (_TriCache.empty()) return;
 	if (!_VBInitialized)
@@ -379,7 +379,7 @@ void CLegacyDecal::renderTriCache(NL3D::IDriver &drv,   NL3D::CShadowPolyReceive
 	drv.setupModelMatrix(modelMat);
 	if (useVertexProgram)
 	{
-		CLegacyVertexProgramDecalAttenuation *program = DecalAttenuationVertexProgram;
+		CVertexProgramDecalAttenuation *program = DecalAttenuationVertexProgram;
 		{
 			CVertexBufferReadWrite vba;
 			_VB.setNumVertices((uint32)_TriCache.size());
@@ -441,8 +441,8 @@ void CLegacyDecal::renderTriCache(NL3D::IDriver &drv,   NL3D::CShadowPolyReceive
 			const CRGBAVertex *destEnd = dest + _TriCache.size();
 			const CRGBAVertex *srcVert = &_TriCache[0];
 			const NLMISC::CVector camPos = MainCam.getMatrix().getPos() - _RefPosition;
-			float scale = 255.f * CLegacyDecalRenderList::getInstance()._DistScale;
-			float bias = 255.f * CLegacyDecalRenderList::getInstance()._DistBias;
+			float scale = 255.f * CDecalRenderList::getInstance()._DistScale;
+			float bias = 255.f * CDecalRenderList::getInstance()._DistBias;
 			float bottomBlendScale = 1.f / favoid0(_BottomBlendZMax - _BottomBlendZMin);
 			float bottomBlendBias = bottomBlendScale * (_RefPosition.z - _BottomBlendZMin);
 			do
@@ -478,7 +478,7 @@ void CLegacyDecal::renderTriCache(NL3D::IDriver &drv,   NL3D::CShadowPolyReceive
 }
 
 // ****************************************************************************
-void CLegacyDecal::render(NL3D::UDriver &/* drv */,
+void CDecal::render(NL3D::UDriver &/* drv */,
 					NL3D::CShadowPolyReceiver &receiver,
 					const std::vector<CPlane> &worldPyramid,
 					const std::vector<NLMISC::CVector> &pyramidCorners,
@@ -617,7 +617,7 @@ void CLegacyDecal::render(NL3D::UDriver &/* drv */,
 }
 
 // ****************************************************************************
-void CLegacyDecalRenderList::renderAllDecals()
+void CDecalRenderList::renderAllDecals()
 {
 	if (_Empty) return;
 
@@ -651,11 +651,11 @@ void CLegacyDecalRenderList::renderAllDecals()
 	}
 	else
 	{
-		drvInternal->activeVertexProgram(NULL);
+		drvInternal->activeVertexProgram(nullptr);
 	}
 	for(uint k = 0; k < DECAL_NUM_PRIORITIES; ++k)
 	{
-		std::vector<CLegacyDecal::TRefPtr> &renderList = _RenderList[k];
+		std::vector<CDecal::TRefPtr> &renderList = _RenderList[k];
 		for(uint l = 0; l < renderList.size(); ++l)
 		{
 			if (renderList[l])
@@ -666,12 +666,12 @@ void CLegacyDecalRenderList::renderAllDecals()
 	}
 	if (useVertexProgram)
 	{
-		drvInternal->activeVertexProgram(NULL);
+		drvInternal->activeVertexProgram(nullptr);
 	}
 }
 
 // ****************************************************************************
-void CLegacyDecalRenderList::clearRenderList()
+void CDecalRenderList::clearRenderList()
 {
 	for(uint k = 0; k < DECAL_NUM_PRIORITIES; ++k)
 	{
@@ -681,27 +681,27 @@ void CLegacyDecalRenderList::clearRenderList()
 }
 
 // ****************************************************************************
-void CLegacyDecal::addToRenderList(uint priority /*=0*/)
+void CDecal::addToRenderList(uint priority /*=0*/)
 {
 	if( !Landscape)
 	{
 		return;
 	}
 	nlassert(priority < DECAL_NUM_PRIORITIES);
-	CLegacyDecalRenderList &drl = CLegacyDecalRenderList::getInstance();
+	CDecalRenderList &drl = CDecalRenderList::getInstance();
 	drl._RenderList[priority].push_back(this);
 	drl._Empty = false;
 }
 
 // ****************************************************************************
-bool CLegacyDecal::contains(const NLMISC::CVector2f &pos) const
+bool CDecal::contains(const NLMISC::CVector2f &pos) const
 {
 	CVector posIn = _InvertedWorldMatrix * CVector(pos.x, pos.y, 0.f);
 	return posIn.x >= 0.f && posIn.x <= 1.f && posIn.y >= 0.f && posIn.y <= 1.f;
 }
 
 // ****************************************************************************
-void CLegacyDecal::setClipDownFacing(bool clipDownFacing)
+void CDecal::setClipDownFacing(bool clipDownFacing)
 {
 	if (clipDownFacing != _ClipDownFacing)
 	{
@@ -711,7 +711,7 @@ void CLegacyDecal::setClipDownFacing(bool clipDownFacing)
 }
 
 // ****************************************************************************
-void CLegacyDecal::setBottomBlend(float zMin, float zMax)
+void CDecal::setBottomBlend(float zMin, float zMax)
 {
 	if (zMin > zMax) std::swap(zMin, zMax);
 	_BottomBlendZMin = zMin;
@@ -719,13 +719,12 @@ void CLegacyDecal::setBottomBlend(float zMin, float zMax)
 }
 
 // ****************************************************************************
-void CLegacyDecal::setTopBlend(float zMin, float zMax)
+void CDecal::setTopBlend(float zMin, float zMax)
 {
 	if (zMin > zMax) std::swap(zMin, zMax);
 	_TopBlendZMin = zMin;
 	_TopBlendZMax = zMax;
 }
-
 
 
 

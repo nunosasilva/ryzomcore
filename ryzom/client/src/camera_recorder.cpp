@@ -26,6 +26,7 @@
 #include "nel/gui/action_handler.h"
 #include "client_cfg.h"
 #include "view.h"
+#include "misc.h"
 //
 #include <algorithm>
 
@@ -187,7 +188,7 @@ void updateCameraRecorder()
 // ***************************************************************************
 class CAHToggleCameraRecorder : public IActionHandler
 {
-	virtual void execute (CCtrlBase * /* pCaller */, const string &/* Params */)
+	virtual void execute (CCtrlBase * /* pCaller */, const string &/* Params */) NL_OVERRIDE
 	{
 		if (State == Recording)
 		{
@@ -205,7 +206,7 @@ REGISTER_ACTION_HANDLER (CAHToggleCameraRecorder, "toggle_camera_recorder");
 // ***************************************************************************
 class CAHCameraRecorderPlayback : public IActionHandler
 {
-	virtual void execute (CCtrlBase * /* pCaller */, const string &/* Params */)
+	virtual void execute (CCtrlBase * /* pCaller */, const string &/* Params */) NL_OVERRIDE
 	{
 		if (State == PlayBack)
 		{
@@ -222,7 +223,7 @@ REGISTER_ACTION_HANDLER (CAHCameraRecorderPlayback, "camera_recorder_playback");
 // ***************************************************************************
 class CAHSaveCameraRecord : public IActionHandler
 {
-	virtual void execute (CCtrlBase * /* pCaller */, const string &/* Params */)
+	virtual void execute (CCtrlBase * /* pCaller */, const string &/* Params */) NL_OVERRIDE
 	{
 		try
 		{
@@ -245,7 +246,7 @@ class CAHSaveCameraRecord : public IActionHandler
 		}
 		catch(const EStream &e)
 		{
-			nlwarning(e.what());
+			nlwarning("%s", e.what());
 		}
 	}
 };
@@ -258,12 +259,16 @@ NLMISC_COMMAND(loadCamRec, "Load a camera path record file (.cr)", "<filename>")
 {
 	if(args.empty())
 		return false;
-	std::string filename = args[0];
-	string::size_type pos = args[0].find_last_of ('.');
-	if (pos == string::npos)
+	std::string given = args[0];
+	if (given.find_last_of('.') == string::npos)
 	{
-		filename += ".cr";
+		given += ".cr";
 	}
+	// A record is a .cr file of CameraRecorderPath or of the search paths, named by a relative path: a page's Lua may
+	// run this command and follow the camera a record moves, so no other file is read, and no network path is opened
+	std::string filename;
+	if (!checkCommandFileName("loadCamRec", given, true, "cr", filename, log))
+		return true;
 	std::string path;
 	std::string searchFilename = filename;
 	if (!ClientCfg.CameraRecorderPath.empty())
@@ -289,7 +294,7 @@ NLMISC_COMMAND(loadCamRec, "Load a camera path record file (.cr)", "<filename>")
 		}
 		catch(const EStream &e)
 		{
-			nlwarning(e.what());
+			nlwarning("%s", e.what());
 		}
 	}
 	return true;

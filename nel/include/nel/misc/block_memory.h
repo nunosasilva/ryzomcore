@@ -1,6 +1,9 @@
 // NeL - MMORPG Framework <http://dev.ryzom.com/projects/nel/>
 // Copyright (C) 2010  Winch Gate Property Limited
 //
+// This source file has been modified by the following contributors:
+// Copyright (C) 2023  Jan BOON (Kaetemi) <jan.boon@kaetemi.be>
+//
 // This program is free software: you can redistribute it and/or modify
 // it under the terms of the GNU Affero General Public License as
 // published by the Free Software Foundation, either version 3 of the
@@ -63,7 +66,7 @@ public:
 		nlassert(blockSize);
 		_BlockSize= blockSize;
 		_EltSize= std::max((uint)sizeof(T), (uint)sizeof(void*));
-		_NextFreeElt= NULL;
+		_NextFreeElt = nullptr;
 		_NAllocatedElts= 0;
 	}
 	// just copy setup from other blockMemory, don't copy data!
@@ -73,7 +76,7 @@ public:
 		// if other block is rebinded, don't copy its rebinded size.
 		_EltSize= (uint)std::max(sizeof(T), sizeof(void*));
 		// No elts allocated
-		_NextFreeElt= NULL;
+		_NextFreeElt = nullptr;
 		_NAllocatedElts= 0;
 	}
 	/** purge()
@@ -87,7 +90,7 @@ public:
 	/// allocate an element. ctor is called.
 	T*				allocate()
 	{
-		_Mutex.enter();
+		CAutoMutex<CFastMutex> lock(_Mutex);
 
 		// if not enough memory, aloc a block.
 		if(!_NextFreeElt)
@@ -125,9 +128,7 @@ public:
 #endif
 
 		_NAllocatedElts++;
-
-		_Mutex.leave();
-
+		
 		return ret;
 	}
 
@@ -137,7 +138,7 @@ public:
 		if(!ptr)
 			return;
 
-		_Mutex.enter();
+		CAutoMutex<CFastMutex> lock(_Mutex);
 
 		// some simple Check.
 		nlassert(_NAllocatedElts>0);
@@ -159,8 +160,6 @@ public:
 		_NextFreeElt= (void*) ptr;
 
 		_NAllocatedElts--;
-
-		_Mutex.leave();
 	}
 
 
@@ -171,7 +170,7 @@ public:
 	 */
 	void	purge ()
 	{
-		_Mutex.enter();
+		CAutoMutex<CFastMutex> lock(_Mutex);
 
 		if(NL3D_BlockMemoryAssertOnPurge)
 		{
@@ -184,40 +183,8 @@ public:
 			_Blocks.erase(_Blocks.begin());
 		}
 
-		_NextFreeElt= NULL;
+		_NextFreeElt = nullptr;
 		_NAllocatedElts= 0;
-
-		_Mutex.leave();
-	}
-
-
-// ********************
-public:
-
-	// This is to be used with CSTLBlockAllocator only!!! It changes the size of an element!!
-	void		__stl_alloc_changeEltSize(uint eltSize)
-	{
-		_Mutex.enter();
-
-		// must not be used with object ctor/dtor behavior.
-		nlassert(__ctor_dtor__ == false);
-		// format size.
-		eltSize= std::max((uint)eltSize, (uint)sizeof(void*));
-		// if not the same size as before
-		if(_EltSize!= eltSize)
-		{
-			// verify that rebind is made before any allocation!!
-			nlassert(_Blocks.empty());
-			// change the size.
-			_EltSize= eltSize;
-		}
-
-		_Mutex.leave();
-	};
-	// This is to be used with CSTLBlockAllocator only!!!
-	uint		__stl_alloc_getEltSize() const
-	{
-		return _EltSize;
 	}
 
 
@@ -278,7 +245,7 @@ private:
 			ptr= next;
 		}
 		// last element points to NULL.
-		*(void**)ptr= NULL;
+		*(void**)ptr = nullptr;
 
 
 		// If debug, must init all check values to CheckDeletedIdent.

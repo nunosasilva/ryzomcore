@@ -1,5 +1,75 @@
 # ryzom-core
 
+## 2026-12-15 — 🐛 bnp_make unpacks a bnp with an empty entry
+
+`CBigFile::BNP::unpack` read and wrote each entry with `fread(ptr, Size, 1, ...)` / `fwrite(ptr, Size, 1, ...)` and took a result other than 1 for an error; for an entry of 0 bytes both return 0, so the empty `bot_names.txt` of a gamedev.bnp threw `EWriteError` and `bnp_make -u` aborted (SIGABRT, "Write Error in file '.../current/bot_names.txt'") [MEASURED by User, stderr of the build-live run of 2026-12-15 00:13]. Fix (`nel/src/misc/big_file.cpp`): an entry of size 0 is only created, nothing is read or written. `big_file.cpp` passes a syntax-only g++ check; NeL not built here.
+
+## 2026-12-15 — 🐛 bnp_make unpacks the old live bnps again: Latin-1 entry names are accepted
+
+Since 5dd9cad3b5 (28 Oct 2026), `CBigFile::BNP::unpack` refused a whole bnp when one entry name failed `CFile::isSafeFilename`, which wants strict UTF-8. The live `construction_01045.bnp` has the entry `g_sol-\xE9curie.dds` (Latin-1): `bnp_make -u` printed "entry 87 has the unsafe name ..., nothing unpacked" and the build-live data of gingo packed `construction.bnp` with the files of ryzom-data only (live 1052: 16.5 MB -> 5.9 MB, 266 files lost) [MEASURED by User, RIBS log and live.hist]. Fix (`nel/src/misc/big_file.cpp`, `isSafeBnpEntryName`): a name that fails is read again as Latin-1 (one byte, one code point) and must pass the same `isSafeFilename` checks (no separator, no `..`, no control or C1 byte, no Windows-forbidden character); the bytes written are those of the bnp. [MEASURED] the rule on sample names (Latin-1, UTF-8, `../x`, `a/b`, `a\b`, `..`, C1, control, `:`, empty, trailing dot): all as expected; `big_file.cpp` passes a syntax-only g++ check. NeL not built here.
+
+## 2026-12-15 — 🐛 the NeL tools link again: nelgui links OpenSSL after curl
+
+The tools build (ryzom-tools-builder container, build-live of gingo) failed at the link of `zone_painter`: the static `/usr/local/lib/libcurl.a` had undefined references to OpenSSL (`SSL_alert_desc_string_long`, `OpenSSL_version`, `RAND_load_file`, `OCSP_basic_verify`, `BIO_f_ssl`…) [MEASURED by User, in the build log]. `zone_painter` gets curl through `NeL::gui`, and `nelgui` linked `CURL::libcurl` with no OpenSSL after it, while `nelweb` links `CURL::libcurl`, `OpenSSL::SSL`, `OpenSSL::Crypto`; with static libraries the order counts, so the last `libcurl.a` of the link line had no OpenSSL after it [read in the code; the exact link line was not read]. Why the client links anyway was not found. Fix: `nelgui` links `OpenSSL::SSL` and `OpenSSL::Crypto` right after `CURL::libcurl`, as `nelweb` does. Not compiled here: to be checked by the next tools build.
+
+## 2026-12-14 — 🐛 the NeL tools build again: string_view.h includes <cstring>
+
+The tools build (ryzom-tools-builder container, build-live of gingo) failed in `nel/tools/3d/pipeline_max/stored_text.cpp`: "'memcmp' was not declared in this scope" at `nel/include/nel/misc/string_view.h:88` and `:89` [MEASURED by User, in the build log]. `CStringView::operator==` and `!=` call `memcmp`, but the header did not include `<cstring>`; it worked only where another header brought it in first. Fix: `#include <cstring>` in `string_view.h`. A local g++ 15 compiles the header with and without the include, so the error was not reproduced here [MEASURED]: to be checked by the next tools build.
+
+## 2026-12-11 — 🐛 the Windows client builds again with MSVC: ambiguous operator< on enum bounds checks
+
+The Windows client build (ryzom-docker client_win64, MSVC under Wine) failed in `interface_manager.h(427)` and `(437)`: "error C2666: 'operator <': 2 overloads have similar conversions", between the built-in `operator<(uint, CHARACTERISTICS::TCharacteristics)` and `bool operator <(const CSessionId &,uint32)` of `r2_basic_types.h` [MEASURED in the build log]. The bounds checks added by core4 (0f6f9dc268) cast only the left side (`(uint)type < CHARACTERISTICS::NUM_CHARACTERISTICS`); `CSessionId` converts implicitly from `uint32`, so MSVC also counts its `operator<`. GCC built it. Fix: the right side is cast to `uint` too in the four `<` checks of that commit (`interface_manager.h` `isItemCaracRequirementMet` and `getCurrentPlayerCarac`, `skill_manager.h` `isTitleUnblocked` and `isTitleReserved`; the last two were not in the log, same pattern, the build stopped at the first file [HYPOTHESIS that they fail too]); the `>=` checks of the commit are left, `CSessionId` has no `operator>=`. Not compiled here: to be checked by the next Windows client build.
+
+## 2026-12-11 — 🐛 the Linux client starts again on recent glibc: libm is no longer linked statically
+
+The Linux client built after the merge of core4-rendor stopped at start: "symbol lookup error: ryzom_client: undefined symbol: __get_cpu_features, version GLIBC_PRIVATE" [MEASURED by User]. `nm -D ryzom_client` lists no imported math function (`pow`, `exp`, `log`, `sin`, `cos`, `floor`) [MEASURED by User]: the glibc math code is inside the program, so the libm.a of the Steam Runtime scout (old glibc) was linked; its code calls `__get_cpu_features`, which newer glibc no longer export. Cause [read in the code, not checked in the build log]: Lua is now found through `CMakeModules/FindLua.cmake` (core4, caf00c8fac; `CMakeLists.txt` calls `find_package(Lua REQUIRED)` with no version, and `WITH_LUA55` is off), which for Lua 5.3 includes CMake's own FindLua; that one does `find_library(LUA_MATH_LIBRARY m)`, and with `WITH_STATIC_EXTERNAL` the library suffixes put `.a` first (`CMakeModules/nel.cmake`), so it finds libm.a; the client links `${LUA_LIBRARIES}`. The old `FindLua53.cmake` had the same `find_library`; why it did not break before was not found [HYPOTHESIS]. Fix: `FindLua.cmake` sets `LUA_MATH_LIBRARY` to `m` (by name) after the search, in both of its branches: after CMake's module it replaces only the libm item of `LUA_LIBRARIES` (the libm.a path, or `LUA_MATH_LIBRARY-NOTFOUND`; the other items such as `dl` are kept), and its own Lua 5.5 search links `m`, so the linker takes the shared libm, as the static libxml2 dependencies already do for the C runtime libraries. Being plain variables set after the search, they also win over a libm.a already cached in `LUA_MATH_LIBRARY` by an existing build folder [DOC: a normal variable hides a cache entry of the same name]. No image rebuild: with the Makefile and Ninja generators CMake re-runs its configure when a module it loaded changes [DOC]. [MEASURED] with CMake 3.22 on a small test project (suffixes `.a .so`, a fake liblua.a): `LUA_LIBRARIES` = `liblua.a;m;dl` with `-DLUA_MATH_LIBRARY=.../libm.a` in the cache and without it, `liblua.a;m` with `WITH_LUA55` (own branch). The client was not compiled here: to be checked by the next client build (`nm -D ryzom_client` must list `pow@GLIBC_...` and the like).
+
+## 2026-12-11 — 🐛 the Linux client links with a static libvorbisfile again
+
+The Linux client build (ryzom-docker client_linux, fv) failed at the link of `ryzom_client`: `libvorbisfile.a` had undefined references to `vorbis_synthesis`, `vorbis_packet_blocksize`, `vorbis_synthesis_halfrate_p` and others of libvorbis [MEASURED in the build log]. The merge of core4-rendor (9ef12db0c0) changed the link of `nelsound` from `${VORBISFILE_LIBRARY} ${VORBIS_LIBRARY}` to `Vorbis::vorbis Vorbis::vorbisfile`; with static libraries the linker takes from an archive only the symbols needed by what comes before it, so libvorbis came too early [read in the diff 73a46633da..HEAD]. Fix: `nel/src/sound/CMakeLists.txt` links `Vorbis::vorbisfile` before `Vorbis::vorbis`, and `CMakeModules/FindVorbis.cmake` gives `Vorbis::vorbisfile` the interface link library `Vorbis::vorbis`, so every target that links vorbisfile gets vorbis after it. The Hunter build is unchanged (its `vorbis::vorbisfile` target carries its own dependencies [HYPOTHESIS, not checked]). Not compiled here: to be checked by the next client build.
+
+## 2026-12-11 — 🐛 QUIC transceiver of the frontend service builds in C++11 again
+
+The server build (ryzom-docker, gcc 4.8, C++11) failed in `ryzom/server/src/frontend_service/quic_transceiver.cpp`, code of core4 [MEASURED in the build log]: `std::make_unique` (C++14) in the two constructors of `CQuicTransceiver`, and `CSynchronized<...> s_QuicTransceivers;` built without a name, while before C++14 `CSynchronized` is `CUnfairSynchronized` (Linux) or `CFairSynchronized` (Windows), whose only constructor took a name. Fix: `m(new CQuicTransceiverImpl())`, and a default constructor for `CUnfairSynchronized` and `CFairSynchronized` in `nel/misc/mutex.h` (their mutexes already have one). New doc `docs/quic-frontend.md` (what QUIC is, the transport of the FES, the C++11 constraint). Not compiled here: to be checked by the next server build, which only reached 49 % (other C++14 code of core4 may follow) [HYPOTHESIS].
+
+## 2026-12-11 — 🐛 bitmap_png.cpp builds with libpng 1.2 again
+
+The server build (ryzom-docker, Steam Runtime scout, libpng 1.2) failed after the merge of core4-rendor: `CBitmap::readPNG()` (core4 commit 9c4c086746) casts to `png_alloc_size_t`, a type that libpng 1.2 does not have ("'png_alloc_size_t' was not declared in this scope", `bitmap_png.cpp:204`) [MEASURED in the build log]. `bitmap_png.cpp` now defines it as `png_uint_32`, the size type of `png_malloc()` in libpng 1.2, when `PNG_LIBPNG_VER < 10400` [HYPOTHESIS: the type appeared in libpng 1.4, not checked against the 1.2 headers]. No change with libpng 1.4 and newer. Not compiled here (no libpng headers in the sandbox): to be checked by the next server build.
+
+## 2026-12-11 — 🔀 Merge of feature/core4-rendor into main/rendor-staging
+
+`origin/feature/core4-rendor` (fec7809342) merged into `main/rendor-staging`. 19 files were in conflict (56 blocks), resolved after a review block by block:
+
+- Sound (NeL OpenAL and XAudio2 drivers, vorbis decoder, mixer): core4's rework is kept (OpenAL device reopen without hold-on-disconnect, ring of submitted XAudio2 buffers, reverb HF limit from the environment flag, end of stream after 32 vorbis holes). Our lines of the #178 commits that git had merged outside the conflict blocks (OpenAL device-lost members, XAudio2 buffer wait functions) are removed with them: they no longer matched core4's headers. Core4's `CSourceXAudio2` replaces our 2026-10-26 guard of `updateState()` (a playing source without voice was marked stopped and returned): in core4 every path that destroys the voice (`release()` -> `stop()`, a format change in `preparePlay()`, a failed `restartVoice()`) sets `_IsPlaying = false` [read in the code, not run]. The `nlcrashdbg(6524326, ...)` lines "updateState: playing without voice" and "waitQueuedBuffers: destroy voice (flush timeout)" go away with our code; the lines of `release()`, of the format change, of the driver creation and of the refused sample rate in `preparePlay()` (added back by hand) stay.
+- OpenAL Soft stays at 1.24.3 (core4's `HunterConfig.cmake`, `vcpkg.json`): 1.25 needs C++20, the Linux client builds in Steam Runtime scout with GCC 9.
+- Sound driver `Auto`: OpenAL on every platform; on Windows `createDriver()` falls back to XAudio2 when the OpenAL driver cannot be made. The message of `ESoundDriverCantCreateDriver` for a driver not available on the platform is fixed (it used the comma operator and kept only the name). See `docs/sound-driver-selection.md`.
+- `ryzom/client/src/login.cpp` (`selectShard`): our secure login (protocol 3, POST) is kept; core4's `HttpClient.lastError()` is added to both "error code 11" messages.
+- `frontend_service.cpp`, `guild.cpp`, `p_thread.cpp`: core4's side (include order of `windows.h`, blank line, `nullptr`).
+
+Not compiled nor tested at the time of the commit (decision of User).
+
+## 2026-12-10 — 🔐 Shard database connections in TLS with a verified CA (option `ca`)
+
+A MariaDB server that requires TLS 1.2 refused the shard: the libmysqlclient
+5.5 it was linked with only speaks TLS 1.0 (yaSSL). The server build now links
+MariaDB Connector/C (`libmariadb.so.3`, built in the ryzom-docker server image):
+`CMakeModules/FindMySQL.cmake` also looks for the name `mariadb`, before the
+static `mariadbclient`.
+
+`CConnection::connect(const TParsedCommandLine &)` (`server_share/mysql_wrapper`)
+reads a new optional parameter `ca=<CA file>` next to `host`, `user`, `password`,
+`base`, `port`. Set, the connection requires TLS (`MYSQL_OPT_SSL_ENFORCE`) and
+checks the certificate of the server against that CA (`MYSQL_OPT_SSL_CA`,
+`MYSQL_OPT_SSL_VERIFY_SERVER_CERT`); a failed check fails the connection, it
+never falls back to clear text. A server built against another client library
+than MariaDB Connector/C does not connect at all when `ca` is set (warning,
+fatal in SQL strict mode). Absent or empty: nothing changes.
+
+`cfg_creator`: `create_cfgs.py` reads `[db_ring] ca` of `shard.ini` and gives
+`sql.cfg` a `DBCaOpt` (` ca=<file>` or empty), added at the end of every
+`ring_db(...)` and `nel_db(...)` of `shard_unifier_service_default.cfg` and
+`session_browser_server.cfg`. Not compiled nor run yet.
+
 ## 2026-11-11 — 🐛 Player speed budget in GPMS, speed forced to 0 while afk
 
 Moving while sit or afk was possible with a modified client: the server only forced the speed to 0 when sitting. `CCharacter::applyCurrentSpeed()` (extracted from `applyRegenAndClipCurrentValue`) now also does it while afk, `setAfkState()` recomputes it at once, and refuses afk on a mount. The client leaves afk when a move input is pressed, and no longer shows the "speed factor is zero" message while afk.

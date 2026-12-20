@@ -30,8 +30,8 @@ class CModEntityPhysical;
 class CBotPlayer;
 
 // a big bad global var !
-extern CAIEntityPhysical	*TempSpeaker;
-extern CBotPlayer			*TempPlayer;
+extern NLMISC::CRefPtr<CAIEntityPhysical> TempSpeaker;
+extern NLMISC::CRefPtr<CBotPlayer> TempPlayer;
 extern float getDistBetWeen(CAIEntityPhysical& creat1, CAIEntityPhysical& creat2);
 
 template <class TVectorSrc, class TVectorDst>
@@ -102,32 +102,32 @@ public:
 	/// @name Constructors, destructor
 	//@{
 	CBotProfileFight(CProfileOwner* owner, CAIEntityPhysical* ennemy);
-	virtual ~CBotProfileFight();
+	virtual ~CBotProfileFight() NL_OVERRIDE;
 	//@}
 	
 	/// @name Event handlers
 	//@{
 	virtual void eventBeginFight() = 0;
-	virtual void eventTargetKilled() = 0;
+	virtual void eventTargetKilled() NL_OVERRIDE = 0;
 	//@}
 	
 	/// @name IAIProfile implementation
 	//@{
-	virtual void beginProfile();
-	virtual	void resumeProfile();
-	virtual void endProfile();
-	virtual void updateProfile(uint ticksSinceLastUpdate);
-	virtual std::string getOneLineInfoString() const;
+	virtual void beginProfile() NL_OVERRIDE;
+	virtual	void resumeProfile() NL_OVERRIDE;
+	virtual void endProfile() NL_OVERRIDE;
+	virtual void updateProfile(uint ticksSinceLastUpdate) NL_OVERRIDE;
+	virtual std::string getOneLineInfoString() const NL_OVERRIDE;
 	//@}
 	
-	virtual void noMoreTarget() = 0;
+	virtual void noMoreTarget() NL_OVERRIDE = 0;
 	
 public:
 	/// @name Accessors
 	//@{
 	bool isHitting() const { return _Bot->isHitting(); }
 	bool atAttackDist() const { return _AtAttackDist; }
-	virtual AITYPES::TProfiles getAIProfileType() const { return AITYPES::BOT_FIGHT; }
+	virtual AITYPES::TProfiles getAIProfileType() const NL_OVERRIDE { return AITYPES::BOT_FIGHT; }
 	//@}
 
 protected:
@@ -161,32 +161,32 @@ public:
 	/// @name Constructors, destructor
 	//@{
 	CBotProfileHeal(TDataSetRow const& row, CProfileOwner* owner);
-	virtual ~CBotProfileHeal();
+	virtual ~CBotProfileHeal() NL_OVERRIDE;
 	//@}
 	
 	/// @name Event handlers
 	//@{
 //	virtual void eventBeginFight() = 0;
-	virtual void eventTargetKilled() { nlwarning("eventTargetKilled called on a heal profile"); }
+	virtual void eventTargetKilled() NL_OVERRIDE { nlwarning("eventTargetKilled called on a heal profile"); }
 	//@}
 	
 	/// @name IAIProfile implementation
 	//@{
-	virtual void beginProfile();
-	virtual	void resumeProfile();
-	virtual void endProfile();
-	virtual void updateProfile(uint ticksSinceLastUpdate);
-	virtual std::string getOneLineInfoString() const;
+	virtual void beginProfile() NL_OVERRIDE;
+	virtual	void resumeProfile() NL_OVERRIDE;
+	virtual void endProfile() NL_OVERRIDE;
+	virtual void updateProfile(uint ticksSinceLastUpdate) NL_OVERRIDE;
+	virtual std::string getOneLineInfoString() const NL_OVERRIDE;
 	//@}
 	
-	virtual void noMoreTarget() = 0;
+	virtual void noMoreTarget() NL_OVERRIDE = 0;
 	
 public:
 	/// @name Accessors
 	//@{
 	bool isHitting() const { return (_Bot->getActionFlags()&RYZOMACTIONFLAGS::Attacks)!=0; }
 	bool atAttackDist() const { return _AtAttackDist; }
-	virtual AITYPES::TProfiles getAIProfileType() const { return AITYPES::BOT_HEAL; }
+	virtual AITYPES::TProfiles getAIProfileType() const NL_OVERRIDE { return AITYPES::BOT_HEAL; }
 	//@}
 	
 protected:
@@ -219,16 +219,16 @@ public:
 	/// @name Constructor and destructor
 	//@{
 	CBotProfileFlee(CProfileOwner *owner);
-	virtual ~CBotProfileFlee();
+	virtual ~CBotProfileFlee() NL_OVERRIDE;
 	//@}
 	
 	/// @name IAIProfile implementation
 	//@{
-	virtual void beginProfile();
-	virtual void updateProfile(uint ticksSinceLastUpdate);
-	virtual void endProfile() { }
-	virtual	AITYPES::TProfiles getAIProfileType () const { return AITYPES::BOT_FLEE; }
-	virtual std::string getOneLineInfoString() const;
+	virtual void beginProfile() NL_OVERRIDE;
+	virtual void updateProfile(uint ticksSinceLastUpdate) NL_OVERRIDE;
+	virtual void endProfile() NL_OVERRIDE { }
+	virtual	AITYPES::TProfiles getAIProfileType () const NL_OVERRIDE { return AITYPES::BOT_FLEE; }
+	virtual std::string getOneLineInfoString() const NL_OVERRIDE;
 	//@}
 	
 private:
@@ -263,17 +263,17 @@ public:
 	/// @name Constructor and destructor
 	//@{
 	CBotProfileReturnAfterFight(CProfileOwner *owner);
-	virtual ~CBotProfileReturnAfterFight();
+	virtual ~CBotProfileReturnAfterFight() NL_OVERRIDE;
 	//@}
 	
 	/// @name IAIProfile implementation
 	//@{
-	virtual void beginProfile();
-	virtual void updateProfile(uint ticksSinceLastUpdate);
-	virtual void endProfile();
-	virtual	AITYPES::TProfiles getAIProfileType () const { return AITYPES::BOT_RETURN_AFTER_FIGHT; }
-	virtual std::string getOneLineInfoString() const;
-	virtual void stateChangeProfile();
+	virtual void beginProfile() NL_OVERRIDE;
+	virtual void updateProfile(uint ticksSinceLastUpdate) NL_OVERRIDE;
+	virtual void endProfile() NL_OVERRIDE;
+	virtual	AITYPES::TProfiles getAIProfileType () const NL_OVERRIDE { return AITYPES::BOT_RETURN_AFTER_FIGHT; }
+	virtual std::string getOneLineInfoString() const NL_OVERRIDE;
+	virtual void stateChangeProfile() NL_OVERRIDE;
 	//@}
 	
 private:
@@ -322,6 +322,24 @@ public:
 		}
 	}
 	
+	/// The same for a list that an iteration can change: the begin of a fight is an event of the
+	/// group, and a handler that despawns or spawns bots takes them out of the list or adds them.
+	/// No iterator is kept: each step reads the size and the element again. The walk has at most
+	/// as many steps as the list had bots when it began. A bot taken out at or before the current
+	/// step moves the later ones down by one, so one of them is not visited in this update: the next
+	/// update visits it.
+	void reorganize(std::vector<CBot*> const& bots)
+	{
+		H_AUTO(CFightOrganizer_reorganize);
+		_HaveEnnemy = false;
+		
+		for (size_t i=0, count=bots.size(); i<count && i<bots.size(); ++i)
+		{
+			if (!reorganizeIteration(bots[i]))
+				break;
+		}
+	}
+	
 	/// @name Virtual interface
 	//@{
 	virtual void setFight(CSpawnBot* bot, CAIEntityPhysical* ennemy) = 0;
@@ -351,7 +369,7 @@ class CBotProfileFightFactory
 : public IAIProfileFactory
 {
 public:
-	NLMISC::CSmartPtr<IAIProfile> createAIProfile(CProfileOwner* owner)
+	NLMISC::CSmartPtr<IAIProfile> createAIProfile(CProfileOwner* owner) NL_OVERRIDE
 	{
 		nlassert(false);
 		return NULL;
@@ -367,7 +385,7 @@ class CBotProfileFleeFactory
 : public IAIProfileFactory
 {
 public:
-	NLMISC::CSmartPtr<IAIProfile> createAIProfile(CProfileOwner* owner)
+	NLMISC::CSmartPtr<IAIProfile> createAIProfile(CProfileOwner* owner) NL_OVERRIDE
 	{
 		nlassert(false);
 		return NULL;

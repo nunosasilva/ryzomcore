@@ -14,7 +14,6 @@ game.PrevSessionMission = - 1
 
 -- flag set to true when the in game db has been initialized
 game.InGameDbInitialized = false
-
 game.WebMissionLastDesc = {}
 
 ------------------------------------------------------------------------------------------------------------
@@ -30,13 +29,11 @@ game.CapNextUrl = nil
 game.capExpanded = false
 game.CapInfos = ""
 game.keepExpandStatus = false
-
 function debug(text, type)
 end
 
 function p(text, type)
 end
-
 
 ------------------------------------------------------------------------------------------------------------
 ------------------------------------------------------------------------------------------------------------
@@ -369,6 +366,7 @@ function game:onDbChangeAppPage()
 	if getDbProp("UI:VARIABLES:CURRENT_SERVER_TICK") > self.NpcWebPage.Timeout then
 		local npcName = getTargetName()
 		local message  = ucstring()
+
 		local text  = ""
 		if game.appNpcMessages[npcName] ~= nil then
 			text = game.appNpcMessages[npcName]
@@ -394,7 +392,7 @@ function game:startNpcWebPage()
 	if not self.NpcWebPage.WaitingDynStr then
 		self.NpcWebPage.UrlTextId = getDbProp("LOCAL:TARGET:CONTEXT_MENU:WEB_PAGE_URL");
 	end
-	self.NpcWebPage.BrowseDone = false;
+	self.NpcWebPage.BrowseDone= false;
 
 	available = isDynStringAvailable(self.NpcWebPage.UrlTextId)
 	if available then
@@ -491,7 +489,6 @@ function game:updateFameBar(path)
 	local	thresholdTrade = getDbProp('SERVER:FAME:THRESHOLD_TRADE');
 	local	fameValue = getDbProp(path .. ':VALUE');
 	local	fameMax = getDbProp(path .. ':THRESHOLD');
-
 	-- known/unknown fame
 	local	fameVisible = fameValue ~= -128
 	if fameVisible then
@@ -1265,11 +1262,7 @@ end
 function game:updateMissionMenuSize()
 	local parentCB = getUI("ui:interface:info_player_journal:content:mission_combo")
 	local menu = getUI("ui:interface:mission_cb_menu")
-
-	if not menu.active then
-		return
-	end
-
+	if not menu.active then return end
 	local maxNumMissions = 2 * self:getGroupMissionFirstIndex()
 	local missionCount = 0
 	for k = 0, maxNumMissions - 1 do
@@ -1561,7 +1554,6 @@ function game:openMissionsCatalog()
 	getUI("ui:interface:web_transactions"):find("html"):browse("https://app.ryzom.com/app_arcc/index.php?action=mScript_Run&script=8747&command=reset_all")
 end
 
-
 --------------------------------------------------------------------------------------------------------------
 function game:onMissionFinished(index)
 	self:updateCurrMissionComboBox()
@@ -1607,10 +1599,12 @@ function game:updateMissionWindowLayout()
 			desc.max_h = 27
 		end
 
+
 		setDbProp("UI:SAVE:EXPAND_MISSION_LIST", expanded)
 		win:invalidateCoords()
 	end
 end
+
 --------------------------------------------------------------------------------------------------------------
 function game:onMissionJournalOpened()
 	local missionDesc = getUI("ui:interface:info_player_journal:content:desc")
@@ -1630,6 +1624,9 @@ function game:onMissionJournalOpened()
 
 	self:updateMissionJournalHeader()
 	self:updateMissionJournalFixedEntry()
+
+
+
 end
 
 --------------------------------------------------------------------------------------------------------------
@@ -1651,6 +1648,8 @@ end
 --------------------------------------------------------------------------------------------------------------
 function game:updateMissionJournalFixedEntry()
 	-- update fixed entry text
+
+
 	self:updateMissionWindowLayout()
 end
 
@@ -1712,7 +1711,6 @@ function game:onMainLoopBegin()
 
 	debug("MainLoop")
 end
-
 function game:checkRpItemsUpdate()
 	if game.initializedRpItems == 0 then
 		if nltime.getLocalTime() > game.initializedRpItems + 10 then
@@ -1723,8 +1721,8 @@ function game:checkRpItemsUpdate()
 	else
 		setOnDraw(getUI("ui:interface:rpitems_actions"), "")
 	end
-
 end
+
 
 --------------------------------------------------------------------------------------------------------------
 -- handler called by C++ to tell that all initial value have been set in the db
@@ -1744,7 +1742,6 @@ function game:onInGameDbInitialized()
 	game.usedRpRightItem = "xx"
 	game:updateRpItems()
 	setOnDraw(getUI("ui:interface:rpitems_actions"), "game:checkRpItemsUpdate()")
-
 	-- if the journal is opened, force an update for the fixed entry text
 	-- (says if we're in start island, paying account ...) need DB flags like
 	-- IS_NEWBIE & IS_TRIAL to be received
@@ -1753,17 +1750,13 @@ function game:onInGameDbInitialized()
 	if game.PrevSessionMission ~= -1  then
 		self:setCurrentMission(game.PrevSessionMission)
 	end
-
 	game:setInfoPlayerCharacterRace()
 
 	game:openChannels()
 
 	runAH(nil, "proc", "init_3d_preview")
-	runAH(nil, "sort_tribefame", "")
 
-	if getDbProp("UI:SAVE:AUTO_LIGHT") == 1 then
-		runAH(nil, "light_on", "")
-	end
+	runAH(nil, "sort_tribefame", "")
 end
 
 function game:initWebIg()
@@ -1794,14 +1787,28 @@ end
 
 function game:onLoadedUi()
 	debugInfo("On Loaded Ui")
-	getUI("ui:interface:webig:content:html"):browse("home")
+	-- The web login needs the name of the character, which the server sends a few seconds after the login: the WebIG home
+	-- (which starts the login payload of app.ryzom.com) is loaded once the name is known
+	game.webIgHomeTicks = 0
+	addOnDbChange(getUI("ui:interface:webig"), "@UI:VARIABLES:CURRENT_SERVER_TICK", "game:browseWebIgHomeWhenNamed()")
 	setOnDraw(getUI("ui:interface:ryzhomeMain"), "RyzhomeBar:close()")
 	setOnDraw(getUI("ui:interface:encyclopedia"), "ArkMissionCatalog:startResize()")
+end
+
+function game:browseWebIgHomeWhenNamed()
+	game.webIgHomeTicks = game.webIgHomeTicks + 1
+	-- after about 30 seconds without a name, the home is loaded anyway (as before)
+	if getPlayerName() == "" and game.webIgHomeTicks < 300 then
+		return
+	end
+	removeOnDbChange(getUI("ui:interface:webig"), "@UI:VARIABLES:CURRENT_SERVER_TICK")
+	getUI("ui:interface:webig:content:html"):browse("home")
 end
 
 function game:onWebIgReady()
 	-- Deprecated
 end
+
 --------------------------------------------------------------------------------------------------------------
 -- handler called by C++ at the start of a far TP (log to char selection or far tp)
 function game:onFarTpStart()
@@ -1833,6 +1840,7 @@ function game:onMainLoopEnd()
 	end
 
 	artefact:onClose()
+
 end
 
 --------------------------------------------------------------------------------------------------------------
@@ -1951,7 +1959,6 @@ function game:ensureLastMissionStepVisibility1()
 			topStep = currStep
 		end
 	end
-
 	if topStep == nil then
 		return
 	end
@@ -1965,7 +1972,6 @@ function game:ensureLastMissionStepVisibility1()
 	--descWnd.ofsy = offsetY
 	--descWnd:invalidateCoords()
 	--descWnd:updateCoords()
-
 	game.WebMissionLastDesc = {}
 	setOnDraw(missionWnd, "game:ensureWebMissionVisibility()")
 
@@ -2026,7 +2032,7 @@ function game:ensureWebMissionVisibility()
 	local maxNumMissions = 2 * self:getGroupMissionFirstIndex()
 	for k = 0, maxNumMissions - 1 do
 		if getDbProp(self:getMissionDbPath(k) .. ":TITLE") ~= 0 then
-		missionsH = missionsH + 17
+			missionsH = missionsH + 17
 		end
 	end
 
@@ -2037,6 +2043,7 @@ function game:ensureWebMissionVisibility()
 		fake.h = missionL.h
 		win.pop_min_h =  missionsH + 200 + getUI(descWnd.id..":web").h
 	end
+
 end
 
 --------------------------------------------------------------------------------------------------------------
@@ -2046,7 +2053,6 @@ function game:onNewMissionAdded(missionIndex)
 	debugInfo("Mission " .. missionIndex .. " has been added")
 	game.WebMissionLastDesc = {}
 end
-
 --------------------------------------------------------------------------------------------------------------
 -- RPJOBS
 
@@ -2176,8 +2182,5 @@ function game:arkTitlesAddClassics()
 	html = html .. [[<br/><br/><br/></body>]]
 	ui:renderHtml(html)
 end
-
-
-
 -- VERSION --
 FILE_INFO_PLAYER_VERSION = 182

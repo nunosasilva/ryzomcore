@@ -1,6 +1,9 @@
 // Ryzom - MMORPG Framework <http://dev.ryzom.com/projects/ryzom/>
 // Copyright (C) 2010  Winch Gate Property Limited
 //
+// This source file has been modified by the following contributors:
+// Copyright (C) 2023  Jan BOON (Kaetemi) <jan.boon@kaetemi.be>
+//
 // This program is free software: you can redistribute it and/or modify
 // it under the terms of the GNU Affero General Public License as
 // published by the Free Software Foundation, either version 3 of the
@@ -61,6 +64,13 @@ public:
 	 * \return the entityId of the searched bot
 	 */
 	inline const NLMISC::CEntityId & getEntityId(TAIAlias aiid) const;
+
+	/**
+	 * Get a bot entityId, for a caller that knows that the bot may not be there (its AI service is down or starts)
+	 * \param aiid : the AI id of the bot
+	 * \return the entityId of the searched bot, CEntityId::Unknown when no bot has this AI id
+	 */
+	inline const NLMISC::CEntityId & findEntityId(TAIAlias aiid) const;
 
 	/**
 	 * Get a bot AIId
@@ -358,11 +368,22 @@ inline const NLMISC::CEntityId& CAIAliasTranslator::getEntityId(TAIAlias aiid) c
 	CHashMap< uint, NLMISC::CEntityId >::const_iterator it = _HashTableAiId.find(aiid);
 	if(  it != _HashTableAiId.end() )
 		return (*it).second;
-#ifndef FINAL_VERSION
+#if !FINAL_VERSION
 	nlerror( "Illegal call to getEntityId on entity with no alias" ); // see
 #endif
 	return NLMISC::CEntityId::Unknown;
 }// CAIAliasTranslator getEntityId
+
+//-----------------------------------------------
+// CAIAliasTranslator findEntityId
+//-----------------------------------------------
+inline const NLMISC::CEntityId& CAIAliasTranslator::findEntityId(TAIAlias aiid) const
+{
+	CHashMap< uint, NLMISC::CEntityId >::const_iterator it = _HashTableAiId.find(aiid);
+	if(  it != _HashTableAiId.end() )
+		return (*it).second;
+	return NLMISC::CEntityId::Unknown;
+}// CAIAliasTranslator findEntityId
 
 
 

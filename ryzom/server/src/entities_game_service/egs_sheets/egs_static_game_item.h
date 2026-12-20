@@ -143,7 +143,7 @@ struct CConsumable
 	NL_INSTANCE_COUNTER_DECL(CConsumable);
 public:
 
-	CConsumable() : Family(0), LoopTimer(0), MaxNbLoops(1), OverdoseTimer(0), Data(0), ConsumptionTime(0) {}
+	CConsumable() : Family(0), LoopTimer(0), MaxNbLoops(1), OverdoseTimer(0), Data(0), ConsumptionTime(0), HasBadProperty(false) {}
 
 	virtual void serial(class NLMISC::IStream &f);
 
@@ -159,6 +159,9 @@ public:
 	std::vector<TBrickParam::IIdPtr> Params;
 	/// params as strings
 	std::vector<std::string>	StringParams;
+	/// a param was left out at load (reported then): the consumable is refused (CCharacter::consumeItem). Rebuilt from
+	/// StringParams with Params, not serialized
+	bool		HasBadProperty;
 
 	//* Break when hit: If a creature hits the player, consumption is immediatly aborted
 	//* Sit: player can consume item sit down
@@ -243,7 +246,7 @@ struct SItemSpecialEffect
 		// build() only sets as many of the EffectArgFloat slots as the
 		// EffectType requires (1 or 2 out of 4), but serial() always writes
 		// all 4: default them so the unused slots don't pack uninitialized
-		// memory into the packed_sheets.
+		// memory into the packed sheets
 		EffectType = ITEM_SPECIAL_EFFECT::UNDEFINED;
 		for (uint i = 0; i < MaxEffectPerItem; ++i)
 			EffectArgFloat[i] = 0.0;
@@ -302,7 +305,7 @@ public:
 		ReachValue = 0;
 	}
 
-	virtual ~SMeleeWeapon() {}
+	virtual ~SMeleeWeapon() NL_OVERRIDE {}
 
 	// rate of fire in seconds
 	float	RateOfFire;
@@ -313,7 +316,7 @@ public:
 	/// 'length' value of the weapon (french 'allonge')
 	uint8	ReachValue;
 
-	virtual void serial(class NLMISC::IStream &f)
+	virtual void serial(class NLMISC::IStream &f) NL_OVERRIDE
 	{
 		SWeapon::serial( f );
 		f.serial( RateOfFire );
@@ -327,9 +330,9 @@ struct SRangeWeapon : public SWeapon
 	NL_INSTANCE_COUNTER_DECL(SRangeWeapon);
 public:
 
-	virtual ~SRangeWeapon() {}
+	virtual ~SRangeWeapon() NL_OVERRIDE {}
 
-	virtual void serial(class NLMISC::IStream &f)
+	virtual void serial(class NLMISC::IStream &f) NL_OVERRIDE
 	{
 		SWeapon::serial( f );
 		f.serialEnum(AreaType);
@@ -381,7 +384,7 @@ public:
 		AmmoType = 1;
 	}
 
-	virtual ~SAmmo() {}
+	virtual ~SAmmo() NL_OVERRIDE {}
 
 	// short range (max) in meters
 	float	ShortRangeLimit;
@@ -401,7 +404,7 @@ public:
 	// ammo type (1 or 2)
 	uint8	AmmoType;
 
-	virtual void serial(class NLMISC::IStream &f)
+	virtual void serial(class NLMISC::IStream &f) NL_OVERRIDE
 	{
 		SWeapon::serial( f );
 		f.serial( ShortRangeLimit );
@@ -443,7 +446,7 @@ public:
 
 	inline SShield() : SArmor(),ShieldType(SHIELDTYPE::NONE),Unbreakable(false){}
 	
-	virtual void serial(class NLMISC::IStream &f)
+	virtual void serial(class NLMISC::IStream &f) NL_OVERRIDE
 	{
 		SArmor::serial(f);
 		f.serialEnum( ShieldType );
@@ -469,13 +472,9 @@ public:
 		Category = MP_CATEGORY::Undefined;
 		Family	 = RM_FAMILY::Unknown;
 		//IsForMission = false;
-
-		// readGeorges() has a bug: it reads the sheet's "HarvestSkill" value
-		// into CStaticItem::Skill instead of CMP::HarvestSkill, so this field
-		// is never actually set from the sheet. serial() writes it
-		// unconditionally regardless, so default it here to avoid packing
-		// uninitialized memory (not fixing the readGeorges() assignment
-		// itself, since that could change existing gameplay behavior).
+		// serial() writes these unconditionally while readGeorges() only sets
+		// them when the sheet has the value, so default them here rather than
+		// pack uninitialized memory into the packed sheets
 		Ecosystem    = ECOSYSTEM::unknown;
 		HarvestSkill = SKILLS::unknown;
 		StatEnergy   = 0;
@@ -813,12 +812,12 @@ struct CSpeedUpDPLossData : public IItemServiceData
 		DurationInDays = 0.f;
 	}
 
-	virtual void serial(NLMISC::IStream & f)
+	virtual void serial(NLMISC::IStream & f) NL_OVERRIDE
 	{
 		f.serial(DurationInDays);
 	}
 
-	IItemServiceData * clone()	{ CSpeedUpDPLossData * ptr = new CSpeedUpDPLossData(); *ptr = *this; return ptr; }
+	IItemServiceData * clone() NL_OVERRIDE	{ CSpeedUpDPLossData * ptr = new CSpeedUpDPLossData(); *ptr = *this; return ptr; }
 
 	float DurationInDays;
 };
@@ -855,7 +854,7 @@ public:
 	void readGeorges (const NLMISC::CSmartPtr<NLGEORGES::UForm> &form, const NLMISC::CSheetId &sheetId);
 
 	// return the version of this class, increments this value when the content of this class has changed
-	inline static uint getVersion () { return 68 + ( SKILLS::NUM_SKILLS << 16 ); }
+	inline static uint getVersion () { return 69 + ( SKILLS::NUM_SKILLS << 16 ); }
 
 	/// called when the sheet is removed
 	void removed() {}
@@ -863,13 +862,13 @@ public:
 	/// called to copy from another sheet (operator= + care ptrs)
 	void reloadSheet(const CStaticItem &o);
 
-#ifndef NO_EGS_VARS
 	/** Get the base weigth for an item.
 	 *	This weight must be multiplied by the craft parameter weight value
 	 *	to obtain the real item weight.
+	 *	Defined in the EGS (egs_sheets_impl.cpp), not in the sheets library:
+	 *	it reads the craft parameter variables.
 	 */
 	float getBaseWeight() const;
-#endif
 	
 	std::vector<SItemSpecialEffect> lookForEffects(ITEM_SPECIAL_EFFECT::TItemSpecialEffect effectType) const;
 

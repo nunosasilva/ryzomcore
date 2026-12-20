@@ -675,7 +675,6 @@ bool CGameItem::areStackable(const CGameItemPtr item1, const CGameItemPtr item2)
 {
 	if (item1 == NULL || item2 == NULL)
 		return false;
-
 	if (item1->getLockedByOwner() != item2->getLockedByOwner())
 		return false;
 
@@ -730,7 +729,7 @@ bool CGameItem::areStackable(const CGameItemPtr item1, const CGameItemPtr item2)
 	for (uint i = 0; i < item1->_Enchantment.size(); i++)
 	{
 		if (item1->_Enchantment[i] != item2->_Enchantment[i])
-			return false;
+				return false;
 	}
 
 	return true;
@@ -1103,9 +1102,10 @@ void CGameItem::setSapLoad( uint32 sap )
 //-----------------------------------------------
 // applyEnchantment :
 //-----------------------------------------------
-void CGameItem::applyEnchantment( const vector< CSheetId >& action )
-{
-	_Enchantment = action;
+void CGameItem::applyEnchantment( const vector< CSheetId >& action ) 
+{ 
+	_Enchantment = action; 
+	m_EnchantmentChecked = false;
 
 	if (getInventory() != NULL)
 		getInventory()->onItemChanged(getInventorySlot(), INVENTORIES::TItemChangeFlags(INVENTORIES::itc_enchant));
@@ -1163,6 +1163,7 @@ void CGameItem::resetEnchantment()
 	_SapLoad = 0;
 	_Enchantment.clear();
 	contReset( _Enchantment );
+	m_EnchantmentChecked = false;
 	_LatencyEndDate = 0.0;
 
 	if (getInventory() != NULL)
@@ -1277,7 +1278,7 @@ CGameItemPtr CGameItem::getItemCopy()
 	item->_CreatorId = _CreatorId;
 	item->_LockCount = 0;
 	if (_HP == 0)
-		item->_HP = item->maxDurability();
+	item->_HP = item->maxDurability();
 	else
 		item->_HP = _HP;
 
@@ -1416,7 +1417,8 @@ void CGameItem::clear()
 
 	// clear the enchantment
 	_Enchantment.clear();
-	contReset( _Enchantment );
+	contReset(_Enchantment);
+	m_EnchantmentChecked = false;
 
 	if( _CraftParameters )
 	{
@@ -4505,8 +4507,9 @@ uint16 CGameItem::getClientEnchantValue() const
 	}
 	if ( sabrinaValue != 0)
 	{
-		// client side value is limited to 10bits
-		return std::min(uint(999), uint(1 + sapLoad / (uint32)(sabrinaValue * sabrinaRelativeValue)));
+		// the client shows value - 1 on the item icon; the field is 10 bits wide and 999 is the
+		// largest count that still reads as a cap on the icon, so the value saturates at 1000
+		return (uint16)std::min(1000u, 1 + sapLoad / (uint32)(sabrinaValue * sabrinaRelativeValue));
 	}
 	else
 	{
@@ -5134,6 +5137,6 @@ NLMISC_COMMAND(testItemSystem,"call CGameItem::testItemsForBugs()","")
 //-----------------------------------------------
 NLMISC_COMMAND(displayItemsStats,"Display items stats and memory allocation","")
 {
-	log.displayNL( CGameItem::showItemsStats().c_str() );
+	log.displayNL("%s", CGameItem::showItemsStats().c_str());
 	return true;
 }

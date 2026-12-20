@@ -1,5 +1,5 @@
 // Ryzom - MMORPG Framework <http://dev.ryzom.com/projects/ryzom/>
-// Copyright (C) 2010-2020  Winch Gate Property Limited
+// Copyright (C) 2010-2021  Winch Gate Property Limited
 //
 // This source file has been modified by the following contributors:
 // Copyright (C) 2013  Laszlo KIS-ADAM (dfighter) <dfighter1985@gmail.com>
@@ -71,7 +71,7 @@ const	std::string		PhraseMemoryMacroAction= "cast_macro";
 
 
 // ***************************************************************************
-CSPhraseManager		*CSPhraseManager::_Instance= NULL;
+CSPhraseManager		*CSPhraseManager::_Instance = nullptr;
 
 // ***************************************************************************
 SKILLS::ESkills		getRightHandItemSkill();
@@ -83,7 +83,7 @@ void CSPhraseManager::releaseInstance()
 	if( _Instance )
 	{
 		delete _Instance;
-		_Instance = NULL;
+		_Instance = nullptr;
 	}
 }
 
@@ -92,7 +92,7 @@ CSPhraseManager::CSPhraseManager()
 {
 	reset();
 	for(uint i=0;i<NumSuccessTable;i++)
-		_SuccessTableSheet[i]= NULL;
+		_SuccessTableSheet[i] = nullptr;
 	_RegenTickRangeTouched = true;
 }
 
@@ -116,15 +116,15 @@ void			CSPhraseManager::initInGame()
 	// Init Database values.
 	CInterfaceManager	*pIM= CInterfaceManager::getInstance();
 	uint	i;
-	_BookDbLeaves.resize(PHRASE_MAX_BOOK_SLOT, NULL);
+	_BookDbLeaves.resize(PHRASE_MAX_BOOK_SLOT, nullptr);
 	for(i=0;i<PHRASE_MAX_BOOK_SLOT;i++)
 	{
 		CCDBNodeLeaf	*node= NLGUI::CDBManager::getInstance()->getDbProp(PHRASE_DB_BOOK + ":" + toString(i) + ":PHRASE");
 		node->setValue32(0);
 		_BookDbLeaves[i]= node;
 	}
-	_MemoryDbLeaves.resize(PHRASE_MAX_MEMORY_SLOT, NULL);
-	_MemoryAltDbLeaves.resize(PHRASE_MAX_MEMORY_SLOT, NULL);
+	_MemoryDbLeaves.resize(PHRASE_MAX_MEMORY_SLOT, nullptr);
+	_MemoryAltDbLeaves.resize(PHRASE_MAX_MEMORY_SLOT, nullptr);
 
 	for(i=0;i<PHRASE_MAX_MEMORY_SLOT;i++)
 	{
@@ -140,9 +140,9 @@ void			CSPhraseManager::initInGame()
 	nlctassert( NumProgressType == sizeof(PHRASE_DB_PROGRESSION)/sizeof(PHRASE_DB_PROGRESSION[0]) );
 	for(uint j=0;j<NumProgressType;j++)
 	{
-		_ProgressionDbSheets[j].resize(PHRASE_MAX_PROGRESSION_SLOT, NULL);
-		_ProgressionDbLocks[j].resize(PHRASE_MAX_PROGRESSION_SLOT, NULL);
-		_ProgressionDbLevels[j].resize(PHRASE_MAX_PROGRESSION_SLOT, NULL);
+		_ProgressionDbSheets[j].resize(PHRASE_MAX_PROGRESSION_SLOT, nullptr);
+		_ProgressionDbLocks[j].resize(PHRASE_MAX_PROGRESSION_SLOT, nullptr);
+		_ProgressionDbLevels[j].resize(PHRASE_MAX_PROGRESSION_SLOT, nullptr);
 	}
 	for(i=0;i<PHRASE_MAX_PROGRESSION_SLOT;i++)
 	{
@@ -173,8 +173,8 @@ void			CSPhraseManager::initInGame()
 		_NextExecuteIsCyclicLeaf= node;
 	}
 	// Init BotChat leaves
-	_BotChatPhraseSheetLeaves.resize(PHRASE_MAX_BOTCHAT_SLOT, NULL);
-	_BotChatPhrasePriceLeaves.resize(PHRASE_MAX_BOTCHAT_SLOT, NULL);
+	_BotChatPhraseSheetLeaves.resize(PHRASE_MAX_BOTCHAT_SLOT, nullptr);
+	_BotChatPhrasePriceLeaves.resize(PHRASE_MAX_BOTCHAT_SLOT, nullptr);
 	for(i=0;i<PHRASE_MAX_BOTCHAT_SLOT;i++)
 	{
 		CCDBNodeLeaf	*nodeSheet= NLGUI::CDBManager::getInstance()->getDbProp(PHRASE_DB_BOTCHAT+ ":" + toString(i) + ":SHEET");
@@ -193,7 +193,8 @@ void			CSPhraseManager::initInGame()
 	// compute and the progression phrase, and update DB
 	computePhraseProgression();
 
-	_EnchantWeaponMainBrick = NLMISC::CSheetId("bsxea10.sbrick");
+	// the enchant weapon effect of the powers (BSXEA index 11, the family's last; bsxea10 was never a sheet)
+	_EnchantWeaponMainBrick = NLMISC::CSheetId("bsxea11.sbrick");
 
 	// build map that gives its description for each built-in phrase
 	// slow test on all sheets here ...
@@ -935,8 +936,8 @@ void				CSPhraseManager::reset()
 	}
 	_MemoryDbLeaves.clear();
 	_MemoryAltDbLeaves.clear();
-	_NextExecuteLeaf= NULL;
-	_NextExecuteIsCyclicLeaf= NULL;
+	_NextExecuteLeaf = nullptr;
+	_NextExecuteIsCyclicLeaf = nullptr;
 
 	_EquipInvalidationEnd= 0;
 	_CurrentServerTick= 0;
@@ -951,7 +952,7 @@ void				CSPhraseManager::reset()
 	pBM->removeBrickLearnedCallback(&_ProgressionUpdate);
 	pSM->removeSkillChangeCallback(&_ProgressionUpdate);
 
-	_TotalMalusEquipLeaf = NULL;
+	_TotalMalusEquipLeaf = nullptr;
 }
 
 // ***************************************************************************
@@ -1028,7 +1029,7 @@ void CSPhraseManager::buildPhraseDesc(string &text, const CSPhraseCom &phrase, u
 	if(castable)
 	{
 		// **** Get the format from EnergyType
-		CSBrickSheet	*rootBrick= NULL;
+		CSBrickSheet	*rootBrick = nullptr;
 		if(phrase.Bricks.size())
 			rootBrick= pBM->getBrick(phrase.Bricks[0]);
 		if(rootBrick)
@@ -1133,8 +1134,9 @@ void CSPhraseManager::buildPhraseDesc(string &text, const CSPhraseCom &phrase, u
 		// **** Compute Phrase Elements from phrase
 		// get the current action malus (0-100)
 		uint32	totalActionMalus= 0;
-		CCDBNodeLeaf *actMalus = _TotalMalusEquipLeaf ? &*_TotalMalusEquipLeaf
-			: &*(_TotalMalusEquipLeaf = NLGUI::CDBManager::getInstance()->getDbProp("UI:VARIABLES:TOTAL_MALUS_EQUIP", false));
+		if (!_TotalMalusEquipLeaf)
+			_TotalMalusEquipLeaf = NLGUI::CDBManager::getInstance()->getDbProp("UI:VARIABLES:TOTAL_MALUS_EQUIP", false);
+		CCDBNodeLeaf *actMalus = _TotalMalusEquipLeaf;
 
 		// root brick must not be Power or aura, because Action malus don't apply to them
 		// (ie leave 0 ActionMalus for Aura or Powers
@@ -1159,7 +1161,7 @@ void CSPhraseManager::buildPhraseDesc(string &text, const CSPhraseCom &phrase, u
 			getPhraseFocusCost(phrase, totalActionMalus, enCost, enCostMalus);
 
 		sint32 successModifier = 0;
-		CCDBNodeLeaf * nodeSM = NULL;
+		CCDBNodeLeaf * nodeSM = nullptr;
 		if(rootBrick->isCombat())
 		{
 			// if phrase can be used with in melee and range we choose which one to display according to hand weapon family
@@ -1423,6 +1425,11 @@ sint				CSPhraseManager::getPhraseSuccessRate(const CSPhraseCom &phrase)
 		skillValue= pSM->getSkillValueMaxBranch(rootBrick->getSkill());
 		sTable= STExtract;
 	}
+	// A power, an aura or the activation of an enchantment has no success roll: no rate (the tooltip hides a rate of 0)
+	else if(rootBrick->isSpecialPower() || rootBrick->isProcEnchantment())
+	{
+		return 0;
+	}
 	// Default
 	else
 	{
@@ -1507,6 +1514,94 @@ void				CSPhraseManager::getPhraseHpCost(const CSPhraseCom &phrase, uint32 total
 }
 
 // ***************************************************************************
+// The cast time of a magic phrase depends on the item in the right hand, whose casting speed factors
+// come with its item info: this waiter asks the server for the info when it is not up to date.
+class CCastTimeItemInfoWaiter : public IItemInfoWaiter
+{
+public:
+	virtual void infoReceived() NL_OVERRIDE;
+};
+
+static CCastTimeItemInfoWaiter s_CastTimeItemInfoWaiter;
+
+void CCastTimeItemInfoWaiter::infoReceived()
+{
+	getInventory().removeItemInfoWaiter(this);
+
+	// The tooltip of an action shows the cast time: fill the one that is open again, with the info
+	CDBCtrlSheet *ctrl = dynamic_cast<CDBCtrlSheet *>(CWidgetManager::getInstance()->getCurContextHelp());
+	if (ctrl && ctrl->isSPhraseId())
+	{
+		std::string help;
+		ctrl->getContextHelpToolTip(help);
+	}
+}
+
+// ***************************************************************************
+// The casting speed factor the item in the right hand gives to a magic phrase, as the server computes it
+// (CMagicPhrase::computeCastingTime and CMagicFocusItemFactor::getCastingTimeFactor): the mean, over the
+// skills of the bricks, of the factor of the item for the family of the skill. The item gives nothing
+// to a phrase with a brick that costs more than its quality.
+static float getPhraseCastingSpeedFactor(const CSPhraseCom &phrase)
+{
+	CSBrickManager *pBM = CSBrickManager::getInstance();
+	CInventoryManager &inv = getInventory();
+
+	// The item in the right hand, and its slot in the bag
+	CItemImage *handItem = inv.getHandItem(0);
+	if (!handItem || handItem->getSheetID() == 0)
+		return 0.f;
+	uint bagIndex = (uint)(handItem - &inv.getBagItem(0));
+	uint itemSlotId = inv.getItemSlotId(LOCAL_INVENTORY ":BAG", bagIndex);
+	// the slot of the server must hold this item (not so while an item is moved), else its info is not the one of the item
+	if (inv.getItemSheetForSlotId(itemSlotId) != handItem->getSheetID())
+		return 0.f;
+
+	// The factors do not change during the life of an item: the info of the slot is used as it is,
+	// and asked again when the server has a newer one (the open tooltip is filled again when it arrives).
+	if (!inv.isItemInfoUpToDate(itemSlotId))
+	{
+		s_CastTimeItemInfoWaiter.ItemSheet = handItem->getSheetID();
+		s_CastTimeItemInfoWaiter.ItemSlotId = itemSlotId;
+		inv.addItemInfoWaiter(&s_CastTimeItemInfoWaiter);
+	}
+	const CClientItemInfo &itemInfo = inv.getItemInfo(itemSlotId);
+
+	// The server compares the largest cost of a brick with the recommended level of the item, its quality
+	sint brickMaxSabrinaCost = 0;
+	float sumFactor = 0.f;
+	uint numSkill = 0;
+	for (uint i = 0; i < phrase.Bricks.size(); i++)
+	{
+		const CSBrickSheet *brick = pBM->getBrick(phrase.Bricks[i]);
+		if (!brick)
+			continue;
+		brickMaxSabrinaCost = std::max(brickMaxSabrinaCost, (sint)brick->SabrinaCost);
+		for (uint j = 0; j < brick->UsedSkills.size(); j++)
+		{
+			SKILLS::ESkills skill = brick->UsedSkills[j].Skill;
+			if (skill == SKILLS::unknown)
+				continue;
+			numSkill++;
+			// the family of the skill is the start of its name
+			const std::string &skillName = SKILLS::toString(skill);
+			if (skillName.compare(0, 4, "SMOE") == 0)
+				sumFactor += itemInfo.CastingSpeedFactor[CItemInfos::OffensiveElemental];
+			else if (skillName.compare(0, 4, "SMOA") == 0)
+				sumFactor += itemInfo.CastingSpeedFactor[CItemInfos::OffensiveAffliction];
+			else if (skillName.compare(0, 4, "SMDH") == 0)
+				sumFactor += itemInfo.CastingSpeedFactor[CItemInfos::DefensiveHeal];
+			else if (skillName.compare(0, 4, "SMDA") == 0)
+				sumFactor += itemInfo.CastingSpeedFactor[CItemInfos::DefensiveAffliction];
+		}
+	}
+	if (numSkill == 0 || brickMaxSabrinaCost > (sint)handItem->getQuality())
+		return 0.f;
+
+	return std::max(sumFactor / (float)numSkill, 0.f);
+}
+
+// ***************************************************************************
 void				CSPhraseManager::getPhraseCastTime(const CSPhraseCom &phrase, uint32 totalActionMalus, float &castTime, float &castTimeMalus)
 {
 	CSBrickManager	*pBM= CSBrickManager::getInstance();
@@ -1566,8 +1661,14 @@ void				CSPhraseManager::getPhraseCastTime(const CSPhraseCom &phrase, uint32 tot
 	if(maxCastTime < minCastTime)
 		maxCastTime = minCastTime;
 
+	// The item in the right hand shortens the cast time of a magic phrase. As on the server, its casting
+	// speed factor divides the minimum time only, not the time the cast time credit adds.
+	float	itemSpeedFactor= 0.f;
+	if(rootBrick->isMagic())
+		itemSpeedFactor= getPhraseCastingSpeedFactor(phrase);
+
 	// Compute the casting time.
-	castTime= (float)(maxCastTime-minCastTime)*castingTimeFactor+(float)minCastTime;
+	castTime= (float)(maxCastTime-minCastTime)*castingTimeFactor+(float)minCastTime/(1.f+itemSpeedFactor);
 
 	// Compute the malus (positive value)
 	castTimeMalus= (float)(maxCastTime-minCastTime)*castingTimeFactor*totalActionMalus/100;
@@ -1882,7 +1983,7 @@ void	CSPhraseManager::updateExecutionDisplay()
 	CInterfaceElement	*viewCycle= CWidgetManager::getInstance()->getElementFromId(PhraseMemoryViewCycleAction);
 	if(viewCycle)
 	{
-		CInterfaceElement	*ctrl= NULL;
+		CInterfaceElement	*ctrl = nullptr;
 		if(displayCycle)
 			ctrl= CWidgetManager::getInstance()->getElementFromId(PhraseMemoryViewSlotBase + toString(_CurrentExecuteSlotCycle));
 		if(displayCycle && ctrl)
@@ -1901,7 +2002,7 @@ void	CSPhraseManager::updateExecutionDisplay()
 	CInterfaceElement	*viewNext= CWidgetManager::getInstance()->getElementFromId(PhraseMemoryViewNextAction);
 	if(viewNext)
 	{
-		CInterfaceElement	*ctrl= NULL;
+		CInterfaceElement	*ctrl = nullptr;
 		if(displayNext)
 			ctrl= CWidgetManager::getInstance()->getElementFromId(PhraseMemoryViewSlotBase + toString(_CurrentExecuteSlotNext));
 		if(displayNext && ctrl)
@@ -2330,7 +2431,7 @@ void	CSPhraseManager::receiveAckExecuteFromServer(bool cyclic, uint counterValue
 class CHandlerPhraseCounterUpdate : public IActionHandler
 {
 public:
-	virtual void execute (CCtrlBase * /* pCaller */, const string &Params)
+	virtual void execute (CCtrlBase * /* pCaller */, const string &Params) NL_OVERRIDE
 	{
 		CSPhraseManager		*pPM = CSPhraseManager::getInstance();
 
@@ -2381,7 +2482,7 @@ REGISTER_ACTION_HANDLER( CHandlerPhraseCounterUpdate, "phrase_counter_update");
 class CHandlerPhraseDebugClient : public IActionHandler
 {
 public:
-	virtual void execute (CCtrlBase * /* pCaller */, const string &/* Params */)
+	virtual void execute (CCtrlBase * /* pCaller */, const string &/* Params */) NL_OVERRIDE
 	{
 		if(ClientCfg.Local)
 		{
@@ -2865,7 +2966,7 @@ void	CSPhraseManager::updateMemoryCtrlState(uint memorySlot, CDBCtrlSheet	*ctrl,
 	bool	newIsMacro= isMemorizedMacro(memoryLine, memorySlot);
 	sint32	macroId= getMemorizedMacro(memoryLine, memorySlot);
 	sint32	phraseId= getMemorizedPhrase(memoryLine, memorySlot);
-	CMemorySlot		*memSlot= NULL;
+	CMemorySlot		*memSlot = nullptr;
 	if(memoryLine<_Memories.size() && memorySlot<PHRASE_MAX_MEMORY_SLOT)
 		memSlot= &_Memories[memoryLine].Slot[memorySlot];
 
@@ -3106,7 +3207,7 @@ void	CSPhraseManager::updateAllMemoryCtrlRegenTickRange()
 CDBCtrlSheet	*CSPhraseManager::getMemorySlotCtrl(uint memorySlot)
 {
 	if(memorySlot>=PHRASE_MAX_MEMORY_SLOT)
-		return NULL;
+		return nullptr;
 
 	// Get the ctrl
 	CInterfaceManager	*pIM= CInterfaceManager::getInstance();
@@ -3117,7 +3218,7 @@ CDBCtrlSheet	*CSPhraseManager::getMemorySlotCtrl(uint memorySlot)
 CDBCtrlSheet	*CSPhraseManager::getMemoryAltSlotCtrl(uint memorySlot)
 {
 	if(memorySlot>=PHRASE_MAX_MEMORY_SLOT)
-		return NULL;
+		return nullptr;
 
 	// Get the ctrl
 	CInterfaceManager	*pIM= CInterfaceManager::getInstance();
@@ -4525,8 +4626,9 @@ uint32 CSPhraseManager::getTotalActionMalus(const CSPhraseCom &phrase) const
 	CInterfaceManager *pIM = CInterfaceManager::getInstance();
 	CSBrickManager *pBM = CSBrickManager::getInstance();
 	uint32 totalActionMalus = 0;
-	CCDBNodeLeaf *actMalus = _TotalMalusEquipLeaf ? &*_TotalMalusEquipLeaf
-		: &*(_TotalMalusEquipLeaf = NLGUI::CDBManager::getInstance()->getDbProp("UI:VARIABLES:TOTAL_MALUS_EQUIP", false));
+	if (!_TotalMalusEquipLeaf)
+		_TotalMalusEquipLeaf = NLGUI::CDBManager::getInstance()->getDbProp("UI:VARIABLES:TOTAL_MALUS_EQUIP", false);
+	CCDBNodeLeaf *actMalus = _TotalMalusEquipLeaf;
 	// root brick must not be Power or aura, because Action malus don't apply to them
 	// (ie leave 0 ActionMalus for Aura or Powers
 	if (!phrase.Bricks.empty())
@@ -4577,11 +4679,7 @@ void CSPhraseManager::setRegenTickRange(uint powerIndex, const CTickRange &tickR
 // ***************************************************************************
 string CSPhraseComAdpater::updateTooltip()
 {
-#ifdef RYZOM_LUA_UCSTRING
-	ucstring help; // Compatibility
-#else
 	string help;
-#endif
 	CLuaState *ls = CLuaManager::getInstance().getLuaState();
 	CLuaStackRestorer lsr(ls, 0);
 	CLuaIHM::pushReflectableOnStack(*ls, this);
@@ -4592,22 +4690,18 @@ string CSPhraseComAdpater::updateTooltip()
 	if (!ls->empty())
 	{
 #ifdef RYZOM_LUA_UCSTRING
-		CLuaIHM::pop(*ls, help);
+		CLuaIHM::getUCStringOnStack(*ls, -1, help); // Compatibility
 #else
 		help = ls->toString();
-		ls->pop();
 #endif
+		ls->pop();
 	}
 	else
 	{
 		nlwarning("Ucstring result expected when calling 'game:updatePhraseTooltip', possible script error");
 	}
 
-#ifdef RYZOM_LUA_UCSTRING
-	return help.toUtf8();
-#else
 	return help;
-#endif
 }
 
 // ***************************************************************************
@@ -4725,7 +4819,7 @@ int CSPhraseComAdpater::luaGetStaCost(CLuaState &ls)
 int CSPhraseComAdpater::luaGetName(CLuaState &ls)
 {
 #ifdef RYZOM_LUA_UCSTRING
-	CLuaIHM::push(ls, this->Phrase.Name);
+	CLuaIHM::pushUCString(ls, this->Phrase.Name.toUtf8()); // Compatibility
 #else
 	ls.push(this->Phrase.Name.toUtf8());
 #endif
@@ -4745,8 +4839,7 @@ int CSPhraseComAdpater::luaGetDesc(CLuaState &ls)
 		if (*desc)
 		{
 #ifdef RYZOM_LUA_UCSTRING
-			ucstring uc = ucstring::makeFromUtf8(desc); // Compatibility
-			CLuaIHM::push(ls, uc);
+			CLuaIHM::pushUCString(ls, desc); // Compatibility
 #else
 			ls.push(desc);
 #endif

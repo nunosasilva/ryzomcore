@@ -470,14 +470,15 @@ void ppLightmap(std::stringstream &ss, const CPPBuiltin &desc, CGlExtensions &gl
 	}
 	else
 	{
-		// Accumulate lightmap * factor, then multiply by (vertexLighting + lightmapSum) * diffuseTexture
+		// Accumulate lightmap * factor, then multiply by (vertexLighting + lightmapSum) * diffuseTexture, the sum up to
+		// white as the texture stages of legacy OpenGL sum it (and the combined pixel program)
 		ss << "vec4 lightmapop = vec4(0.0, 0.0, 0.0, 0.0);" << std::endl;
 		for (uint stage = 0; stage < (nstages - 1); ++stage)
 			ss << "lightmapop += texel" << stage << " * constant" << stage << ";" << std::endl;
 		if (desc.LightMapScale)
-			ss << "fragColor.rgb = texel" << (nstages - 1) << ".rgb * nlLightMapScale * (fragColor.rgb + lightmapop.rgb);" << std::endl;
+			ss << "fragColor.rgb = texel" << (nstages - 1) << ".rgb * nlLightMapScale * clamp(fragColor.rgb + lightmapop.rgb, 0.0, 1.0);" << std::endl;
 		else
-			ss << "fragColor.rgb = texel" << (nstages - 1) << ".rgb * (fragColor.rgb + lightmapop.rgb);" << std::endl;
+			ss << "fragColor.rgb = texel" << (nstages - 1) << ".rgb * clamp(fragColor.rgb + lightmapop.rgb, 0.0, 1.0);" << std::endl;
 		ss << "fragColor.a = texel" << (nstages - 1) << ".a;" << std::endl;
 	}
 }
@@ -630,7 +631,8 @@ void ppGenerate(std::string &result, const CPPBuiltin &desc, CGlExtensions &glex
 		ss << "    attnFactor = 1.0 / (constAttn + linAttn * d + quadAttn * d * d);" << std::endl;
 		ss << "    if (lightMode == " << (int)CLight::SpotLight << ") {" << std::endl;
 		ss << "      float sd = dot(-lightDir, normalize(spotDir));" << std::endl;
-		ss << "      attnFactor *= (sd >= spotCutoff) ? pow(sd, spotExp) : 0.0;" << std::endl;
+		// the spot factor of fixed-function OpenGL, an exponent of 0 being no falloff (see megaVPGenerate)
+		ss << "      attnFactor *= (sd >= spotCutoff) ? (spotExp > 0.0 ? pow(max(sd, 0.0), spotExp) : 1.0) : 0.0;" << std::endl;
 		ss << "    }" << std::endl;
 		ss << "  }" << std::endl;
 		ss << "  float diff = max(0.0, dot(lightDir, wsNormal));" << std::endl;
@@ -652,9 +654,6 @@ void ppGenerate(std::string &result, const CPPBuiltin &desc, CGlExtensions &glex
 
 		ss << "vec4 applyFog(vec4 col)" << std::endl;
 		ss << "{" << std::endl;
-		// NeL eye space: X=right, Y=INTO THE SCREEN, Z=up (view matrix columns are
-		// right/viewDirection/up), so fog depth is ecPos.y, not GL's -z. start/end are
-		// WORLD-UNIT eye distances (legacy: glFogf(GL_FOG_START, start)).
 		ss << "  float z = abs(ecPos.y / ecPos.w);" << std::endl;
 		switch (desc.FogMode)
 		{
@@ -839,11 +838,7 @@ void CDriverGL3::generateBuiltinPixelProgram(CMaterial &mat)
 
 void CPPBuiltin::checkDriverStateTouched(CDriverGL3 *driver) // MUST NOT depend on any state set by checkMaterialStateTouched
 {
-	// This mask is the pixel program's cache key and the list of varyings it may declare. It is
-	// deliberately a superset of what a given variant reads: the declarations themselves are now
-	// derived from the generated body (see emitUsedVaryings in driver_opengl3_pixel_mega_program.cpp),
-	// so an unused bit here costs nothing - it cannot pull an unused varying into the program.
-	// Narrowing this instead would mean re-deriving per-variant usage before the body exists.
+	// Add generated texture coordinates to vertex format // TODO: Eliminate unused flags
 	uint16 vertexFormat = driver->m_VPBuiltinCurrent.VertexFormat;
 	for (sint stage = 0; stage < IDRV_MAT_MAXTEXTURES; ++stage)
 		if (driver->m_VPBuiltinCurrent.TexGenMode[stage] >= 0)
@@ -852,6 +847,12 @@ void CPPBuiltin::checkDriverStateTouched(CDriverGL3 *driver) // MUST NOT depend 
 	// Use VPVertexFormat from the program to declare matching PP inputs.
 	if (driver->m_UserVertexProgram)
 		vertexFormat |= driver->m_UserVertexProgram->features().VPVertexFormat;
+	else
+	{
+		// the vertex program of each material outputs the coordinates of every stage of a material (vpGenerate)
+		for (sint stage = 0; stage < IDRV_MAT_MAXTEXTURES; ++stage)
+			vertexFormat |= g_VertexFlags[TexCoord0 + stage];
+	}
 	vertexFormat &= ~g_VertexFlags[PrimaryColor];
 	vertexFormat &= ~g_VertexFlags[SecondaryColor];
 
@@ -901,11 +902,109 @@ void CPPBuiltin::checkDriverStateTouched(CDriverGL3 *driver) // MUST NOT depend 
 		Touched = true;
 	}
 }
-// Developer note: the material-derived PPBuiltin state (Shader, Flags, TextureActive,
-// TexSamplerMode, TexEnvMode) is pushed directly from CDriverGL3::setupMaterial
-// (driver_opengl3_material.cpp), and the lightmap texture state from setupLightmapPass.
-// That restructure is complete; the old CPPBuiltin::check*StateTouched helpers that used to
-// do it are gone rather than kept behind '#if 0', so there is only one path to read.
+
+// TODO: Restructure — material-derived PPBuiltin state (Shader, Flags, TextureActive,
+// TexSamplerMode, TexEnvMode) should be pushed directly from setupMaterial.
+// LightMap texture state (TextureActive, TexSamplerMode from _CurrentTexture[])
+// should be pushed from setupLightmapPass.
+// These functions are no longer called; kept for reference during restructuring.
+#if 0
+void CPPBuiltin::checkDriverMaterialStateTouched(CDriverGL3 *driver, CMaterial::TShader shader)
+{
+	switch (shader)
+	{
+	case CMaterial::LightMap:
+		// Use Textures from current driver state
+		uint maxSam = maxSamplers(shader, driver->_Extensions);
+		uint32 textureActive = 0;
+		uint64 texSamplerMode = 0;
+		for (uint stage = 0; stage < maxSam; ++stage) // NB: Limited to IDRV_PROGRAM_MAXSAMPLERS here
+		{
+			NL3D::ITexture *tex = driver->_CurrentTexture[stage];
+			if (tex)
+			{
+				textureActive |= (1 << stage);
+				texSamplerMode |= (tex->isTextureCube() ? SamplerCube : Sampler2D) << (stage * 2);
+			}
+		}
+		if (TextureActive != textureActive)
+		{
+			TextureActive = textureActive;
+			Touched = true;
+		}
+		if (TexSamplerMode != texSamplerMode)
+		{
+			TexSamplerMode = texSamplerMode;
+			Touched = true;
+		}
+		break;
+	}
+}
+
+void CPPBuiltin::checkMaterialStateTouched(CMaterial &mat, CMaterial::TShader shader)
+{
+	uint32 touched = !PixelProgram ? IDRV_TOUCHED_ALL : mat.getTouched();
+	if (touched == 0) return;
+
+	if (Shader != shader)
+	{
+		Shader = shader;
+		Touched = true;
+	}
+	uint32 flags = mat.getFlags();
+	flags &= IDRV_MAT_ALPHA_TEST;
+	if (Flags != flags)
+	{
+		Flags = flags;
+		Touched = true;
+	}
+	uint maxTex = maxTextures(shader);
+	if (touched & IDRV_TOUCHED_ALLTEX)
+	{
+		switch (shader)
+		{
+		case CMaterial::LightMap:
+			break;
+		default:
+			uint32 textureActive = 0;
+			uint64 texSamplerMode = 0;
+			for (uint stage = 0; stage < maxTex; ++stage)
+			{
+				NL3D::ITexture *tex = mat._Textures[stage];
+				if (tex)
+				{
+					textureActive |= (1 << stage);
+					texSamplerMode |= (tex->isTextureCube() ? SamplerCube : Sampler2D) << (stage * 2);
+				}
+			}
+			if (TextureActive != textureActive)
+			{
+				TextureActive = textureActive;
+				Touched = true;
+			}
+			if (TexSamplerMode != texSamplerMode)
+			{
+				TexSamplerMode = texSamplerMode;
+				Touched = true;
+			}
+			break;
+		}
+	}
+	if (useTexEnv(shader) && (touched & IDRV_TOUCHED_TEXENV))
+	{
+		for (uint stage = 0; stage < maxTex; ++stage)
+		{
+			if (TexEnvMode[stage] != mat._TexEnvs[stage].EnvPacked)
+			{
+				TexEnvMode[stage] = mat._TexEnvs[stage].EnvPacked;
+				Touched = true;
+			}
+		}
+	}
+
+	mat.clearTouched(0xFFFFFFFF);
+}
+#endif
 
 } // NLDRIVERGL3
 } // NL3D

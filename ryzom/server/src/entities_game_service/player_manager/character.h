@@ -107,6 +107,9 @@ typedef EGSPD::CMissionPD CMission;
 // Max number of pact character can be have
 #define NB_MAX_PACT 5
 
+// number of links that the database of a character shows (EXECUTE_PHRASE:LINK in database.xml)
+#define NB_LINK_SLOT			10
+
 static const uint8 MaxSoloMissionCount = 15;
 static const uint8 MaxGroupMissionCount = 4;
 static const uint8 MaxGuildMissionCount = 4;
@@ -590,7 +593,7 @@ public:
 	/**
 	 * Destructor
 	 */
-	~CCharacter();
+	~CCharacter() NL_OVERRIDE;
 
 	/**
 	 * Init PD Struct
@@ -609,8 +612,8 @@ public:
 	void setId(const NLMISC::CEntityId &id);
 
 	/** Character interface forwarder */
-	const NLMISC::CEntityId &getCharId() const;
-	const NLMISC::CEntityId &getId() const;
+	const NLMISC::CEntityId& getCharId() const NL_OVERRIDE;
+	const NLMISC::CEntityId& getId() const NL_OVERRIDE;
 
 	/** Fill the TCharInfo struct used to send info to SU
 	 */
@@ -628,7 +631,7 @@ public:
 	uint32 getStartupInstance();
 
 	/** Set the name of the character */
-	void setName(const ucstring &name);
+	void setName(const ucstring &name) NL_OVERRIDE;
 
 	/***
 	 * Set character Title
@@ -646,13 +649,13 @@ public:
 	 * \param forceUpdate if true, set mode without check gameplay rules (for EGS use only)
 	 * \param disengage true to call phrase manager disengage, false otherwise
 	 */
-	virtual void setMode(MBEHAV::EMode mode, bool forceUpdate = false, bool disengage = true);
+	virtual void setMode( MBEHAV::EMode mode, bool forceUpdate = false, bool disengage = true) NL_OVERRIDE;
 
 	/**
 	 * set the mode with position or orientation information
 	 * \param mode the new mode (with position or orientation)
 	 */
-	virtual void setMode(MBEHAV::TMode mode);
+	virtual void setMode( MBEHAV::TMode mode ) NL_OVERRIDE;
 
 	/**
 	 * Add the properties to the emiter
@@ -710,7 +713,7 @@ public:
 	 * Get the enter flag
 	 * \return true if the player entered the game, false if he left
 	 */
-	bool getEnterFlag() const;
+	bool getEnterFlag() const NL_OVERRIDE;
 
 	/**
 	 * Get the online status
@@ -724,7 +727,7 @@ public:
 	//	CEntityState& getState();
 	//	const CEntityState& getState() const;
 	void setState(const COfflineEntityState &es);
-	bool isDead() const;
+	bool isDead() const NL_OVERRIDE;
 
 	/**
 	 * Serial: reading off-mirror, writing from mirror
@@ -759,7 +762,7 @@ public:
 	 * set the current target
 	 * \param target the new target
 	 */
-	virtual void setTarget(const NLMISC::CEntityId &targetId, bool sendMessage = true);
+	virtual void setTarget( const NLMISC::CEntityId& targetId, bool sendMessage = true ) NL_OVERRIDE;
 
 	/**
 	 * set target bot-chat programm
@@ -784,9 +787,9 @@ public:
 	void removeTargetingChar(const TDataSetRow &row);
 
 	/// update target chars target
-	void updateTargetingChars();
+	void updateTargetingChars() NL_OVERRIDE;
 
-	CRingRewardPoints &getRingRewardPoints();
+	CRingRewardPoints &getRingRewardPoints() NL_OVERRIDE;
 
 	/// update the target properties
 	void updateTarget();
@@ -827,9 +830,9 @@ public:
 
 	// tp wanted, check if tp is regular and send a server tp command
 	void tpWanted(sint32 x, sint32 y, sint32 z, bool useHeading = false, float heading = 0.0f, uint8 continent = 0xFF,
-				  sint32 cell = 0, bool fromVortex = false);
+				  sint32 cell = 0, bool fromVortex = false) NL_OVERRIDE;
 
-	void teleportCharacter(sint32 x, sint32 y);
+	void teleportCharacter( sint32 x, sint32 y) NL_OVERRIDE;
 
 	// teleport character with or without his mount, check if tp is regular and send a server tp command
 	void teleportCharacter(sint32 x, sint32 y, sint32 z, bool teleportWithMount, bool useHeading = false,
@@ -1158,7 +1161,7 @@ public:
 	 * \return UnknownValue if the value is not known, ValueError is the value evaluation failed or NoError
 	 * if it has been parsed.
 	 */
-	virtual TReturnState evalValue(const char* value, double &result, uint32 userData);
+	virtual TReturnState evalValue (const char *value, double &result, uint32 userData) NL_OVERRIDE;
 
 	/// Add a pact
 	void addPact(uint8 PactNature, uint8 PactType);
@@ -1196,6 +1199,9 @@ public:
 
 	/// return the current bot chat type
 	uint8 getBotChatType() const;
+
+	/// true while a mission gift is open, it has no bot chat type of its own
+	bool hasBotGift() const { return _BotGift != NULL; }
 
 	///\return the current bot chat page
 	uint8 getCurrentBotChatListPage();
@@ -1245,47 +1251,50 @@ public:
 			CChatGroup::TGroupType type, const TVectorParamCheck &params = TVectorParamCheck());
 
 	// send a bit field message to client
-	void sendMessageToClient(uint32 userId, NLNET::CMessage &msgout);
+	void sendMessageToClient( uint32 userId, NLNET::CMessage& msgout ) NL_OVERRIDE;
 
 	// send the USER_CHAR message to the client (after a character is selected)
-	void sendUserChar(uint32 userId, uint8 scenarioSeason, const R2::TUserRole &userRole);
+	void sendUserChar( uint32 userId, uint8 scenarioSeason, const R2::TUserRole& userRole ) NL_OVERRIDE;
 
 	// Return the home mainland session id for a character
-	TSessionId getHomeMainlandSessionId() const;
+	TSessionId getHomeMainlandSessionId() const NL_OVERRIDE;
 
 	// Set the home mainland session id
-	virtual void setHomeMainlandSessionId(TSessionId homeSessionId);
+	virtual void setHomeMainlandSessionId(TSessionId homeSessionId) NL_OVERRIDE;
 
 	// Store the current active animation session returned by SU after char synchronisation.
-	virtual void setActiveAnimSessionId(TSessionId activeAnimSessionId);
+	virtual void setActiveAnimSessionId(TSessionId activeAnimSessionId) NL_OVERRIDE;
 	// read the current active animation session returned by SU after char synchronisation.
-	virtual TSessionId getActiveAnimSessionId();
+	virtual TSessionId getActiveAnimSessionId() NL_OVERRIDE;
 
 	// check if the character is a newbie by checking the base of the position stack
-	virtual bool isNewbie() const;
+	virtual bool isNewbie() const NL_OVERRIDE;
+	// set newbie and return true when this shard loads the continent of the base of the position stack; false when
+	// it cannot tell (a Ring shard does not load the mainland continents)
+	bool findNewbie(bool &newbie) const;
 
 	// See in character_interface.h
-	void applyTopOfPositionStack();
+	void applyTopOfPositionStack() NL_OVERRIDE;
 
 	// See in character_interface.h
-	void applyAndPushNewPosition(const CFarPosition &farPos);
+	void applyAndPushNewPosition( const CFarPosition& farPos ) NL_OVERRIDE;
 
 	// See in character_interface.h
-	void applyEditorPosition(const CFarPosition &farPos);
+	void applyEditorPosition( const CFarPosition& farPos ) NL_OVERRIDE;
 
 	// See in character_interface.h
-	void pushCurrentPosition();
+	void pushCurrentPosition() NL_OVERRIDE;
 
 	// See in character_interface.h
-	void popAndApplyPosition();
+	void popAndApplyPosition() NL_OVERRIDE;
 	// See in character_interface.h
-	void leavePreviousSession(TSessionId previousSesionId);
+	void leavePreviousSession(TSessionId previousSesionId) NL_OVERRIDE;
 
 	/// See in character_interface.h
-	void requestFarTP(TSessionId destSessionId, bool allowRetToMainlandIfFails = true, bool sendViaUid = false);
+	void requestFarTP( TSessionId destSessionId, bool allowRetToMainlandIfFails=true, bool sendViaUid=false ) NL_OVERRIDE;
 
 	// See in character_interface.h
-	void returnToPreviousSession(uint32 userId, sint32 charIndex, TSessionId rejectedSessionId);
+	void returnToPreviousSession( uint32 userId, sint32 charIndex, TSessionId rejectedSessionId ) NL_OVERRIDE;
 
 	/// spend money
 	void spendMoney(const uint64 &price);
@@ -1423,10 +1432,10 @@ public:
 	uint32 getTotalEarnedSP() const;
 
 	/// set the current action (fills the appropriate portion of the database)
-	virtual void setCurrentAction(CLIENT_ACTION_TYPE::TClientActionType actionType, NLMISC::TGameCycle actionEndCycle);
+	virtual void setCurrentAction(CLIENT_ACTION_TYPE::TClientActionType actionType,NLMISC::TGameCycle actionEndCycle ) NL_OVERRIDE;
 
 	/// clear current action: action barre on client is no more displayed
-	virtual void clearCurrentAction();
+	virtual void clearCurrentAction( ) NL_OVERRIDE;
 
 	void setSaveDate(uint32 nTimeStamp);
 	uint32 getSaveDate();
@@ -1518,9 +1527,9 @@ public:
 	void spawnAllHandledAIGroup();
 	/// for all handles in all missions send despawn-msg to ais
 	void despawnAllHandledAIGroup();
-
-	/// build the item trade list
-	void startTradeItemSession(uint16 session);
+	
+	/// build the item trade list, reportRestrictions when the trade opens: a rebuild must not repeat the messages
+	void startTradeItemSession(uint16 session, bool reportRestrictions = true);
 
 	std::vector<CTradePhrase> &currentPhrasesTradeList();
 
@@ -1634,7 +1643,7 @@ public:
 	uint8 interfaceCounter() const;
 
 	/// Register character name in IOS
-	void registerName(const ucstring &newName = std::string(""));
+	void registerName(const ucstring &newName = std::string("")) NL_OVERRIDE;
 
 	std::string getTargetInfos();
 	std::string getPositionInfos();
@@ -1870,7 +1879,7 @@ public:
 	void setSP(double d, EGSPD::CSPType::TSPType type);
 
 	// dodge or parry as defense
-	virtual void dodgeAsDefense(bool b);
+	virtual void dodgeAsDefense( bool b) NL_OVERRIDE;
 	bool dodgeAsDefense() const;
 
 	// used to modify defense success chance
@@ -1896,7 +1905,7 @@ public:
 	sint32 forageSuccessModifier(ECOSYSTEM::EECosystem eco) const;
 
 	/// set the protected slot
-	virtual void protectedSlot(SLOT_EQUIPMENT::TSlotEquipment slot);
+	virtual void protectedSlot( SLOT_EQUIPMENT::TSlotEquipment slot) NL_OVERRIDE;
 	SLOT_EQUIPMENT::TSlotEquipment protectedSlot() const;
 
 	// set the next allowed action date
@@ -1905,7 +1914,7 @@ public:
 	NLMISC::TGameCycle dateOfNextAllowedAction();
 
 	/// player choose a re-spawn for his death character
-	void respawn(uint16 index);
+	void respawn(uint16 index) NL_OVERRIDE;
 
 	/// player respawn
 	void respawn(sint32 x, sint32 y, sint32 z, float heading, bool applyDP = true);
@@ -1915,6 +1924,10 @@ public:
 
 	// player accept resurrection by other character
 	void resurrected();
+
+	/// Hit points of a dead character: they go from -Max/2 to -Max over the coma delay, counted from the
+	/// date the coma began, and the character can be healed back to life as long as they are above -Max
+	sint32 comaHitPoints() const;
 
 	// player revives at full health at his location without death penalty
 	void revive();
@@ -1973,29 +1986,28 @@ public:
 	/// update brick flags DB value
 	void updateBrickFlagsDBEntry();
 
-	// add a link cast by this player
-	virtual void addLink(CSLinkEffect* effect);
+	// add a link cast by this player. A new static action cancels the one in progress, with the links it holds.
+	virtual void addLink( CSLinkEffect * effect, bool newStaticAction = true) NL_OVERRIDE;
 
 	// remove a link cast by this player
-	virtual void removeLink(CSLinkEffect* effect, float factorOnSurvivalTime);
+	virtual void removeLink( CSLinkEffect * effect, float factorOnSurvivalTime) NL_OVERRIDE;
 
 	// stop all links (a broken link last a few more seconds before being deleted)
-	virtual void stopAllLinks(float factorOnSurvivalTime = 1.0f);
+	virtual void stopAllLinks(float factorOnSurvivalTime = 1.0f) NL_OVERRIDE;
 
 	/**
 	 * apply the effect of the armor/shield on damage. Update the armor items if necessary
 	 * \return the remaining damages
 	 */
-	virtual sint32 applyDamageOnArmor(
-		DMGTYPE::EDamageType dmgType, sint32 damage, SLOT_EQUIPMENT::TSlotEquipment forcedSlot);
+	virtual sint32 applyDamageOnArmor( DMGTYPE::EDamageType dmgType, sint32 damage, SLOT_EQUIPMENT::TSlotEquipment forcedSlot) NL_OVERRIDE;
 
 	/**
 	 * return the malus on spell casting due to armor
 	 */
-	float getArmorCastingMalus();
+	float getArmorCastingMalus() NL_OVERRIDE;
 
 	/// Return the damage using current armor, done by an explosion (e.g. forage source explosion)
-	virtual float getActualDamageFromExplosionWithArmor(float dmg) const;
+	virtual float getActualDamageFromExplosionWithArmor( float dmg ) const NL_OVERRIDE;
 
 	/// send temp inventory close impulsion to client
 	void sendCloseTempInventoryImpulsion(bool onlyIfEmpty = false);
@@ -2015,6 +2027,9 @@ public:
 
 	float wearMalus();
 
+	/// write the equipment wear malus in the database of the client, as a percentage rounded to the nearest
+	void updateWearMalusDBEntry();
+
 	/// modify current dodge modifier
 	void incDodgeModifier(sint32 inc);
 	/// modify current dodge modifier
@@ -2026,13 +2041,13 @@ public:
 	sint32 adversaryParryModifier();
 
 	// add an effect to this entity
-	virtual bool addSabrinaEffect(CSEffect* effect);
+	virtual bool addSabrinaEffect( CSEffect *effect ) NL_OVERRIDE;
 
 	/**
 	 * remove an effect on this entity. The effect is not deleted nor stopped, if you
 	 * want to force the effect to stop, use CSEffect::stopEffect() method
 	 */
-	virtual bool removeSabrinaEffect(CSEffect* effect, bool activateSleepingEffect = true);
+	virtual bool removeSabrinaEffect( CSEffect *effect, bool activateSleepingEffect = true ) NL_OVERRIDE;
 
 	/**
 	 * add a bonus effect and write it in DB
@@ -2070,17 +2085,16 @@ public:
 	const CGearLatency &getGearLatency();
 
 	/// return true if the player can use an action
-	virtual bool canEntityUseAction(
-		CBypassCheckFlags bypassCheckFlags = CBypassCheckFlags::NoFlags, bool sendMessage = true) const;
+	virtual bool canEntityUseAction(CBypassCheckFlags bypassCheckFlags = CBypassCheckFlags::NoFlags, bool sendMessage = true) const NL_OVERRIDE;
 
 	/// can entity defend ? (dodge/parry) returns true if entity can defend itself
-	virtual bool canEntityDefend();
+	virtual bool canEntityDefend() NL_OVERRIDE;
 
 	/// get the resist value associated to effect type
-	uint32 getMagicResistance(EFFECT_FAMILIES::TEffectFamily effectFamily);
+	uint32 getMagicResistance(EFFECT_FAMILIES::TEffectFamily effectFamily) NL_OVERRIDE;
 
 	/// get the resist value associated to damage type
-	uint32 getMagicResistance(DMGTYPE::EDamageType dmgType);
+	uint32 getMagicResistance(DMGTYPE::EDamageType dmgType) NL_OVERRIDE;
 
 	/// get last X pos in DB (for teammates)
 	sint32 getLastPosXInDB() const;
@@ -2159,7 +2173,7 @@ public:
 	void clearFriendOfList();
 
 	/// set player status in contact list
-	void setContactOnlineStatus(const NLMISC::CEntityId &id, bool online);
+		void setContactOnlineStatus( const NLMISC::CEntityId &id, bool online ) NL_OVERRIDE;
 
 	/// get num friend
 	uint getNumFriends() const;
@@ -2183,7 +2197,7 @@ public:
 	void online(bool onlineStatus);
 
 	/// player last connection date (from SU, exactly like on mysql db)
-	void setLastConnectionDate(uint32 date);
+		void setLastConnectionDate(uint32 date) NL_OVERRIDE;
 
 	/// player is permanently erased, unreferenced it from all contact lists
 	void destroyCharacter();
@@ -2269,7 +2283,7 @@ public:
 	 * \param deltaValue the delta value applied on hp
 	 * \return bool true if the entity died from the changement
 	 */
-	virtual bool changeCurrentHp(sint32 deltaValue, TDataSetRow responsibleEntity = TDataSetRow());
+	virtual bool changeCurrentHp(sint32 deltaValue, TDataSetRow responsibleEntity = TDataSetRow()) NL_OVERRIDE;
 
 	// aggroable mode
 	void setAggroable(bool aggroable, bool forceUpdate = false);
@@ -2462,10 +2476,10 @@ public:
 	void petTpAllowed(uint32 index, bool allowed);
 
 	void setSpawnPetFlag(uint32 index);
-
 	uint32 getDefaultTattoo();
 
 	uint8 getHairColor() const;
+
 	uint8 getHair() const;
 
 	uint8 getDefaultHairColor() const;
@@ -2497,7 +2511,7 @@ public:
 
 	CCharacterGameEvent &getGameEvent();
 
-	CCharacterRespawnPoints &getRespawnPoints();
+	CCharacterRespawnPoints	&getRespawnPoints() NL_OVERRIDE;
 
 	const CCharacterRespawnPoints &getRespawnPoints() const;
 
@@ -2544,7 +2558,7 @@ public:
 	uint8 getNbNonNullClassificationTypesSkillMod() const;
 
 	/// get specific skill modifier for given race
-	virtual sint32 getSkillModifierForRace(EGSPD::CPeople::TPeople people) const;
+	virtual sint32 getSkillModifierForRace(EGSPD::CPeople::TPeople people) const NL_OVERRIDE;
 
 	/// get currently consumed item if any
 	CGameItemPtr getConsumedItem() const;
@@ -2646,7 +2660,7 @@ public:
 	bool verifyClanAllegiance(PVP_CLAN::TPVPClan theClan, sint32 newFameValue);
 
 	/// set outpost alias
-	void setOutpostAlias(uint32 id);
+	void setOutpostAlias( uint32 id ) NL_OVERRIDE;
 	/// stores the time when player leaves outpost zone
 	void startOutpostLeavingTimer();
 	/// refresh the leaving timer if active
@@ -2712,8 +2726,6 @@ public:
 
 	std::string getTagHat() const;
 	void setTagHat(const std::string &tag);
-
-
 
 	std::string getDontTranslate() const;
 	void setDontTranslate(const std::string &langs);
@@ -2816,6 +2828,10 @@ public:
 	/// destroy an item (or several items in a stack)
 	void destroyItem(INVENTORIES::TInventory invId, uint32 slot, uint32 quantity, bool sendChatMessage = false);
 
+	/// false, with a message to the player where there is one, if invId is the room or a pack animal that the
+	/// character cannot reach now; true for any other inventory. context names the caller in the log.
+	bool isInventoryWithinReach(INVENTORIES::TInventory invId, const char *context);
+
 	/// used for selectItems / destroyItems
 	class CItemSlotId
 	{
@@ -2873,7 +2889,7 @@ public:
 	void removeItemModifiers(const CGameItemPtr &item);
 
 	// return weight of equipped weapons
-	uint32 getWeightOfEquippedWeapon();
+	uint32	getWeightOfEquippedWeapon() NL_OVERRIDE;
 
 	// check compatibility with slot for equip an item
 	bool checkItemValidityWithSlot(const NLMISC::CSheetId &sheet, INVENTORIES::TInventory inv, uint16 slot);
@@ -3062,7 +3078,7 @@ protected:
 	friend class CCharacterVersionAdapter;
 	friend class CRingRewardPointsImpl;
 
-	virtual void kill(TDataSetRow killerRowId = TDataSetRow());
+	virtual void kill(TDataSetRow killerRowId = TDataSetRow()) NL_OVERRIDE;
 	void setEntityRowId(const TDataSetRow &r);
 	void resetPvPFlag();
 
@@ -3106,7 +3122,7 @@ private:
 	void computeMaxValue();
 
 	/// character is dead
-	void deathOccurs(void);
+	void deathOccurs( void ) NL_OVERRIDE;
 
 	/// process items decay
 	void processItemsDecay();
@@ -3161,13 +3177,13 @@ private:
 	uint32 getCreatorNameId(const NLMISC::CEntityId &creatorId);
 
 	/// send init impulsion for friend and ignore lists
-	void sendContactListInit();
+	void sendContactListInit() NL_OVERRIDE;
 
 	/// Compute the 'visual' online state of a friend character
 	TCharConnectionState isFriendCharVisualyOnline(const NLMISC::CEntityId &friendId);
 
 	// From SU on char name change. sendContactListInit(), if must update
-	void syncContactListWithCharNameChanges(const std::vector<NLMISC::CEntityId> &charNameChanges);
+	void syncContactListWithCharNameChanges(const std::vector<NLMISC::CEntityId> &charNameChanges) NL_OVERRIDE;
 
 	/// send a message to client to remove an entry in a contact list
 	void sendRemoveContactMessage(uint32 contactId, uint8 listNumber);
@@ -3246,6 +3262,27 @@ private:
 	/// reset exchange: clear and reset exchange views, clear exchange related members and client database
 	void resetExchange();
 
+	/// end the exchange with trader and tell both when they are too far apart, return true if it ended
+	bool abortExchangeIfTooFar(const CCharacter *trader);
+
+	/// stop the static action that accepting a player exchange started, if it is still the current one
+	void endExchangeStaticAction();
+
+	/// close the bot chat window the client opened for a refused bot chat, telling why with phrase (bot b) if not NULL
+	void refuseBotChat(const CCreature *bot, const char *phrase);
+
+	/// tell the client to close its bot chat window, return false if the message is not known
+	bool sendBotChatForceEnd();
+
+	/// check the bot gift exchange against the steps it is given to, clamping its money to what a step still needs; giftStep gets the step index that accepts it
+	bool isBotGiftValid(uint32 &giftStep);
+
+	/// open the exchange of the mission gift just stored in _BotGift, with its title and the items it needs
+	void openMissionGiftExchange();
+
+	/// end the bot chat of a mission option picked outside the time and season bounds of its mission, telling why
+	void refuseMissionOptionNotNow(const CCreature *bot);
+
 	/// add an entity that must be saved with me when i am saved
 	void addEntityToSaveWithMe(const NLMISC::CEntityId &entityId);
 	void clearEntitiesToSaveWithMe();
@@ -3319,17 +3356,17 @@ public:
 	// Editor position (mutable because of store() that pushes/pops _EntityState)
 	// mutable CFarPosition			EditorPosition;
 
-	void setSessionUserRole(R2::TUserRole mode);
+	void			setSessionUserRole( R2::TUserRole mode ) NL_OVERRIDE;
 	R2::TUserRole sessionUserRole() const;
 
 	/** If the session id is SessionLockPositionStack, the current position won't be saved.
 	 * It should be the case in ur_editor mode (see setSessionUserRole()).
 	 */
-	void setSessionId(TSessionId sessionId);
+	void			setSessionId( TSessionId sessionId ) NL_OVERRIDE;
 	TSessionId sessionId() const;
 
 	// Same as set SessionId but works event if current sessin is a edition session
-	void setCurrentSessionId(TSessionId sessionId);
+	void			setCurrentSessionId( TSessionId sessionId ) NL_OVERRIDE;
 	TSessionId currentSessionId() const;
 
 	// get the position stack
@@ -3378,6 +3415,7 @@ public:
 	// Private members
 	//////////////////
 private:
+	// clang-format off
 	R2::TUserRole _SessionUserRole;
 	sint32 _HPB; // backup hp of player for mainland, for be independant of what happend in ring session
 
@@ -3507,7 +3545,9 @@ private:
 	// Trading structures
 	CCharacterShoppingList* _ShoppingList;
 	// special trading struct for phrases
-	std::vector<CTradePhrase> _CurrentPhrasesTradeList;
+	std::vector<CTradePhrase>			_CurrentPhrasesTradeList;
+	// the bot whose phrase trade the list and _RolemasterType are for (unknown when no phrase trade is open)
+	NLMISC::CEntityId					_CurrentPhrasesTradeBot;
 	// current trade session
 	uint16 _CurrentTradeSession;
 	// list of trade pages waiting update
@@ -3549,10 +3589,14 @@ private:
 	bool _ExchangeAccepted;
 
 	// money in exchange
-	uint64 _ExchangeMoney;
+	uint64								_ExchangeMoney;
+
+	// accepting a player exchange started the current static action
+	bool								m_ExchangeStaticAction;
 
 	/// current bot gift of the player
 	CBotGift* _BotGift;
+	// clang-format on
 
 	///////////////////////////////////////////////////////////////////////
 	///////////////////////////////////////////////////////////////////////
@@ -3784,6 +3828,9 @@ private:
 	// is character in a coma ("dead" but can still be healed and resurrected)
 	bool _IsInAComa;
 
+	// date the coma began, in seconds since 1970, 0 when the character is not dead; saved with the character
+	uint32						m_ComaStartDate;
+
 	// Aggroable override (-1=computed, 0=not aggroable, 1=aggroable)
 	sint8 _AggroableOverride;
 	bool _Aggroable;
@@ -3860,7 +3907,6 @@ private:
 
 	/// guild id of the player
 	uint32 _GuildId;
-
 	/// last guild id of the player (if player are in guild since 21 days)
 	uint32 _LastGuildId;
 
@@ -3920,8 +3966,6 @@ private:
 	/// Regenerte factor
 	float _CurrentRegenerateReposBonus;
 	NLMISC::TGameCycle	_CurrentRegenerateReposBonusTickUpdate;
-
-
 
 	std::vector<TDataSetRow> _TargetingChars;
 
@@ -4009,6 +4053,7 @@ private:
 	uint16 _RegionKilledInPvp;
 	//@}
 
+	// clang-format off
 	bool _ChannelAdded;
 
 	bool _LoadingFinish;
@@ -4021,12 +4066,13 @@ private:
 	/// temporary outpost id(user doesn't have chosen his side yet)
 	TAIAlias _OutpostIdBeforeUserValidation;
 
-	// duel opponent
-	CCharacter* _DuelOpponent;
+	// duel opponent (a reference pointer: no dangling opponent if one side is gone without the duel ending)
+	NLMISC::CRefPtr<CCharacter>		_DuelOpponent;
 
 	TAIAlias _LastCreatedNpcGroup;
 
 	TFriendVisibility _FriendVisibility;
+	// clang-format on
 
 	// :KLUDGE: ICDBStructNode non-const 'coz getName and getParent are not
 	// const methods. See CCDBSynchronised::getICDBStructNodeFromName for more
@@ -4201,7 +4247,7 @@ private:
 	std::vector<sint32> _ForageSuccessModifiers;
 
 public:
-	uint32 getLastDisconnectionDate();
+	uint32 getLastDisconnectionDate() NL_OVERRIDE;
 	bool hasMoved();
 
 private:
@@ -4234,7 +4280,6 @@ private:
 	bool _GodModeSave;
 
 	bool _UseWig;
-
 	uint8 _DefaultHairType;
 	uint8 _DefaultHairColor;
 	uint8 _WigHairType;
@@ -4245,6 +4290,7 @@ private:
 	std::string _UnderwearLegs;
 	uint8 _UnderwearChestColor;
 	uint8 _UnderwearLegsColor;
+
 
 	/// General flags for powos
 	bool _PowoCanXP;

@@ -132,32 +132,32 @@ NLMISC::CRGBA	CUserLandMark::getColor () const
 //===================================================================================
 CFogOfWar::~CFogOfWar()
 {
-	if (Tx != NULL)
+	if (Tx != nullptr)
 		Driver->deleteTextureMem(Tx);
 }
 
 //===================================================================================
 uint8 *CFogOfWar::getData()
 {
-	return (Tx != NULL) ? Tx->getPointer() : NULL;
+	return (Tx != nullptr) ? Tx->getPointer() : nullptr;
 }
 
 //===================================================================================
 sint16 CFogOfWar::getRealWidth()
 {
-	return (Tx != NULL) ? (sint16)Tx->getImageWidth() : 0;
+	return (Tx != nullptr) ? (sint16)Tx->getImageWidth() : 0;
 }
 
 //===================================================================================
 sint16 CFogOfWar::getRealHeight()
 {
-	return (Tx != NULL) ? (sint16)Tx->getImageHeight() : 0;
+	return (Tx != nullptr) ? (sint16)Tx->getImageHeight() : 0;
 }
 
 //===================================================================================
 bool CFogOfWar::createData(sint16 w, sint16 h)
 {
-	if (Tx != NULL)
+	if (Tx != nullptr)
 		Driver->deleteTextureMem(Tx);
 
 	MapWidth = w;
@@ -166,7 +166,7 @@ bool CFogOfWar::createData(sint16 w, sint16 h)
 	uint32 HReal = NLMISC::raiseToNextPowerOf2(MapHeight);
 
 	Tx = Driver->createTextureMem(WReal, HReal, CBitmap::Alpha);
-	if (Tx == NULL)
+	if (Tx == nullptr)
 		return false;
 
 	Tx->setWrapS(NL3D::UTexture::Clamp);
@@ -186,7 +186,7 @@ bool CFogOfWar::createData(sint16 w, sint16 h)
 void CFogOfWar::explored(sint16 /* mapPosX */, sint16 /* mapPosY */)
 {
 	// TODO trap : do something better than upload the whole texture
-	if (Tx != NULL)
+	if (Tx != nullptr)
 		Tx->touch();
 }
 
@@ -267,7 +267,7 @@ CContinent::CContinent()
 
 class CChangeTaskPriority : public CTaskManager::IChangeTaskPriority
 {
-	virtual float getTaskPriority(const IRunnable &runnable)
+	virtual float getTaskPriority(const IRunnable &runnable) NL_OVERRIDE
 	{
 		const NLMISC::IRunnablePos *_3dRunnable = dynamic_cast<const NLMISC::IRunnablePos*>(&runnable);
 		if (_3dRunnable)
@@ -291,11 +291,11 @@ void CContinent::setup()
 	}
 
 	CEntitySheet *pES = SheetMngr.get(CSheetId (SheetName));
-	CContinentSheet *pCS = NULL;
+	CContinentSheet *pCS = nullptr;
 	if (pES->type() == CEntitySheet::CONTINENT)
 		pCS = (CContinentSheet*)pES;
 
-	if (pCS == NULL)
+	if (pCS == nullptr)
 	{
 		nlwarning("Bad type for continent form %s.", SheetName.c_str());
 		return;
@@ -350,7 +350,7 @@ void CContinent::setup()
 		bool	mustAddRuins= pCS->Continent.ZCList[k].EnableRuins;
 
 		// add a village for ruins display?
-		CVillage	*village= NULL;
+		CVillage	*village = nullptr;
 		if(mustAddRuins)
 		{
 			village = new CVillage;
@@ -359,7 +359,7 @@ void CContinent::setup()
 			else
 			{
 				delete village;
-				village= NULL;
+				village = nullptr;
 			}
 		}
 
@@ -378,13 +378,13 @@ void CContinent::setup()
 //-----------------------------------------------
 class CPCBank : public IProgressCallback
 {
-	virtual void progress (float /* progressValue */) {}
+	virtual void progress (float /* progressValue */) NL_OVERRIDE {}
 };
 CPCBank PCBank;
 
 static uint getNumZones()
 {
-	if (Landscape == NULL) return 0;
+	if (Landscape == nullptr) return 0;
 	std::vector<std::string> zoneLoaded;
 	Landscape->getAllZoneLoaded(zoneLoaded);
 	return (uint)zoneLoaded.size();
@@ -482,7 +482,7 @@ void CContinent::select(const CVectorD &pos, NLMISC::IProgressCallback &progress
 					}
 					catch (const Exception &e)
 					{
-						nlwarning (e.what());
+						nlwarning ("%s", e.what());
 					}
 				}
 			}
@@ -500,7 +500,7 @@ void CContinent::select(const CVectorD &pos, NLMISC::IProgressCallback &progress
 			if(!pacsRBankPath.empty() && !pacsGRPath.empty())
 				initPACS(pacsRBankPath.c_str(), pacsGRPath.c_str(), progress);
 			else
-				initPACS(0, 0, progress);
+				initPACS(nullptr, nullptr, progress);
 			// Set the move container
 			if (IGCallbacks) IGCallbacks->setMoveContainer(PACS);
 		}
@@ -519,7 +519,7 @@ void CContinent::select(const CVectorD &pos, NLMISC::IProgressCallback &progress
 					}
 					catch (const Exception &e)
 					{
-						nlwarning (e.what());
+						nlwarning ("%s", e.what());
 					}
 				}
 
@@ -651,7 +651,7 @@ void CContinent::select(const CVectorD &pos, NLMISC::IProgressCallback &progress
 					}
 					catch (const Exception &e)
 					{
-						nlwarning (e.what());
+						nlwarning ("%s", e.what());
 					}
 					if(BackgroundIG)
 					{
@@ -698,7 +698,7 @@ void CContinent::select(const CVectorD &pos, NLMISC::IProgressCallback &progress
 		initWaterMap();
 	}
 
-	const R2::CScenarioEntryPoints::CCompleteIsland *completeIsland = NULL;
+	const R2::CScenarioEntryPoints::CCompleteIsland *completeIsland = nullptr;
 	{
 		progress.pushCropedValues (0, 3.f/4.f);
 
@@ -914,16 +914,7 @@ void CContinent::removeVillages()
 void CContinent::unselect()
 {
 	// remove envmap
-	if (SceneRoot && !WaterEnvMapCanopyCam.empty())
-	{
-		SceneRoot->deleteCamera(WaterEnvMapCanopyCam);
-	}
-	WaterEnvMapCanopyCam.detach();
-	if (CurrentSky.getScene() && !WaterEnvMapSkyCam.empty())
-	{
-		CurrentSky.getScene()->deleteCamera(WaterEnvMapSkyCam);
-	}
-	WaterEnvMapSkyCam.detach();
+	releaseWaterEnvMap();
 	//
 	if (!Indoor)
 	{
@@ -935,7 +926,7 @@ void CContinent::unselect()
 			nlassert(SceneRoot);
 			BackgroundIG->removeFromScene (*SceneRoot);
 			SceneRoot->deleteInstanceGroup (BackgroundIG);
-			BackgroundIG = NULL;
+			BackgroundIG = nullptr;
 		}
 	}
 
@@ -943,7 +934,7 @@ void CContinent::unselect()
 	removeOutpost();
 
 	// Unregister callback on streaming
-	CAsyncFileManager::getInstance().registerTaskPriorityCallback(NULL);
+	CAsyncFileManager::getInstance().registerTaskPriorityCallback(nullptr);
 
 	// Remove the primitive for all entitites (new PACS coming soon and need new primitives).
 	EntitiesMngr.removeCollision();
@@ -990,12 +981,32 @@ void CContinent::unselect()
 
 	// Release water map
 	WaterMap.release();
+}
 
-	// Release water envmap
-	#ifdef USE_WATER_ENV_MAP
+//=========================================================================
+void CContinent::releaseWaterEnvMap()
+{
+#ifdef USE_WATER_ENV_MAP
+	// the cameras it renders the canopy and the sky with
+	if (SceneRoot && !WaterEnvMapCanopyCam.empty())
+	{
+		SceneRoot->deleteCamera(WaterEnvMapCanopyCam);
+	}
+	WaterEnvMapCanopyCam.detach();
+	// the sky camera was made from the scene of the sky the envmap renders, which is not this continent's
+	// when an indoor continent kept the sky of the outdoor one
+	UScene *envMapSkyScene = WaterEnvMapRdr.Sky ? WaterEnvMapRdr.Sky->getScene() : nullptr;
+	if (envMapSkyScene && !WaterEnvMapSkyCam.empty())
+	{
+		envMapSkyScene->deleteCamera(WaterEnvMapSkyCam);
+	}
+	WaterEnvMapSkyCam.detach();
+	// the scene must not keep using it; updateWaterEnvMap makes it again when it is needed
+	if (Scene)
+		Scene->setWaterEnvMap(nullptr);
 	Driver->deleteWaterEnvMap(WaterEnvMap);
-	WaterEnvMap = NULL;
-	#endif
+	WaterEnvMap = nullptr;
+#endif
 }
 
 //=========================================================================
@@ -1012,7 +1023,7 @@ static void overrideFog(CFogState &dest, TFogType fogType, float dayNight, float
 	// override the fog by the fog indicated in the WeatherManager
 	NLMISC::CRGBA fogColor;
 	// if there's a new style sky with a fog bitmap *(giving fog depending on hour & weather, use it)
-	if (ContinentMngr.cur() && ContinentMngr.cur()->CurrentSky.getScene() != NULL && ContinentMngr.cur()->CurrentSky.hasFogColor())
+	if (ContinentMngr.cur() && ContinentMngr.cur()->CurrentSky.getScene() != nullptr && ContinentMngr.cur()->CurrentSky.hasFogColor())
 	{
 		fogColor = ContinentMngr.cur()->CurrentSky.computeFogColor(CClientDate(RT.getRyzomDay(), (float) DayNightCycleHour), WeatherManager.getWeatherValue());
 	}
@@ -1176,7 +1187,7 @@ COutpost	*CContinent::getOutpost (uint outpostId)
 		if(_Outposts[i].getOutpostId()==(sint)outpostId)
 			return &_Outposts[i];
 	}
-	return NULL;
+	return nullptr;
 }
 
 //=========================================================================
@@ -1388,15 +1399,23 @@ void CContinent::initSky()
 //=========================================================================
 void CContinent::releaseSky()
 {
+	// The water envmap renders the sky through a camera of its scene
+	releaseWaterEnvMap();
+#ifdef USE_WATER_ENV_MAP
+	// its renderer must not keep a sky that is released, the continent may be deleted next
+	if (WaterEnvMapRdr.Sky == &CurrentSky)
+		WaterEnvMapRdr.Sky = nullptr;
+#endif
+
 	// Remove the (old-style) sky
 	if (!Sky.empty())
 	{
 		SkyScene->deleteInstance (Sky);
 		SkyScene->deleteInstance (Sky2ndPass);
 		SkyScene->deleteInstance(SkyFogPart);
-		Sky = NULL;
-		Sky2ndPass = NULL;
-		SkyFogPart = NULL;
+		Sky = nullptr;
+		Sky2ndPass = nullptr;
+		SkyFogPart = nullptr;
 	}
 	deleteSkyScene();
 

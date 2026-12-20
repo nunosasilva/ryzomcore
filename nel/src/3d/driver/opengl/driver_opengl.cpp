@@ -203,10 +203,15 @@ CDriverGL::CDriverGL()
 	m_WindowDelegate    = nil;
 	_backBufferHeight   = 0;
 	_backBufferWidth    = 0;
+	m_FullscreenWindow  = false;
+	m_WindowedStyleMask = 0;
+	m_WindowedFrame     = NSZeroRect;
+	m_WindowedPresentationOptions = 0;
 
 #elif defined (NL_OS_UNIX)
 
 	_dpy = nullptr;
+	_WindowMinimized = false;
 	_visual_info = nullptr;
 
 #	ifdef XF86VIDMODE
@@ -215,6 +220,17 @@ CDriverGL::CDriverGL()
 #	endif //XF86VIDMODE
 
 #endif // NL_OS_UNIX
+
+#ifdef NL_OS_WINDOWS
+	m_MinimizedPictureMode = false;
+	m_MinimizedPictureWidth = 0;
+	m_MinimizedPictureHeight = 0;
+	m_MinimizedPictureColorBuffer = 0;
+	m_MinimizedPictureDepthStencilBuffer = 0;
+	m_MinimizedPictureUnsupportedReported = false;
+#endif // NL_OS_WINDOWS
+
+	m_WindowFrameBuffer = 0;
 
 	_ColorDepth = ColorDepth32;
 
@@ -357,6 +373,7 @@ CDriverGL::CDriverGL()
 	_LightMapDynamicLightEnabled = false;
 	_LightMapDynamicLightDirty= false;
 	_LightTableMode= false;
+	m_NbSetupLightCall = 0;
 
 	_CurrentMaterialSupportedShader= CMaterial::Normal;
 
@@ -365,6 +382,7 @@ CDriverGL::CDriverGL()
 
 	_TextureTargetCubeFace = 0;
 	_TextureTargetUpload = false;
+	m_ZeroAreaRenderTargetReported = false;
 }
 
 // ***************************************************************************
@@ -375,6 +393,79 @@ CDriverGL::~CDriverGL()
 }
 
 // --------------------------------------------------
+void CDriverGL::recordContextForReport()
+{
+	const char *vendor = (const char *)glGetString(GL_VENDOR);
+	const char *renderer = (const char *)glGetString(GL_RENDERER);
+	const char *version = (const char *)glGetString(GL_VERSION);
+	recordReportEntry(CDriverReportEntry::Identity, "vendor", "Vendor", vendor ? vendor : "");
+	recordReportEntry(CDriverReportEntry::Identity, "renderer", "Renderer", renderer ? renderer : "");
+	recordReportEntry(CDriverReportEntry::Identity, "version", "Version", version ? version : "");
+
+	GLint maxTextureSize = 0;
+	glGetIntegerv(GL_MAX_TEXTURE_SIZE, &maxTextureSize);
+	recordReportEntry(CDriverReportEntry::Limit, "texture_size", "Largest texture", NLMISC::toString("%dx%d", (sint)maxTextureSize, (sint)maxTextureSize));
+
+	// the extensions of the context, and those of its window system
+	std::vector<std::string> lists;
+	const char *extensions = (const char *)glGetString(GL_EXTENSIONS);
+	if (extensions)
+		lists.push_back(extensions);
+#ifdef USE_OPENGLES
+	const char *windowSystem = nullptr;
+#elif defined(NL_OS_WINDOWS)
+	const char *windowSystem = nwglGetExtensionsStringARB ? nwglGetExtensionsStringARB(_hDC) : nullptr;
+#elif defined(NL_OS_UNIX) && !defined(NL_OS_MAC)
+	const char *windowSystem = glXQueryExtensionsString(_dpy, DefaultScreen(_dpy));
+#else
+	const char *windowSystem = nullptr;
+#endif
+	if (windowSystem)
+		lists.push_back(windowSystem);
+	recordExtensions(lists);
+}
+
+// --------------------------------------------------
+void CDriverGL::fillDriverReport(CDriverReport &report) const
+{
+	// what the context has for the features, each with what the engine does without it
+	report.addYesNo(CDriverReportEntry::Capability, "texture_compression_s3tc", "S3TC texture compression (DXTC)", _Extensions.EXTTextureCompressionS3TC,
+	    _Extensions.EXTTextureCompressionS3TC ? "" : "the compressed textures of the game are decompressed when they are loaded, and take more memory");
+	report.addYesNo(CDriverReportEntry::Capability, "render_to_texture", "Drawing into textures", supportFrameBufferObject(),
+	    supportFrameBufferObject() ? "GL_EXT_framebuffer_object" : "the context has no GL_EXT_framebuffer_object: what is drawn into a texture is copied from the window");
+	report.addYesNo(CDriverReportEntry::Capability, "packed_depth_stencil", "Depth and stencil in one buffer", supportPackedDepthStencil());
+	report.addYesNo(CDriverReportEntry::Capability, "texture_rectangle", "Rectangle textures", supportTextureRectangle());
+	report.addYesNo(CDriverReportEntry::Capability, "cube_map_textures", "Cube map textures", _Extensions.ARBTextureCubeMap);
+	report.addYesNo(CDriverReportEntry::Capability, "multisample", "Multisample antialiasing", _Extensions.ARBMultisample);
+
+	// the bloom, and the antialiasing filter with it (supportBloomEffect)
+	if (!supportBloomEffect())
+	{
+		std::string missing;
+		if (!supportVertexProgram(CVertexProgram::nelvp))
+			missing += "vertex programs";
+		if (!supportFrameBufferObject())
+			missing += std::string(missing.empty() ? "" : ", ") + "GL_EXT_framebuffer_object";
+		if (!supportPackedDepthStencil())
+			missing += std::string(missing.empty() ? "" : ", ") + "GL_EXT_packed_depth_stencil";
+		if (!supportTextureRectangle())
+			missing += std::string(missing.empty() ? "" : ", ") + "rectangle textures";
+		report.setReason("bloom", "the context lacks: " + missing);
+	}
+	// the water of the engine (supportWaterShader)
+	if (!supportWaterShader())
+		report.setReason("water_shader", "the water is drawn flat, with its environment map as a texture: the context has no vertex programs, or none of GL_ARB_fragment_program, GL_ATI_fragment_shader and GL_NV_texture_shader");
+	else if (const char *clipMissing = vertexProgramClipPlanesMissing())
+		report.setReason("water_scene_reflections", std::string("the water reflects its environment map: ") + clipMissing);
+	// checkForPerPixelLightingSupport
+	if (!report.isYes("per_pixel_lighting"))
+	{
+		const CDriverReportEntry *lighting = report.find("per_pixel_lighting");
+		report.setReason("per_pixel_lighting", (lighting ? lighting->Reason : std::string()) + ": it needs vertex programs that the device runs itself, cube map textures, GL_NV_texture_env_combine4 or GL_ATI_texture_env_combine3, and two texture stages with specular, three without");
+	}
+}
+
+// --------------------------------------------------
 bool CDriverGL::setupDisplay()
 {
 	H_AUTO_OGL(CDriverGL_setupDisplay)
@@ -382,7 +473,9 @@ bool CDriverGL::setupDisplay()
 	// Driver caps.
 	//=============
 	// Retrieve the extensions for the current context.
-	registerGlExtensions (_Extensions);
+	if (!registerGlExtensions(_Extensions))
+		return false;
+
 	vector<string> lines;
 	explode(_Extensions.toString(), string("\n"), lines);
 	for(uint i = 0; i < lines.size(); i++)
@@ -397,6 +490,8 @@ bool CDriverGL::setupDisplay()
 	registerGlXExtensions(_Extensions, _dpy, DefaultScreen(_dpy));
 #endif // NL_OS_WINDOWS
 
+	recordContextForReport();
+
 	// Check required extensions!!
 	// ARBMultiTexture is a OpenGL 1.2 required extension.
 	if(!_Extensions.ARBMultiTexture)
@@ -407,7 +502,8 @@ bool CDriverGL::setupDisplay()
 
 	if(!_Extensions.EXTTextureEnvCombine)
 	{
-		nlwarning("Missing Important GL extension: GL_EXT_texture_env_combine => All envcombine are setup to GL_MODULATE!!!");
+		recordDecision("texture_environments", "Texture environments", "all set to modulate",
+		    "missing important GL extension: GL_EXT_texture_env_combine, the materials do not combine their textures as they are made to", true);
 	}
 
 	// Get num of light for this driver
@@ -421,6 +517,8 @@ bool CDriverGL::setupDisplay()
 	uint i;
 	for(i=0;i<MaxLight;i++)
 		_UserLightEnable[i]= false;
+	// and no slot holds a light of the table
+	forgetLightTableSlots();
 
 	// init _DriverGLStates
 	_DriverGLStates.init(_Extensions.ARBTextureCubeMap, (_Extensions.NVTextureRectangle || _Extensions.EXTTextureRectangle || _Extensions.ARBTextureRectangle), _MaxDriverLight);
@@ -534,6 +632,31 @@ bool CDriverGL::setupDisplay()
 	_NVCurrentVARPtr = nullptr;
 	_NVCurrentVARSize= 0;
 
+	// what the vertex buffers are made with, for the report
+	const char *vertexBuffers = "the memory of the program";
+	const char *vertexBuffersReason = "the context has no extension for vertex buffers in the memory of the device; the vertices are sent again for each draw";
+	if (_Extensions.DisableHardwareVertexArrayAGP)
+		vertexBuffersReason = "the vertex buffers of the device are switched off by the application (disableHardwareVertexArrayAGP); the vertices are sent again for each draw";
+	else if (_Extensions.VertexBuffersOffForThreeStages)
+		vertexBuffersReason = "the vertex buffers of a device with three texture stages are not used (a fault of the Radeon 7200); the vertices are sent again for each draw";
+	if (_SupportVBHard)
+	{
+		vertexBuffersReason = "";
+		if (_Extensions.ARBVertexBufferObject)
+			vertexBuffers = "GL_ARB_vertex_buffer_object";
+#ifndef USE_OPENGLES
+		else if (_Extensions.NVVertexArrayRange)
+			vertexBuffers = "GL_NV_vertex_array_range";
+		else if (_SlowUnlockVBHard)
+		{
+			vertexBuffers = "GL_ATI_vertex_array_object";
+			vertexBuffersReason = "the device has no GL_ATI_map_object_buffer: a vertex buffer is copied to the device each time it is unlocked";
+		}
+		else
+			vertexBuffers = "GL_ATI_vertex_array_object with GL_ATI_map_object_buffer";
+#endif
+	}
+
 	if (_SupportVBHard)
 	{
 		// try to allocate 16Mo by default of AGP Ram.
@@ -542,6 +665,8 @@ bool CDriverGL::setupDisplay()
 		// If not success to allocate at least a minimum space in AGP, then disable completely VBHard feature
 		if( _AGPVertexArrayRange->sizeAllocated()==0 )
 		{
+			vertexBuffers = "the memory of the program";
+			vertexBuffersReason = "the device gave no memory for vertex buffers; the vertices are sent again for each draw";
 			// reset any allocated VRAM space.
 			resetVertexArrayRange();
 
@@ -558,6 +683,8 @@ bool CDriverGL::setupDisplay()
 		}
 	}
 
+	recordDecision("vertex_buffers", "Vertex buffers", vertexBuffers, vertexBuffersReason);
+
 	// Init embm if present
 	//===========================================================
 	initEMBM();
@@ -565,6 +692,41 @@ bool CDriverGL::setupDisplay()
 	// Init fragment shaders if present
 	//===========================================================
 	initFragmentShaders();
+#ifndef USE_OPENGLES
+	// What draws the water, as setupWaterPass picks it: the texture shader first where there is one, the fragment
+	// programs for the water whose reflectivity is calculated, and where there is no texture shader
+	if (!supportWaterShader())
+	{
+		const bool forWater = _Extensions.NVTextureShader || _Extensions.ARBFragmentProgram || _Extensions.ATIFragmentShader;
+		recordDecision("water_programs", "Programs of the water", "none",
+		    forWater ? "the context has no vertex programs to draw the water with" : "the context has none of GL_ARB_fragment_program, GL_ATI_fragment_shader and GL_NV_texture_shader");
+	}
+	else if (_Extensions.NVTextureShader)
+	{
+		if (ARBWaterShader[4] != 0)
+			recordDecision("water_programs", "Programs of the water", "GL_NV_texture_shader", "and GL_ARB_fragment_program for the water whose reflectivity is calculated");
+		else if (ARBWaterShader[0] != 0)
+			recordDecision("water_programs", "Programs of the water", "GL_NV_texture_shader", "the fragment programs that are loaded are not used: those of the calculated reflectivity did not load");
+		else if (_Extensions.ARBFragmentProgram)
+			recordDecision("water_programs", "Programs of the water", "GL_NV_texture_shader", "the GL_ARB_fragment_program programs of the water did not load");
+		else if (_Extensions.ATIFragmentShader)
+			recordDecision("water_programs", "Programs of the water", "GL_NV_texture_shader", "GL_ATI_fragment_shader is not used where the texture shader is");
+		else
+			recordDecision("water_programs", "Programs of the water", "GL_NV_texture_shader", "the context has no fragment programs for the water");
+	}
+	else if (ARBWaterShader[0] != 0)
+	{
+		recordDecision("water_programs", "Programs of the water", "GL_ARB_fragment_program");
+	}
+	else if (ATIWaterShaderHandleNoDiffuseMap != 0)
+	{
+		recordDecision("water_programs", "Programs of the water", "GL_ATI_fragment_shader", "the context has no GL_ARB_fragment_program that loads them");
+	}
+	else
+	{
+		recordDecision("water_programs", "Programs of the water", "none", "the fragment programs of the water did not load (see the warnings before)", true);
+	}
+#endif
 
 	// Activate the default texture environnments for all stages.
 	//===========================================================
@@ -628,10 +790,13 @@ bool CDriverGL::setupDisplay()
 	_PrimitiveProfileOut.reset();
 	_NbSetupMaterialCall= 0;
 	_NbSetupModelMatrixCall= 0;
+	m_NbSetupLightCall = 0;
 
 	// check whether per pixel lighting shader is supported
 	checkForPerPixelLightingSupport();
 
+	// the vertex programs were given up below, and the report has why
+	bool vertexShaderLost = false;
 #ifndef USE_OPENGLES
 	// if EXTVertexShader is used, bind the standard GL arrays, and allocate constant
 	if (!_Extensions.NVVertexProgram && !_Extensions.ARBVertexProgram && _Extensions.EXTVertexShader)
@@ -642,8 +807,9 @@ bool CDriverGL::setupDisplay()
 
 		if (!_EVSPositionHandle || !_EVSNormalHandle || !_EVSColorHandle)
 		{
-			nlwarning("Unable to bind input parameters for use with EXT_vertex_shader, vertex program support is disabled");
+			recordDecision("vertex_programs", "Vertex programs", "none", "unable to bind input parameters for use with EXT_vertex_shader, vertex program support is disabled", true);
 			_Extensions.EXTVertexShader = false;
+			vertexShaderLost = true;
 		}
 		else
 		{
@@ -664,12 +830,48 @@ bool CDriverGL::setupDisplay()
 
 			if (_EVSConstantHandle == 0)
 			{
-				nlwarning("Unable to allocate constants for EXT_vertex_shader, vertex program support is disabled");
+				recordDecision("vertex_programs", "Vertex programs", "none", "unable to allocate constants for EXT_vertex_shader, vertex program support is disabled", true);
 				_Extensions.EXTVertexShader = false;
+				vertexShaderLost = true;
 			}
 		}
 	}
 #endif
+
+	// The extension the vertex programs of the engine are run with (see preferARBVertexProgram and the dispatch of
+	// compileVertexProgram)
+	if (_Extensions.NVVertexProgram || _Extensions.ARBVertexProgram || _Extensions.EXTVertexShader)
+	{
+		if (preferARBVertexProgram())
+			recordDecision("vertex_programs", "Vertex programs", "GL_ARB_vertex_program", "with GL_NV_vertex_program2_option, for the programs that clip");
+		else if (_Extensions.NVVertexProgram)
+			recordDecision("vertex_programs", "Vertex programs", _Extensions.NVVertexProgramEmulated ? "GL_NV_vertex_program, run on the processor" : "GL_NV_vertex_program",
+			    _Extensions.NVVertexProgramEmulated ? "the device has no GL_NV_texture_shader, which is taken as the sign that it does not run the programs itself" : "");
+		else if (_Extensions.ARBVertexProgram)
+			recordDecision("vertex_programs", "Vertex programs", "GL_ARB_vertex_program");
+		else
+			recordDecision("vertex_programs", "Vertex programs", "GL_EXT_vertex_shader");
+	}
+	else if (_Extensions.DisableHardwareVertexProgram)
+	{
+		recordDecision("vertex_programs", "Vertex programs", "none", "switched off by the application (disableHardwareVertexProgram)");
+	}
+	else if (!vertexShaderLost)
+	{
+		recordDecision("vertex_programs", "Vertex programs", "none", "the context has none of GL_NV_vertex_program, GL_ARB_vertex_program and GL_EXT_vertex_shader");
+	}
+
+	// The planar reflections of the water need vertex programs that clip (CWaterReflectionManager asks
+	// supportVertexProgramClipPlanes): said once, for the context
+	// (as the report tells the water that reflects the scene: with the water of the engine, and planes that clip)
+	const bool vertexPrograms = _Extensions.NVVertexProgram || _Extensions.ARBVertexProgram || _Extensions.EXTVertexShader;
+	if (!supportWaterShader())
+		recordDecision("water_reflection", "Reflection in the water", "the environment map", "the water is drawn flat, with its environment map as a texture");
+	else if (const char *clipMissing = vertexProgramClipPlanesMissing())
+		recordDecision("water_reflection", "Reflection in the water", "the environment map", std::string("not the scene on this context: ") + clipMissing);
+	else
+		recordDecision("water_reflection", "Reflection in the water", "the scene, where the application asks for it",
+		    vertexPrograms ? "the vertex programs of this context clip" : "the context draws without vertex programs, and clips as it always did");
 
 	// Get initial VBL interval
 	_Interval = getSwapVBLInterval();
@@ -709,6 +911,13 @@ bool CDriverGL::activeFrameBufferObject(ITexture * tex)
 {
 	if(supportFrameBufferObject()/* && supportPackedDepthStencil()*/)
 	{
+		// No texture stays bound across a switch of the frame buffer, either way: every stage is left with no
+		// texture bound or enabled, and the cache of the stages knows it, so the materials drawn after the switch
+		// bind their textures again. A texture that a drawing into a target read and that stays bound into the
+		// drawing into the window after it is read as all zeros there by some drivers (NVIDIA 582.05), until it is
+		// bound again. The activation of a target also unbinds the texture of the active stage itself, so that the
+		// target is not read while it is drawn into.
+		unbindTextureStages();
 		if(tex)
 		{
 			CTextureDrvInfosGL*	gltext = (CTextureDrvInfosGL*)(ITextureDrvInfos*)(tex->TextureDrvShare->DrvTexture);
@@ -716,12 +925,32 @@ bool CDriverGL::activeFrameBufferObject(ITexture * tex)
 		}
 		else
 		{
-			nglBindFramebufferEXT(GL_FRAMEBUFFER_EXT, 0);
+			// the frame buffer of the window, or what stands for it (see getWindowFrameBuffer)
+			nglBindFramebufferEXT(GL_FRAMEBUFFER_EXT, m_WindowFrameBuffer);
 			return true;
 		}
 	}
 
 	return false;
+}
+
+// ***************************************************************************
+void CDriverGL::unbindTextureStages()
+{
+	for (uint stage = 0; stage < inlGetNumTextStages(); ++stage)
+	{
+		_DriverGLStates.activeTextureARB(stage);
+		_DriverGLStates.setTextureMode(CDriverGLStates::TextureDisabled);
+		glBindTexture(GL_TEXTURE_2D, 0);
+		if (_Extensions.ARBTextureCubeMap)
+			glBindTexture(GL_TEXTURE_CUBE_MAP_ARB, 0);
+#ifndef USE_OPENGLES
+		if (supportTextureRectangle())
+			glBindTexture(GL_TEXTURE_RECTANGLE_NV, 0);
+#endif
+		_CurrentTexture[stage] = nullptr;
+		_CurrentTextureInfoGL[stage] = nullptr;
+	}
 }
 
 // --------------------------------------------------
@@ -927,6 +1156,13 @@ bool CDriverGL::swapBuffers()
 		if (_VRAMVertexArrayRange) _VRAMVertexArrayRange->updateLostBuffers();
 	}
 
+#ifdef NL_OS_WINDOWS
+	// In the picture mode of a minimized window the frame that ends was drawn into the frame buffer object
+	// that stands for the window: it is the picture of the window, when the desktop compositor waits for one
+	if (m_MinimizedPictureMode)
+		endMinimizedPictureFrame();
+#endif // NL_OS_WINDOWS
+
 #ifdef USE_OPENGLES
 
 	eglSwapBuffers (_EglDisplay, _EglSurface);
@@ -943,6 +1179,12 @@ bool CDriverGL::swapBuffers()
 
 	glXSwapBuffers(_dpy, _win);
 
+#endif // NL_OS_WINDOWS
+
+#ifdef NL_OS_WINDOWS
+	// Between two frames: picture mode is entered or left, for the frame to come
+	if (m_MinimizedPictureMode || m_MinimizedPicture.isSupplied())
+		updateMinimizedPictureMode();
 #endif // NL_OS_WINDOWS
 
 #ifndef USE_OPENGLES
@@ -982,6 +1224,7 @@ bool CDriverGL::swapBuffers()
 	_PrimitiveProfileOut.reset();
 	_NbSetupMaterialCall= 0;
 	_NbSetupModelMatrixCall= 0;
+	m_NbSetupLightCall = 0;
 
 	// Reset the texture set
 	_TextureUsed.clear();
@@ -1004,7 +1247,27 @@ bool CDriverGL::release()
 	H_AUTO_OGL(CDriverGL_release)
 
 	// release only if the driver was initialized
-	if (!_Initialized) return true;
+	if (!_Initialized)
+	{
+#if defined(NL_OS_UNIX) && !defined(NL_OS_MAC) && !defined(USE_OPENGLES)
+		// a display that was refused, or never set up, still has the X connection and the error
+		// handler of init(), and what setDisplay did before it stopped
+		if (_dpy)
+		{
+			destroyWindow();
+			unInit();
+		}
+#endif
+		return true;
+	}
+
+	// The objects of the display are deleted in its own context: the current one can be another driver's, whose
+	// objects of the same names would go instead. That one, another driver's or the application's, is current again
+	// once the display is released (makeCurrentAgain)
+	CCurrentContext previous;
+	getCurrentContext(previous);
+	activate();
+	m_WhiteTexture = nullptr;
 
 	// hide window
 	showWindow(false);
@@ -1038,6 +1301,10 @@ bool CDriverGL::release()
 
 	// destroy window and associated ressources
 	destroyWindow();
+
+	// the context that was current before the release, when it was not the one that is gone (before unInit, which
+	// closes the connection of the driver to its display)
+	makeCurrentAgain(previous);
 
 	// other uninitializations
 	unInit();
@@ -1358,6 +1625,16 @@ void CDriverGL::getZBuffer (std::vector<float>  &zbuffer)
 	CRect	rect(0,0);
 	getWindowSize(rect.Width, rect.Height);
 	getZBufferPart(zbuffer, rect);
+
+	// OpenGL reads the rows from the bottom of the window: the first row is the top one, as in getBuffer
+	if (zbuffer.size() == (size_t)rect.Width * rect.Height)
+	{
+		for (uint32 y = 0; y < rect.Height / 2; ++y)
+		{
+			std::swap_ranges(zbuffer.begin() + (size_t)y * rect.Width, zbuffer.begin() + (size_t)(y + 1) * rect.Width,
+			    zbuffer.begin() + (size_t)(rect.Height - 1 - y) * rect.Width);
+		}
+	}
 }
 
 void CDriverGL::getBuffer (CBitmap &bitmap)
@@ -1992,8 +2269,8 @@ static const char *WaterCodeForARBFragmentProgram =
 // Calculated reflectivity variants: texture 2 is a reflection (realtime
 // planar RT or artist envmap, alpha channel ignored); the
 // blend alpha is the per-vertex reflectivity base (fragment.texcoord[2].z,
-// the shape's stylized fresnel) boosted by the reflection's gamma-space
-// luma, reproducing the original assets' luminance-derived envmap alpha.
+// the shape's stylized fresnel) boosted by the square of the reflection's
+// gamma-space luma (see CWaterVertexWriter).
 
 // Calculated reflectivity, no diffuse, no fog
 static const char *WaterCodeCalcNoDiffuseForARBFragmentProgram =
@@ -2011,6 +2288,7 @@ static const char *WaterCodeCalcNoDiffuseForARBFragmentProgram =
 "TEX R0.xyz, R0, texture[2], 2D;\n"
 "ADD R1.x, -fragment.texcoord[2].z, c[2].w;\n"
 "DP3 R0.w, R0, c[2];\n"
+"MUL R0.w, R0, R0;\n"
 "MAD R0.w, R0, R1.x, fragment.texcoord[2].z;\n"
 "MOV result.color, R0;\n"
 "END\n";
@@ -2031,6 +2309,7 @@ static const char *WaterCodeCalcNoDiffuseWithFogForARBFragmentProgram =
 "TEX R0.xyz, R0, texture[2], 2D;\n"
 "ADD R1.x, -fragment.texcoord[2].z, c[4].w;\n"
 "DP3 R0.w, R0, c[4];\n"
+"MUL R0.w, R0, R0;\n"
 "MAD R0.w, R0, R1.x, fragment.texcoord[2].z;\n"
 "ADD R0, R0, -c[3];\n"
 "MAD_SAT R1.x, fragment.fogcoord, c[2], c[2].y;\n"
@@ -2055,6 +2334,7 @@ static const char *WaterCodeCalcForARBFragmentProgram =
 "TEX R1, fragment.texcoord[3], texture[3], 2D;\n"
 "ADD R2.x, -fragment.texcoord[2].z, c[2].w;\n"
 "DP3 R0.w, R0, c[2];\n"
+"MUL R0.w, R0, R0;\n"
 "MAD R0.w, R0, R2.x, fragment.texcoord[2].z;\n"
 "MUL result.color, R0, R1;\n"
 "END\n";
@@ -2075,6 +2355,7 @@ static const char *WaterCodeCalcWithFogForARBFragmentProgram =
 "ADD R0.xy, R0, fragment.texcoord[2];\n"
 "TEX R0.xyz, R0, texture[2], 2D;\n"
 "DP3 R0.w, R0, c[4];\n"
+"MUL R0.w, R0, R0;\n"
 "ADD R2.x, -fragment.texcoord[2].z, c[4].w;\n"
 "TEX R1, fragment.texcoord[3], texture[3], 2D;\n"
 "MAD R0.w, R0, R2.x, fragment.texcoord[2].z;\n"
@@ -2189,7 +2470,6 @@ void CDriverGL::initFragmentShaders()
 	// the ARB_fragment_program is prioritary over other extensions when present
 	if (_Extensions.ARBFragmentProgram)
 	{
-		nlinfo("WATER: Try ARB_fragment_program");
 		ARBWaterShader[0] = loadARBFragmentProgramStringNative(WaterCodeNoDiffuseForARBFragmentProgram, _ForceNativeFragmentPrograms);
 		ARBWaterShader[1] = loadARBFragmentProgramStringNative(WaterCodeNoDiffuseWithFogForARBFragmentProgram, _ForceNativeFragmentPrograms);
 		ARBWaterShader[2] = loadARBFragmentProgramStringNative(WaterCodeForARBFragmentProgram, _ForceNativeFragmentPrograms);
@@ -2207,7 +2487,6 @@ void CDriverGL::initFragmentShaders()
 		}
 		if (ok)
 		{
-			nlinfo("WATER: ARB_fragment_program OK, Use it");
 			// Calculated reflectivity variants (optional: such draws fall
 			// back to the flat reflection alpha if unavailable)
 			ARBWaterShader[4] = loadARBFragmentProgramStringNative(WaterCodeCalcNoDiffuseForARBFragmentProgram, _ForceNativeFragmentPrograms);
@@ -2218,7 +2497,8 @@ void CDriverGL::initFragmentShaders()
 			{
 				if (!ARBWaterShader[k])
 				{
-					nlwarning("WATER: calculated reflectivity fragment %d not loaded, keeping the flat reflection alpha", k);
+					recordDecision("water_reflectivity", "Reflectivity of the water", "the same everywhere",
+					    NLMISC::toString("the fragment program %u that calculates it is not loaded", k), true);
 					for (uint l = 4; l < 8; ++l)
 					{
 						if (ARBWaterShader[l])
@@ -2237,7 +2517,6 @@ void CDriverGL::initFragmentShaders()
 
 	if (_Extensions.ATIFragmentShader)
 	{
-		nlinfo("WATER: Try ATI_fragment_program");
 		///////////
 		// WATER //
 		///////////
@@ -3215,23 +3494,36 @@ void CDriverGL::setClipPlane(uint index, const NLMISC::CPlane &plane)
 bool CDriverGL::supportVertexProgramClipPlanes() const
 {
 	H_AUTO_OGL(CDriverGL_supportVertexProgramClipPlanes)
+	return vertexProgramClipPlanesMissing() == NULL;
+}
 
+// ***************************************************************************
+const char *CDriverGL::vertexProgramClipPlanesMissing() const
+{
 #ifdef USE_OPENGLES
 	// no user clip plane support at all in this driver
-	return false;
+	return "this driver has no user clip planes";
 #else
 	// The NV_vertex_program (VP1.0) path ignores user clip planes by spec,
 	// and without NV_vertex_program2_option there is no clip variant either
 	// (see preferARBVertexProgram). EXT_vertex_shader clip behaviour is
 	// unspecified; that R200-era hardware gets the envmap fallback too.
-	// The ARB path clips (natively on Mesa/AMD, via the clip variant with
-	// NV_vertex_program2_option), and without any vertex program support
-	// the fixed function pipeline clips everything through glClipPlane.
+	// The ARB path clips through the clip variant with NV_vertex_program2_option,
+	// and without any vertex program support the fixed function pipeline clips
+	// everything through glClipPlane.
 	if (_Extensions.NVVertexProgram)
-		return preferARBVertexProgram();
+		return preferARBVertexProgram() ? NULL : "its NV_vertex_program programs ignore the user clip planes, and it has no NV_vertex_program2_option for programs that clip";
 	if (_Extensions.EXTVertexShader && !_Extensions.ARBVertexProgram)
-		return false;
-	return true;
+		return "how its EXT_vertex_shader programs clip is not specified";
+	// ARB_vertex_program does not clip either: "User clipping is not supported in vertex
+	// program mode if the current program is not position-invariant. In this case,
+	// client-defined clip planes are always treated as disabled." (ARB_vertex_program,
+	// section 2.11, issue 20). AMD follows it, NVIDIA clips anyway; the clip variant of
+	// the ARB path needs NV_vertex_program2_option.
+	if (_Extensions.ARBVertexProgram)
+		return preferARBVertexProgram() ? NULL : "its ARB_vertex_program programs treat the user clip planes as disabled (ARB_vertex_program, issue 20), "
+		                                         "and it has no NV_vertex_program2_option for programs that clip";
+	return NULL;
 #endif
 }
 

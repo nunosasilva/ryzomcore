@@ -49,9 +49,9 @@ public:
 	// ctor
 	CSheetHelpSetup()
 	{
-		HelpWindow = NULL;
-		SrcSheet = NULL;
-		DestSheet = NULL;
+		HelpWindow = nullptr;
+		SrcSheet = nullptr;
+		DestSheet = nullptr;
 		FromBotChat= false;
 	}
 	// set the default ids for help window
@@ -76,7 +76,7 @@ void refreshMissionHelp(CSheetHelpSetup &setup, const CPrerequisitInfos &infos);
 
 class CPetAnimalItemInfoWaiter : public IItemInfoWaiter
 {
-	void infoReceived()
+	void infoReceived() NL_OVERRIDE
 	{
 		//ItemSheet
 		//ItemSlotId
@@ -145,7 +145,7 @@ private:
 		// The Info Window
 		CInterfaceGroupPtr	Window;
 		// The item used to open this window (may be destroyed while the window stays open)
-		NLMISC::CRefPtr<CDBCtrlSheet>	CtrlSheet;
+		NLMISC::CRefPtr<CDBCtrlSheet> CtrlSheet;
 		// KeepMode
 		bool			KeepMode;
 		// The button for KeepMode. Button state == KeepMode
@@ -154,15 +154,15 @@ private:
 		uint64			ChatLinkId;
 	public:
 		CInfoWindow() : ChatLinkId(0) {KeepMode= false;}
-		virtual void	infoReceived();
-		virtual void	missionInfoReceived(const CPrerequisitInfos &infos);
+		virtual void	infoReceived() NL_OVERRIDE;
+		virtual void	missionInfoReceived(const CPrerequisitInfos &infos) NL_OVERRIDE;
 	};
 
 	// update the brick help window when weight of hands has changed
 	class CFittedWeaponWeightObserver : public NLMISC::ICDBNode::IPropertyObserver
 	{
 	public:
-		virtual void update(NLMISC::ICDBNode* node);
+		virtual void update(NLMISC::ICDBNode* node) NL_OVERRIDE;
 	};
 
 

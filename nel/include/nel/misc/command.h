@@ -78,7 +78,7 @@ namespace NLMISC {
 struct __category##_##__name##Class: public NLMISC::ICommand \
 { \
 	__category##_##__name##Class() : NLMISC::ICommand(#__category,#__name,__help,__args) { } \
-	virtual bool execute(const std::string &rawCommandString, const std::vector<std::string> &args, NLMISC::CLog &log, bool quiet, bool human); \
+	virtual bool execute(const std::string &rawCommandString, const std::vector<std::string> &args, NLMISC::CLog &log, bool quiet, bool human) NL_OVERRIDE; \
 }; \
 __category##_##__name##Class __category##_##__name##Instance; \
 bool __category##_##__name##Class::execute(const std::string &rawCommandString, const std::vector<std::string> &args, NLMISC::CLog &log, bool quiet, bool human)
@@ -88,6 +88,19 @@ bool __category##_##__name##Class::execute(const std::string &rawCommandString, 
 */
 #define NLMISC_COMMAND_FRIEND(__name) friend struct commands_##__name##Class
 #define NLMISC_CATEGORISED_COMMAND_FRIEND(__category,__name) friend struct __category##_##__name##Class
+
+/**
+ * One command of a command line, as ICommand::parseCommandLine splits it.
+ */
+struct CParsedCommand
+{
+	/// The name of the command, or the name of a handler instance, a dot and its command
+	std::string CommandName;
+	/// The text of this command in the line, name and arguments, as it was written
+	std::string RawCommandString;
+	/// The arguments, without the name
+	std::vector<std::string> CommandArgs;
+};
 
 /**
  * Create a function that can be call in realtime. Don't use this class directly but use the macro NLMISC_COMMAND
@@ -129,6 +142,41 @@ public:
 	/// Executes the command and display output to the log
 	/// \param quiet true if you don't want to display the "executing the command ..."
 	static bool execute (const std::string &commandWithArgs, NLMISC::CLog &log, bool quiet = false, bool human = true);
+
+	/// Executes one command whose arguments are already split, so nothing is parsed: a remote caller
+	/// (the dashboard) sends them separated and no quote or semicolon in a value changes its meaning.
+	static bool executeArgs(const std::string &commandName, const std::vector<std::string> &args, NLMISC::CLog &log, bool quiet = false, bool human = true);
+
+	/** Splits a command line into its commands as execute() does, without running them.
+	 * Returns false, with the reason in the log unless quiet, when the line cannot be read (a quote
+	 * that is not closed, an unknown escape); commands is then empty.
+	 *
+	 * With control characters on: ';' separates commands; an argument in double quotes takes the
+	 * escapes \" \\ and \n and keeps ';' and whitespace as text, and "" is an empty argument; a
+	 * word without quotes takes the escapes \; \" \\ and \n. A command registered with control
+	 * characters off (enableControlCharForCommand) turns them off for the rest of the line: its
+	 * arguments are split on whitespace and nothing else.
+	 *
+	 * Code that puts values into a command does so in the parsed commands (and runs them with
+	 * executeParsed), or builds its line with composeCommandLine. A value is never put into the
+	 * text of a line that is parsed afterwards without escapeArg.
+	 */
+	static bool parseCommandLine(const std::string &commandLine, std::vector<CParsedCommand> &commands, NLMISC::CLog &log, bool quiet = false);
+
+	/// Executes one command of parseCommandLine(). Nothing is parsed.
+	static bool executeParsed(const CParsedCommand &command, NLMISC::CLog &log, bool quiet = false, bool human = true);
+
+	/// One argument as it is written in a command line with control characters on: parsing the
+	/// result gives back exactly arg, whatever arg holds (whitespace, quotes, backslashes, ';', line
+	/// ends, nothing at all). An argument that needs nothing is returned as it is.
+	static std::string escapeArg(const std::string &arg);
+
+	/** The command line of one command with these arguments, each written with escapeArg.
+	 * A command registered with control characters off has no escapes: its arguments are joined
+	 * with spaces as they are, and the function returns false when the line does not read back as
+	 * these arguments (an argument that is empty or has whitespace). True otherwise.
+	 */
+	static bool composeCommandLine(const std::string &commandName, const std::vector<std::string> &args, std::string &commandLine);
 
 	/** Command name completion.
 	 * Case-sensitive. Displays the list after two calls with the same non-unique completion.
@@ -211,6 +259,27 @@ struct TCommandHandlerClassInfo
 	{}
 };
 
+/// What an entry of the command registry is: a global command (or a variable, whose name
+/// starts with an upper case letter), a named command handler instance, or a member command
+/// of an instance, named `instance.command`.
+enum TCommandEntryKind
+{
+	CommandEntryKind,
+	HandlerEntryKind,
+	HandlerCommandEntryKind
+};
+
+/** Told by CCommandRegistry when commands come and go, so a console in another process can
+ * keep a table of them for completion. Called on the thread that registers, usually the main
+ * thread; a listener that works on another thread queues what it is told.
+ */
+class ICommandRegistryListener
+{
+public:
+	virtual ~ICommandRegistryListener() { }
+	virtual void onCommandAdded(const std::string &name, TCommandEntryKind kind, const std::string &args, const std::string &help) = 0;
+	virtual void onCommandRemoved(const std::string &name) = 0;
+};
 
 /** Base class for command handler.
  *	Command handler are a mean to build object that support NeL commands
@@ -383,7 +452,7 @@ struct TCommandHandler : public TCommandHandlerInfo
 	/** Typedef for a container for command handler table. */	\
 	typedef std::map<std::string, NLMISC::TCommandHandler<className> >	TCommandsTable;	\
 	\
-	virtual const std::string &getCommandHandlerClassName()	const\
+	virtual const std::string &getCommandHandlerClassName()	const NL_OVERRIDE\
 	{	\
 		static std::string className(#className);	\
 		return className;	\
@@ -401,7 +470,7 @@ struct TCommandHandler : public TCommandHandlerInfo
 		else	\
 			return NULL;	\
 	}	\
-	virtual bool execute(const std::string &rawCommandString, const std::string &commandName, const std::vector<std::string> &args, NLMISC::CLog &log, bool quiet, bool human) \
+	virtual bool execute(const std::string &rawCommandString, const std::string &commandName, const std::vector<std::string> &args, NLMISC::CLog &log, bool quiet, bool human) NL_OVERRIDE \
 	{ \
 		TCommand cmd = className##_getCommandHandler(commandName); \
 		if (cmd != NULL) \
@@ -418,7 +487,7 @@ struct TCommandHandler : public TCommandHandlerInfo
 			return false; \
 		} \
 	} \
-	virtual void fillCommandsHandlerList(NLMISC::TCommandHandlerClassInfo::TCommandsInfo &commandList)	\
+	virtual void fillCommandsHandlerList(NLMISC::TCommandHandlerClassInfo::TCommandsInfo &commandList) NL_OVERRIDE	\
 	{	\
 		const TCommandsTable	&commandTable = className##_getCommandsHandlerTable();	\
 		TCommandsTable::const_iterator first(commandTable.begin()), last(commandTable.end());	\
@@ -473,7 +542,7 @@ struct TCommandHandler : public TCommandHandlerInfo
 #define NLMISC_COMMAND_HANDLER_TABLE_EXTEND_BEGIN(className, baseClassName)	\
 	typedef bool (className::*TCommand)(const std::string &rawCommandString, const std::vector<std::string> &args, NLMISC::CLog &log, bool quiet, bool human);	\
 	typedef std::map<std::string, NLMISC::TCommandHandler<className> >	TCommandsTable;	\
-	virtual const std::string &getCommandHandlerClassName()	const\
+	virtual const std::string &getCommandHandlerClassName()	const NL_OVERRIDE\
 	{	\
 		static std::string className(#className);	\
 		return className;	\
@@ -493,7 +562,7 @@ struct TCommandHandler : public TCommandHandlerInfo
 			return NULL;\
 		} \
 	}	\
-	virtual bool execute(const std::string &rawCommandString, const std::string &commandName, const std::vector<std::string> &args, NLMISC::CLog &log, bool quiet, bool human) \
+	virtual bool execute(const std::string &rawCommandString, const std::string &commandName, const std::vector<std::string> &args, NLMISC::CLog &log, bool quiet, bool human) NL_OVERRIDE \
 	{ \
 		TCommand cmd = className##_getCommandHandler(commandName); \
 		if (cmd != NULL) \
@@ -506,7 +575,7 @@ struct TCommandHandler : public TCommandHandlerInfo
 			return baseClassName::execute(rawCommandString, commandName, args, log, quiet, human);\
 		} \
 	} \
-	virtual void fillCommandsHandlerList(NLMISC::TCommandHandlerClassInfo::TCommandsInfo &commandList)	\
+	virtual void fillCommandsHandlerList(NLMISC::TCommandHandlerClassInfo::TCommandsInfo &commandList) NL_OVERRIDE	\
 	{	\
 		const TCommandsTable	&commandTable = className##_getCommandsHandlerTable();	\
 		TCommandsTable::const_iterator first(commandTable.begin()), last(commandTable.end());	\
@@ -587,11 +656,21 @@ class CCommandRegistry
 
 	std::set<std::string>		_CommandsDisablingControlChar;
 
+	/// Who is told of the commands coming and going
+	std::vector<ICommandRegistryListener *> _Listeners;
+
+	void notifyAdded(const std::string &name, TCommandEntryKind kind, const std::string &args, const std::string &help);
+	void notifyRemoved(const std::string &name);
+
 	/// Used by ICommand to register themselves
 	void registerCommand(ICommand *command);
 	/// Used by ICommand to unregister themselves
 	void unregisterCommand(ICommand *command);
 
+	/// Runs one split command: a global command, or a member command of a named handler instance
+	bool executeParams(const CParsedCommand &params, NLMISC::CLog &log, bool quiet, bool human);
+	/// The work of parseCommandLine(); commands may hold a part of the line when it returns false
+	bool parseCommandLineInternal(const std::string &commandLine, std::vector<CParsedCommand> &commands, NLMISC::CLog &log, bool quiet);
 
 public:
 
@@ -600,9 +679,25 @@ public:
 	/// Called by command handlers to unregister themselves.
 	void unregisterNamedCommandHandler(ICommandsHandler *handler, const std::string &className);
 
+	/// Listeners are told of every command, variable, handler instance and member command added or removed from now on.
+	void addListener(ICommandRegistryListener *listener);
+	void removeListener(ICommandRegistryListener *listener);
+	/// Reports every entry of the registry to the listener, as onCommandAdded calls.
+	void listCommands(ICommandRegistryListener &listener);
+
 	/// Executes the command and display output to the log
 	/// \param quiet true if you don't want to display the "executing the command ..."
 	bool execute (const std::string &commandWithArgs, NLMISC::CLog &log, bool quiet = false, bool human = true);
+
+	/// Executes one command with its arguments already split; see ICommand::executeArgs
+	bool executeArgs(const std::string &commandName, const std::vector<std::string> &args, NLMISC::CLog &log, bool quiet = false, bool human = true);
+
+	/// See ICommand::parseCommandLine
+	bool parseCommandLine(const std::string &commandLine, std::vector<CParsedCommand> &commands, NLMISC::CLog &log, bool quiet = false);
+	/// See ICommand::executeParsed
+	bool executeParsed(const CParsedCommand &command, NLMISC::CLog &log, bool quiet = false, bool human = true);
+	/// See ICommand::composeCommandLine
+	bool composeCommandLine(const std::string &commandName, const std::vector<std::string> &args, std::string &commandLine);
 
 	/** Command name completion.
 	 * Case-sensitive. Displays the list after two calls with the same non-unique completion.

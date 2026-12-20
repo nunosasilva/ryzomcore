@@ -2,7 +2,7 @@
 // Copyright (C) 2010  Winch Gate Property Limited
 //
 // This source file has been modified by the following contributors:
-// Copyright (C) 2014  Jan BOON (Kaetemi) <jan.boon@kaetemi.be>
+// Copyright (C) 2014-2023  Jan BOON (Kaetemi) <jan.boon@kaetemi.be>
 //
 // This program is free software: you can redistribute it and/or modify
 // it under the terms of the GNU Affero General Public License as
@@ -66,8 +66,9 @@ CBufClient::CBufClient( bool nodelay, bool replaymode, bool ) :
 	_NoDelay( nodelay ),
 	_PrevBytesDownloaded( 0 ),
 	_PrevBytesUploaded( 0 ),
-	_RecvTask( NULL ),
-	_RecvThread( NULL )
+	_RecvTask(nullptr)
+    ,
+	_RecvThread(nullptr)
 	/*_PrevBytesReceived( 0 ),
 	_PrevBytesSent( 0 )*/
 {
@@ -80,22 +81,21 @@ CBufClient::CBufClient( bool nodelay, bool replaymode, bool ) :
 	else
 	{
 
-		_BufSock = new CNonBlockingBufSock( NULL, CBufNetBase::DefaultMaxExpectedBlockSize );
+		_BufSock = new CNonBlockingBufSock(nullptr, CBufNetBase::DefaultMaxExpectedBlockSize );
 		_RecvTask = new CClientReceiveTask( this, _BufSock );
 	}
 }
-
 
 /*
  * Connects to the specified host
  * Precond: not connected
  */
-void CBufClient::connect( const CInetAddress& addr )
+void CBufClient::connect(const CInetHost &addrs)
 {
 	nlnettrace( "CBufClient::connect" );
 	nlassert( ! _BufSock->Sock->connected() );
 	_BufSock->setMaxExpectedBlockSize( maxExpectedBlockSize() );
-	_BufSock->connect( addr, _NoDelay, true );
+	_BufSock->connect( addrs, _NoDelay, true );
 	_BufSock->setNonBlocking(); // ADDED: non-blocking client connection
 	_PrevBytesDownloaded = 0;
 	_PrevBytesUploaded = 0;
@@ -103,7 +103,7 @@ void CBufClient::connect( const CInetAddress& addr )
 	_PrevBytesSent = 0;*/
 
 	// Allow reconnection
-	if ( _RecvThread != NULL )
+	if ( _RecvThread != nullptr)
 	{
 		delete _RecvThread;
 	}
@@ -137,7 +137,7 @@ void CBufClient::send( const NLMISC::CMemStream& buffer )
 	if ( ! _BufSock->pushBuffer( buffer ) )
 	{
 		// Disconnection event if disconnected
-		_BufSock->advertiseDisconnection( this, NULL );
+		_BufSock->advertiseDisconnection( this, nullptr);
 	}
 }
 
@@ -184,7 +184,7 @@ bool CBufClient::dataAvailable()
 				_BufSock->setConnectedState( false );
 
 				// Call callback if needed
-				if ( disconnectionCallback() != NULL )
+				if ( disconnectionCallback() != nullptr)
 				{
 					disconnectionCallback()( id(), argOfDisconnectionCallback() );
 				}
@@ -231,19 +231,17 @@ void	CBufClient::sleepUntilDataAvailable( uint usecMax )
 	if ( usecMax > 999999 ) // limit not told in Linux man but here: http://docs.hp.com/en/B9106-90009/select.2.html
 		usecMax = 999999;
 
+	fd_set readers;
+	timeval tv;
 	do
 	{
-		// poll() instead of select() so that the wait cannot abort in FD_SET()
-		// if the pipe descriptor is invalid or beyond FD_SETSIZE.
-		struct pollfd pfd;
-		pfd.fd = _DataAvailablePipeHandle[PipeRead];
-		pfd.events = POLLIN;
-		pfd.revents = 0;
-		int res = ::poll( &pfd, 1, (usecMax + 999) / 1000 );
+		FD_ZERO( &readers );
+		FD_SET( _DataAvailablePipeHandle[PipeRead], &readers );
+		tv.tv_sec = 0;
+		tv.tv_usec = usecMax;
+		int res = ::select( _DataAvailablePipeHandle[PipeRead]+1, &readers, nullptr, nullptr, &tv );
 		if ( res == -1 )
-			nlerror( "LNETL1: Poll failed in sleepUntilDataAvailable (code %u)", CSock::getLastError() );
-		if ( pfd.revents & POLLNVAL )
-			return;
+			nlerror( "LNETL1: Select failed in sleepUntilDataAvailable (code %u)", CSock::getLastError() );
 	}
 	while ( ! dataAvailable() ); // will loop if only a connection/disconnection event was read
 }
@@ -292,7 +290,7 @@ void CBufClient::update()
 		{
 			_BufSock->Sock->disconnect();
 		}
-		_BufSock->advertiseDisconnection( this, NULL );
+		_BufSock->advertiseDisconnection( this, nullptr);
 	}
 }
 
@@ -392,19 +390,19 @@ CBufClient::~CBufClient()
 	}
 
 	// Clean thread termination
-	if ( _RecvThread != NULL )
+	if ( _RecvThread != nullptr)
 	{
 		LNETL1_DEBUG( "LNETL1: Waiting for the end of the receive thread..." );
 		_RecvThread->wait();
 	}
 
-	if ( _RecvTask != NULL )
+	if ( _RecvTask != nullptr)
 		delete _RecvTask;
 
-	if ( _RecvThread != NULL )
+	if ( _RecvThread != nullptr)
 		delete _RecvThread;
 
-	if ( _BufSock != NULL )
+	if ( _BufSock != nullptr)
 		delete _BufSock;
 
 	nlnettrace( "Exiting CBufClient::~CBufClient" );

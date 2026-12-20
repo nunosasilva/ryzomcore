@@ -1,5 +1,5 @@
 // Ryzom - MMORPG Framework <http://dev.ryzom.com/projects/ryzom/>
-// Copyright (C) 2010-2020  Winch Gate Property Limited
+// Copyright (C) 2010-2022  Winch Gate Property Limited
 //
 // This source file has been modified by the following contributors:
 // Copyright (C) 2013  Laszlo KIS-ADAM (dfighter) <dfighter1985@gmail.com>
@@ -74,7 +74,7 @@ namespace NLGUI
 		if (!c)
 		{
 			_Checkable = false;
-			_CheckBox = NULL;
+			_CheckBox = nullptr;
 		}
 		else
 		{
@@ -126,12 +126,14 @@ namespace NLGUI
 	CGroupSubMenu::CGroupSubMenu(const TCtorParam &param)
 	: CGroupSubMenuBase(param)
 	{
-		_SelectionView = NULL;
-		_GroupList = NULL;
-		_GroupMenu = NULL;
+		_SelectionView = nullptr;
+		_GroupList = nullptr;
+		_GroupMenu = nullptr;
+		_MouseOver = -1;
 		_Selected = -1;
 		_MaxVisibleLine = -1;
-		_ScrollBar = NULL;
+		_ScrollBar = nullptr;
+		_ScrollToView = false;
 	}
 
 	// ------------------------------------------------------------------------------------------------
@@ -159,7 +161,7 @@ namespace NLGUI
 		if (index >= _SubMenus.size())
 		{
 			nlassert("bad index");
-			return NULL;
+			return nullptr;
 		}
 		return _SubMenus[index];
 	}
@@ -171,12 +173,12 @@ namespace NLGUI
 		nlassert(index < _SubMenus.size());
 		sub->setSerializable( false );
 
-		if (_SubMenus[index] != NULL)
+		if (_SubMenus[index] != nullptr)
 		{
 			// must delete from the group menu (if not found, just delete)
 			if( !_GroupMenu || !_GroupMenu->delGroup(_SubMenus[index]) )
 				delete _SubMenus[index];
-			_SubMenus[index] = NULL;
+			_SubMenus[index] = nullptr;
 			delView(_Lines[index].RightArrow);
 		}
 
@@ -198,7 +200,7 @@ namespace NLGUI
 		// Initialization
 		// me
 		_Parent = _GroupMenu;
-		if (parent == NULL)
+		if (parent == nullptr)
 		{
 			setParentPos (_GroupMenu);
 			setParentPosRef (Hotspot_TL);
@@ -217,7 +219,7 @@ namespace NLGUI
 		_ResizeFromChildWMargin = 8;
 		_ModulateGlobalColor = _GroupMenu->_ModulateGlobalColor;
 		// the selection
-		if (_SelectionView == NULL)
+		if (_SelectionView == nullptr)
 		{
 			_SelectionView = new CViewBitmap(CViewBase::TCtorParam());
 	//		CInterfaceManager *pIM = CInterfaceManager::getInstance();
@@ -234,7 +236,7 @@ namespace NLGUI
 			addView (_SelectionView, 0);
 		}
 		// the group list
-		if (_GroupList == NULL)
+		if (_GroupList == nullptr)
 		{
 			_GroupList = new CGroupList(CViewBase::TCtorParam());
 			_GroupList->setId( getId() + ":list" );
@@ -256,7 +258,7 @@ namespace NLGUI
 		// the children
 		while (cur)
 		{
-			CViewTextMenu *pV = NULL;
+			CViewTextMenu *pV = nullptr;
 
 			CXMLAutoPtr id((const char*) xmlGetProp (cur,  (xmlChar*)"id"));
 
@@ -321,7 +323,7 @@ namespace NLGUI
 
 				// Is this line has a sub menu ?
 				xmlNodePtr child = cur->children;
-				if (child != NULL)
+				if (child != nullptr)
 				{
 					if (_Lines.back().CheckBox)
 					{
@@ -571,7 +573,7 @@ namespace NLGUI
 		bool activeLineSeen = false;
 		for (i = 0; i < _Lines.size(); ++i)
 		{
-			if (_Lines[i].Separator != NULL)
+			if (_Lines[i].Separator != nullptr)
 			{
 				if (i == _Lines.size() - 1)
 				{
@@ -602,8 +604,9 @@ namespace NLGUI
 				if (_Lines[k].RightArrow)	widgetMaxH = std::max(widgetMaxH, _Lines[k].RightArrow->getHReal());
 				widgetMaxH = std::max(widgetMaxH, _Lines[k].ViewText->getHReal());
 				_GroupList->setMaxH(widgetMaxH*_MaxVisibleLine+_GroupList->getSpace()*(_MaxVisibleLine-1));
-				if (_ScrollBar == NULL)
+				if (_ScrollBar == nullptr)
 				{
+					_ScrollToView = true;
 					_ScrollBar = new CCtrlScroll(CViewBase::TCtorParam());
 					_ScrollBar->setParent (this);
 					_ScrollBar->setParentPos (_GroupList);
@@ -674,14 +677,14 @@ namespace NLGUI
 		for (i = 1; i < _Views.size(); ++i)
 		{
 			CViewBitmap *pVB = dynamic_cast<CViewBitmap *>(_Views[i]);
-			if (pVB == NULL) continue;
+			if (pVB == nullptr) continue;
 			if (pVB->getId() == ID_MENU_SUBMENU)
 			{
 				// Look for the next line of the menu that contains a sub menu
 				for(;;)
 				{
 					nlassert (RALineNb < (sint32)_SubMenus.size());
-					if (_SubMenus[RALineNb] != NULL) // has a check box or an arrow to indicate submenu ?
+					if (_SubMenus[RALineNb] != nullptr) // has a check box or an arrow to indicate submenu ?
 					{
 						break;
 					}
@@ -765,7 +768,7 @@ namespace NLGUI
 				for(;;)
 				{
 					nlassert (CBLineNb < (sint32)_SubMenus.size());
-					if (_Lines[CBLineNb].CheckBox != NULL) // has a check box or an arrow to indicate submenu ?
+					if (_Lines[CBLineNb].CheckBox != nullptr) // has a check box or an arrow to indicate submenu ?
 					{
 						break;
 					}
@@ -862,7 +865,7 @@ namespace NLGUI
 		for (i = 0; i < _ChildrenGroups.size(); ++i)
 		{
 			CInterfaceGroup *pIG = dynamic_cast<CInterfaceGroup *>(_ChildrenGroups[i]);
-			if (pIG == NULL) continue;
+			if (pIG == nullptr) continue;
 			if (pIG->getId() != ID_MENU_SEPARATOR) continue; // is it a separator ?
 
 			// set good width
@@ -871,14 +874,14 @@ namespace NLGUI
 			pIG->setW(sw);*/
 
 			// Look for the next line of the menu that contains a separator
-			CInterfaceGroup *sep = NULL;
+			CInterfaceGroup *sep = nullptr;
 			do
 			{
 				nlassert (SepLineNb < (sint32)_Lines.size());
 				sep = _Lines[SepLineNb].Separator;
 				++SepLineNb;
 			}
-			while (sep == NULL);
+			while (sep == nullptr);
 
 			// Setup the arrow at the right pos
 			pIG->setY (sep->getYReal() - getYReal());
@@ -890,8 +893,8 @@ namespace NLGUI
 		_SelectionView->setH (8);
 		_SelectionView->setY (4);
 
-
-		if (_Selected != -1 && _Lines[_Selected].ViewText != NULL)
+		sint highlight = _MouseOver != -1 ? _MouseOver : _Selected;
+		if (highlight != -1 && _Lines[highlight].ViewText != nullptr)
 		{
 			CRGBA col= _GroupMenu->_HighLightOver;
 
@@ -899,10 +902,20 @@ namespace NLGUI
 			_SelectionView->setModulateGlobalColor(getModulateGlobalColor());
 
 			// get refElm and refElmYReal
-			GET_REF_ELM(_Selected)
+			GET_REF_ELM(highlight)
 
 			_SelectionView->setH (refElmHReal);
 			_SelectionView->setY (refElmYReal - this->getYReal());
+		}
+
+		// initial scroll after becoming active
+		if (_ScrollBar && _ScrollToView)
+		{
+			_ScrollToView = false;
+			if (_Selected != -1 && _Lines[_Selected].ViewText != nullptr)
+				_ScrollBar->ensureVisible(_Lines[_Selected].ViewText, Hotspot_Tx, Hotspot_Mx);
+			else
+				_ScrollBar->setTrackPos(_GroupList->getHReal());
 		}
 	}
 
@@ -910,7 +923,7 @@ namespace NLGUI
 	void CGroupSubMenu::checkCoords()
 	{
 		if (!_Active) return;
-		if (_GroupMenu == NULL) return;
+		if (_GroupMenu == nullptr) return;
 
 		// if the mouse goes out the window,  unselect all (because handleEvent may not be called)
 		sint	xMouse= CWidgetManager::getInstance()->getPointer()->getX();
@@ -919,12 +932,12 @@ namespace NLGUI
 			(xMouse < (_XReal + _WReal))&&
 			(yMouse > _YReal) &&
 			(yMouse <= (_YReal+ _HReal))))
-			_Selected= -1;
+			_MouseOver = -1;
 
 	//	CViewRenderer &rVR = *CViewRenderer::getInstance();
 
 		// Highlight (background under the selection)
-		if (_Selected != -1)
+		if (_MouseOver != -1 || _Selected != -1)
 		{
 			// display hightlight
 			if(_GroupMenu->_HighLightOver.A > 0)
@@ -954,7 +967,7 @@ namespace NLGUI
 				}
 				else
 				{
-					if (i == _Selected) // Colors when the text is selected
+					if (i == _MouseOver) // Colors when the text is selected
 					{
 						_Lines[i].ViewText->Over = true;
 						_Lines[i].ViewText->setColor (_Lines[i].ViewText->OldColorOver);
@@ -975,7 +988,7 @@ namespace NLGUI
 	void CGroupSubMenu::draw()
 	{
 		if (!_Active) return;
-		if (_GroupMenu == NULL) return;
+		if (_GroupMenu == nullptr) return;
 		CGroupFrame::draw();
 	}
 
@@ -992,7 +1005,7 @@ namespace NLGUI
 		if (event.getType() == NLGUI::CEventDescriptor::mouse)
 		{
 			const NLGUI::CEventDescriptorMouse &eventDesc = (const NLGUI::CEventDescriptorMouse &)event;
-			_Selected = -1;
+			_MouseOver = -1;
 
 			// TODO First check sub menus that can be not in the area of this menu
 
@@ -1000,6 +1013,9 @@ namespace NLGUI
 				(eventDesc.getX() < (_XReal + _WReal))&&
 				(eventDesc.getY() > _YReal) &&
 				(eventDesc.getY() <= (_YReal+ _HReal))))
+				return false;
+
+			if (_ScrollBar && _ScrollBar->isIn(eventDesc.getX(), eventDesc.getY()))
 				return false;
 
 			uint32 i = 0;
@@ -1016,7 +1032,7 @@ namespace NLGUI
 						if ((eventDesc.getY() > refElmYReal) &&
 							(eventDesc.getY() <= (refElmYReal + refElmHReal + _GroupList->getSpace())))
 						{
-							_Selected = i;
+							_MouseOver = i;
 							break;
 						}
 					}
@@ -1026,16 +1042,16 @@ namespace NLGUI
 			if (eventDesc.getEventTypeExtended() == NLGUI::CEventDescriptorMouse::mouseleftup)
 			{
 				// If a line is selected and the line is not grayed
-				if ((_Selected != -1) && (!_Lines[i].ViewText->getGrayed()))
+				if ((_MouseOver != -1) && (!_Lines[i].ViewText->getGrayed()))
 				{
 
-					CAHManager::getInstance()->runActionHandler (	_Lines[_Selected].AHName,
+					CAHManager::getInstance()->runActionHandler (	_Lines[_MouseOver].AHName,
 											CWidgetManager::getInstance()->getCtrlLaunchingModal(),
-											_Lines[_Selected].AHParams );
+											_Lines[_MouseOver].AHParams );
 
-					if (_SubMenus[_Selected] != NULL)
+					if (_SubMenus[_MouseOver] != nullptr)
 					{
-						openSubMenu (_Selected);
+						openSubMenu (_MouseOver);
 					}
 					else
 					{
@@ -1054,11 +1070,11 @@ namespace NLGUI
 			if (eventDesc.getEventTypeExtended() == NLGUI::CEventDescriptorMouse::mouserightup)
 			{
 				// If a line is selected and the line is not grayed and has right click action handler
-				if ((_Selected != -1) && (!_Lines[i].ViewText->getGrayed()) && !_Lines[_Selected].AHRightClick.empty())
+				if ((_MouseOver != -1) && (!_Lines[i].ViewText->getGrayed()) && !_Lines[_MouseOver].AHRightClick.empty())
 				{
-					CAHManager::getInstance()->runActionHandler (	_Lines[_Selected].AHRightClick,
+					CAHManager::getInstance()->runActionHandler (	_Lines[_MouseOver].AHRightClick,
 											CWidgetManager::getInstance()->getCtrlLaunchingModal(),
-											_Lines[_Selected].AHRightClickParams );
+											_Lines[_MouseOver].AHRightClickParams );
 					return true;
 				}
 			}
@@ -1106,7 +1122,7 @@ namespace NLGUI
 	CInterfaceElement* CGroupSubMenu::getElement (const std::string &id)
 	{
 		string sTmp = id.substr(0,  _GroupMenu->getId().size());
-		if (sTmp != _GroupMenu->getId()) return NULL;
+		if (sTmp != _GroupMenu->getId()) return nullptr;
 
 		string sRest = id.substr(_GroupMenu->getId().size()+1,  id.size());
 
@@ -1132,10 +1148,10 @@ namespace NLGUI
 					if (sTok == pCurGSM->_Lines[i].Id)
 						break;
 				if (i == pCurGSM->_Lines.size())
-					return NULL;
+					return nullptr;
 
 				// No sub-menus
-				if (pCurGSM->_SubMenus[i] == NULL)
+				if (pCurGSM->_SubMenus[i] == nullptr)
 				{
 					// Get next token
 					sRest = sRest.substr (posid+1);
@@ -1166,7 +1182,7 @@ namespace NLGUI
 						}
 					}
 
-					return NULL;
+					return nullptr;
 				}
 				else
 				{
@@ -1176,7 +1192,7 @@ namespace NLGUI
 			sRest = sRest.substr (posid+1);
 		}
 
-		return NULL;
+		return nullptr;
 	}
 
 	// ------------------------------------------------------------------------------------------------
@@ -1195,7 +1211,7 @@ namespace NLGUI
 		}
 
 			// create the real separator. It may be larger than the group list, this is why we create a separate group
-		CInterfaceGroup *separator = CWidgetManager::getInstance()->getParser()->createGroupInstance("menu_separator", "", NULL, 0);
+		CInterfaceGroup *separator = CWidgetManager::getInstance()->getParser()->createGroupInstance("menu_separator", "", nullptr, 0);
 		if (!separator) return;
 		separator->setSerializable( false );
 		separator->setId(ID_MENU_SEPARATOR);
@@ -1203,7 +1219,7 @@ namespace NLGUI
 		addGroup(separator);
 		separator->setParent(this);
 		// create place holder group
-		CInterfaceGroup *ph = CWidgetManager::getInstance()->getParser()->createGroupInstance("menu_separator_empty", "", NULL, 0);
+		CInterfaceGroup *ph = CWidgetManager::getInstance()->getParser()->createGroupInstance("menu_separator_empty", "", nullptr, 0);
 		if (!ph)
 		{
 			delGroup(separator);
@@ -1213,11 +1229,11 @@ namespace NLGUI
 		SSubMenuEntry tmp;
 		tmp.Id = id;
 		tmp.Separator = ph;
-		tmp.ViewText = NULL;
-		tmp.CheckBox = NULL;
-		tmp.RightArrow = NULL;
+		tmp.ViewText = nullptr;
+		tmp.CheckBox = nullptr;
+		tmp.RightArrow = nullptr;
 		_Lines.insert(_Lines.begin() + index, tmp);
-		_SubMenus.insert(_SubMenus.begin() + index, (CGroupSubMenu*)NULL);
+		_SubMenus.insert(_SubMenus.begin() + index, (CGroupSubMenu*)nullptr);
 		_GroupMenu->invalidateCoords();
 	}
 
@@ -1262,7 +1278,7 @@ namespace NLGUI
 
 		_GroupList->addChild (pV);
 
-		CViewBitmap *checkBox = NULL;
+		CViewBitmap *checkBox = nullptr;
 
 		if (checkable)
 		{
@@ -1271,7 +1287,7 @@ namespace NLGUI
 			pV->setCheckBox(checkBox);
 		}
 
-		CViewBitmap *icon = NULL;
+		CViewBitmap *icon = nullptr;
 		if (!texture.empty())
 		{	
 			if (_GroupList->getNumChildren() == 1)
@@ -1281,7 +1297,7 @@ namespace NLGUI
 		
 
 		tmp.ViewText = pV;
-		tmp.Separator = NULL;
+		tmp.Separator = nullptr;
 		tmp.AHName = ah;
 		tmp.AHParams = params;
 		tmp.Cond = cond;
@@ -1297,7 +1313,7 @@ namespace NLGUI
 		_Lines.push_back (tmp);
 
 		// Add an empty sub menu by default
-		_SubMenus.push_back (NULL);
+		_SubMenus.push_back (nullptr);
 
 		_GroupMenu->invalidateCoords();
 
@@ -1313,7 +1329,7 @@ namespace NLGUI
 		if (index > _Lines.size())
 		{
 			nlwarning("Bad index");
-			return NULL;
+			return nullptr;
 		}
 		SSubMenuEntry tmp;
 		CViewTextMenu *pV = new CViewTextMenu(CViewBase::TCtorParam());
@@ -1351,7 +1367,7 @@ namespace NLGUI
 
 		_GroupList->addChildAtIndex(pV,  index);
 
-		CViewBitmap *checkBox = NULL;
+		CViewBitmap *checkBox = nullptr;
 		if (checkable)
 		{
 			checkBox = createCheckBox(checked);
@@ -1360,12 +1376,12 @@ namespace NLGUI
 		}
 
 		tmp.ViewText = pV;
-		tmp.Separator = NULL;
+		tmp.Separator = nullptr;
 		tmp.AHName = ah;
 		tmp.AHParams = params;
 		tmp.Cond = cond;
 		tmp.CheckBox = checkBox;
-		tmp.RightArrow = NULL;
+		tmp.RightArrow = nullptr;
 
 		if (id.empty())
 			tmp.Id = NLMISC::toString (_Lines.size());
@@ -1377,7 +1393,7 @@ namespace NLGUI
 		_Lines.insert(_Lines.begin() + index,  tmp);
 
 		// Add an empty sub menu by default
-		_SubMenus.insert(_SubMenus.begin() + index,  (CGroupSubMenu*)NULL);
+		_SubMenus.insert(_SubMenus.begin() + index,  (CGroupSubMenu*)nullptr);
 
 		_GroupMenu->invalidateCoords();
 
@@ -1393,8 +1409,8 @@ namespace NLGUI
 			nlwarning("Bad index");
 			return;
 		}
-		setUserGroupRight(index, NULL, false); // remove user group
-		setUserGroupLeft(index, NULL, false); // remove user group
+		setUserGroupRight(index, nullptr, false); // remove user group
+		setUserGroupLeft(index, nullptr, false); // remove user group
 		// remove view (right arrow & checkbox)
 		if (_Lines[index].RightArrow) delView(_Lines[index].RightArrow);
 		if (_Lines[index].CheckBox) delView(_Lines[index].CheckBox);
@@ -1416,7 +1432,14 @@ namespace NLGUI
 		_Lines.erase(_Lines.begin() + index);
 
 		//invalidate selection
-		_Selected = -1;
+		_MouseOver = -1;
+		if (_Selected != -1)
+		{
+			if (_Selected == index)
+				_Selected = -1;
+			else if (_Selected > index)
+				_Selected--;
+		}
 
 		if(_SubMenus[index])
 		{
@@ -1434,14 +1457,14 @@ namespace NLGUI
 	{
 		hideSubMenus ();
 		if (nb < _SubMenus.size() && _SubMenus[nb])
-			_SubMenus[nb]->setActive(true);
+		_SubMenus[nb]->setActive (true);
 	}
 
 	// ------------------------------------------------------------------------------------------------
 	void CGroupSubMenu::hideSubMenus ()
 	{
 		for (uint32 i = 0; i < _SubMenus.size(); ++i)
-			if (_SubMenus[i] != NULL)
+			if (_SubMenus[i] != nullptr)
 			{
 				_SubMenus[i]->setActive (false);
 				_SubMenus[i]->hideSubMenus ();
@@ -1451,6 +1474,7 @@ namespace NLGUI
 	// ------------------------------------------------------------------------------------------------
 	void	CGroupSubMenu::reset()
 	{
+		_Selected = -1;
 		uint lineCount = (uint)_Lines.size();
 		for(sint k = lineCount - 1; k >= 0; --k)
 		{
@@ -1464,8 +1488,8 @@ namespace NLGUI
 	{
 		for(uint k = 0; k < _Lines.size(); ++k)
 		{
-			setUserGroupRight(k, NULL, false);
-			setUserGroupLeft(k, NULL, false);
+			setUserGroupRight(k, nullptr, false);
+			setUserGroupLeft(k, nullptr, false);
 		}
 	}
 
@@ -1475,7 +1499,7 @@ namespace NLGUI
 		if (line >= _Lines.size())
 		{
 			nlwarning("bad index");
-			return NULL;
+			return nullptr;
 		}
 		return _Lines[line].UserGroupRight;
 	}
@@ -1486,7 +1510,7 @@ namespace NLGUI
 		if (line >= _Lines.size())
 		{
 			nlwarning("bad index");
-			return NULL;
+			return nullptr;
 		}
 		return _Lines[line].UserGroupLeft;
 	}
@@ -1610,7 +1634,7 @@ namespace NLGUI
 				{
 					texture = _Lines[k].ViewText->getCheckBox()->getTexture();
 				}
-				CViewTextMenu *pV = NULL;
+				CViewTextMenu *pV = nullptr;
 				pV = copyMenu->addLine (_Lines[k].ViewText->getText(),  _Lines[k].AHName,  _Lines[k].AHParams,  _Lines[k].Id,  _Lines[k].Cond,
 						 texture, _Lines[k].ViewText->getCheckable(),  _Lines[k].ViewText->getChecked(), _Lines[k].ViewText->getFormatted ());
 				copyMenu->_Lines[k].Selectable = _Lines[k].Selectable;
@@ -1618,7 +1642,7 @@ namespace NLGUI
 			}
 
 			// sub menu copy if there's one
-			if (_SubMenus[k] != NULL)
+			if (_SubMenus[k] != nullptr)
 			{
 
 				if (copyMenu->_Lines.back().CheckBox)
@@ -1632,7 +1656,7 @@ namespace NLGUI
 
 
 				// and create the sub menu
-				copyMenu->_SubMenus[k + startSize] = _SubMenus[k]->cloneMenu(NULL,  newFather,  copyMenu);
+				copyMenu->_SubMenus[k + startSize] = _SubMenus[k]->cloneMenu(nullptr,  newFather,  copyMenu);
 			}
 		}
 		if (!appendToMenu)
@@ -1661,10 +1685,10 @@ namespace NLGUI
 			}
 		}
 
-		if(_ScrollBar && _GroupList)
-			_ScrollBar->setTrackPos(_GroupList->getHReal());
-
 		CGroupFrame::setActive(state);
+
+		// handle scrolling in next updateCoords() call
+		_ScrollToView = true;
 	}
 
 	// ------------------------------------------------------------------------------------------------
@@ -1673,7 +1697,7 @@ namespace NLGUI
 		if (lineIndex > _Lines.size())
 		{
 			nlwarning("Bad index");
-			return 0;
+			return std::string();
 		}
 		return _Lines[lineIndex].AHName;
 	}
@@ -1684,7 +1708,7 @@ namespace NLGUI
 		if (lineIndex > _Lines.size())
 		{
 			nlwarning("Bad index");
-			return 0;
+			return std::string();
 		}
 		return _Lines[lineIndex].AHParams;
 	}
@@ -1833,8 +1857,7 @@ namespace NLGUI
 		CLuaIHM::checkArgCount(ls, funcName, 1);
 		CLuaIHM::checkArgType(ls, funcName, 1, LUA_TNUMBER);
 #ifdef RYZOM_LUA_UCSTRING
-		ucstring id = getLineId((uint) ls.toInteger(1)); // Compatibility
-		CLuaIHM::push(ls, id);
+		CLuaIHM::pushUCString(ls, getLineId((uint) ls.toInteger(1))); // Compatibility
 #else
 		std::string id = getLineId((uint)ls.toInteger(1));
 		ls.push(id);
@@ -1876,9 +1899,9 @@ namespace NLGUI
 		CLuaIHM::checkArgType(ls, funcName, 3, LUA_TSTRING);
 		CLuaIHM::checkArgType(ls, funcName, 4, LUA_TSTRING);
 #ifdef RYZOM_LUA_UCSTRING
-		ucstring arg1; // Compatibility
+		std::string arg1; // Compatibility
 		nlverify(CLuaIHM::getUCStringOnStack(ls, 1, arg1));
-		addLine(arg1.toUtf8(), ls.toString(2), ls.toString(3), ls.toString(4));
+		addLine(arg1, ls.toString(2), ls.toString(3), ls.toString(4));
 #else
 		addLine(ls.toString(1), ls.toString(2), ls.toString(3), ls.toString(4));
 #endif
@@ -1900,9 +1923,9 @@ namespace NLGUI
 		CLuaIHM::checkArgType(ls, funcName, 4, LUA_TSTRING);
 		CLuaIHM::checkArgType(ls, funcName, 5, LUA_TSTRING);
 #ifdef RYZOM_LUA_UCSTRING
-		ucstring arg1; // Compatibility
+		std::string arg1; // Compatibility
 		nlverify(CLuaIHM::getUCStringOnStack(ls, 1, arg1));
-		addLine(arg1.toUtf8(), ls.toString(2), ls.toString(3), ls.toString(4), string(), ls.toString(5));
+		addLine(arg1, ls.toString(2), ls.toString(3), ls.toString(4), string(), ls.toString(5));
 #else
 		addLine(ls.toString(1), ls.toString(2), ls.toString(3), ls.toString(4), string(), ls.toString(5));
 #endif
@@ -1924,9 +1947,9 @@ namespace NLGUI
 		CLuaIHM::checkArgType(ls, funcName, 4, LUA_TSTRING);
 		CLuaIHM::checkArgType(ls, funcName, 5, LUA_TSTRING);
 #ifdef RYZOM_LUA_UCSTRING
-		ucstring arg2;
+		std::string arg2; // Compatibility
 		nlverify(CLuaIHM::getUCStringOnStack(ls, 2, arg2));
-		addLineAtIndex((uint) ls.toInteger(1), arg2.toUtf8(), ls.toString(3), ls.toString(4), ls.toString(5));
+		addLineAtIndex((uint) ls.toInteger(1), arg2, ls.toString(3), ls.toString(4), ls.toString(5));
 #else
 		addLineAtIndex((uint)ls.toInteger(1), ls.toString(2), ls.toString(3), ls.toString(4), ls.toString(5));
 #endif
@@ -2072,10 +2095,12 @@ namespace NLGUI
 		_ShadowOutline = false;
 		_ResizeFromChildH = _ResizeFromChildW = true;
 		_DisplayFrame = false;
-		_RootMenu = NULL;
+		_RootMenu = nullptr;
 		_Space = 3;
 		_CaseMode = CaseUpper;
 		_Formatted = false;
+		// as for a menu opened with enableModalWindow: whoever pushes the menu over another modal sets it
+		_CloseSubMenuUsingPopModal = false;
 	}
 
 	// ------------------------------------------------------------------------------------------------
@@ -2158,7 +2183,7 @@ namespace NLGUI
 		else
 		if( name == "max_visible_line" )
 		{
-			if( _RootMenu == NULL )
+			if( _RootMenu == nullptr)
 				return "0";
 			else
 				return toString( _RootMenu->getMaxVisibleLine() );
@@ -2281,7 +2306,7 @@ namespace NLGUI
 		else
 		if( name == "max_visible_line" )
 		{
-			if( _RootMenu != NULL )
+			if( _RootMenu != nullptr)
 			{
 				sint32 i;
 				if( fromString( value, i ) )
@@ -2297,8 +2322,8 @@ namespace NLGUI
 	xmlNodePtr CGroupMenu::serialize( xmlNodePtr parentNode, const char *type ) const
 	{
 		xmlNodePtr node = CGroupModal::serialize( parentNode, type );
-		if( node == NULL )
-			return NULL;
+		if( node == nullptr)
+			return nullptr;
 
 		xmlSetProp( node, BAD_CAST "type", BAD_CAST "menu" );
 		xmlSetProp( node, BAD_CAST "extends", BAD_CAST _Extends.c_str() );
@@ -2316,13 +2341,13 @@ namespace NLGUI
 		xmlSetProp( node, BAD_CAST "shadow_outline", BAD_CAST toString( _ShadowOutline ).c_str() );
 		xmlSetProp( node, BAD_CAST "formatted", BAD_CAST toString( _Formatted ).c_str() );
 		
-		if( _RootMenu == NULL )
+		if( _RootMenu == nullptr)
 			xmlSetProp( node, BAD_CAST "max_visible_line", BAD_CAST "0" );
 		else
 			xmlSetProp( node, BAD_CAST "max_visible_line",
 				BAD_CAST toString( _RootMenu->getMaxVisibleLine() ).c_str() );
 
-		return NULL;
+		return nullptr;
 	}
 
 	// ------------------------------------------------------------------------------------------------
@@ -2339,7 +2364,7 @@ namespace NLGUI
 
 		// see if this menu extends another menu
 		prop= (char*) xmlGetProp( in,  (xmlChar*)"extends" );
-		CGroupSubMenu *gmExtended = NULL;
+		CGroupSubMenu *gmExtended = nullptr;
 		if (prop)
 		{
 			if( editorMode )
@@ -2441,7 +2466,7 @@ namespace NLGUI
 		// Read sons
 		xmlNodePtr cur;
 		cur = in->children;
-		if (_RootMenu != NULL) delete _RootMenu;
+		if (_RootMenu != nullptr) delete _RootMenu;
 		_RootMenu = new CGroupSubMenu(CViewText::TCtorParam());
 		_RootMenu->setId( getId() + ":header" );
 		_RootMenu->setSerializable( false );
@@ -2473,7 +2498,7 @@ namespace NLGUI
 		for (uint32 i = 0; i < pSubMenu->getNumLines(); i++)
 		{
 			CGroupSubMenu *pGSM = pSubMenu->getSubMenu(i);
-			if (pGSM != NULL)
+			if (pGSM != nullptr)
 			{
 				recurseDraw(pGSM);
 				CViewRenderer::getInstance()->flush();
@@ -2511,7 +2536,7 @@ namespace NLGUI
 	{
 		if (id == getId()) return this;
 		CInterfaceElement *pIE = _RootMenu->getElement(id);
-		if (pIE != NULL)
+		if (pIE != nullptr)
 			return pIE;
 		return CGroupModal::getElement(id);
 	}
@@ -2535,6 +2560,10 @@ namespace NLGUI
 
 		CGroupFrame::setActive (state);
 
+		// skip rest if being hidden
+		if (!state)
+			return;
+
 		// must recompute now the pos of the menu
 		uint32 i;
 		for (i = 0; i < _ChildrenGroups.size(); ++i)
@@ -2556,7 +2585,7 @@ namespace NLGUI
 			nlassert("bad index");
 			return false;
 		}
-		return _Lines[i].Separator != NULL;
+		return _Lines[i].Separator != nullptr;
 	}
 	// ------------------------------------------------------------------------------------------------
 	bool CGroupMenu::isWindowUnder (sint32 x,  sint32 y)
@@ -2576,7 +2605,7 @@ namespace NLGUI
 							 bool checkable /*= false*/,  bool checked /*= false*/
 							)
 	{
-		if (_RootMenu == NULL)
+		if (_RootMenu == nullptr)
 		{
 			_RootMenu = new CGroupSubMenu(CViewText::TCtorParam());
 			_RootMenu->_GroupMenu = this;
@@ -2591,7 +2620,7 @@ namespace NLGUI
 									const std::string &cond /*=std::string()*/, const std::string &texture,
 									bool checkable /*=false*/, bool checked /*=false*/)
 	{
-		if (_RootMenu == NULL)
+		if (_RootMenu == nullptr)
 		{
 			_RootMenu = new CGroupSubMenu(CViewText::TCtorParam());
 			_RootMenu->_GroupMenu = this;

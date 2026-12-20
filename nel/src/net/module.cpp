@@ -1,6 +1,9 @@
 // NeL - MMORPG Framework <http://dev.ryzom.com/projects/nel/>
 // Copyright (C) 2010  Winch Gate Property Limited
 //
+// This source file has been modified by the following contributors:
+// Copyright (C) 2023  Jan BOON (Kaetemi) <jan.boon@kaetemi.be>
+//
 // This program is free software: you can redistribute it and/or modify
 // it under the terms of the GNU Affero General Public License as
 // published by the Free Software Foundation, either version 3 of the
@@ -39,13 +42,13 @@ namespace NLNET
 	// Module interceptor implementation
 	//////////////////////////////////////
 	IModuleInterceptable::IModuleInterceptable()
-		: _Registrar(NULL)
+		: _Registrar(nullptr)
 	{
 	}
 
 	IModuleInterceptable::~IModuleInterceptable()
 	{
-		if (_Registrar != NULL)
+		if (_Registrar != nullptr)
 			_Registrar->unregisterInterceptor(this);
 	}
 
@@ -62,7 +65,7 @@ namespace NLNET
 	{
 		nlassert(registrar == _Registrar);
 
-		_Registrar = NULL;
+		_Registrar = nullptr;
 	}
 
 	IInterceptorRegistrar *IModuleInterceptable::getRegistrar()
@@ -125,7 +128,7 @@ namespace NLNET
 
 	void IModuleFactory::registerModuleInFactory(TModulePtr module)
 	{
-		nlassert(module != NULL);
+		nlassert(module != nullptr);
 
 		nlassert(_ModuleInstances.find(module) == _ModuleInstances.end());
 
@@ -174,11 +177,15 @@ namespace NLNET
 	//////////////////////////////////////
 
 	CModuleBase::CModuleBase()
-		: _CurrentSender(NULL),
-		  _CurrentMessage(NULL),
+		: _CurrentSender(nullptr)
+        ,
+		  _CurrentMessage(nullptr)
+        ,
 		  _CurrentMessageFailed(false),
-		  _MessageDispatchTask(NULL),
-		  _ModuleFactory(NULL),
+		  _MessageDispatchTask(nullptr)
+        ,
+		  _ModuleFactory(nullptr)
+        ,
 		  _ModuleId(INVALID_MODULE_ID)
 	{
 		// register module itself in the interceptor list
@@ -260,7 +267,7 @@ namespace NLNET
 			if (IService::isServiceInitialized())
 				hostName = IService::getInstance()->getHostName();
 			else
-				hostName = ::NLNET::CInetAddress::localHost().hostName();
+				hostName = ::NLNET::CInetHost::localHostName();
 //			int pid = ::getpid();
 
 			_FullyQualifedModuleName = IModuleManager::getInstance().getUniqueNameRoot()+":"+_ModuleName;
@@ -300,7 +307,7 @@ namespace NLNET
 		else
 		{
 			// go in user code for processing
-			if (_MessageDispatchTask != NULL)
+			if (_MessageDispatchTask != nullptr)
 			{
 				// process the message in the co task
 				_CurrentSender = senderModuleProxy;
@@ -360,7 +367,7 @@ namespace NLNET
 	CModuleTask *CModuleBase::getActiveModuleTask()
 	{
 		if (_ModuleTasks.empty())
-			return NULL;
+			return nullptr;
 
 		return _ModuleTasks.front();
 	}
@@ -659,7 +666,7 @@ namespace NLNET
 
 		IModuleSocket *socket = IModuleManager::getInstance().getModuleSocket(args[0]);
 
-		if (socket == NULL)
+		if (socket == nullptr)
 		{
 			log.displayNL("Unknown socket named '%s'", args[0].c_str());
 			return true;
@@ -692,7 +699,7 @@ namespace NLNET
 
 		IModuleSocket *socket = IModuleManager::getInstance().getModuleSocket(args[0]);
 
-		if (socket == NULL)
+		if (socket == nullptr)
 		{
 			log.displayNL("Unknown socket named '%s'", args[0].c_str());
 			return true;
@@ -817,7 +824,7 @@ namespace NLNET
 		  _ModuleClassName(CStringMapper::map(moduleClassName)),
 		  _FullyQualifiedModuleName(CStringMapper::map(fullyQualifiedModuleName)),
 		  _Manifest(moduleManifest),
-		  _SecurityData(NULL)
+		  _SecurityData(nullptr)
 	{
 	}
 
@@ -870,14 +877,14 @@ namespace NLNET
 	{
 		H_AUTO(CModuleProxy_sendModuleMessage);
 
-		if (_Gateway == NULL )
+		if (_Gateway == nullptr)
 		{
 			throw EModuleNotReachable();
 		}
 
 		// We need to find the proxy for the sender using the addressee gateway
 		IModuleProxy *senderProx = _Gateway->getPluggedModuleProxy(senderModule);
-		if (senderProx == NULL )
+		if (senderProx == nullptr)
 		{
 			throw EModuleNotReachable();
 		}
@@ -889,7 +896,7 @@ namespace NLNET
 	{
 		const TSecurityData *ms = _SecurityData;
 
-		while (ms != NULL)
+		while (ms != nullptr)
 		{
 			if (ms->DataTag == dataTag)
 			{
@@ -902,7 +909,7 @@ namespace NLNET
 		}
 
 		// not found
-		return NULL;
+		return nullptr;
 	}
 
 

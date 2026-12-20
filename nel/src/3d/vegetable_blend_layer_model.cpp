@@ -95,6 +95,13 @@ void	CVegetableBlendLayerModel::render(IDriver *driver)
 	//==================
 	VegetableManager->setupRenderStateForBlendLayerModel(driver);
 
+	// Activate the VB again, now that the vertex program is active: the
+	// classic GL driver picks the vertex array layout (fixed function or
+	// vertex program attributes, v[9] of the vegetation) only when a VB is
+	// activated. Without this, the blend layers draw with the fixed function
+	// layout and the vegetation alpha/bend attributes are garbage.
+	vbAllocator->activate();
+
 	// profile
 	CPrimitiveProfile	ppIn, ppOut;
 	driver->profileRenderedPrimitives(ppIn, ppOut);
@@ -118,7 +125,14 @@ void	CVegetableBlendLayerModel::render(IDriver *driver)
 		// render him. we are sure that size > 0, because tested before.
 		driver->activeIndexBuffer(ptrSortBlock->_SortedTriangleArray);
 		#ifdef NL_DEBUG
-			nlassert(ptrSortBlock->_SortedTriangleArray.getFormat() == CIndexBuffer::Indices32);
+			if (ptrSortBlock->ZSortHardMode)
+			{
+				nlassert(ptrSortBlock->_SortedTriangleArray.getFormat() == CIndexBuffer::Indices16);
+			}
+			else
+			{
+				nlassert(ptrSortBlock->_SortedTriangleArray.getFormat() == CIndexBuffer::Indices32);
+			}
 		#endif
 		driver->renderSimpleTriangles(
 			ptrSortBlock->_SortedTriangleIndices[ptrSortBlock->_QuadrantId],

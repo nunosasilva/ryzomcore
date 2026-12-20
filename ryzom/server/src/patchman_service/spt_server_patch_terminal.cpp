@@ -1,6 +1,9 @@
 // Ryzom - MMORPG Framework <http://dev.ryzom.com/projects/ryzom/>
 // Copyright (C) 2010  Winch Gate Property Limited
 //
+// This source file has been modified by the following contributors:
+// Copyright (C) 2021-2022  Jan BOON (Kaetemi) <jan.boon@kaetemi.be>
+//
 // This program is free software: you can redistribute it and/or modify
 // it under the terms of the GNU Affero General Public License as
 // published by the Free Software Foundation, either version 3 of the
@@ -76,7 +79,7 @@ NLMISC::CVariable<uint32> NumSPTWatches("spt","NumSPTWatches","number of SPT wat
 
 NLMISC::CVariable<string> DevConfigDirectory("spt", "DevConfigDirectory", "Directory used to build developer configuration file", "../../pipeline/shard_dev", 0, true);
 NLMISC::CVariable<string> DevWorkingDirectory("spt", "DevWorkingDirectory", "Directory set as default directory in generated startup batch", "%RC_ROOT%\\pipeline\\shard_dev", 0, true);
-NLMISC::CVariable<string> DevSleepCmd("spt", "DevSleepCmd", "Directory set as default directory in generated startup batch", "%RC_ROOT%\\distribution\\ryzom_tools_win_x64\\nircmd.exe wait 1000", 0, true);
+NLMISC::CVariable<string> DevSleepCmd("spt", "DevSleepCmd", "Directory set as default directory in generated startup batch", "\"%RC_UTILS_DIR%\\nircmd.exe\" wait 1000", 0, true);
 NLMISC::CVariable<string> DevExePrefix("spt", "DevExePrefix", "Executable prefix used in development startup batch", "start ", 0, true);
 NLMISC::CVariable<string> DevExeSuffix("spt", "DevExeSuffix", "Executable suffix used in development startup batch", ".exe", 0, true);
 
@@ -138,27 +141,27 @@ public:
 	CServerPatchTerminal();
 
 	// CModuleBase specialisation implementation
-	bool initModule(const TParsedCommandLine &initInfo);
-	std::string buildModuleManifest() const;
+	bool initModule(const TParsedCommandLine &initInfo) NL_OVERRIDE;
+	std::string buildModuleManifest() const NL_OVERRIDE;
 
-	void onModuleUp(IModuleProxy *module);
-	void onModuleDown(IModuleProxy *module);
-	void onModuleUpdate();
+	void onModuleUp(IModuleProxy *module) NL_OVERRIDE;
+	void onModuleDown(IModuleProxy *module) NL_OVERRIDE;
+	void onModuleUpdate() NL_OVERRIDE;
 // 	void onProcessModuleMessage(IModuleProxy *sender, const CMessage &msg);
 
 	// dissable immediate message dispatching to allow modules on same service to send eachother messages on module up
-	bool isImmediateDispatchingSupported() const { return false; }
+	bool isImmediateDispatchingSupported() const NL_OVERRIDE { return false; }
 
 	// CServerPatchTerminalSkel specialisation
-	void declareState(NLNET::IModuleProxy *sender, const NLMISC::CSString &moduleName, const NLMISC::CSString &state);
-	void declareModuleDown(NLNET::IModuleProxy *sender, const NLMISC::CSString &moduleName);
-	void declareVersionName(NLNET::IModuleProxy *sender, const NLMISC::CSString &versionName, uint32 clientVersion, uint32 serverVersion);
-	void declareDomainInfo(NLNET::IModuleProxy *sender, const NLMISC::CSString &domainName, uint32 installVersion, uint32 launchVersion);
-	void ackVersionChange(NLNET::IModuleProxy *sender, const NLMISC::CSString &domainName, bool success, const NLMISC::CSString &comment);
-	void setInstallVersion(NLNET::IModuleProxy *sender, const NLMISC::CSString &domainName, uint32 version);
-	void setLaunchVersion(NLNET::IModuleProxy *sender, const NLMISC::CSString &domainName, uint32 version);
-	void executedCommandAck(NLNET::IModuleProxy *sender, const NLMISC::CSString &result);
-	void executedCommandResult(NLNET::IModuleProxy *sender, const NLMISC::CSString &originator, const NLMISC::CSString &commandline, const NLMISC::CSString &result);
+	void declareState(NLNET::IModuleProxy *sender, const NLMISC::CSString &moduleName, const NLMISC::CSString &state) NL_OVERRIDE;
+	void declareModuleDown(NLNET::IModuleProxy *sender, const NLMISC::CSString &moduleName) NL_OVERRIDE;
+	void declareVersionName(NLNET::IModuleProxy *sender, const NLMISC::CSString &versionName, uint32 clientVersion, uint32 serverVersion) NL_OVERRIDE;
+	void declareDomainInfo(NLNET::IModuleProxy *sender, const NLMISC::CSString &domainName, uint32 installVersion, uint32 launchVersion) NL_OVERRIDE;
+	void ackVersionChange(NLNET::IModuleProxy *sender, const NLMISC::CSString &domainName, bool success, const NLMISC::CSString &comment) NL_OVERRIDE;
+	void setInstallVersion(NLNET::IModuleProxy *sender, const NLMISC::CSString &domainName, uint32 version) NL_OVERRIDE;
+	void setLaunchVersion(NLNET::IModuleProxy *sender, const NLMISC::CSString &domainName, uint32 version) NL_OVERRIDE;
+	void executedCommandAck(NLNET::IModuleProxy *sender, const NLMISC::CSString &result) NL_OVERRIDE;
+	void executedCommandResult(NLNET::IModuleProxy *sender, const NLMISC::CSString &originator, const NLMISC::CSString &commandline, const NLMISC::CSString &result) NL_OVERRIDE;
 
 private:
 	// private data
@@ -784,6 +787,7 @@ NLMISC_CLASS_COMMAND_IMPL(CServerPatchTerminal, depDevCfg)
 		exeMap["ai_service"] = "ryzom_ai_service";
 		exeMap["frontend_service"] = "ryzom_frontend_service";
 		exeMap["dynamic_scenario_service"] = "ryzom_dynamic_scenario_service";
+		exeMap["monitor_service"] = "ryzom_monitor_service";
 	}
 	const std::string &exeSuffix = DevExeSuffix.get();
 
@@ -797,7 +801,7 @@ NLMISC_CLASS_COMMAND_IMPL(CServerPatchTerminal, depDevCfg)
 		3: SU MFS
 		4: TICKS NS
 		5: MS IOS
-		6: GPMS EGS
+		6: GPMS EGS MOS
 		7: AI
 		8: DSS
 		9: FS SBS
@@ -814,6 +818,7 @@ NLMISC_CLASS_COMMAND_IMPL(CServerPatchTerminal, depDevCfg)
 		priorityMap["ryzom_ios_service"] = 5;
 		priorityMap["ryzom_entities_game_service"] = 6;
 		priorityMap["ryzom_gpm_service"] = 6;
+		priorityMap["ryzom_monitor_service"] = 6;
 		priorityMap["ryzom_ai_service"] = 7;
 		priorityMap["ryzom_dynamic_scenario_service"] = 8;
 		priorityMap["ryzom_frontend_service"] = 9;
@@ -943,6 +948,7 @@ NLMISC_CLASS_COMMAND_IMPL(CServerPatchTerminal, depDevCfg)
 		ini << "LaunchCmd=" << launchCmd << "\n";
 		ini << "LaunchArgs=" << cmdLine << "\n";
 		ini << "LaunchCtrl=.\\" << appDesc.AppName << ".launch_ctrl,.\\" << appDesc.AppName << ".state,LAUNCH,RUNNING,STOP,STOPPED\n";
+		ini << "Control=1\n"; // servdash_cli: NeL console over --ctrl, ignored by the Win32 servdash
 		if (priorityIt != priorityMap.end())
 			ini << "Priority=" << priorityIt->second << "\n";
 		ini << "\n";
@@ -964,6 +970,7 @@ NLMISC_CLASS_COMMAND_IMPL(CServerPatchTerminal, depDevCfg)
 			ini << "ReadyPattern=^[^*].+Service Console\n";
 			ini << "LaunchCmd=ryzom_admin_service\n";
 			ini << "LaunchArgs=-A. -C. -L. --fulladminname=admin_executor_service --shortadminname=AES\n";
+			ini << "Control=1\n";
 			if (priorityIt != priorityMap.end())
 				ini << "Priority=" << priorityIt->second << "\n";
 			ini << "\n";

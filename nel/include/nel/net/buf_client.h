@@ -1,6 +1,9 @@
 // NeL - MMORPG Framework <http://dev.ryzom.com/projects/nel/>
 // Copyright (C) 2010  Winch Gate Property Limited
 //
+// This source file has been modified by the following contributors:
+// Copyright (C) 2023  Jan BOON (Kaetemi) <jan.boon@kaetemi.be>
+//
 // This program is free software: you can redistribute it and/or modify
 // it under the terms of the GNU Affero General Public License as
 // published by the Free Software Foundation, either version 3 of the
@@ -41,7 +44,7 @@ public:
 	CClientReceiveTask( CBufClient *client, CNonBlockingBufSock *bufsock ) : NbLoop(0), _Client(client), _NBBufSock(bufsock) {} // CHANGED: non-blocking client connection
 
 	/// Run
-	virtual void run();
+	virtual void run() NL_OVERRIDE;
 
 	/// Returns a pointer to the bufsock object
 	CNonBlockingBufSock		*bufSock() { return _NBBufSock; } // CHANGED: non-blocking client connection (previously, returned _SockId->Sock)
@@ -92,10 +95,10 @@ public:
 	CBufClient( bool nodelay=true, bool replaymode=false, bool initPipeForDataAvailable=true );
 
 	/// Destructor
-	virtual ~CBufClient();
+	virtual ~CBufClient() NL_OVERRIDE;
 
 	/// Connects to the specified host
-	void	connect( const CInetAddress& addr );
+	void	connect( const CInetHost &addr );
 
 	/** Disconnects the remote host and empties the receive queue.
 	 * Before that, tries to flush pending data to send unless quick is true.
@@ -162,7 +165,7 @@ public:
 	 * \returns False if an error has occurred (e.g. the remote host is disconnected).
 	 * To retrieve the reason of the error, call CSock::getLastError() and/or CSock::errorString()
 	 */
-	bool	flush( uint *nbBytesRemaining=NULL ) { return _BufSock->flush( nbBytesRemaining ); }
+	bool	flush( uint *nbBytesRemaining = nullptr) { return _BufSock->flush( nbBytesRemaining ); }
 
 
 

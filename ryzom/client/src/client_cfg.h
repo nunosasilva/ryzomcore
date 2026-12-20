@@ -1,9 +1,9 @@
 // Ryzom - MMORPG Framework <http://dev.ryzom.com/projects/ryzom/>
-// Copyright (C) 2010-2020  Winch Gate Property Limited
+// Copyright (C) 2010-2022  Winch Gate Property Limited
 //
 // This source file has been modified by the following contributors:
 // Copyright (C) 2010  Robert TIMM (rti) <mail@rtti.de>
-// Copyright (C) 2010-2020  Jan BOON (Kaetemi) <jan.boon@kaetemi.be>
+// Copyright (C) 2010-2023  Jan BOON (Kaetemi) <jan.boon@kaetemi.be>
 // Copyright (C) 2011-2012  Matt RAYKOWSKI (sfb) <matt.raykowski@gmail.com>
 //
 // This program is free software: you can redistribute it and/or modify
@@ -57,8 +57,16 @@ using std::string;
 //---------------------------------------------------
 struct CClientConfig
 {
-	enum TDriver3D { DrvAuto = 0, OpenGL, Direct3D, OpenGLES, OpenGL3, Vulkan };
-	enum TDriverSound { SoundDrvAuto = 0, SoundDrvOpenAL, SoundDrvDirectSound, SoundDrvXAudio2 };
+	enum TDriver3D
+	{
+		DrvAuto = 0,
+		OpenGL,
+		Direct3D,
+		OpenGLES,
+		OpenGL3,
+		OpenGLES3
+	};
+	enum TDriverSound { SoundDrvAuto = 0, SoundDrvFMod, SoundDrvOpenAL, SoundDrvDirectSound, SoundDrvXAudio2 };
 	enum TStageLCTUsage { StageUseNoLCT = 0, StageUseAllLCT, StageUsePosOnlyLCT };
 
 	// the config file must be always be available
@@ -107,6 +115,9 @@ struct CClientConfig
 	/// vector of XML file names that describe R2 editor
 	std::vector<string> XMLR2EDInterfaceFiles;
 
+	/// Feature flags for UI XML files
+	std::vector<string> UiFeatureFlags;
+
 	/// logo that are displayed
 	std::vector<string>	Logos;
 
@@ -151,6 +162,10 @@ struct CClientConfig
 	float			Luminosity;
 	/// Monitor Gamma [-1 ~ 1], default 0
 	float			Gamma;
+	/// Contrast, Luminosity and Gamma change the gamma ramp of the whole display, which only some
+	/// drivers can do on Windows. Off by default: the client leaves the display alone and the
+	/// game configuration hides the three sliders. Set MonitorColorControls = 1 in client.cfg to use them.
+	bool			MonitorColorControls;
 
 	// UI scaling
 	float			InterfaceScale;
@@ -173,6 +188,14 @@ struct CClientConfig
 	bool			Local;
 	/// Host.
 	string			FSHost;
+	/// QUIC
+	bool			QuicConnection;
+	bool			QuicCertValidation;
+	/// Offer protocol level ryzomcore/4.2, with which the frontend sends some classes of messages on QUIC streams
+	bool			QuicStreams;
+	/// What the player's connection carries towards the client, in bits per second (0: not said, the frontend finds
+	/// out). Told to the frontend at login on protocol level ryzomcore/4.2, which starts and keeps its streams under it.
+	uint32			ConnectionRate;
 	/// Login.
 	bool			DisplayAccountButtons;
 	string			CreateAccountURL;
@@ -211,10 +234,7 @@ struct CClientConfig
 	/// Use a hardware cursor
 	bool			HardwareCursor;
 	float			HardwareCursorScale; // scale for hardware cursor bitmap, 0 = use gui scale
-	float			CursorSpeed;
-	uint			CursorAcceleration;
 	float			FreeLookSpeed;
-	uint			FreeLookAcceleration;
 	float			FreeLookSmoothingPeriod;
 	bool			FreeLookInverted;
 	bool			FreeLookTablet;
@@ -265,9 +285,6 @@ struct CClientConfig
 	bool			DisableTextureShdr;
 	/// Enable/Disable MicroVeget.
 	bool			MicroVeget;
-	/// Double the microvegetation bands, 5 x 10m (50m) -> 5 x 20m (100m).
-	/// Read at startup; changing it requires a relog.
-	bool			MicroVegetExtra;
 	/// Density of microvegetation in %
 	float			MicroVegetDensity;
 	/// Enable/Disable High Def Entity Texture quality. By default its false
@@ -291,17 +308,33 @@ struct CClientConfig
 	// FXAA
 	bool			FXAA;
 
+	/// The lighting of the weather (darker in bad weather) dims the directional lights: the entities and the canopy
+	bool			WeatherLightingEntities;
+	/// The lighting of the weather scales the light on the ground when the landscape is drawn (the sun and the lamps
+	/// on the ground alike) and dims the landscape light groups. The grass follows WeatherLightingEntities
+	bool			WeatherLightingLandscape;
+	/// A lightning of a thunder storm flashes on what the landscape light groups light, which is the buildings.
+	/// Off by default: the flash was not visible in the released game, and its look was not tuned
+	bool			WeatherLightningFlash;
+
+	// clang-format off
 	// Is bloom effect activated
 	bool			Bloom;
 	bool			SquareBloom;
 	float			DensityBloom;
-
-	/// Max number of water pools with realtime planar reflection per frame (0 = off, -1 = unlimited)
+	/// Max number of water pools with realtime planar reflection per frame (0 = none; reflection-capable water keeps the matching envmap look)
 	sint			MaxWaterReflections;
-	/// Max reflection render target textures per eye; reflected planes tile into shared textures (-1 = as needed)
+	/// Max reflection render target textures per eye (L and R each get up to this many); reflected planes tile into shared textures (-1 = as many as needed)
 	sint			MaxWaterReflectionTextures;
-	/// Dev: force realtime planar reflection on all water surfaces
+	/// Dev: force realtime planar reflection on all water surfaces (no effect while WaterReflections is off)
 	bool			ForceWaterReflections;
+	/// Water reflections as a whole (user setting, a feature preview): off, the default, gives every water surface its original look
+	bool			WaterReflections;
+	/// Water shapes that may reflect although their asset predates the realtime reflection flag (shape file names, wildcards allowed)
+	std::vector<std::string> WaterReflectionShapes;
+	/// With WaterReflections, water that may reflect but gets no reflection shows the sky rendered into the water envmap instead of its shape's envmap (not in an indoor continent)
+	bool			WaterReflectionEnvMapFallback;
+	// clang-format on
 
 	/// Movie Shooter
 	uint			MovieShooterMemory;
@@ -333,12 +366,28 @@ struct CClientConfig
 	std::string		RingReleaseNotePath;
 	std::string		ReleaseNotePath;
 
+	/// The certificate of StartupHost is verified; a final build cannot turn this off
+	bool			StartupVerify;
+
 	std::string		WebIgMainDomain;
 	std::vector<string>	WebIgTrustedDomains;
+	/// A trusted domain is only trusted over https; a final build cannot turn this off
+	bool			WebIgTrustedHttpsOnly;
 	uint			WebIgNotifInterval; // value in minutes for notification thread
+	/// Let the shard run client commands through COMMAND:REMOTE_ADMIN; off unless the player opts in
+	bool			AllowRemoteAdmin;
 
 	sint32			CurlMaxConnections;
 	string			CurlCABundle;
+
+	/// Largest width or height of a web image in pixels (0 for the largest, 16384), see CGroupHTML::SWebOptions
+	sint32			WebIgImageMaxSize;
+	/// Largest data: URL in bytes, 0 for no limit
+	sint32			WebIgDataUrlMaxBytes;
+	/// Largest download of an image, a page and a stylesheet in bytes, 0 for no limit
+	sint32			WebIgImageMaxBytes;
+	sint32			WebIgPageMaxBytes;
+	sint32			WebIgStylesheetMaxBytes;
 
 	///////////////
 	// ANIMATION //
@@ -358,6 +407,9 @@ struct CClientConfig
 
 	/// Sound Driver
 	TDriverSound	DriverSound;
+
+	/// Sound output device, by the name the sound driver gives it. Empty: the default device.
+	std::string		SoundDevice;
 
 	/// SoundForceSoftwareBuffer
 	bool			SoundForceSoftwareBuffer;
@@ -593,6 +645,9 @@ struct CClientConfig
 	/// Racial Animation
 	bool			EnableRacialAnimation;
 
+	/// GPU Skinning
+	bool			GPUSkinning;
+
 	/////////////
 	// OPTIONS //
 	/// Right click select too.
@@ -697,6 +752,9 @@ struct CClientConfig
 
 	bool			ForceLanguage;
 	std::string		LanguageCode;
+	// The language of client.cfg that the data has no texts in (set by init.cpp, empty if none): setValues() gives
+	// English for it, so that the client stays in English until the data has the texts.
+	std::string		LanguageWithoutTexts;
 	bool			DebugStringManager;
 	bool			PreCacheShapes;
 	bool			ResetShapeBankOnRetCharSelect;
@@ -780,6 +838,9 @@ struct CClientConfig
 
 	// Time to update water envmap
 	float			WaterEnvMapUpdateTime;
+
+	// Force all water bodies to use scene water envmap (DEV)
+	bool			ForceWaterEnvMap;
 
 	// number of frames to profile (0 for start/stop scheme)
 	uint			NumFrameForProfile;
@@ -890,6 +951,14 @@ public:
 
 	/// End process
 	void release ();
+
+	/// Save ConfigFile (client.cfg) under the lock of the file: the clients of a directory share it, and none reads
+	/// it while another writes it (init() reads and fixes it under the same lock). A lock that another client holds
+	/// for more than five seconds is warned about, and the file is saved without it.
+	void saveConfigFile ();
+
+	/// Put the position of the window into the configuration, which release() saves. To call while the driver has its window.
+	void writeWindowPos ();
 
 	bool readBool (const std::string &varName);
 	void writeBool (const std::string &varName, bool val, bool bForce = false);

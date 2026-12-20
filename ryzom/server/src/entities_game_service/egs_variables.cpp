@@ -2,7 +2,7 @@
 // Copyright (C) 2010  Winch Gate Property Limited
 //
 // This source file has been modified by the following contributors:
-// Copyright (C) 2019  Jan BOON (Kaetemi) <jan.boon@kaetemi.be>
+// Copyright (C) 2019-2021  Jan BOON (Kaetemi) <jan.boon@kaetemi.be>
 //
 // This program is free software: you can redistribute it and/or modify
 // it under the terms of the GNU Affero General Public License as
@@ -44,6 +44,21 @@ CVariable<uint32>	DelayBeforeItemTP("egs","DelayBeforeItemTP","delay between ite
 CVariable<float>			MaxDistanceForXpGain("egs","MaxDistanceForXpGain", "max distance from combat to gain Xp at creature death (in meters)", 50.0f, 0, true );
 CVariable<float>			XPTeamMemberDivisorValue("egs","XPTeamMemberDivisorValue", "for team XP progression, add this value to the xp divisor for each team member above one", 0.9f, 0, true );
 CVariable<float>			MaxXPGainPerPlayer("egs","MaxXPGainPerPlayer", "Max XP gain by any one player on any creature (each team member can gain up to this value)", 30.0f, 0, true );
+static void cbKillCreditNonPlayerDamage(IVariable &var);
+#ifdef RYZOM_FORGE
+// None by default: the rule of that game, where the most damage among the players alone gives the kill
+CVariable<uint32>			KillCreditNonPlayerDamage("egs","KillCreditNonPlayerDamage", "non-player damage the player or team that did the most damage to a creature must also beat to get its loot and xp: 0 none, 1 only damage players gave up by losing aggro or entering water, 2 all (guards and other creatures too)", 0, 0, true, cbKillCreditNonPlayerDamage );
+#else
+CVariable<uint32>			KillCreditNonPlayerDamage("egs","KillCreditNonPlayerDamage", "non-player damage the player or team that did the most damage to a creature must also beat to get its loot and xp: 0 none, 1 only damage players gave up by losing aggro or entering water, 2 all (guards and other creatures too)", 1, 0, true, cbKillCreditNonPlayerDamage );
+#endif
+static void cbKillCreditNonPlayerDamage(IVariable &var)
+{
+	if (KillCreditNonPlayerDamage.get() > 2)
+	{
+		nlwarning("KillCreditNonPlayerDamage %u is not 0, 1 or 2, using 1", KillCreditNonPlayerDamage.get());
+		KillCreditNonPlayerDamage.set(1);
+	}
+}
 
 CVariable<uint32>			NbTickForRegenCreature("egs","NbTickForRegenCreature", "nb tick needed for regenerate scores of all creature (total creature / number regenerated per tick)", 64, 0, true );
 
@@ -295,22 +310,31 @@ CVariable<uint32>			AurasUpdateFrequency("egs","AurasUpdateFrequency", "update f
 // update frequency of locate deposit effect
 CVariable<uint32>			ForageLocateDepositUpdateFrequency("egs","ForageLocateDepositUpdateFrequency", "update frequency of locate deposit effect", 25, 0, true );
 
-// characteristic brick progression step
-CVariable<uint32>			CharacteristicBrickStep("egs","CharacteristicBrickStep", "characteristic brick progression step(brick xxxx05 match a charac value of characteristic 5*CharacteristicBrickStep)", 5, 0, true);
-
 // Variable regen divisor & factor
 CVariable<float>			RegenDivisor("egs","RegenDivisor", "Divisor used for compute regenerate per seconde in repos (divide characteristics per divisor)", 16.0f, 0, true, CPlayerService::updateRegen );
 CVariable<float>			RegenReposFactor("egs","RegenReposFactor", "Divisor used for compute regenerate per seconde in action (regen repos / factor)", 2.0f, 0, true, CPlayerService::updateRegen );
 CVariable<float>			RegenOffset("egs","RegenOffset", "Regen offset", 1.6f, 0, true, CPlayerService::updateRegen );
 
 // Max value for player's characteristics
+// characteristic brick progression step (CCharacter::checkCharacAndScoresValues of this branch)
+CVariable<uint32>			CharacteristicBrickStep("egs","CharacteristicBrickStep", "characteristic brick progression step(brick xxxx05 match a charac value of characteristic 5*CharacteristicBrickStep)", 5, 0, true);
+
 CVariable<uint16>			MaxCharacteristicValue("egs","MaxCharacteristicValue", "Max value for player's characteristics", 250, 0, true);
 
 // COMBAT config
 // factor on creature and npc damage
 CVariable<float>			BotDamageFactor("egs","BotDamageFactor", "Factor applied on all Bots (creature and npcs) damage", 1.0f, 0, true );
 
+// With the factor, the damage of a creature's hit is raised by the share of hits a player dodges on average
+// (CStaticCreatures::compileCreatureDamagePerHit). The original creature sheets count on it, and so do those of
+// RYZOM_FORGE. The generated creature sheets of Ryzom Core give the damage of a hit as it is.
+// clang-format off
+#if defined(RYZOM_FORGE) || defined(RYZOM_CLASSIC)
 CVariable<bool>				ApplyAverageDodgeFactor("egs","ApplyAverageDodgeFactor", "Whether to use the average dodge factor in calculating mob damage ", true, 0, true );
+#else
+CVariable<bool>				ApplyAverageDodgeFactor("egs","ApplyAverageDodgeFactor", "Whether to use the average dodge factor in calculating mob damage ", false, 0, true );
+#endif
+// clang-format on
 
 CVariable<float>			HitChestStaLossFactor("egs","HitChestStaLossFactor", "factor of damage also lost in sta when hit to chest", 0.5f, 0, true );
 CVariable<float>			HitHeadStunDuration("egs","HitHeadStunDuration", "duration (in seconds) of a stun when hit to head", 2.5f, 0, true );
@@ -424,7 +448,7 @@ NLMISC::CVariable<float> KillAttribMinFactor("egs","KillAttribMinFactor", "min f
 
 
 CVariable<sint32> BaseGuildBulk("egs","BaseGuildBulk", "base bulk for a new guild building", 2000000, 0, true);
-CVariable<sint32> GuildChestSlots("egs","GuildChestSlots", "number of slots in each guild chest", 500, 0, true);
+CVariable<uint32> GuildChestSlots("egs","GuildChestSlots", "number of slots in each guild chest", 500, 0, true);
 CVariable<sint16> MinFameToBuyGuildBuilding("egs","MinFameToBuyGuildBuilding", "Minimum Fame To Buy a Guild Building", 0, 0, true);
 CVariable<sint16> MinFameToBuyPlayerBuilding("egs","MinFameToBuyPlayerBuilding", "Minimum Fame To Buy a Player Building", 0, 0, true);
 CVariable<uint32> GuildCreationCost("egs","GuildCreationCost", "", 100, 0, true);
@@ -591,10 +615,10 @@ CVariable<sint32> FameAbsoluteMin( "egs", "FameAbsoluteMin", "Absolute fame mini
 CVariable<sint32> FameAbsoluteMax( "egs", "FameAbsoluteMax", "Absolute fame maximum a player can have", 100*kFameMultipler, 0, true );
 
 /* Fame variables, naming:
-	The fame variables begin with the name "Fame". The next part is if the variable is a
-	starting value, "Start", or maximum value, "Max".  The last elements indicate the groups
-	compared.  The first group is the character's group, then a small 'v' to separate, and
-	then the target group of the fame desired. For example: FameStartTrykervFyros is a Tryker
+	The fame variables begin with the name "Fame". The next part is if the variable is a 
+	starting value, "Start", or maximum value, "Max".  The last elements indicate the groups 
+	compared.  The first group is the character's group, then a small 'v' to separate, and 
+	then the target group of the fame desired. For example: FameStartTrykervFyros is a Tryker 
 	character's starting Fyros fame.
 */
 
@@ -662,7 +686,7 @@ CVariable<bool> UseFemaleTitles("egs","UseFemaleTitles", "Use female titles when
 // - NPC Icons
 CVariable<uint32> ClientNPCIconRefreshTimerDelay("egs", "ClientNPCIconRefreshTimerDelay", "Max number of gamecycles between 2 refreshes of a single mission giver NPC", 60*10, 0, true, CPlayerManager::onNPCIconTimerChanged);
 
-// - Ring
+// - Ring 
 CVariable<uint32> TickFrequencyNpcControlUpdate("egs","TickFrequencyNpcControlUpdate","Min time in tick between 2 updates of udate of npc control", 6, 0, true);
 CVariable<bool> RingXpEnabled("egs", "RingXpEnabled", "Enable earning XP in Ring", false, 0, true);
 CVariable<bool> RingLootEnabled("egs", "RingLootEnabled", "Enable looting mobs in Ring", false, 0, true);

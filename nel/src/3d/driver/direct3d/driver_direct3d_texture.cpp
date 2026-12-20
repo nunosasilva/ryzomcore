@@ -100,6 +100,34 @@ bool CDriverD3D::setupTexture (ITexture& tex)
 }
 
 // ***************************************************************************
+bool CDriverD3D::flushTextureUploads ()
+{
+	H_AUTO_D3D(CDriverD3D_flushTextureUploads )
+
+	// A lost device takes no upload: the caller keeps what is pending, and the reset brings the content of the
+	// managed textures back from their system copy.
+	if (isLost())
+		return false;
+
+	// Bring every touched texture to the GPU, the way a bind would during a draw. A texture that the driver does
+	// not know holds nothing pending: it never was set up, hence never touched by an upload.
+
+	for (ItTexDrvSharePtrList it = _TexDrvShares.begin(); it != _TexDrvShares.end(); ++it)
+	{
+		if (!(*it))
+			continue;
+		ITexture *tex = (*it)->getOwnerTexture();
+		if (tex && tex->touched())
+		{
+			if (!setupTexture(*tex))
+				return false;
+		}
+	}
+
+	return true;
+}
+
+// ***************************************************************************
 
 const D3DTEXTUREADDRESS RemapTextureAdressTypeNeL2D3D[ITexture::WrapModeCount]=
 {
@@ -1142,6 +1170,19 @@ bool CDriverD3D::setRenderTarget (ITexture *tex, uint32 /* x */, uint32 /* y */,
 	}
 	else
 	{
+		// No texture can be created without area, and without texture there is no surface to render into: an
+		// offscreen texture without area is refused before anything is asked of the device, and the render
+		// target stays what it is (the size of the other kinds of texture may only be known once generated)
+		if (tex->isOffscreenTexture() && (tex->getWidth() == 0 || tex->getHeight() == 0))
+		{
+			if (!m_ZeroAreaRenderTargetReported)
+			{
+				m_ZeroAreaRenderTargetReported = true;
+				nlwarning("3D: A render target of %ux%u pixels was asked for; a render target needs an area, it is not set (reported once)", tex->getWidth(), tex->getHeight());
+			}
+			return false;
+		}
+
 		_InvertCullMode = true;
 		if (!_BackBuffer)
 		{

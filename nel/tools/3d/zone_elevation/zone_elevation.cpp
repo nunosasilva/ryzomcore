@@ -58,14 +58,7 @@ bool s_ExtendCoords;
 std::string s_InputZone; // UTF-8
 std::string s_OutputZone; // UTF-8
 
-// A plain global (rather than a local/heap-allocated instance, e.g.
-// land_export's own use of NLLIGO::CZoneRegion) gave it static storage
-// duration, so its constructor ran during static initialization, before
-// main() -- crashing with a SIGSEGV inside std::string::assign() on every
-// invocation, even with zero CLI args (confirmed via gdb backtrace,
-// project-todos/pynel/land_pipeline.md step 5, 2026-09-11). Allocated
-// lazily instead, same pattern as s_HeightMap/s_HeightMap2 below.
-CZoneRegion *s_Land = NULL;
+CZoneRegion s_Land;
 
 bool loadLand(const string &filename)
 {
@@ -76,8 +69,7 @@ bool loadLand(const string &filename)
 		{
 			CIXml xml(true);
 			nlverify(xml.init(fileIn));
-			s_Land = new CZoneRegion();
-			s_Land->serial(xml);
+			s_Land.serial(xml);
 		}
 		else
 		{
@@ -131,7 +123,7 @@ float getHeight(float x, float y)
 	sint32 sizeX = s_ZoneMaxX - s_ZoneMinX + 1;
 	sint32 sizeY = s_ZoneMaxY - s_ZoneMinY + 1;
 
-	if (s_HeightMap != NULL)
+	if (s_HeightMap != nullptr)
 	{
 		float xc = (x - s_CellSize * s_ZoneMinX) / (s_CellSize * sizeX);
 		float yc = 1.0f - ((y - s_CellSize * s_ZoneMinY) / (s_CellSize * sizeY));
@@ -150,7 +142,7 @@ float getHeight(float x, float y)
 		deltaZ *= s_ZFactor;
 	}
 
-	if (s_HeightMap2 != NULL)
+	if (s_HeightMap2 != nullptr)
 	{
 		float xc = (x - s_CellSize * s_ZoneMinX) / (s_CellSize * sizeX);
 		float yc = 1.0f - ((y - s_CellSize * s_ZoneMinY) / (s_CellSize * sizeY));
@@ -179,12 +171,12 @@ NLMISC::CVector getHeightNormal(float x, float y)
 	sint32 bmpW, bmpH;
 
 	// get width/height of the bitmap
-	if (s_HeightMap != NULL)
+	if (s_HeightMap != nullptr)
 	{
 		bmpW = s_HeightMap->getWidth();
 		bmpH = s_HeightMap->getHeight();
 	}
-	else if (s_HeightMap2 != NULL)
+	else if (s_HeightMap2 != nullptr)
 	{
 		bmpW = s_HeightMap2->getWidth();
 		bmpH = s_HeightMap2->getHeight();
@@ -527,10 +519,10 @@ int main(int argc, char **argv)
 	{
 		if (!loadLand(args.getLongArg("land")[0]))
 			goto Fail;
-		s_ZoneMinX = s_Land->getMinX();
-		s_ZoneMaxX = s_Land->getMaxX();
-		s_ZoneMinY = s_Land->getMinY();
-		s_ZoneMaxY = s_Land->getMaxY();
+		s_ZoneMinX = s_Land.getMinX();
+		s_ZoneMaxX = s_Land.getMaxX();
+		s_ZoneMinY = s_Land.getMinY();
+		s_ZoneMaxY = s_Land.getMaxY();
 	}
 	else
 	{
@@ -553,14 +545,14 @@ int main(int argc, char **argv)
 			{
 				nldebug("Cant load height map: %s", args.getLongArg("heightmap")[0].c_str());
 				delete s_HeightMap;
-				s_HeightMap = NULL;
+				s_HeightMap = nullptr;
 			}
 		}
 		catch (const Exception &)
 		{
 			nldebug("Cant load height map: %s", args.getLongArg("heightmap")[0].c_str());
 			delete s_HeightMap;
-			s_HeightMap = NULL;
+			s_HeightMap = nullptr;
 		}
 	}
 
@@ -579,14 +571,14 @@ int main(int argc, char **argv)
 			{
 				nldebug("Cant load height map: %s", args.getLongArg("heightmap2")[0].c_str());
 				delete s_HeightMap2;
-				s_HeightMap2 = NULL;
+				s_HeightMap2 = nullptr;
 			}
 		}
 		catch (const Exception &)
 		{
 			nldebug("Cant load height map: %s", args.getLongArg("heightmap2")[0].c_str());
 			delete s_HeightMap2;
-			s_HeightMap2 = NULL;
+			s_HeightMap2 = nullptr;
 		}
 	}
 

@@ -1,6 +1,9 @@
 // NeL - MMORPG Framework <http://dev.ryzom.com/projects/nel/>
 // Copyright (C) 2010  Winch Gate Property Limited
 //
+// This source file has been modified by the following contributors:
+// Copyright (C) 2023  Jan BOON (Kaetemi) <jan.boon@kaetemi.be>
+//
 // This program is free software: you can redistribute it and/or modify
 // it under the terms of the GNU Affero General Public License as
 // published by the Free Software Foundation, either version 3 of the
@@ -61,7 +64,7 @@ namespace NLNET
 		{
 		}
 
-		void sendMessage(const CMessage &message) const;
+		void sendMessage(const CMessage &message) const NL_OVERRIDE;
 	};
 
 #define LAYER3_SERVER_CLASS_NAME "L3Server"
@@ -89,26 +92,26 @@ namespace NLNET
 		{
 		}
 
-		~CGatewayL3ServerTransport()
+		~CGatewayL3ServerTransport() NL_OVERRIDE
 		{
-			if (_CallbackServer.get() != NULL)
+			if (_CallbackServer.get() != nullptr)
 			{
 				// the transport is still open, close it before destruction
 				closeServer();
 			}
 		}
 
-		const std::string &getClassName() const
+		const std::string &getClassName() const NL_OVERRIDE
 		{
 			static string className(LAYER3_SERVER_CLASS_NAME);
 			return className;
 		}
 
-		virtual void update()
+		virtual void update() NL_OVERRIDE
 		{
 			H_AUTO(L3S_update);
 			// update the callback server
-			if (_CallbackServer.get() != NULL)
+			if (_CallbackServer.get() != nullptr)
 				_CallbackServer->update2(100, 0);
 
 			uint32 now = CTime::getSecondsSince1970();
@@ -136,16 +139,16 @@ namespace NLNET
 
 		}
 
-		virtual uint32 getRouteCount() const
+		virtual uint32 getRouteCount() const NL_OVERRIDE
 		{
 			return (uint32)_Routes.size();
 		}
 
-		void dump(NLMISC::CLog &log) const
+		void dump(NLMISC::CLog &log) const NL_OVERRIDE
 		{
 			IModuleManager &mm = IModuleManager::getInstance();
 			log.displayNL("  NeL Net layer 3 transport, SERVER mode");
-			if (_CallbackServer.get() == NULL)
+			if (_CallbackServer.get() == nullptr)
 			{
 				log.displayNL("  The server is currently closed.");
 			}
@@ -170,7 +173,7 @@ namespace NLNET
 							IModuleProxy *modProx = mm.getModuleProxy(first->second);
 
 							log.displayNL("      - Proxy '%s' : local proxy id %u => foreign module id %u",
-								modProx != NULL ? modProx->getModuleName().c_str() : "ERROR, invalid module",
+								modProx != nullptr ? modProx->getModuleName().c_str() : "ERROR, invalid module",
 								first->second,
 								first->first);
 						}
@@ -184,13 +187,13 @@ namespace NLNET
 			}
 		}
 
-		void onCommand(const CMessage &/* command */)
+		void onCommand(const CMessage &/* command */) NL_OVERRIDE
 		{
 			// nothing done for now
 			throw EInvalidCommand();
 		}
 		/// The gateway send a textual command to the transport
-		bool onCommand(const TParsedCommandLine &command)
+		bool onCommand(const TParsedCommandLine &command) NL_OVERRIDE
 		{
 			if (command.SubParams.size() < 1)
 				throw  EInvalidCommand();
@@ -199,7 +202,7 @@ namespace NLNET
 			if (commandName == "open")
 			{
 				const TParsedCommandLine *portParam = command.getParam("port");
-				if (portParam == NULL)
+				if (portParam == nullptr)
 					throw EInvalidCommand();
 
 				uint16 port;
@@ -220,7 +223,7 @@ namespace NLNET
 		/// Open the server by starting listing for incoming connection on the specified port
 		void openServer(uint16 port)
 		{
-			if (_CallbackServer.get() != NULL)
+			if (_CallbackServer.get() != nullptr)
 				throw ETransportError("openServer : The server is already open");
 
 			// create a new callback server
@@ -243,7 +246,7 @@ namespace NLNET
 		/// Close the server, this will close the listing socket and any active connection
 		void closeServer()
 		{
-			if (_CallbackServer.get() == NULL)
+			if (_CallbackServer.get() == nullptr)
 				throw ETransportError("closeServer : The server is not open");
 
 			// close all client connections
@@ -394,7 +397,7 @@ namespace NLNET
 	{
 	public:
 		/// The server address for this route
-		CInetAddress				ServerAddr;
+		CInetHost					ServerAddr;
 		/// The Client callback
 		mutable CCallbackClient		CallbackClient;
 		/// Time stamp of last message received/emitted
@@ -406,7 +409,7 @@ namespace NLNET
 		// conn id
 		uint32						ConnId;
 
-		CL3ClientRoute(IGatewayTransport *transport, CInetAddress serverAddr,uint32 connId)
+		CL3ClientRoute(IGatewayTransport *transport, CInetHost serverAddr,uint32 connId)
 			: CGatewayRoute(transport),
 			ServerAddr(serverAddr),
 			LastCommTime(CTime::getSecondsSince1970()),
@@ -415,7 +418,7 @@ namespace NLNET
 		{
 		}
 
-		void sendMessage(const CMessage &message) const
+		void sendMessage(const CMessage &message) const NL_OVERRIDE
 		{
 			NLNET_AUTO_DELTE_ASSERT;
 			H_AUTO(L3CRoute_sendMessage);
@@ -473,14 +476,14 @@ namespace NLNET
 		{
 		}
 
-		~CGatewayL3ClientTransport()
+		~CGatewayL3ClientTransport() NL_OVERRIDE
 		{
 			deletePendingRoute();
 
 			// close all open connection
 			for (uint i=0; i<_RouteIds.size(); ++i)
 			{
-				if (_RouteIds[i] != NULL)
+				if (_RouteIds[i] != nullptr)
 				{
 					// close this open connection
 					close(i);
@@ -498,20 +501,20 @@ namespace NLNET
 				_DispatcherIndex.erase(&(route->CallbackClient));
 				_Routes.erase(route->CallbackClient.getSockId());
 
-				_RouteIds[route->ConnId] = NULL;
+				_RouteIds[route->ConnId] = nullptr;
 				_FreeRoutesIds.push_back(route->ConnId);
 				delete route;
 				_RouteToRemove.pop_front();
 			}
 		}
 
-		const std::string &getClassName() const
+		const std::string &getClassName() const NL_OVERRIDE
 		{
 			static string className(LAYER3_CLIENT_CLASS_NAME);
 			return className;
 		}
 
-		virtual void update()
+		virtual void update() NL_OVERRIDE
 		{
 			H_AUTO(L3C_update);
 			// delete any route pending
@@ -532,14 +535,14 @@ namespace NLNET
 						route->LastConnectionRetry = now;
 						try
 						{
-							nldebug("Connecting to %s...", route->ServerAddr.asString().c_str());
+							nldebug("Connecting to %s...", route->ServerAddr.toStringLong().c_str());
 							route->CallbackClient.connect(route->ServerAddr);
-							nldebug("Connected to %s", route->ServerAddr.asString().c_str());
+							nldebug("Connected to %s", route->ServerAddr.toStringLong().c_str());
 							_Gateway->onRouteAdded(route);
 						}
 						catch(...)
 						{
-							nlinfo("Server %s still not available for connection", route->ServerAddr.asString().c_str());
+							nlinfo("Server %s still not available for connection", route->ServerAddr.toStringLong().c_str());
 						}
 					}
 				}
@@ -567,12 +570,12 @@ namespace NLNET
 			}
 		}
 
-		virtual uint32 getRouteCount() const
+		virtual uint32 getRouteCount() const NL_OVERRIDE
 		{
 			return (uint32)_Routes.size();
 		}
 
-		void dump(NLMISC::CLog &log) const
+		void dump(NLMISC::CLog &log) const NL_OVERRIDE
 		{
 			IModuleManager &mm = IModuleManager::getInstance();
 			log.displayNL("  NeL Net layer 3 transport, CLIENT mode");
@@ -584,7 +587,7 @@ namespace NLNET
 			{
 				CL3ClientRoute *route = first->second;
 				log.displayNL("    + route to '%s', %s, %u entries in the proxy translation table :",
-					route->ServerAddr.asString().c_str(),
+					route->ServerAddr.toStringLong().c_str(),
 					route->CallbackClient.connected() ? "connected" : "NOT CONNECTED",
 					route->ForeignToLocalIdx.getAToBMap().size());
 				{
@@ -592,9 +595,9 @@ namespace NLNET
 					for (; first != last; ++first)
 					{
 						IModuleProxy *modProx = mm.getModuleProxy(first->second);
-
+						
 						log.displayNL("      - Proxy '%s' : local proxy id %u => foreign module id %u",
-							modProx != NULL ? modProx->getModuleName().c_str() : "ERROR, invalid module",
+							modProx != nullptr ? modProx->getModuleName().c_str() : "ERROR, invalid module",
 							first->second,
 							first->first);
 					}
@@ -607,13 +610,13 @@ namespace NLNET
 			}
 		}
 
-		void onCommand(const CMessage &/* command */)
+		void onCommand(const CMessage &/* command */) NL_OVERRIDE
 		{
 			// nothing done for now
 			throw EInvalidCommand();
 		}
 		/// The gateway send a textual command to the transport
-		bool onCommand(const TParsedCommandLine &command)
+		bool onCommand(const TParsedCommandLine &command) NL_OVERRIDE
 		{
 			if (command.SubParams.size() < 1)
 				throw  EInvalidCommand();
@@ -622,17 +625,17 @@ namespace NLNET
 			if (commandName == "connect")
 			{
 				const TParsedCommandLine *addrParam = command.getParam("addr");
-				if (addrParam == NULL)
+				if (addrParam == nullptr)
 					throw EInvalidCommand();
 
-				CInetAddress addr(addrParam->ParamValue);
+				CInetHost addr(addrParam->ParamValue);
 
 				connect(addr);
 			}
 			else if (commandName == "close")
 			{
 				const TParsedCommandLine *conIdParam= command.getParam("connId");
-				if (conIdParam == NULL)
+				if (conIdParam == nullptr)
 					throw EInvalidCommand();
 
 				uint32	connId;
@@ -656,7 +659,7 @@ namespace NLNET
 		}
 
 		/// connect to a server
-		void connect(CInetAddress &addr)
+		void connect(CInetHost &addr)
 		{
 			H_AUTO(L3C_connect);
 			uint32 connId;
@@ -681,15 +684,15 @@ namespace NLNET
 
 			try
 			{
-				nldebug("CGatewayL3ClientTransport : Connecting to %s...", addr.asString().c_str());
+				nldebug("CGatewayL3ClientTransport : Connecting to %s...", addr.toStringLong().c_str());
 				route->LastConnectionRetry = CTime::getSecondsSince1970();
 				// connect to the server
 				route->CallbackClient.connect(addr);
-				nldebug("CGatewayL3ClientTransport : Connected to %s with connId %u", addr.asString().c_str(), connId);
+				nldebug("CGatewayL3ClientTransport : Connected to %s with connId %u", addr.toStringLong().c_str(), connId);
 			}
 			catch (const ESocketConnectionFailed &)
 			{
-				nlinfo("CGatewayL3ClientTransport : Failed to connect to server %s, retrying in %u seconds", addr.asString().c_str(), _RetryInterval);
+				nlinfo("CGatewayL3ClientTransport : Failed to connect to server %s, retrying in %u seconds", addr.toStringLong().c_str(), _RetryInterval);
 			}
 
 			// store the route
@@ -718,7 +721,7 @@ namespace NLNET
 				return;
 			}
 
-			if (_RouteIds[connId] == NULL)
+			if (_RouteIds[connId] == nullptr)
 			{
 				nlwarning("CGatewayL3ClientTransport : Invalid connectionId %u, the connection is unused now.", connId);
 				return;
@@ -733,7 +736,7 @@ namespace NLNET
 
 			CL3ClientRoute *route = it->second;
 
-			nldebug("CGatewayL3ClientTransport : Closing connection %u to %s", connId, route->ServerAddr.asString().c_str());
+			nldebug("CGatewayL3ClientTransport : Closing connection %u to %s", connId, route->ServerAddr.toStringLong().c_str());
 
 
 			if (route->CallbackClient.connected())
@@ -749,7 +752,7 @@ namespace NLNET
 			_DispatcherIndex.erase(&(route->CallbackClient));
 			_Routes.erase(it);
 			delete route;
-			_RouteIds[connId] = NULL;
+			_RouteIds[connId] = nullptr;
 			_FreeRoutesIds.push_back(connId);
 		}
 
@@ -766,7 +769,7 @@ namespace NLNET
 			TClientRoutes::iterator it(_Routes.find(from));
 			nlassert(it != _Routes.end());
 
-			nldebug("CGatewayL3ClientTransport : Disconnection from %s", it->second->ServerAddr.asString().c_str());
+			nldebug("CGatewayL3ClientTransport : Disconnection from %s", it->second->ServerAddr.toStringLong().c_str());
 
 
 			// callback the gateway that this route is no more

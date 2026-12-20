@@ -89,7 +89,7 @@ namespace NLGUI
 			CGroupTree			*ParentTree;
 			// ----------------------------
 			SNode();
-			~SNode();
+			~SNode() NL_OVERRIDE;
 			void updateLastVisibleSon();
 			void detachChild(SNode *pNode);
 			void deleteChild(SNode *pNode);
@@ -115,10 +115,6 @@ namespace NLGUI
 			bool getOpened() const { return Opened; }
 			void setText(const std::string &text) { Text = text; }
 			const std::string& getText() const { return Text; }
-#ifdef RYZOM_LUA_UCSTRING
-			void setTextAsUtf16(const ucstring &text) { Text = text.toUtf8(); } // Compatibility
-			ucstring getTextAsUtf16() const { return ucstring::makeFromUtf8(Text); } // Compatibility
-#endif
 			sint32 getFontSize() const { return FontSize; }
 			void setFontSize(sint32 value) { FontSize = value; }
 			sint32 getYDecal() const { return YDecal; }
@@ -187,7 +183,7 @@ namespace NLGUI
 				REFLECT_BOOL("Opened", getOpened, setOpened);
 				REFLECT_BOOL("Show", getShow, setShow);
 #ifdef RYZOM_LUA_UCSTRING
-				REFLECT_UCSTRING("Text", getTextAsUtf16, setTextAsUtf16); // Compatibility
+				REFLECT_UCSTRING_REF("Text", getText, setText); // Compatibility
 #else
 				REFLECT_STRING_REF("Text", getText, setText);
 #endif
@@ -219,21 +215,21 @@ namespace NLGUI
 		CGroupTree(const TCtorParam &param);
 
 		// dtor
-		virtual ~CGroupTree();
+		virtual ~CGroupTree() NL_OVERRIDE;
 
-		std::string getProperty( const std::string &name ) const;
-		void setProperty( const std::string &name, const std::string &value );
-		xmlNodePtr serialize( xmlNodePtr parentNode, const char *type ) const;
+		std::string getProperty( const std::string &name ) const NL_OVERRIDE;
+		void setProperty( const std::string &name, const std::string &value ) NL_OVERRIDE;
+		xmlNodePtr serialize( xmlNodePtr parentNode, const char *type ) const NL_OVERRIDE;
 
-		virtual bool parse (xmlNodePtr cur, CInterfaceGroup * parentGroup);
+		virtual bool parse (xmlNodePtr cur, CInterfaceGroup * parentGroup) NL_OVERRIDE;
 
-		virtual void checkCoords();
+		virtual void checkCoords() NL_OVERRIDE;
 
-		virtual void updateCoords();
+		virtual void updateCoords() NL_OVERRIDE;
 
-		virtual void draw();
+		virtual void draw() NL_OVERRIDE;
 
-		virtual bool handleEvent (const NLGUI::CEventDescriptor& eventDesc);
+		virtual bool handleEvent (const NLGUI::CEventDescriptor& eventDesc) NL_OVERRIDE;
 
 		void reset();
 
@@ -324,7 +320,7 @@ namespace NLGUI
 
 			SLine()
 			{
-				TextOrTemplate = NULL;
+				TextOrTemplate = nullptr;
 			}
 
 			~SLine()

@@ -148,7 +148,7 @@ void CToolCreateEntity::commit(const NLMISC::CVector &createPosition, float crea
 		// prevent newly created ghost to be removed twice ...
 		removeGhostSlot();
 		// re set this tool to generate a new entity look
-		CAHManager::getInstance()->runActionHandler("r2ed_create_entity", NULL, "PaletteId=" + _PaletteId);
+		CAHManager::getInstance()->runActionHandler("r2ed_create_entity", nullptr, "PaletteId=" + _PaletteId);
 	}
 }
 
@@ -234,9 +234,9 @@ std::string CToolCreateEntity::cloneEntityIntoScenario(CEntityCL *clonee,
 		getDMC().newAction(NLMISC::CI18N::get("uiR2EDCreateAction") + readableName);
 	}
 	// send network commands to create entity on server
-	CUniquePtr<CObject> desc(getDMC().newComponent(className));
+	CObject::TSmartPtr desc = getDMC().newComponent(className);
 
-	if (desc.get())
+	if (desc)
 	{
 		// TMP FIX : if the created entity is a custom npc, then retrieve look from the clonee visual properties
 		if (className == "NpcCustom")
@@ -270,7 +270,7 @@ std::string CToolCreateEntity::cloneEntityIntoScenario(CEntityCL *clonee,
 			vB.PropertyB = leafB->getValue64();
 			vC.PropertyC = leafC->getValue64();
 			nlassert(desc->isTable());
-			CObjectTable *props = (CObjectTable *) desc.get();
+			CObjectTable *props = (CObjectTable *) desc.getPtr();
 
 			props->set("GabaritHeight",     (double)vC.PropertySubData.CharacterHeight);
 			props->set("GabaritTorsoWidth", (double)vC.PropertySubData.TorsoWidth);
@@ -294,7 +294,7 @@ std::string CToolCreateEntity::cloneEntityIntoScenario(CEntityCL *clonee,
 			props->set("Sex", (double)vA.PropertySubData.Sex);
 
 			CVisualSlotManager * vsManager = CVisualSlotManager::getInstance();
-			NLMISC::CSheetId * sheetId = NULL;
+			NLMISC::CSheetId * sheetId = nullptr;
 
 			if(vA.PropertySubData.HatModel == 0)
 			{
@@ -410,7 +410,7 @@ std::string CToolCreateEntity::cloneEntityIntoScenario(CEntityCL *clonee,
 			props->set("ArmColor", (double)vA.PropertySubData.ArmColor);
 
 			CPlayerR2CL * player = (CPlayerR2CL*)dynamic_cast<CPlayerR2CL*>(clonee);
-			if(player != NULL)
+			if(player != nullptr)
 			{
 				std::string race, gender, sheetClient;
 				switch(player->people())
@@ -494,7 +494,7 @@ std::string CToolCreateEntity::cloneEntityIntoScenario(CEntityCL *clonee,
 		desc->set("Angle", createAngle);
 		//desc->set("Name", readableName.toUtf8());
 
-		instanceId = getString(desc.get(), "InstanceId");
+		instanceId = getString(desc.getPtr(), "InstanceId");
 		if (!instanceId.empty())
 		{
 			if (!createGhost)
@@ -526,7 +526,7 @@ std::string CToolCreateEntity::cloneEntityIntoScenario(CEntityCL *clonee,
 				if (_AutoGroup.getGroupingCandidate())
 				{
 					nlassert(!createGhost); // either autogroup or arraymode, both at the same time not supported
-					_AutoGroup.group(desc.get(), createPosition);
+					_AutoGroup.group(desc.getPtr(), createPosition);
 				}
 				else
 				{
@@ -536,7 +536,7 @@ std::string CToolCreateEntity::cloneEntityIntoScenario(CEntityCL *clonee,
 											   "Components",
 											   -1,
 											   "",
-											   desc.get());
+											   desc.getPtr());
 				}
 			}
 		}
@@ -623,7 +623,7 @@ void CToolCreateEntity::updateAfterRender()
 		{
 			commitArray();
 			CTool::TSmartPtr hold(this);
-			CAHManager::getInstance()->runActionHandler("r2ed_create_entity", NULL, "PaletteId="+_PaletteId);
+			CAHManager::getInstance()->runActionHandler("r2ed_create_entity", nullptr, "PaletteId="+_PaletteId);
 			return;
 		}
 		break;
@@ -631,12 +631,12 @@ void CToolCreateEntity::updateAfterRender()
 		{
 			CTool::TSmartPtr hold(this);
 			cancel();
-			getEditor().setCurrentTool(NULL);
+			getEditor().setCurrentTool(nullptr);
 			return;
 		}
 		break;
 	}
-	updateArray(NULL);
+	updateArray(nullptr);
 }
 
 
@@ -701,8 +701,12 @@ void CToolCreateEntity::updateArray(CEntityCL *clonee)
 	if (!_ArrayElements.empty() && _ArrayElements[0])
 	{
 		arrayStepLength = 2.f * _ArrayElements[0]->getSelectionDecalRadius();
-		arraySize = (uint) floorf(extent.norm() / arrayStepLength) + 1;
-		arraySize = std::min(arraySize, (uint) 16);
+		// the radius is 0 while the first element has no selection box yet (still loading): one element until it has
+		if (arrayStepLength > 0.f)
+		{
+			arraySize = (uint)floorf(extent.norm() / arrayStepLength) + 1;
+			arraySize = std::min(arraySize, (uint)16);
+		}
 	}
 	while (!getEditor().verifyRoomLeft(0, arraySize))
 	{
@@ -771,9 +775,8 @@ void CToolCreateEntity::updateArray(CEntityCL *clonee)
 				CVector worldPos = _ArrayElements[k]->getWorldPos();
 				if (pos != worldPos)
 				{
-					CObject *newPos = buildVector(pos, _ArrayElements[k]->getDisplayedInstance()->getPosInstanceId());
+					CObject::TSmartPtr newPos = buildVector(pos, _ArrayElements[k]->getDisplayedInstance()->getPosInstanceId());
 					getEditor().getDMC().requestSetNode(instanceId, "Position", newPos);
-					delete newPos;
 				}
 				if (angle != _ArrayElements[k]->getAngle())
 				{
@@ -822,7 +825,7 @@ bool CToolCreateEntity::stopAfterCommit() const
 // ***************************************************************
 class CAHR2EDToggleDrawArray : public IActionHandler
 {
-	virtual void execute(CCtrlBase *pCaller, const std::string &/* sParams */)
+	virtual void execute(CCtrlBase *pCaller, const std::string &/* sParams */) NL_OVERRIDE
 	{
 		CInterfaceManager *im = CInterfaceManager::getInstance();
 		CCtrlBaseButton *but = dynamic_cast<CCtrlBaseButton *>(pCaller);
@@ -832,7 +835,7 @@ class CAHR2EDToggleDrawArray : public IActionHandler
 			CToolCreateEntity *tce = dynamic_cast<CToolCreateEntity *>(getEditor().getCurrentTool());
 			if (tce)
 			{
-				CAHManager::getInstance()->runActionHandler("r2ed_create_entity", NULL, "PaletteId=" + tce->getPaletteId());
+				CAHManager::getInstance()->runActionHandler("r2ed_create_entity", nullptr, "PaletteId=" + tce->getPaletteId());
 			}
 		}
 	}

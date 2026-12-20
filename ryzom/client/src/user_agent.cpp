@@ -30,6 +30,8 @@
 #define RYZOM_ARCH "x64"
 #elif defined(HAVE_X86)
 #define RYZOM_ARCH "x86"
+#elif defined(HAVE_AARCH64)
+#define RYZOM_ARCH "aarch64"
 #elif defined(HAVE_ARM)
 #define RYZOM_ARCH "arm"
 #else
@@ -118,7 +120,9 @@ std::string getDebugVersion()
 
 bool isStereoAvailable()
 {
-#ifdef NL_STEREO_AVAILABLE
+#if !FINAL_VERSION
+	return true;
+#elif defined(NL_STEREO_AVAILABLE)
 	return true;
 #else
 	return false;

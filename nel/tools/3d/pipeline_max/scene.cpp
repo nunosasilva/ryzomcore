@@ -3,6 +3,8 @@
  * \brief CScene
  * \date 2012-08-18 19:25GMT
  * \author Jan Boon (Kaetemi)
+ * \author Claude Sonnet 5
+ * \author Claude Opus 5.5
  * CScene
  */
 
@@ -28,6 +30,8 @@
 #include <nel/misc/types_nl.h>
 #include "scene.h"
 
+#include "storage_stream.h"
+
 // STL includes
 #include <iostream>
 
@@ -41,6 +45,9 @@
 #include "scene_class_registry.h"
 #include "scene_class_unknown.h"
 #include "builtin/scene_impl.h"
+#include "builtin/node_impl.h"
+#include "builtin/derived_object.h"
+#include "builtin/wsm_derived_object.h"
 
 using namespace std;
 // using namespace NLMISC;
@@ -120,7 +127,14 @@ IStorageObject *CScene::createChunkById(uint16 id, bool container)
 ////////////////////////////////////////////////////////////////////////
 ////////////////////////////////////////////////////////////////////////
 
-CSceneClassContainer::CSceneClassContainer(CScene *scene, const CSceneClassRegistry *sceneClassRegistry, CDllDirectory *dllDirectory, CClassDirectory3 *classDirectory3) : m_Scene(scene), m_SceneClassRegistry(sceneClassRegistry), m_DllDirectory(dllDirectory), m_ClassDirectory3(classDirectory3), m_BuiltinScene(NULL)
+CSceneClassContainer::CSceneClassContainer(CScene *scene, const CSceneClassRegistry *sceneClassRegistry, CDllDirectory *dllDirectory, CClassDirectory3 *classDirectory3)
+    : m_Scene(scene)
+    , m_SceneClassRegistry(sceneClassRegistry)
+    , m_DllDirectory(dllDirectory)
+    , m_ClassDirectory3(classDirectory3)
+    , m_BuiltinScene(nullptr)
+    , m_ParseVersion(0)
+    , m_AppendWarned(false)
 {
 
 }
@@ -143,6 +157,7 @@ void CSceneClassContainer::toString(std::ostream &ostream, const std::string &pa
 void CSceneClassContainer::parse(uint16 version, uint filter)
 {
 	// Temporary 'readonly' implementation, not modifying m_Chunks!
+	m_ParseVersion = version;
 	m_StorageObjectByIndex.resize(m_Chunks.size());
 	TStorageObjectIterator it = m_Chunks.begin();
 	for (std::vector<CSceneClass *>::size_type i = 0; i < m_StorageObjectByIndex.size(); ++i)
@@ -150,6 +165,11 @@ void CSceneClassContainer::parse(uint16 version, uint filter)
 		m_StorageObjectByIndex[i] = static_cast<CSceneClass *>(it->second);
 		++it;
 	}
+	// the index of each object, as build() makes it: findStorageIndex looks objects up in it (a tool asks it per
+	// node and material of a scene of thousands of objects)
+	m_StorageObjectToIndex.clear();
+	for (std::vector<CSceneClass *>::size_type i = 0; i < m_StorageObjectByIndex.size(); ++i)
+		m_StorageObjectToIndex[m_StorageObjectByIndex[i]] = (uint32)i;
 	CSceneClass *builtinScene = m_StorageObjectByIndex[m_StorageObjectByIndex.size() - 1];
 	nlassert(builtinScene);
 	m_BuiltinScene = dynamic_cast<BUILTIN::CSceneImpl *>(builtinScene);
@@ -182,49 +202,219 @@ void CSceneClassContainer::disown()
 CSceneClass *CSceneClassContainer::getByStorageIndex(uint32 index) const
 {
 	// Temporary 'readonly' implementation, not modifying m_Chunks!
-	if (index >= m_StorageObjectByIndex.size()) { nlerror("Index %i is outside size %i", index, m_StorageObjectByIndex.size()); return NULL; }
+	if (index >= m_StorageObjectByIndex.size()) { nlerror("Index %i is outside size %i", index, m_StorageObjectByIndex.size()); return nullptr; }
 	return m_StorageObjectByIndex[index];
 }
 
 uint32 CSceneClassContainer::getOrCreateStorageIndex(CSceneClass *storageObject)
 {
-	// Temporary 'readonly' implementation, not modifying m_Chunks!
-	return m_StorageObjectToIndex[storageObject];
+	// Temporary 'readonly' implementation, not modifying m_Chunks! An object the container does
+	// not hold (one created in memory and referenced without being inserted) has no index: it
+	// must not silently become a reference to storage index 0.
+	std::map<CSceneClass *, uint32>::const_iterator it = m_StorageObjectToIndex.find(storageObject);
+	if (it == m_StorageObjectToIndex.end())
+	{
+		std::string msg = "Scene build: a reference points at an object that is not in the scene container ("
+		    + (storageObject ? (ucstring(storageObject->classDesc()->displayName()).toUtf8() + " " + storageObject->classDesc()->classId().toString()) : std::string("null"))
+		    + "); objects must be added to the container before they are referenced";
+		nlwarning("%s", msg.c_str());
+		throw EStorage(msg.c_str());
+	}
+	return it->second;
+}
+
+namespace {
+
+// Whether a storage index a new object refers to is an object the scene holds once the object is added, of the
+// kind wanted. The new object takes the index the scene object had, which moves up by one.
+bool referenceResolves(sint32 index, const std::vector<CSceneClass *> &objects, CSceneClass *added, bool node, const char *what, std::string &why)
+{
+	const uint32 own = (uint32)objects.size() - 1;
+	if (index < 0 || (uint32)index > own + 1)
+	{
+		why = NLMISC::toString("%s of the content is the storage index %d; the scene holds the objects 0 to %u after the object is added", what, index, own + 1);
+		return false;
+	}
+	if (node && (uint32)index == own)
+	{
+		why = NLMISC::toString("%s of the content is the storage index %d, the node itself", what, index);
+		return false;
+	}
+	CSceneClass *target = (uint32)index < own ? objects[index] : ((uint32)index == own ? added : objects[own]);
+	if (node ? dynamic_cast<BUILTIN::INode *>(target) == nullptr : dynamic_cast<BUILTIN::CReferenceMaker *>(target) == nullptr)
+	{
+		why = NLMISC::toString("%s of the content is the storage index %d, an object of the class %s, which is no %s", what, index,
+		    target ? target->classDesc()->classId().toString().c_str() : "(none)", node ? "node" : "object that can be referenced");
+		return false;
+	}
+	return true;
+}
+
+} /* anonymous namespace */
+
+CSceneClass *CSceneClassContainer::appendObject(uint16 classIndex, const std::vector<uint8> &content, std::string &why, std::string *unverified)
+{
+	if (unverified) unverified->clear();
+	if (m_StorageObjectByIndex.empty() || m_Chunks.size() != m_StorageObjectByIndex.size())
+	{
+		why = "the scene is not parsed";
+		return nullptr;
+	}
+	if (!CSceneClass::layoutVersionKnown(m_Scene->version(), why)) return nullptr;
+	if (classIndex != 0x2032 && classIndex != 0x2033 && !m_ClassDirectory3->hasIndex(classIndex))
+	{
+		why = NLMISC::toString("the class directory of the file has no class %u", (uint32)classIndex);
+		return nullptr;
+	}
+	CSceneClass *object = static_cast<CSceneClass *>(createChunkById(classIndex, true));
+	try
+	{
+		std::vector<uint8> bytes = content;
+		CStorageStream stream(bytes);
+		object->serial(stream);
+	}
+	catch (const std::exception &e)
+	{
+		why = std::string("the content of the object does not read as chunks: ") + e.what();
+		delete object;
+		return nullptr;
+	}
+	// The references of the content resolve against the objects as they are numbered after the call. The parse
+	// below stops the process on one that names no object, or an object that cannot be referenced: such a content
+	// is refused here instead.
+	if (dynamic_cast<BUILTIN::CReferenceMaker *>(object))
+	{
+		const bool isNode = dynamic_cast<BUILTIN::CNodeImpl *>(object) != nullptr;
+		bool hasParent = false, hasVersion = false, hasName = false, hasArray = false, hasMap = false;
+		std::string problem;
+		for (TStorageObjectConstIt it = object->chunks().begin(), end = object->chunks().end(); it != end && problem.empty(); ++it)
+		{
+			hasArray = hasArray || it->first == 0x2034;
+			hasMap = hasMap || it->first == 0x2035;
+			hasVersion = hasVersion || it->first == 0x09ce;
+			hasName = hasName || it->first == 0x0962;
+			if (it->first == 0x2034)
+			{
+				// the references as an array of storage indices, -1 for none
+				const CStorageArray<sint32> *refs = dynamic_cast<const CStorageArray<sint32> *>(it->second);
+				for (size_t i = 0; refs && i < refs->Value.size() && problem.empty(); ++i)
+					if (refs->Value[i] >= 0) referenceResolves(refs->Value[i], m_StorageObjectByIndex, object, false, "a reference", problem);
+			}
+			else if (it->first == 0x2035)
+			{
+				// a header, then pairs of a reference slot and a storage index
+				const CStorageArray<sint32> *refs = dynamic_cast<const CStorageArray<sint32> *>(it->second);
+				if (refs && refs->Value.size() % 2 != 1)
+					problem = NLMISC::toString("the reference chunk of the content has %u values, which is no header and pairs of a slot and an object", (uint32)refs->Value.size());
+				for (size_t i = 2; refs && i < refs->Value.size() && problem.empty(); i += 2)
+				{
+					if (refs->Value[i - 1] < 0)
+						problem = NLMISC::toString("the reference chunk of the content names the reference slot %d", refs->Value[i - 1]);
+					else
+						referenceResolves(refs->Value[i], m_StorageObjectByIndex, object, false, "a reference", problem);
+				}
+			}
+			else if (it->first == 0x0960 && isNode)
+			{
+				// the parent of a node and its flags
+				const CStorageArray<uint32> *parent = dynamic_cast<const CStorageArray<uint32> *>(it->second);
+				hasParent = parent && parent->Value.size() == 2;
+				if (hasParent) referenceResolves((sint32)parent->Value[0], m_StorageObjectByIndex, object, true, "the parent of the node", problem);
+			}
+		}
+		if (problem.empty() && hasArray && hasMap) problem = "the content has its references twice, as an array and as pairs of a slot and an object";
+		if (problem.empty() && isNode && !hasParent) problem = "the content of the node has no parent (a chunk of two values: the parent and its flags)";
+		if (problem.empty() && isNode && !hasVersion) problem = "the content of the node has no version chunk";
+		if (problem.empty() && isNode && !hasName) problem = "the content of the node has no name";
+		if (!problem.empty())
+		{
+			why = problem;
+			delete object;
+			return nullptr;
+		}
+	}
+	// What is not verified for the version of the file, said once per scene
+	if (m_Scene->version() != Version9)
+	{
+		const std::string note = NLMISC::toString("the classes that make new objects are proven on files of the Scene version 0x%04x, and their files were opened in "
+		                                          "that version of the modelling program; this file is of the version 0x%04x, where an added object has not been "
+		                                          "opened in the program yet",
+		    (uint32)Version9, (uint32)m_Scene->version());
+		if (unverified) *unverified = note;
+		if (!m_AppendWarned)
+		{
+			m_AppendWarned = true;
+			nlwarning("An object is added to a scene whose result is not verified: %s", note.c_str());
+		}
+	}
+	// before the scene object, the last of the file
+	TStorageObjectIterator last = m_Chunks.end();
+	--last;
+	m_Chunks.insert(last, TStorageObjectWithId(classIndex, object));
+	m_StorageObjectByIndex.insert(m_StorageObjectByIndex.end() - 1, object);
+	m_StorageObjectToIndex.clear();
+	for (std::vector<CSceneClass *>::size_type i = 0; i < m_StorageObjectByIndex.size(); ++i)
+		m_StorageObjectToIndex[m_StorageObjectByIndex[i]] = (uint32)i;
+	// its references resolve against the objects as they are numbered now
+	object->parse(m_ParseVersion);
+	return object;
+}
+
+bool CSceneClassContainer::findStorageIndex(const CSceneClass *storageObject, uint32 &index) const
+{
+	// the index parse() made (the objects do not change until the next parse)
+	std::map<CSceneClass *, uint32>::const_iterator it = m_StorageObjectToIndex.find(const_cast<CSceneClass *>(storageObject));
+	if (it == m_StorageObjectToIndex.end())
+		return false;
+	index = it->second;
+	return true;
 }
 
 IStorageObject *CSceneClassContainer::createChunkById(uint16 id, bool container)
 {
 	// nldebug("Scene class id %x (%i)", (uint32)id, (uint32)id);
+	CSceneClass *sceneClass = nullptr;
 	switch (id)
 	{
-		// Known unknown special identifiers...
+		// Special identifiers NOT resolved through ClassDirectory3 — the derived-object wrappers
+		// (the modifier-stack holders) live at fixed chunk ids. Resolve through the registry's
+		// exact class entries (superclass 0x0 — the file stores none; CBuiltin registers
+		// CDerivedObject/CWSMDerivedObject there), falling back to a reference-target-typed
+		// unknown for registries that don't carry the typed classes.
 	case 0x2032:
-		return m_SceneClassRegistry->createUnknown(m_Scene, 0x0, NLMISC::CClassId(0x29263a68, 0x405f22f5), ucstring("OSM Derived"), ucstring("Internal"), ucstring("Internal"));
+		sceneClass = m_SceneClassRegistry->create(m_Scene, BUILTIN::CDerivedObject::SuperClassId, BUILTIN::CDerivedObject::ClassId);
+		if (!sceneClass)
+			sceneClass = m_SceneClassRegistry->createUnknown(m_Scene, 0x0, NLMISC::CClassId(0x29263a68, 0x405f22f5), ucstring("OSM Derived"), ucstring("Internal"), ucstring("Internal"));
+		break;
 	case 0x2033:
-		return m_SceneClassRegistry->createUnknown(m_Scene, 0x0, NLMISC::CClassId(0x4ec13906, 0x5578130e), ucstring("WSM Derived"), ucstring("Internal"), ucstring("Internal"));
-		// return new CSceneClass(m_Scene); // TODO: Make dummy dllentry and classentry for these...
-		// return static_cast<IStorageObject *>(new CSceneClassUnknown<CSceneClass>(dllEntry, classEntry));
-	}
-	const CClassEntry *classEntry = m_ClassDirectory3->get(id);
-	CSceneClass *sceneClass = m_SceneClassRegistry->create(m_Scene, classEntry->superClassId(), classEntry->classId());
-	if (sceneClass)
-	{
-		return static_cast<IStorageObject *>(sceneClass);
-	}
-	else
-	{
-		const CDllEntry *dllEntry = m_DllDirectory->get(classEntry->dllIndex());
-		sceneClass = m_SceneClassRegistry->createUnknown(m_Scene, classEntry->superClassId(), classEntry->classId(), classEntry->displayName(), dllEntry->dllFilename(), dllEntry->dllDescription());
-		if (sceneClass)
+		sceneClass = m_SceneClassRegistry->create(m_Scene, BUILTIN::CWSMDerivedObject::SuperClassId, BUILTIN::CWSMDerivedObject::ClassId);
+		if (!sceneClass)
+			sceneClass = m_SceneClassRegistry->createUnknown(m_Scene, 0x0, NLMISC::CClassId(0x4ec13906, 0x5578130e), ucstring("WSM Derived"), ucstring("Internal"), ucstring("Internal"));
+		break;
+	default:
 		{
-			return static_cast<IStorageObject *>(sceneClass);
+			const CClassEntry *classEntry = m_ClassDirectory3->get(id);
+			sceneClass = m_SceneClassRegistry->create(m_Scene, classEntry->superClassId(), classEntry->classId());
+			if (!sceneClass)
+			{
+				const CDllEntry *dllEntry = m_DllDirectory->get(classEntry->dllIndex());
+				sceneClass = m_SceneClassRegistry->createUnknown(m_Scene, classEntry->superClassId(), classEntry->classId(), classEntry->displayName(), dllEntry->dllFilename(), dllEntry->dllDescription());
+				if (!sceneClass)
+				{
+					// Create an invalid unknown scene class
+					sceneClass = new CSceneClassUnknown<CSceneClass>(m_Scene, classEntry->classId(), classEntry->superClassId(), classEntry->displayName(), "SceneClassUnknown", dllEntry->dllFilename(), dllEntry->dllDescription());
+				}
+			}
 		}
-		else
-		{
-			// Create an invalid unknown scene class
-			return static_cast<IStorageObject *>(new CSceneClassUnknown<CSceneClass>(m_Scene,classEntry->classId(), classEntry->superClassId(), classEntry->displayName(), "SceneClassUnknown", dllEntry->dllFilename(), dllEntry->dllDescription()));
-		}
+		break;
 	}
+	// A scene-class chunk is always typed as a container object (every CSceneClass is a
+	// CStorageContainer), but the source file may have stored this specific slot with the
+	// container bit unset (observed as a literal 0-byte leaf — some object types are sometimes
+	// emitted empty by the Max exporter). Remember that so build() re-emits the same bit; see
+	// CSceneClass::writeAsContainer.
+	if (!container) sceneClass->setReadAsLeaf(true);
+	return static_cast<IStorageObject *>(sceneClass);
 }
 
 ////////////////////////////////////////////////////////////////////////

@@ -130,6 +130,8 @@ PFNGLUNIFORMMATRIX2FVPROC						nglUniformMatrix2fv;
 PFNGLUNIFORMMATRIX3FVPROC						nglUniformMatrix3fv;
 PFNGLUNIFORMMATRIX4FVPROC						nglUniformMatrix4fv;*/
 PFNGLVERTEXATTRIBPOINTERPROC					nglVertexAttribPointer;
+PFNGLGETVERTEXATTRIBIVPROC						nglGetVertexAttribiv;
+PFNGLGETVERTEXATTRIBPOINTERVPROC				nglGetVertexAttribPointerv;
 
 PFNGLGENVERTEXARRAYSPROC						nglGenVertexArrays;
 PFNGLDELETEVERTEXARRAYSPROC						nglDeleteVertexArrays;
@@ -137,6 +139,8 @@ PFNGLBINDVERTEXARRAYPROC						nglBindVertexArray;
 
 PFNGLBINDBUFFERPROC								nglBindBuffer;
 PFNGLBINDBUFFERBASEPROC							nglBindBufferBase;
+PFNGLBINDBUFFERRANGEPROC						nglBindBufferRange;
+PFNGLGETINTEGERI_VPROC							nglGetIntegeri_v;
 PFNGLGETUNIFORMBLOCKINDEXPROC					nglGetUniformBlockIndex;
 PFNGLUNIFORMBLOCKBINDINGPROC					nglUniformBlockBinding;
 PFNGLDELETEBUFFERSPROC							nglDeleteBuffers;
@@ -183,7 +187,6 @@ PFNGLGENERATEMIPMAPPROC							nglGenerateMipmap;
 PFNGLBLITFRAMEBUFFERPROC						nglBlitFramebuffer;
 PFNGLRENDERBUFFERSTORAGEMULTISAMPLEPROC			nglRenderbufferStorageMultisample;
 PFNGLFRAMEBUFFERTEXTURELAYERPROC				nglFramebufferTextureLayer;
-PFNGLINVALIDATEFRAMEBUFFERPROC					nglInvalidateFramebuffer;
 
 PFNGLACTIVETEXTUREPROC							nglActiveTexture;
 
@@ -204,6 +207,12 @@ PFNGLCLIENTWAITSYNCPROC							nglClientWaitSync;
 PFNGLWAITSYNCPROC								nglWaitSync;
 PFNGLGETINTEGER64VPROC							nglGetInteger64v;
 PFNGLGETSYNCIVPROC								nglGetSynciv;
+
+// GL_ARB_buffer_storage
+NEL_PFNGLBUFFERSTORAGEPROC						nglBufferStorage;
+
+// GL_ARB_multi_bind
+NEL_PFNGLBINDBUFFERSRANGEPROC					nglBindBuffersRange;
 
 // GL_ARB_separate_shader_objects
 PFNGLUSEPROGRAMSTAGESPROC						nglUseProgramStages;
@@ -323,7 +332,7 @@ NEL_PFNGLXGETSWAPINTERVALMESAPROC				nglXGetSwapIntervalMESA;
 	if (strstr(glext, ext_str)==NULL) { nlwarning("3D: OpengGL extension '%s' was not found", ext_str); return false; } else { nldebug("3D: OpengGL Extension '%s' found", ext_str); }
 #endif
 
-bool checkExt2(const std::vector<const char *> &glext, const char *ext_str)
+bool checkExt2(std::vector<const char *> &glext, const char *ext_str)
 {
 	for (int i = 0; i < glext.size(); ++i)
 	{
@@ -331,36 +340,6 @@ bool checkExt2(const std::vector<const char *> &glext, const char *ext_str)
 			return true;
 	}
 	return false;
-}
-
-// ***************************************************************************
-/** Resolve the per-format compressed texture support from a GL extension list.
-
-	Pure function over the names: no GL call, no driver state, so nelvp_glsl_test can check
-	every platform's advertised set on this box. Desktop GL exposes one "all three formats"
-	extension; GLES/WebGL exposes narrower ones, and the ES3 build used to hardcode "no
-	compression at all" because of that difference.
-*/
-void	resolveCompressedTextureSupport(const std::vector<const char *> &glext, CGlExtensions &ext)
-{
-	// Desktop GL (and Mesa/ANGLE on top of it): covers DXT1, DXT3 and DXT5.
-	const bool s3tc = checkExt2(glext, "GL_EXT_texture_compression_s3tc");
-	// Very old S3 drivers, listed by the original TODO; same coverage.
-	const bool s3 = checkExt2(glext, "GL_S3_s3tc");
-	const bool all = s3tc || s3;
-
-	ext.EXTTextureCompressionS3TC = s3tc;
-	ext.CompressedDXT1 = all
-		|| checkExt2(glext, "GL_EXT_texture_compression_dxt1")
-		|| checkExt2(glext, "GL_ANGLE_texture_compression_dxt1");
-	ext.CompressedDXT3 = all
-		|| checkExt2(glext, "GL_ANGLE_texture_compression_dxt3");
-	ext.CompressedDXT5 = all
-		|| checkExt2(glext, "GL_ANGLE_texture_compression_dxt5");
-
-	if (ext.CompressedDXT1 || ext.CompressedDXT3 || ext.CompressedDXT5)
-		nldebug("3D: compressed textures: DXT1=%d DXT3=%d DXT5=%d",
-			(int)ext.CompressedDXT1, (int)ext.CompressedDXT3, (int)ext.CompressedDXT5);
 }
 
 #define CHECK_EXT_2(ext_str) \
@@ -378,6 +357,17 @@ void	resolveCompressedTextureSupport(const std::vector<const char *> &glext, CGl
 // Extensions registrations, and Windows function Registration.
 
 #ifndef USE_OPENGLES3
+
+// *********************************
+static bool	setupEXTTextureCompressionS3TC(std::vector<const char *> &glext)
+{
+	H_AUTO_OGL(setupEXTTextureCompressionS3TC);
+
+	CHECK_EXT_2("GL_EXT_texture_compression_s3tc");
+	// TODO: check also for GL_S3_s3tc, GL_EXT_texture_compression_dxt1
+
+	return true;
+}
 
 // *********************************
 static bool	setupWGLARBPBuffer(const char	*glext)
@@ -469,6 +459,8 @@ static bool setupGLCore(std::vector<const char *> &glext)
 	CHECK_ADDRESS(PFNGLUNIFORMMATRIX3FVPROC, glUniformMatrix3fv);
 	CHECK_ADDRESS(PFNGLUNIFORMMATRIX4FVPROC, glUniformMatrix4fv);*/
 	CHECK_ADDRESS(PFNGLVERTEXATTRIBPOINTERPROC, glVertexAttribPointer);
+	CHECK_ADDRESS(PFNGLGETVERTEXATTRIBIVPROC, glGetVertexAttribiv);
+	CHECK_ADDRESS(PFNGLGETVERTEXATTRIBPOINTERVPROC, glGetVertexAttribPointerv);
 
 	CHECK_ADDRESS(PFNGLGENVERTEXARRAYSPROC, glGenVertexArrays);
 	CHECK_ADDRESS(PFNGLDELETEVERTEXARRAYSPROC, glDeleteVertexArrays);
@@ -476,6 +468,8 @@ static bool setupGLCore(std::vector<const char *> &glext)
 
 	CHECK_ADDRESS(PFNGLBINDBUFFERPROC, glBindBuffer);
 	CHECK_ADDRESS(PFNGLBINDBUFFERBASEPROC, glBindBufferBase);
+	CHECK_ADDRESS(PFNGLBINDBUFFERRANGEPROC, glBindBufferRange);
+	CHECK_ADDRESS(PFNGLGETINTEGERI_VPROC, glGetIntegeri_v);
 	CHECK_ADDRESS(PFNGLGETUNIFORMBLOCKINDEXPROC, glGetUniformBlockIndex);
 	CHECK_ADDRESS(PFNGLUNIFORMBLOCKBINDINGPROC, glUniformBlockBinding);
 	CHECK_ADDRESS(PFNGLDELETEBUFFERSPROC, glDeleteBuffers);
@@ -522,9 +516,6 @@ static bool setupGLCore(std::vector<const char *> &glext)
 	CHECK_ADDRESS(PFNGLBLITFRAMEBUFFERPROC, glBlitFramebuffer);
 	CHECK_ADDRESS(PFNGLRENDERBUFFERSTORAGEMULTISAMPLEPROC, glRenderbufferStorageMultisample);
 	CHECK_ADDRESS(PFNGLFRAMEBUFFERTEXTURELAYERPROC, glFramebufferTextureLayer);
-
-	// GL 4.3 / ARB_invalidate_subdata: optional on GL 3.3, always available on GLES 3.0
-	nglInvalidateFramebuffer = (PFNGLINVALIDATEFRAMEBUFFERPROC)nglGetProcAddress("glInvalidateFramebuffer");
 
 	CHECK_ADDRESS(PFNGLACTIVETEXTUREPROC, glActiveTexture);
 
@@ -627,9 +618,33 @@ static bool setupAMDPinnedMemory(std::vector<const char *> &glext)
 }
 
 // *********************************
-static bool setupARBInvalidateSubdata(std::vector<const char *> &glext)
+static bool setupARBBufferStorage(std::vector<const char *> &glext, sint versionMajor, sint versionMinor)
 {
-	CHECK_EXT_2("GL_ARB_invalidate_subdata");
+	H_AUTO_OGL(setupARBBufferStorage);
+
+	// In the core since OpenGL 4.4, an extension before that. A context without it is
+	// a normal case, so its absence is not a warning.
+	bool core = (versionMajor > 4) || (versionMajor == 4 && versionMinor >= 4);
+	if (!core && !checkExt2(glext, "GL_ARB_buffer_storage"))
+		return false;
+
+	CHECK_ADDRESS(NEL_PFNGLBUFFERSTORAGEPROC, glBufferStorage);
+
+	return true;
+}
+
+// *********************************
+static bool setupARBMultiBind(std::vector<const char *> &glext, sint versionMajor, sint versionMinor)
+{
+	H_AUTO_OGL(setupARBMultiBind);
+
+	// In the core since OpenGL 4.4, an extension before that. A context without it is
+	// a normal case, so its absence is not a warning.
+	bool core = (versionMajor > 4) || (versionMajor == 4 && versionMinor >= 4);
+	if (!core && !checkExt2(glext, "GL_ARB_multi_bind"))
+		return false;
+
+	CHECK_ADDRESS(NEL_PFNGLBINDBUFFERSRANGEPROC, glBindBuffersRange);
 
 	return true;
 }
@@ -661,12 +676,15 @@ bool	registerGlExtensions(CGlExtensions &ext)
 	const char	*nglVersion= (const char *)glGetString (GL_VERSION);
 	sint	a=0, b=0;
 
-	sscanf(nglVersion, "%d.%d", &a, &b);
+	// (for the log of the extensions)
+	ext.GLVersion = nglVersion ? nglVersion : "";
+	if (nglVersion)
+		sscanf(nglVersion, "%d.%d", &a, &b);
 	if ((a < 3) || ((a == 3) && (b < 3)))
 	{
-		nlinfo("OpenGL version is less than 3.3!");
-		nlinfo("Version string: %s",nglVersion);
-		nlassert(false);
+		// no assert: the display fails, so that the application can fall back to another driver
+		nlwarning("3D: The OpenGL3 driver needs OpenGL 3.3, the context has '%s'", nglVersion ? nglVersion : "no version");
+		return false;
 	}
 
 	nldebug("OpenGL version is OK");
@@ -713,12 +731,22 @@ bool	registerGlExtensions(CGlExtensions &ext)
 
 	// Check 3.30 Core
 	ext.GLCore = setupGLCore(glext);
+	if (!ext.GLCore)
+	{
+		// the context says 3.3 but misses functions of it: the display fails, the application can fall back
+		nlwarning("3D: The OpenGL 3.3 core functions are not all there, the OpenGL3 driver cannot be used");
+		return false;
+	}
 
 	// Check GL_ARB_separate_shader_objects
 	ext.ARBSeparateShaderObjects = setupARBSeparateShaderObjects(glext);
 
-	// Compressed textures, per format (S3TC on desktop, the EXT/ANGLE subsets on GLES/WebGL)
-	resolveCompressedTextureSupport(glext, ext);
+	// The OpenGL ES 3.00 shading language (#version 300 es) is in the core since OpenGL 4.3, an
+	// extension before that. A context of an older version may well give more than it is asked for.
+	ext.ARBES3Compatibility = (a > 4) || (a == 4 && b >= 3) || checkExt2(glext, "GL_ARB_ES3_compatibility");
+
+	// Compression S3TC
+	ext.EXTTextureCompressionS3TC = setupEXTTextureCompressionS3TC(glext);
 
 	// Check GL_EXT_texture_filter_anisotropic
 	ext.EXTTextureFilterAnisotropic = setupEXTTextureFilterAnisotropic(glext);
@@ -732,8 +760,11 @@ bool	registerGlExtensions(CGlExtensions &ext)
 	// Check GL_AMD_pinned_memory
 	ext.AMDPinnedMemory = false; // setupAMDPinnedMemory(glext); // TODO: Proper frame sync check
 
-	// Check GL_ARB_invalidate_subdata (GL 4.3 core; optional on GL 3.3)
-	ext.ARBInvalidateSubdata = setupARBInvalidateSubdata(glext);
+	// Check GL_ARB_buffer_storage
+	ext.ARBBufferStorage = setupARBBufferStorage(glext, a, b);
+
+	// Check GL_ARB_multi_bind
+	ext.ARBMultiBind = setupARBMultiBind(glext, a, b);
 
 	// Memory info extensions
 	ext.NVXGPUMemoryInfo = setupNVXGPUMemoryInfo(glext);
@@ -942,9 +973,11 @@ bool	registerGlExtensions(CGlExtensions &ext)
 	// SSO not available in GLES 3.0 core
 	ext.ARBSeparateShaderObjects = false;
 
-	// Compressed textures are NOT part of ES 3.0 core: resolve whichever subset this
-	// implementation advertises (EXT_texture_compression_dxt1, ANGLE_texture_compression_dxt*).
-	// The resolver runs once the extension list below has been read.
+	// The shading language of the linked programs is the one of the context
+	ext.ARBES3Compatibility = true;
+
+	// S3TC may be available as extension on some ES implementations
+	ext.EXTTextureCompressionS3TC = false;
 
 	// Check for anisotropic filtering extension
 	std::vector<const char *> glext;
@@ -968,8 +1001,6 @@ bool	registerGlExtensions(CGlExtensions &ext)
 		DebugLog->displayRaw("\n");
 	}
 
-	resolveCompressedTextureSupport(glext, ext);
-
 	ext.EXTTextureFilterAnisotropic = checkExt2(glext, "GL_EXT_texture_filter_anisotropic");
 	if (ext.EXTTextureFilterAnisotropic)
 	{
@@ -991,6 +1022,64 @@ bool	registerGlExtensions(CGlExtensions &ext)
 }
 
 #endif // USE_OPENGLES3
+
+// ***************************************************************************
+NEL_PFNGLDEBUGMESSAGECALLBACKPROC nglDebugMessageCallback = nullptr;
+NEL_PFNGLDEBUGMESSAGECONTROLPROC nglDebugMessageControl = nullptr;
+
+bool setupDebugOutput(bool &khrDebug)
+{
+	H_AUTO_OGL(setupDebugOutput);
+	khrDebug = true;
+	nglDebugMessageCallback = nullptr;
+	nglDebugMessageControl = nullptr;
+
+	std::vector<const char *> glext;
+	GLint numExt = 0;
+	glGetIntegerv(GL_NUM_EXTENSIONS, &numExt);
+	for (GLint i = 0; i < numExt; ++i)
+	{
+#ifdef USE_OPENGLES3
+		glext.push_back(reinterpret_cast<const char *>(glGetStringi(GL_EXTENSIONS, i)));
+#else
+		glext.push_back(reinterpret_cast<const char *>(nglGetStringi(GL_EXTENSIONS, i)));
+#endif
+	}
+
+#if defined(USE_OPENGLES3)
+#if NL3D_GL3_EGL
+	// an extension of OpenGL ES 3.0, its functions have the KHR suffix
+	if (checkExt2(glext, "GL_KHR_debug"))
+	{
+		nglDebugMessageCallback = (NEL_PFNGLDEBUGMESSAGECALLBACKPROC)eglGetProcAddress("glDebugMessageCallbackKHR");
+		nglDebugMessageControl = (NEL_PFNGLDEBUGMESSAGECONTROLPROC)eglGetProcAddress("glDebugMessageControlKHR");
+	}
+#endif
+#else
+	sint a = 0, b = 0;
+	sscanf((const char *)glGetString(GL_VERSION), "%d.%d", &a, &b);
+	if (a > 4 || (a == 4 && b >= 3) || checkExt2(glext, "GL_KHR_debug"))
+	{
+		nglDebugMessageCallback = (NEL_PFNGLDEBUGMESSAGECALLBACKPROC)nglGetProcAddress("glDebugMessageCallback");
+		nglDebugMessageControl = (NEL_PFNGLDEBUGMESSAGECONTROLPROC)nglGetProcAddress("glDebugMessageControl");
+	}
+	else if (checkExt2(glext, "GL_ARB_debug_output"))
+	{
+		// the same functions with an ARB suffix
+		khrDebug = false;
+		nglDebugMessageCallback = (NEL_PFNGLDEBUGMESSAGECALLBACKPROC)nglGetProcAddress("glDebugMessageCallbackARB");
+		nglDebugMessageControl = (NEL_PFNGLDEBUGMESSAGECONTROLPROC)nglGetProcAddress("glDebugMessageControlARB");
+	}
+#endif
+
+	if (!nglDebugMessageCallback || !nglDebugMessageControl)
+	{
+		nglDebugMessageCallback = nullptr;
+		nglDebugMessageControl = nullptr;
+		return false;
+	}
+	return true;
+}
 
 } // NLDRIVERGL3
 } // NL3D

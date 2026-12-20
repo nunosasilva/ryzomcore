@@ -46,6 +46,7 @@ CAsyncTextureManager::CTextureEntry::CTextureEntry()
 
 	Loaded= false;
 	UpLoaded= false;
+	InDriver= false;
 	CanHaveLOD= false;
 	BuildFromHLSManager= false;
 	HLSManagerTextId= -1;
@@ -63,21 +64,10 @@ void		CAsyncTextureManager::CTextureEntry::createCoarseBitmap()
 
 	// copy the bitmap.
 	CoarseBitmap= *Texture;
-	// Remove all mipmaps. The copy keeps whatever format the texture already has, on purpose:
-	//
-	// It used to call convertToType(CBitmap::DXTC1) here, under a TODO marker. That function has no
-	// DXTC1 case (it falls through to `return false`), and NeL has no DXTC *encoder* at all - only
-	// decompressDXT1/3/5 - so the call silently did nothing. Nothing needs it to succeed either:
-	// the only consumer, CLodCharacterTmpBitmap::build(), converts whatever it gets to RGBA and
-	// reads pixels generically (lod_character_manager.cpp:851-860). So the "conversion" was a
-	// memory optimisation that never happened, on a cold async path, for textures that ship as
-	// DDS (typically already DXTC3/5, i.e. at most 2x the memory of DXTC1).
-	//
-	// If that memory ever matters, the options are, in order of preference: a small encoder here
-	// next to the decoders (dependency-free), or vendoring stb_dxt.h (public domain, single header,
-	// C89). Do NOT pull squish into nel/misc: it is a tool-only dependency today
-	// (nel/tools/3d/s3tc_compressor_lib), and the runtime is deliberately dependency-free.
+	// remove all mipmaps, and convert to DXTC1 (if possible, ie if was DXTC5 or DXTC3 as example)
 	CoarseBitmap.releaseMipMaps();
+	// TODODO: conversion to DXTC1
+	CoarseBitmap.convertToType(CBitmap::DXTC1);
 
 	/* The CLod impostor texturing samples this copy with 8-bit shifts, so it must be at most
 		NL3D_CLOD_TMP_BITMAP_MAX_SIZE on each side. The mip levels skipped at load guarantee that for a
@@ -213,6 +203,15 @@ uint			CAsyncTextureManager::addTextureRef(const string &textNameNotLwr, CMeshBa
 		text->Texture= new CTextureFile;
 		// Do not allow degradation.
 		text->Texture->setAllowDegradation(false);
+		/* The driver texture is shared through its share name with the texture files of the instances in async
+			texture mode: that is how they get what is uploaded here (see CMeshBaseInstance::isAsyncTextureReady()).
+			It must not be shared with a texture file of the same name used the normal way (a static shape):
+			update() recreates the driver texture with the reduced version, and swaps the HDLod in and out.
+			So all of them are in the share group of this manager.
+			A file that is not DXTC with mipmaps is not uploaded at all (see uploadTexturePart()): the texture files
+			of the instances then stay out of the group, see isTextureInDriver().
+		*/
+		text->Texture->enableAsyncShareGroup(true);
 		// For Profiling
 		text->Texture->setTextureCategory(_TextureCategory);
 
@@ -372,6 +371,15 @@ bool			CAsyncTextureManager::isTextureUpLoaded(uint id) const
 
 
 // ***************************************************************************
+bool			CAsyncTextureManager::isTextureInDriver(uint id) const
+{
+	nlassert(id<_TextureEntries.size());
+	nlassert(_TextureEntries[id]);
+	return _TextureEntries[id]->InDriver;
+}
+
+
+// ***************************************************************************
 const NLMISC::CBitmap	*CAsyncTextureManager::getCoarseBitmap(uint id) const
 {
 	if(id>=_TextureEntries.size())
@@ -412,6 +420,8 @@ void			CAsyncTextureManager::update(IDriver *pDriver)
 				CTextureEntry	*textEntry= static_cast<CTextureEntry*>(_CurrentUploadTexture);
 				// If we are here, the texture is finally entirely uploaded. Compile it!
 				textEntry->UpLoaded= true;
+				// uploadTexturePart() puts in the driver only a DXTC texture with mipmaps (NB: still in memory here)
+				textEntry->InDriver= validDXTCMipMap(pText);
 				// Can Have lod if texture is DXTC and have mipMaps! Also disalbe if system disable it
 				textEntry->CanHaveLOD= validDXTCMipMap(pText) && _BaseLodLevel>_MaxLodLevel;
 				// compute the size it takes in VRAM
@@ -510,50 +520,21 @@ bool			CAsyncTextureManager::uploadTexturePart(ITexture *pText, IDriver *pDriver
 		}
 		else
 		{
-			// Create the texture only and do not upload anything.
-			//
-			// The legacy path passed bMustRecreateSharedTexture=true to force
-			// an image with this async entry's (coarse) size. That destroys a
-			// live shared image (the full shape/material image other objects
-			// sample) and swaps in the coarse one before it is streamed: the
-			// widespread partial/black-texture artifact. Drivers that track
-			// shared image state keep the live image instead:
-			//  - complete: nothing to stream, use it as is;
-			//  - partial and compatible: stream the mips into it in place;
-			//  - partial and incompatible: refuse to stream, never replace it;
-			//  - no image: create it, then stream below.
+			// Create the texture only and do not upload anything
 			bool isRel = pText->getReleasable ();
 			pText->setReleasable (false);
 			bool isAllUploaded = false;
-			const bool sharedStreaming = pDriver->supportsSharedImageStreaming();
-			const bool setupOk = sharedStreaming
-				? pDriver->setupTextureEx (*pText, false, isAllUploaded, false)
-				: pDriver->setupTextureEx (*pText, false, isAllUploaded, true);
+			/* Even if the shared texture is still referenced and so still exist in driver, we MUST recreate with good size
+				the texture. This is important for Texture Memory Load Balancing
+				(this may means that it is still used by an instance in async texture mode that referenced a
+				texture entry deleted since; the share group keeps the texture files used the normal way out of it)
+				Hence: bMustRecreateSharedTexture==true
+			*/
+			pDriver->setupTextureEx (*pText, false, isAllUploaded, true);
 			pText->setReleasable (isRel);
-
-			// The image is complete (possibly created by another owner): use it.
+			// if the texture is already uploaded, abort partial uploading.
 			if (isAllUploaded)
 				return true;
-
-			if (sharedStreaming && !setupOk)
-			{
-				if (!pDriver->isTextureSharedPartial(*pText))
-				{
-					nlwarning("AsyncTexture: setupTextureEx failed for '%s'", pText->getShareName().c_str());
-					return false;
-				}
-				if (!pDriver->isTextureSharedCompatible(*pText))
-				{
-					// Another owner has a live image with a different
-					// representation (typically the full shape image while this
-					// entry is a coarse LOD). Streaming into it would corrupt
-					// that image; replacing it would corrupt every other user.
-					nlwarning("AsyncTexture: not streaming '%s': existing shared image has a different representation",
-						pText->getShareName().c_str());
-					return true;
-				}
-				// Compatible and partially streamed: fill it in place below.
-			}
 		}
 	}
 
@@ -607,8 +588,6 @@ bool			CAsyncTextureManager::uploadTexturePart(ITexture *pText, IDriver *pDriver
 			return false;
 	}
 
-	// Every mip is in the image: sharing shapes no longer need to wait.
-	pDriver->markTextureFullyUploaded(*pText);
 	return true;
 }
 

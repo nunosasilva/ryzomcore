@@ -22,6 +22,8 @@
 
 #include <sstream>
 
+
+
 #include <nel/misc/command.h>
 #include <nel/misc/base64.h>
 
@@ -61,10 +63,15 @@ void	logChatDirChanged(IVariable &var)
 	//IOS->getChatManager().resetChatLog();
 }
 
+// clang-format off
 CVariable<bool>			VerboseChatManagement("ios","VerboseChatManagement", "Set verbosity for chat management", false, 0, true);
 CVariable<std::string>	LogChatDirectory("ios", "LogChatDirectory", "Log Chat directory (default, unset is SaveFiles service directory", "", 0, true, logChatDirChanged);
 CVariable<bool>			ForceFarChat("ios","ForceFarChat", "Force the use of SU to dispatch chat", false, 0, true);
 CVariable<bool>			EnableDeepL("ios","EnableDeepL", "Enable DeepL auto-translation system", false, 0, true);
+CVariable<uint32>		ChatLineBurst("ios", "ChatLineBurst", "Chat lines, tells and custom emotes a player can send at once, before ChatLineInterval applies (0: no limit)", 6, 0, true);
+CVariable<uint32>		ChatLineInterval("ios", "ChatLineInterval", "Time in ms after which a player who used up ChatLineBurst can send one more line (0: no limit)", 1000, 0, true);
+// clang-format on
+
 
 typedef NLMISC::CTwinMap<TChanID, string> TChanTwinMap;
 TChanTwinMap 	_ChanNames;
@@ -107,13 +114,11 @@ static std::string tellName(const std::string &name, const std::string &other)
 //	isTellParticipant
 //
 //-----------------------------------------------
-static bool isTellParticipant(const CChatManager::CMessageHistoryEntry &original, const CEntityId &character,
-	const std::string &name)
+static bool isTellParticipant(const CChatManager::CMessageHistoryEntry &original, const CEntityId &character, const std::string &name)
 {
 	// Who sent or received the tell in game is known by id.
 	const bool inGame = character != CEntityId::Unknown;
-	if (inGame && (original.Message.SenderId == character ||
-		original.Receivers.find(character) != original.Receivers.end()))
+	if (inGame && (original.Message.SenderId == character || original.Receivers.find(character) != original.Receivers.end()))
 		return true;
 	const std::string sender = original.Message.SenderName.toUtf8();
 	const std::string receiver = original.Channel.substr(5);
@@ -123,6 +128,37 @@ static bool isTellParticipant(const CChatManager::CMessageHistoryEntry &original
 	// The sender's own line makes him a receiver too.
 	const bool receiverKnown = inGame && original.Receivers.size() > original.Receivers.count(original.Message.SenderId);
 	return (!senderKnown && name == tellName(sender, receiver)) || (!receiverKnown && name == tellName(receiver, sender));
+}
+
+//-----------------------------------------------
+//	isLanguagePrefix
+//
+//-----------------------------------------------
+// True when text holds ":xx:" at pos, xx being a language code of the string manager.
+// An emoji name of two characters (":+1:", ":ok:") is no language prefix.
+template <class T> static bool isLanguagePrefix(const T &text, typename T::size_type pos)
+{
+	if (pos + 3 >= text.size() || text[pos] != ':' || text[pos + 3] != ':' ||
+		text[pos + 1] > 127 || text[pos + 2] > 127)
+		return false;
+	std::string code;
+	code += (char)text[pos + 1];
+	code += (char)text[pos + 2];
+	for (uint i = 0; i < CStringManager::NB_LANGUAGES; ++i)
+		if (SM->getLanguageCodeString((CStringManager::TLanguages)i) == code)
+			return true;
+	return false;
+}
+
+//-----------------------------------------------
+//	routedLanguage
+//
+//-----------------------------------------------
+// Language of the prefix of a message of the bridge that players of its language get untranslated.
+// A language the game does not have is routed like "wk": to nobody, the players get its translations.
+static std::string routedLanguage(const std::string &language)
+{
+	return isLanguagePrefix(":" + language + ":", 0) ? language : std::string("wk");
 }
 
 //-----------------------------------------------
@@ -141,14 +177,12 @@ namespace
 	class CSharedMessageScope
 	{
 	public:
-		CSharedMessageScope(const CChatMessage *&target, const CChatMessage &message)
-		: _Target(target), _Previous(target)
+		CSharedMessageScope(const CChatMessage *&target, const CChatMessage &message) : _Target(target), _Previous(target)
 		{
 			_Target = &message;
 		}
 
-		CSharedMessageScope(const CChatMessage *&target, const CChatMessage *message)
-		: _Target(target), _Previous(target)
+		CSharedMessageScope(const CChatMessage *&target, const CChatMessage *message) : _Target(target), _Previous(target)
 		{
 			if (message)
 				_Target = message;
@@ -180,8 +214,7 @@ static void prepareMessageItems(std::vector<CChatMessagePart> &parts, const TDat
 		CChatMessageItem &item = it->ItemValue;
 		if (!item.NamePhraseId.empty())
 		{
-			item.NameId = STRING_MANAGER::sendStringToClient(receiver, item.NamePhraseId,
-				TVectorParamCheck(), &IosLocalSender);
+			item.NameId = STRING_MANAGER::sendStringToClient(receiver, item.NamePhraseId, TVectorParamCheck(), &IosLocalSender);
 		}
 		else if (!item.Name.empty())
 		{
@@ -201,18 +234,14 @@ static void prepareMessageItems(std::vector<CChatMessagePart> &parts, const TDat
 //	appendMessageTrailer
 //
 //-----------------------------------------------
-static void appendMessageTrailer(CBitMemStream &stream, const CChatMessage &source,
-	const ucstring &displayText, const CCharacterInfos &receiver, bool ownTell = false,
-	const ucstring &tellTarget = ucstring(), bool noBubble = false,
-	const ucstring &visibleSender = ucstring())
+static void appendMessageTrailer(CBitMemStream &stream, const CChatMessage &source, const ucstring &displayText, const CCharacterInfos &receiver, bool ownTell = false, const ucstring &tellTarget = ucstring(), bool noBubble = false, const ucstring &visibleSender = ucstring())
 {
 	CChatMessageTrailer trailer;
 	trailer.OwnTell = ownTell;
 	trailer.TellTarget = tellTarget;
 	trailer.Message = source;
 	trailer.Message.NoBubble = source.NoBubble || noBubble;
-	if (!source.Quote.MessageId.empty() &&
-		!IOS->getChatManager().canReceiveQuote(source.Quote.MessageId, receiver.EntityId))
+	if (!source.Quote.MessageId.empty() && !IOS->getChatManager().canReceiveQuote(source.Quote.MessageId, receiver.EntityId))
 		trailer.Message.Quote = CChatMessageQuote();
 	if (!visibleSender.empty())
 		trailer.Message.SenderName = visibleSender;
@@ -225,9 +254,7 @@ static void appendMessageTrailer(CBitMemStream &stream, const CChatMessage &sour
 	prepareMessageItems(trailer.Message.Quote.Parts, receiver.DataSetIndex);
 	// Keep Parts as the quote source; TranslatedParts carries recipient text
 	// changed by legacy control prefixes when no translation payload exists.
-	if (trailer.Message.TranslationLanguage.empty() && trailer.Message.TranslatedParts.empty() &&
-		trailer.Message.Parts.size() == 1 && trailer.Message.Parts[0].Type == CChatMessagePart::Text &&
-		!cleanDisplayText.empty() && trailer.Message.Parts[0].TextValue != cleanDisplayText)
+	if (trailer.Message.TranslationLanguage.empty() && trailer.Message.TranslatedParts.empty() && trailer.Message.Parts.size() == 1 && trailer.Message.Parts[0].Type == CChatMessagePart::Text && !cleanDisplayText.empty() && trailer.Message.Parts[0].TextValue != cleanDisplayText)
 	{
 		CChatMessagePart displayPart = trailer.Message.Parts[0];
 		displayPart.TextValue = cleanDisplayText;
@@ -255,8 +282,7 @@ static ucstring sharedMessageLogText(const std::vector<CChatMessagePart> &parts,
 			if (!item.Name.empty())
 				text += item.Name;
 			else
-				text += ucstring::makeFromUtf8("[item:" + (item.NamePhraseId.empty() ?
-					item.SheetId.toString() : item.NamePhraseId) + "]");
+				text += ucstring::makeFromUtf8("[item:" + (item.NamePhraseId.empty() ? item.SheetId.toString() : item.NamePhraseId) + "]");
 		}
 		else if (it->Type == CChatMessagePart::Phrase)
 		{
@@ -269,8 +295,7 @@ static ucstring sharedMessageLogText(const std::vector<CChatMessagePart> &parts,
 		else if (it->Type == CChatMessagePart::Position)
 		{
 			const CChatMessagePosition &position = it->PositionValue;
-			text += position.Kind == CChatMessagePosition::UserLandMark ? position.FlagName :
-				SM->getString(places.getStringId(toLowerAscii(position.Place), "name"));
+			text += position.Kind == CChatMessagePosition::UserLandMark ? position.FlagName : SM->getString(places.getStringId(toLowerAscii(position.Place), "name"));
 		}
 		else if (it->Type == CChatMessagePart::Macro)
 			text += ucstring::makeFromUtf8(it->MacroValue.Name);
@@ -297,12 +322,10 @@ static ucstring sharedMessageDisplayText(const CChatMessage &message)
 {
 	if (message.TranslatedParts.empty())
 		return sharedMessageLogText(message);
-	ucstring translated = sharedMessageLogText(message.TranslatedParts,
-		message.TranslationLanguage.empty() ? message.SourceLanguage : message.TranslationLanguage);
+	ucstring translated = sharedMessageLogText(message.TranslatedParts, message.TranslationLanguage.empty() ? message.SourceLanguage : message.TranslationLanguage);
 	if (message.TranslationLanguage.empty() || message.SourceLanguage.size() != 2)
 		return translated;
-	return ucstring("{:") + ucstring(message.SourceLanguage) + ucstring(":") +
-		sharedMessageLogText(message) + ucstring("}@{ ") + translated;
+	return ucstring("{:") + ucstring(message.SourceLanguage) + ucstring(":") + sharedMessageLogText(message) + ucstring("}@{ ") + translated;
 }
 
 //-----------------------------------------------
@@ -333,19 +356,16 @@ static ucstring sharedMessageDeliveryText(const CChatMessage &message)
 //	forwardedSharedMessage
 //
 //-----------------------------------------------
-static CChatMessage forwardedSharedMessage(const CChatMessage &source, ucstring visibleText,
-	const std::string &deliveryLanguage, bool noBubble = false)
+static CChatMessage forwardedSharedMessage(const CChatMessage &source, ucstring visibleText, const std::string &deliveryLanguage, bool noBubble = false)
 {
 	CChatMessage forwarded = source;
 	CHAT_MESSAGE::stripNoBubble(forwarded);
 	if (CHAT_MESSAGE::stripNoBubble(visibleText) || noBubble)
 		forwarded.NoBubble = true;
-	if (forwarded.Parts.size() == 1 && forwarded.Parts[0].Type == CChatMessagePart::Text &&
-		forwarded.TranslatedParts.empty())
+	if (forwarded.Parts.size() == 1 && forwarded.Parts[0].Type == CChatMessagePart::Text && forwarded.TranslatedParts.empty())
 	{
 		ucstring::size_type end = visibleText.find(ucstring("}@{"));
-		if (visibleText.size() >= 8 && visibleText.substr(0, 2) == ucstring("{:") &&
-			visibleText[4] == ':' && end != ucstring::npos && end >= 5)
+		if (visibleText.size() >= 8 && visibleText.substr(0, 2) == ucstring("{:") && visibleText[4] == ':' && end != ucstring::npos && end >= 5)
 		{
 			forwarded.SourceLanguage = visibleText.substr(2, 2).toString();
 			forwarded.Parts[0].TextValue = visibleText.substr(5, end - 5);
@@ -365,16 +385,14 @@ static CChatMessage forwardedSharedMessage(const CChatMessage &source, ucstring 
 //	getMentionCanonicalName
 //
 //-----------------------------------------------
-static bool getMentionCanonicalName(const std::string &token, uint32 homeSessionId,
-	std::string &canonical, TSessionId &session)
+static bool getMentionCanonicalName(const std::string &token, uint32 homeSessionId, std::string &canonical, TSessionId &session)
 {
 	CShardNames &shards = CShardNames::getInstance();
 	const std::string::size_type dot = token.find('.'), open = token.find('(');
 	if (dot != std::string::npos || open != std::string::npos)
 	{
 		const bool fullName = open != std::string::npos;
-		if ((fullName && (token[token.size() - 1] != ')' || token.find('(', open + 1) != std::string::npos)) ||
-			(!fullName && (dot == 0 || dot + 1 == token.size() || token.find('.', dot + 1) != std::string::npos)))
+		if ((fullName && (token[token.size() - 1] != ')' || token.find('(', open + 1) != std::string::npos)) || (!fullName && (dot == 0 || dot + 1 == token.size() || token.find('.', dot + 1) != std::string::npos)))
 			return false;
 		const std::string shard = fullName ? token.substr(open + 1, token.size() - open - 2) : token.substr(0, dot);
 		uint matches = 0;
@@ -402,17 +420,16 @@ static CCharacterInfos *findMentionPlayer(const std::string &token, uint32 homeS
 	std::string canonical;
 	TSessionId session;
 	if (!getMentionCanonicalName(token, homeSessionId, canonical, session))
-		return NULL;
-	CCharacterInfos *found = NULL;
+		return nullptr;
+	CCharacterInfos *found = nullptr;
 	CInputOutputService::TIdToInfos &players = IOS->getCharInfosCont();
 	for (CInputOutputService::TIdToInfos::iterator it = players.begin(); it != players.end(); ++it)
 	{
 		CCharacterInfos *player = it->second;
-		if (player && player->EntityId.getType() == RYZOMID::player && player->HomeSessionId == session &&
-			compareCaseInsensitive(player->ShortName.toUtf8(), canonical) == 0)
+		if (player && player->EntityId.getType() == RYZOMID::player && player->HomeSessionId == session && compareCaseInsensitive(player->ShortName.toUtf8(), canonical) == 0)
 		{
 			if (found)
-				return NULL;
+				return nullptr;
 			found = player;
 		}
 	}
@@ -473,8 +490,7 @@ static void resolveChatMentions(CChatMessage &message)
 //	prepareSharedMessage
 //
 //-----------------------------------------------
-static bool prepareSharedMessage(const TDataSetRow &sender, CChatMessage &message, bool bypassTranslation = false,
-	CChatGroup::TGroupType group = CChatGroup::nbChatMode)
+static bool prepareSharedMessage(const TDataSetRow &sender, CChatMessage &message, bool bypassTranslation = false, CChatGroup::TGroupType group = CChatGroup::nbChatMode)
 {
 	CCharacterInfos *infos = IOS->getCharInfos(TheDataset.getEntityId(sender));
 	if (!infos || !message.isValid())
@@ -494,8 +510,7 @@ static bool prepareSharedMessage(const TDataSetRow &sender, CChatMessage &messag
 			it->PositionValue.Timestamp = message.Timestamp;
 		}
 	}
-	message.AllowTranslation = EnableDeepL && !bypassTranslation && !CHAT_MESSAGE::isReaction(message) &&
-		!IOS->getChatManager().getClient(sender).dontSendTranslation(message.SourceLanguage);
+	message.AllowTranslation = EnableDeepL && !bypassTranslation && !CHAT_MESSAGE::isReaction(message) && !IOS->getChatManager().getClient(sender).dontSendTranslation(message.SourceLanguage);
 	message.TranslatedParts.clear();
 	message.MentionHomeSessionId = infos->HomeSessionId.asInt();
 	message.ResolveMentions = true;
@@ -503,10 +518,7 @@ static bool prepareSharedMessage(const TDataSetRow &sender, CChatMessage &messag
 	std::vector<CChatMessageMention>::iterator mention = message.Mentions.begin();
 	while (mention != message.Mentions.end())
 	{
-		const bool allowed = (mention->Scope == CChatMessageMention::Team && group == CChatGroup::team) ||
-			(mention->Scope == CChatMessageMention::Guild && group == CChatGroup::guild) ||
-			(mention->Scope == CChatMessageMention::All &&
-				group != CChatGroup::tell && group != CChatGroup::nbChatMode);
+		const bool allowed = (mention->Scope == CChatMessageMention::Team && group == CChatGroup::team) || (mention->Scope == CChatMessageMention::Guild && group == CChatGroup::guild) || (mention->Scope == CChatMessageMention::All && group != CChatGroup::tell && group != CChatGroup::nbChatMode);
 		mention = allowed ? mention + 1 : message.Mentions.erase(mention);
 	}
 	resolveChatMentions(message);
@@ -536,8 +548,7 @@ static bool readTranslatedPartLength(const std::string &translatedParts, std::st
 {
 	length = 0;
 	const std::string::size_type first = offset;
-	while (offset < translatedParts.size() && translatedParts[offset] >= '0' &&
-		translatedParts[offset] <= '9')
+	while (offset < translatedParts.size() && translatedParts[offset] >= '0' && translatedParts[offset] <= '9')
 	{
 		const uint32 digit = translatedParts[offset++] - '0';
 		if (length > (CHAT_MESSAGE::MaxSerializedSize - digit) / 10)
@@ -550,7 +561,8 @@ static bool readTranslatedPartLength(const std::string &translatedParts, std::st
 	return true;
 }
 
-CChatManager::CChatManager () : _Log(CLog::LOG_INFO), _SharedMessage(NULL)
+
+CChatManager::CChatManager () : _Log(CLog::LOG_INFO), _SharedMessage(nullptr)
 {
 	_Log.addDisplayer(&_Displayer);
 }
@@ -562,7 +574,7 @@ CChatManager::CChatManager () : _Log(CLog::LOG_INFO), _SharedMessage(NULL)
 CChatManager::CMessageHistoryEntry *CChatManager::findMessage(const std::string &messageId)
 {
 	std::map<std::string, CMessageHistoryEntry>::iterator it = _MessageHistory.find(messageId);
-	return it == _MessageHistory.end() ? NULL : &it->second;
+	return it == _MessageHistory.end() ? nullptr : &it->second;
 }
 
 //-----------------------------------------------
@@ -571,9 +583,9 @@ CChatManager::CMessageHistoryEntry *CChatManager::findMessage(const std::string 
 //-----------------------------------------------
 CChatManager::CMessageHistoryEntry *CChatManager::rememberMessage(const CChatMessage &message)
 {
-	// Reactions are neither quoted nor exported.
-	if (message.MessageId.empty() || CHAT_MESSAGE::isReaction(message))
-		return NULL;
+	// Reactions and revisions are neither quoted nor exported.
+	if (message.MessageId.empty() || CHAT_MESSAGE::isReaction(message) || CHAT_MESSAGE::isRevision(message))
+		return nullptr;
 	CMessageHistoryEntry *existing = findMessage(message.MessageId);
 	if (existing)
 		return existing;
@@ -582,8 +594,7 @@ CChatManager::CMessageHistoryEntry *CChatManager::rememberMessage(const CChatMes
 	{
 		const std::string &oldestId = _MessageHistoryOrder.front();
 		CMessageHistoryEntry *oldest = findMessage(oldestId);
-		if (oldest && _MessageHistoryOrder.size() < MaxChatHistoryEntries &&
-			(now <= oldest->Message.Timestamp || now - oldest->Message.Timestamp <= ChatHistoryLifetimeSeconds))
+		if (oldest && _MessageHistoryOrder.size() < MaxChatHistoryEntries && (now <= oldest->Message.Timestamp || now - oldest->Message.Timestamp <= ChatHistoryLifetimeSeconds))
 			break;
 		if (oldest && !oldest->ExternalId.empty())
 		{
@@ -604,8 +615,7 @@ CChatManager::CMessageHistoryEntry *CChatManager::rememberMessage(const CChatMes
 //	resolveQuote
 //
 //-----------------------------------------------
-bool CChatManager::resolveQuote(CChatMessage &message, const std::string &channel,
-	const CEntityId &sender, const std::string &receiver)
+bool CChatManager::resolveQuote(CChatMessage &message, const std::string &channel, const CEntityId &sender, const std::string &receiver)
 {
 	const std::string quotedId = message.Quote.MessageId;
 	message.Quote = CChatMessageQuote();
@@ -628,10 +638,7 @@ bool CChatManager::resolveQuote(CChatMessage &message, const std::string &channe
 		// A message from the bridge needs its receiver in game.
 		if (!author && !target)
 			return false;
-		if (!isTellParticipant(*original, sender,
-				tellName(author ? author->ShortName.toUtf8() : message.SenderName.toUtf8(), receiver)) ||
-			!isTellParticipant(*original, target ? target->EntityId : CEntityId::Unknown,
-				tellName(receiver, std::string())))
+		if (!isTellParticipant(*original, sender, tellName(author ? author->ShortName.toUtf8() : message.SenderName.toUtf8(), receiver)) || !isTellParticipant(*original, target ? target->EntityId : CEntityId::Unknown, tellName(receiver, std::string())))
 			return false;
 	}
 	else if (original->Channel != channel && !(channel == "say" && original->Channel == "arround"))
@@ -640,9 +647,7 @@ bool CChatManager::resolveQuote(CChatMessage &message, const std::string &channe
 	message.Quote.MessageId = original->Message.MessageId;
 	message.Quote.SenderId = original->Message.SenderId;
 	message.Quote.SenderName = original->Message.SenderName;
-	if (original->Message.SenderId == CEntityId::Unknown &&
-		original->ExternalId.compare(0, 6, "zulip:") == 0 &&
-		!message.Quote.SenderName.empty() && message.Quote.SenderName[0] != '~')
+	if (original->Message.SenderId == CEntityId::Unknown && original->ExternalId.compare(0, 6, "zulip:") == 0 && !message.Quote.SenderName.empty() && message.Quote.SenderName[0] != '~')
 		message.Quote.SenderName = ucstring("~") + message.Quote.SenderName;
 	message.Quote.Timestamp = original->Message.Timestamp;
 	message.Quote.Parts = original->Message.Parts;
@@ -653,8 +658,7 @@ bool CChatManager::resolveQuote(CChatMessage &message, const std::string &channe
 //	resolveReaction
 //
 //-----------------------------------------------
-bool CChatManager::resolveReaction(const CChatMessage &message, const std::string &channel,
-	const CEntityId &sender, const std::string &receiver)
+bool CChatManager::resolveReaction(const CChatMessage &message, const std::string &channel, const CEntityId &sender, const std::string &receiver)
 {
 	if (!CHAT_MESSAGE::isReaction(message))
 		return true;
@@ -679,14 +683,11 @@ bool CChatManager::canReceiveQuote(const std::string &messageId, const CEntityId
 	if (original->Channel.compare(0, 5, "tell:") == 0)
 	{
 		CCharacterInfos *infos = IOS->getCharInfos(receiver);
-		return isTellParticipant(*original, receiver,
-			infos ? tellName(infos->ShortName.toUtf8(), std::string()) : std::string());
+		return isTellParticipant(*original, receiver, infos ? tellName(infos->ShortName.toUtf8(), std::string()) : std::string());
 	}
-	if (original->Message.SenderId == receiver ||
-		original->Receivers.find(receiver) != original->Receivers.end())
+	if (original->Message.SenderId == receiver || original->Receivers.find(receiver) != original->Receivers.end())
 		return true;
-	return original->Channel == "universe" || original->Channel == "say" ||
-		original->Channel == "shout" || original->Channel == "arround";
+	return original->Channel == "universe" || original->Channel == "say" || original->Channel == "shout" || original->Channel == "arround";
 }
 
 //-----------------------------------------------
@@ -695,8 +696,7 @@ bool CChatManager::canReceiveQuote(const std::string &messageId, const CEntityId
 //-----------------------------------------------
 void CChatManager::recordSharedReceiver(const CEntityId &receiver, CChatGroup::TGroupType chatMode)
 {
-	if (chatMode == CChatGroup::universe || chatMode == CChatGroup::say ||
-		chatMode == CChatGroup::shout || chatMode == CChatGroup::arround)
+	if (chatMode == CChatGroup::universe || chatMode == CChatGroup::say || chatMode == CChatGroup::shout || chatMode == CChatGroup::arround)
 		return;
 	if (_SharedMessage && receiver.getType() == RYZOMID::player)
 	{
@@ -710,8 +710,7 @@ void CChatManager::recordSharedReceiver(const CEntityId &receiver, CChatGroup::T
 //	logSharedMessage
 //
 //-----------------------------------------------
-void CChatManager::logSharedMessage(const CChatMessage &message, const std::string &channel,
-	const std::string &language)
+void CChatManager::logSharedMessage(const CChatMessage &message, const std::string &channel, const std::string &language)
 {
 	if (CHAT_MESSAGE::isReaction(message))
 	{
@@ -720,14 +719,15 @@ void CChatManager::logSharedMessage(const CChatMessage &message, const std::stri
 			return;
 		_ExportedReaction = message.MessageId;
 		const CChatMessageReaction &reaction = message.Parts[0].ReactionValue;
-		_Log.displayNL("chat_reaction|1|%s|%s|%s|%s|%s", base64::encode(channel).c_str(),
-			base64::encode(IOS->getRocketName(message.SenderName)).c_str(), reaction.MessageId.c_str(),
-			base64::encode(reaction.Emoji).c_str(), reaction.Remove ? "remove" : "add");
+		_Log.displayNL("chat_reaction|1|%s|%s|%s|%s|%s", base64::encode(channel).c_str(), base64::encode(IOS->getRocketName(message.SenderName)).c_str(), reaction.MessageId.c_str(), base64::encode(reaction.Emoji).c_str(), reaction.Remove ? "remove" : "add");
 		return;
 	}
+	// Revisions come from the bridge.
+	if (CHAT_MESSAGE::isRevision(message))
+		return;
 	// A dropped tell is quoted to nobody but its sender. Looked up before this message is remembered,
 	// which can push the quoted one out of the history.
-	const CMessageHistoryEntry *quoted = message.Quote.MessageId.empty() ? NULL : findMessage(message.Quote.MessageId);
+	const CMessageHistoryEntry *quoted = message.Quote.MessageId.empty() ? nullptr : findMessage(message.Quote.MessageId);
 	const bool quoteDropped = quoted && quoted->Dropped;
 	CMessageHistoryEntry *entry = rememberMessage(message);
 	if (!entry || entry->Exported)
@@ -745,17 +745,9 @@ void CChatManager::logSharedMessage(const CChatMessage &message, const std::stri
 		const CChatMessagePart &part = message.Parts[i];
 		const ucstring partText = sharedMessageLogText(std::vector<CChatMessagePart>(1, part), message.SourceLanguage);
 		if (exportParts)
-			parts += toString("part|%u|%s|%s\n", i,
-				part.Type == CChatMessagePart::Text ? "text" : "reference",
-				base64::encode(partText.toUtf8()).c_str());
+			parts += toString("part|%u|%s|%s\n", i, part.Type == CChatMessagePart::Text ? "text" : "reference", base64::encode(partText.toUtf8()).c_str());
 	}
-	_Log.displayNL("chat_meta|1|%s|%s|%s|%s|%s|%u|%s|%s|%s|%s|%s|%s",
-		base64::encode(channel).c_str(), base64::encode(IOS->getRocketName(message.SenderName)).c_str(),
-		language.c_str(), message.AllowTranslation ? "*" : language.c_str(), message.MessageId.c_str(),
-		message.Timestamp, message.SenderId.toString().c_str(),
-		quote.MessageId.c_str(), base64::encode(quote.SenderName.toUtf8()).c_str(),
-		base64::encode(quoteText).c_str(), base64::encode(text).c_str(),
-		base64::encode(parts).c_str());
+	_Log.displayNL("chat_meta|1|%s|%s|%s|%s|%s|%u|%s|%s|%s|%s|%s|%s", base64::encode(channel).c_str(), base64::encode(IOS->getRocketName(message.SenderName)).c_str(), language.c_str(), message.AllowTranslation ? "*" : language.c_str(), message.MessageId.c_str(), message.Timestamp, message.SenderId.toString().c_str(), quote.MessageId.c_str(), base64::encode(quote.SenderName.toUtf8()).c_str(), base64::encode(quoteText).c_str(), base64::encode(text).c_str(), base64::encode(parts).c_str());
 }
 
 
@@ -857,6 +849,7 @@ void CChatManager::addMutedUser( const NLMISC::CEntityId &eid )
 #ifdef HAVE_MEMCACHED
 	CMemC::setWithIndex("Shard-Command", toString("addMutedUser:%d", eid.getShortId()));
 #endif
+
 	_MutedUsers.insert( eid );
 }
 
@@ -865,6 +858,7 @@ void CChatManager::removeMutedUser( const NLMISC::CEntityId &eid )
 #ifdef HAVE_MEMCACHED
 	CMemC::setWithIndex("Shard-Command", toString("removeMutedUser:%d", eid.getShortId()));
 #endif
+
 	_MutedUsers.erase( eid );
 }
 
@@ -1072,6 +1066,35 @@ void CChatManager::removeGroup( TGroupId gId )
 			else
 				_GroupNames.erase(itGrp->second.GroupName);
 		}
+
+		// The members leave the group with it, as in removeFromGroup. The id can be given to a new group
+		// (team ids are reused): a member that kept it could talk in that one.
+		const CChatGroup &chatGrp = itGrp->second;
+		CChatGroup::TMemberCont::const_iterator itM;
+		for (itM = chatGrp.Members.begin(); itM != chatGrp.Members.end(); ++itM)
+		{
+			TClientInfoCont::iterator itCl = _Clients.find(*itM);
+			if (itCl == _Clients.end())
+			{
+				nlwarning("CChatManager::removeGroup : member %s:%x of the group %s is unknown",
+				    TheDataset.getEntityId(*itM).toString().c_str(),
+				    (*itM).getIndex(),
+				    gId.toString().c_str());
+				continue;
+			}
+
+			CChatClient *client = itCl->second;
+			client->unsubscribeInChatGroup(gId);
+
+			// a member that is already in another group of the same type keeps that one
+			if (chatGrp.Type == CChatGroup::team && client->getTeamChatGroup() == gId)
+				client->setTeamChatGroup(CEntityId::Unknown);
+			else if (chatGrp.Type == CChatGroup::guild && client->getGuildChatGroup() == gId)
+				client->setGuildChatGroup(CEntityId::Unknown);
+			else if (chatGrp.Type == CChatGroup::region && client->getRegionChatGroup() == gId)
+				client->setRegionChatGroup(CEntityId::Unknown);
+		}
+
 		_Groups.erase( itGrp );
 	}
 	else
@@ -1219,12 +1242,46 @@ CChatGroup& CChatManager::getGroup( const TGroupId& gId )
 } // getGroup //
 
 
+
+//-----------------------------------------------
+//	acceptChatLine
+//
+//-----------------------------------------------
+bool CChatManager::acceptChatLine(const TDataSetRow &sender)
+{
+	if (ChatLineBurst.get() == 0)
+		return true;
+
+	TClientInfoCont::iterator itCl = _Clients.find(sender);
+	if (itCl == _Clients.end())
+		return true; // chat and tell report an unknown sender
+
+	CEntityId eid = TheDataset.getEntityId(sender);
+	CCharacterInfos *ci = IOS->getCharInfos(eid);
+	if (ci != NULL && ci->HavePrivilege)
+		return true;
+
+	switch (itCl->second->takeChatLine(CTime::getLocalTime(), ChatLineBurst.get(), ChatLineInterval.get()))
+	{
+	case CChatClient::ChatLineAccepted:
+		return true;
+	case CChatClient::ChatLineFirstRefused: {
+		nlinfo("IOSCM: %s sends chat lines faster than %u at once and then one each %u ms, refused until it slows down", eid.toString().c_str(), ChatLineBurst.get(), ChatLineInterval.get());
+		uint32 phraseId = STRING_MANAGER::sendStringToClient(sender, "CHAT_TOO_FAST", TVectorParamCheck(), &IosLocalSender);
+		sendChat2Ex(CChatGroup::system, sender, phraseId);
+		return false;
+	}
+	default:
+		nldebug("IOSCM: %s sends chat lines too fast, line refused", eid.toString().c_str());
+		return false;
+	}
+}
+
 //-----------------------------------------------
 //	checkNeedDeeplize
 //
 //-----------------------------------------------
-void CChatManager::checkNeedDeeplize( const TDataSetRow& sender, const ucstring& ucstr, const string& senderLang,
-	string &langs, uint &nbrReceivers, bool controlPrefix, TGroupId grpId)
+void CChatManager::checkNeedDeeplize( const TDataSetRow& sender, const ucstring& ucstr, const string& senderLang, string &langs, uint &nbrReceivers, bool controlPrefix, TGroupId grpId)
 {
 	TClientInfoCont::iterator itCl = _Clients.find( sender );
 	CChatManager &cm = IOS->getChatManager();
@@ -1290,7 +1347,7 @@ void CChatManager::checkNeedDeeplize( const TDataSetRow& sender, const ucstring&
 
 			if (controlPrefix) // Sent directly when prefixed by '>', it's the anti-translation code
 			{
-				if (grpId == CEntityId::Unknown && ucstr.length() > 5 && ucstr[1] == ':' && ucstr[4] == ':') // check lang prefix only for chat()
+				if (grpId == CEntityId::Unknown && ucstr.length() > 5 && isLanguagePrefix(ucstr, 1)) // check lang prefix only for chat()
 				{
 					string usedLang = ucstr.toString().substr(2, 2);
 					if (usedLang == receiverLang && !client.dontReceiveTranslation(usedLang))
@@ -1336,8 +1393,7 @@ void CChatManager::checkNeedDeeplize( const TDataSetRow& sender, const ucstring&
 	{
 		if (controlPrefix) // direct, no translation
 			chatInGroup( grpId, ucstr.substr(1), sender );
-		else if (ucstr.length() > 5 && ucstr[1] == ':' && ucstr[4] == ':' &&
-			(!EnableDeepL || !_SharedMessage || _SharedMessage->Parts[0].Type == CChatMessagePart::Text)) // Already have filter
+		else if (ucstr.length() > 5 && isLanguagePrefix(ucstr, 1) && (!EnableDeepL || !_SharedMessage || _SharedMessage->Parts[0].Type == CChatMessagePart::Text)) // Already have filter
 			chatInGroup( grpId, ucstr, sender );
 		else
 			chatInGroup( grpId, ucstring(":"+senderLang+": ")+ucstr, sender ); // Need filter
@@ -1367,17 +1423,17 @@ void CChatManager::checkNeedDeeplize( const TDataSetRow& sender, const ucstring&
 //-----------------------------------------------
 void CChatManager::chat( const TDataSetRow& sender, const ucstring& ucstr, bool sharedControlPrefix)
 {
+
 	TClientInfoCont::iterator itCl = _Clients.find( sender );
-	const bool nativeSharedMessage = _SharedMessage != NULL;
+	const bool nativeSharedMessage = _SharedMessage != nullptr;
 	const bool controlPrefix = nativeSharedMessage ? sharedControlPrefix : (!ucstr.empty() && ucstr[0] == '>');
 	if (!nativeSharedMessage && controlPrefix && ucstr.size() == 1)
 		return;
 	CChatMessage legacyMessage;
-	const CChatMessage *legacyMetadata = NULL;
+	const CChatMessage *legacyMetadata = nullptr;
 	if (!_SharedMessage && itCl != _Clients.end() && prepareLegacyMessage(sender, ucstr, legacyMessage, controlPrefix))
 		legacyMetadata = &legacyMessage;
 	CSharedMessageScope legacyScope(_SharedMessage, legacyMetadata);
-
 	if( itCl != _Clients.end() )
 	{
 		CChatManager &cm = IOS->getChatManager();
@@ -1452,7 +1508,7 @@ void CChatManager::chat( const TDataSetRow& sender, const ucstring& ucstr, bool 
 					if (_SharedMessage)
 						logSharedMessage(*_SharedMessage, groupNames[itCl->second->getChatMode()], senderLang);
 					else
-						_Log.displayNL("%s|%s|%s|%s|%s", groupNames[itCl->second->getChatMode()], fullName.c_str(), senderLang.c_str(), langs.c_str(), ucstr.toUtf8().c_str() );
+					_Log.displayNL("%s|%s|%s|%s|%s", groupNames[itCl->second->getChatMode()], fullName.c_str(), senderLang.c_str(), langs.c_str(), ucstr.toUtf8().c_str() );
 				}
 			}
 			break;
@@ -1474,7 +1530,7 @@ void CChatManager::chat( const TDataSetRow& sender, const ucstring& ucstr, bool 
 					if (_SharedMessage)
 						logSharedMessage(*_SharedMessage, "region:" + grpId.toString(), senderLang);
 					else
-						_Log.displayNL("region:%s|%s|%s|%s|%s", grpId.toString().c_str(), fullName.c_str(), senderLang.c_str(), langs.c_str(), ucstr.toUtf8().c_str() );
+					_Log.displayNL("region:%s|%s|%s|%s|%s", grpId.toString().c_str(), fullName.c_str(), senderLang.c_str(), langs.c_str(), ucstr.toUtf8().c_str() );
 				}
 			}
 			break;
@@ -1491,6 +1547,7 @@ void CChatManager::chat( const TDataSetRow& sender, const ucstring& ucstr, bool 
 					return;
 				}
 
+
 				TGroupId grpId = CEntityId(RYZOMID::chatGroup, 0);
 				_DestUsers.push_back(grpId);
 
@@ -1505,6 +1562,7 @@ void CChatManager::chat( const TDataSetRow& sender, const ucstring& ucstr, bool 
 
 
 				string usedlang = senderLang;
+
 				if (_SharedMessage && !EnableDeepL)
 					logSharedMessage(*_SharedMessage, "universe", senderLang);
 
@@ -1516,7 +1574,7 @@ void CChatManager::chat( const TDataSetRow& sender, const ucstring& ucstr, bool 
 						startPos = 1;
 						rtzText = rtzText.substr(1);
 						string::size_type endOfOriginal = rtzText.find("}@{");
-						if (rtzText.size() > 4 && rtzText[0] == ':' && rtzText[3] == ':')
+						if (rtzText.size() > 4 && isLanguagePrefix(rtzText, 0))
 						{
 							if (rtzText[4] == '{')
 								isTranslation = true;
@@ -1531,7 +1589,7 @@ void CChatManager::chat( const TDataSetRow& sender, const ucstring& ucstr, bool 
 								string sourceText = rtzText.substr(9, endOfOriginal-9);
 								strFindReplace(sourceText, ")", "}");
 								rtzText = rtzText.substr(endOfOriginal+4, rtzText.size()-endOfOriginal-4);
-								}
+							}
 							else
 							{
 								rtzText = rtzText.substr(4, rtzText.size()-4);
@@ -1545,7 +1603,9 @@ void CChatManager::chat( const TDataSetRow& sender, const ucstring& ucstr, bool 
 							chatId = "FACTION_EN";
 							if (usedlang != SM->getLanguageCodeString(ci->Language))
 								autoSub = "0";
+
 						}
+
 						chatInGroup( grpId, ucstr.substr(1), sender );
 						if (nativeSharedMessage)
 							logSharedMessage(*_SharedMessage, "universe", senderLang);
@@ -1564,11 +1624,13 @@ void CChatManager::chat( const TDataSetRow& sender, const ucstring& ucstr, bool 
 						if (_SharedMessage)
 							logSharedMessage(*_SharedMessage, "universe", senderLang);
 						else
-							_Log.displayNL("universe|%s|%s|*|%s", fullName.c_str(), senderLang.c_str(), ucstr.toUtf8().c_str());
+						_Log.displayNL("universe|%s|%s|*|%s", fullName.c_str(), senderLang.c_str(), ucstr.toUtf8().c_str());
 					}
 				}
 				else
 					chatInGroup( grpId, controlPrefix ? ucstr.substr(1) : ucstr, sender );
+
+
 			}
 			break;
 
@@ -1582,16 +1644,17 @@ void CChatManager::chat( const TDataSetRow& sender, const ucstring& ucstr, bool 
 				if (_SharedMessage)
 					logSharedMessage(*_SharedMessage, "team:" + grpId.toString(), senderLang);
 				else
-					_Log.displayNL("team:%s|%s|%s|%s|%s", grpId.toString().c_str(), fullName.c_str(), senderLang.c_str(), langs.c_str(), ucstr.toUtf8().c_str() );
+				_Log.displayNL("team:%s|%s|%s|%s|%s", grpId.toString().c_str(), fullName.c_str(), senderLang.c_str(), langs.c_str(), ucstr.toUtf8().c_str() );
+
 			}
 			break;
 
-		case CChatGroup::guild:
-			{
+		case CChatGroup::guild: {
 				TGroupId grpId = itCl->second->getGuildChatGroup();
 				_DestUsers.push_back(grpId);
 
 				uint32 guildId = grpId.getShortId() - 0x10000000;
+
 				ostringstream sGuildId;
 				sGuildId << guildId;
 
@@ -1601,6 +1664,7 @@ void CChatManager::chat( const TDataSetRow& sender, const ucstring& ucstr, bool 
 				uint8 startPos = 0;
 				string rtzText = ucstr.toUtf8();
 				string usedlang = senderLang;
+
 				if (_SharedMessage && !EnableDeepL)
 					logSharedMessage(*_SharedMessage, "guild:" + grpId.toString(), senderLang);
 
@@ -1611,15 +1675,14 @@ void CChatManager::chat( const TDataSetRow& sender, const ucstring& ucstr, bool 
 						startPos = 1;
 						rtzText = rtzText.substr(1);
 						string::size_type endOfOriginal = rtzText.find("}@{");
-						if (rtzText.size() > 4 && rtzText[0] == ':' && rtzText[3] == ':')
-						{
+						if (rtzText.size() > 4 && isLanguagePrefix(rtzText, 0))
+				{
 							if (rtzText[4] == '{')
 								isTranslation = true;
 							startPos = 5;
 							usedlang = rtzText.substr(1, 2);
 							string source_lang = usedlang;
-
-							if (endOfOriginal != string::npos)
+				if (endOfOriginal != string::npos)
 							{
 								if (rtzText.size() > 9)
 									source_lang = rtzText.substr(6, 2);
@@ -1655,16 +1718,14 @@ void CChatManager::chat( const TDataSetRow& sender, const ucstring& ucstr, bool 
 						if (_SharedMessage)
 							logSharedMessage(*_SharedMessage, "guild:" + grpId.toString(), senderLang);
 						else
-							_Log.displayNL("guild:%s|%s|%s|%s|%s", grpId.toString().c_str(), fullName.c_str(), senderLang.c_str(), langs.c_str(), ucstr.toUtf8().c_str() );
+
+						_Log.displayNL("guild:%s|%s|%s|%s|%s", grpId.toString().c_str(), fullName.c_str(), senderLang.c_str(), langs.c_str(), ucstr.toUtf8().c_str() );
+						}
 					}
-				}
 				else
 					chatInGroup(grpId, controlPrefix ? ucstr.substr(1) : ucstr, sender);
 			}
 			break;
-
-
-
 		case CChatGroup::dyn_chat:
 		{
 			TChanID chanId = itCl->second->getDynChatChan();
@@ -1710,7 +1771,7 @@ void CChatManager::chat( const TDataSetRow& sender, const ucstring& ucstr, bool 
 						{
 							rtzText = rtzText.substr(startPos);
 							string::size_type endOfOriginal = rtzText.find("}@{");
-							if (rtzText.size() > 4 && rtzText[0] == ':' && rtzText[3] == ':')
+							if (rtzText.size() > 4 && isLanguagePrefix(rtzText, 0))
 							{
 								if (rtzText[4] == '{')
 									isTranslation = true;
@@ -1739,6 +1800,7 @@ void CChatManager::chat( const TDataSetRow& sender, const ucstring& ucstr, bool 
 							}
 							if (nativeSharedMessage && !chatId.empty())
 								logSharedMessage(*_SharedMessage, "dyn:" + chatId, senderLang);
+
 						}
 						// Send for translation
 						else
@@ -1777,17 +1839,18 @@ void CChatManager::chat( const TDataSetRow& sender, const ucstring& ucstr, bool 
 								langs += "-ru";
 							if (have_es)
 								langs += "-es";
-
 							if (_SharedMessage)
 								logSharedMessage(*_SharedMessage, "dyn:" + chatId, senderLang);
 							else
-								_Log.displayNL("dyn:%s|%s|%s|%s|%s", chatId.c_str(), fullName.c_str(), senderLang.c_str(), langs.c_str(), ucstr.toUtf8().c_str());
-							sendMessages = _SharedMessage != NULL;
+
+							_Log.displayNL("dyn:%s|%s|%s|%s|%s", chatId.c_str(), fullName.c_str(), senderLang.c_str(), langs.c_str(), ucstr.toUtf8().c_str());
+							sendMessages = _SharedMessage != nullptr;
 						}
 					}
 
 					if (sendMessages)
 					{
+
 						if (!session->getChan()->getDontBroadcastPlayerInputs())
 						{
 							if (_SharedMessage && !EnableDeepL && !chatId.empty())
@@ -1801,6 +1864,7 @@ void CChatManager::chat( const TDataSetRow& sender, const ucstring& ucstr, bool 
 								entry.SenderString = ci->Name;
 							else
 								entry.SenderString = "";
+
 
 							ucstring content = ucstr.substr(startPos);
 							if (session->getChan()->HideBubble)
@@ -1869,13 +1933,11 @@ void CChatManager::chat( const TDataSetRow& sender, const ucstring& ucstr, bool 
 							{
 								if (_SharedMessage)
 								{
-									CChatMessage forwarded = forwardedSharedMessage(*_SharedMessage, ucstr.substr(startPos),
-										EnableDeepL ? usedlang : std::string(), session->getChan()->HideBubble);
+									CChatMessage forwarded = forwardedSharedMessage(*_SharedMessage, ucstr.substr(startPos), EnableDeepL ? usedlang : std::string(), session->getChan()->HideBubble);
 									IChatUnifierClient::getInstance()->sendUnifiedDynChatShared(session->getChan()->getID(), senderName, forwarded);
 								}
 								else
-									IChatUnifierClient::getInstance()->sendUnifiedDynChat(session->getChan()->getID(), senderName,
-										controlPrefix ? ucstr.substr(startPos) : ucstr);
+									IChatUnifierClient::getInstance()->sendUnifiedDynChat(session->getChan()->getID(), senderName, controlPrefix ? ucstr.substr(startPos) : ucstr);
 							}
 						}
 					}
@@ -1908,6 +1970,7 @@ void CChatManager::chat( const TDataSetRow& sender, const ucstring& ucstr, bool 
 
 } // chat //
 
+
 //-----------------------------------------------
 //	chatShared
 //
@@ -1918,8 +1981,7 @@ bool CChatManager::chatShared(const TDataSetRow &sender, const CChatMessage &mes
 		return false;
 	CChatMessage prepared = message;
 	CChatClient &client = getClient(sender);
-	if (!prepareSharedMessage(sender, prepared, false,
-		client.getChatMode() == CChatGroup::arround ? CChatGroup::say : client.getChatMode()))
+	if (!prepareSharedMessage(sender, prepared, false, client.getChatMode() == CChatGroup::arround ? CChatGroup::say : client.getChatMode()))
 		return false;
 	if (_MutedUsers.find(prepared.SenderId) != _MutedUsers.end())
 		return false;
@@ -1974,16 +2036,12 @@ bool CChatManager::chatShared(const TDataSetRow &sender, const CChatMessage &mes
 	if (client.getChatMode() != CChatGroup::dyn_chat && !channel.empty())
 	{
 		std::map<TGroupId, CChatGroup>::const_iterator group = _Groups.find(groupId);
-		if (group == _Groups.end() || group->second.Members.empty() ||
-			group->second.Type != (client.getChatMode() == CChatGroup::arround ? CChatGroup::say : client.getChatMode()))
+		if (group == _Groups.end() || group->second.Members.empty() || group->second.Type != (client.getChatMode() == CChatGroup::arround ? CChatGroup::say : client.getChatMode()))
 			return false;
 	}
-	if (channel.empty() || !resolveQuote(prepared, channel, prepared.SenderId) ||
-		!resolveReaction(prepared, channel, prepared.SenderId) || !prepared.isValid())
+	if (channel.empty() || !resolveQuote(prepared, channel, prepared.SenderId) || !resolveReaction(prepared, channel, prepared.SenderId) || !prepared.isValid())
 		return false;
-	const bool sharedControlPrefix = !prepared.Parts.empty() &&
-		prepared.Parts[0].Type == CChatMessagePart::Text &&
-		!prepared.Parts[0].TextValue.empty() && prepared.Parts[0].TextValue[0] == '>';
+	const bool sharedControlPrefix = !prepared.Parts.empty() && prepared.Parts[0].Type == CChatMessagePart::Text && !prepared.Parts[0].TextValue.empty() && prepared.Parts[0].TextValue[0] == '>';
 	if (sharedControlPrefix)
 	{
 		prepared.Parts[0].TextValue.erase(0, 1);
@@ -2047,13 +2105,25 @@ void CChatManager::chatInGroup( TGroupId& grpId, const ucstring& ucstr, const TD
 	if( itGrp != _Groups.end() )
 	{
 		CChatGroup &chatGrp = itGrp->second;
+
+		// Only its members talk in a team or guild group. A line of a service comes without a sender
+		// (cf cbSysChat) and is let through.
+		if ((chatGrp.Type == CChatGroup::team || chatGrp.Type == CChatGroup::guild)
+		    && sender.isValid() && chatGrp.Members.find(sender) == chatGrp.Members.end())
+		{
+			nlwarning("<CChatManager::chatInGroup> %s:%x is not a member of the %s group %s, message dropped",
+			    TheDataset.getEntityId(sender).toString().c_str(), sender.getIndex(),
+			    CChatGroup::groupTypeToString(chatGrp.Type).c_str(), grpId.toString().c_str());
+			return;
+		}
+
 		CChatGroup::TMemberCont::const_iterator itM;
 		list<CEntityId>	logDest;
 
 		uint8 startPos = 0;
 		string usedlang = "";
 		string str = ucstr.toString();
-		if (EnableDeepL && str.length() > 4 && str[0] == ':' && str[3] == ':') // check lang prefix
+		if (EnableDeepL && str.length() > 4 && isLanguagePrefix(str, 0)) // check lang prefix
 		{
 			usedlang = str.substr(1, 2);
 			startPos = 4;
@@ -2096,8 +2166,20 @@ void CChatManager::chatInGroup( TGroupId& grpId, const ucstring& ucstr, const TD
 					CCharacterInfos *senderChar = IOS->getCharInfos(TheDataset.getEntityId(sender));
 					CCharacterInfos *receiverChar = IOS->getCharInfos(TheDataset.getEntityId(*itM));
 
-					if (senderChar == NULL || receiverChar == NULL)
+					if (senderChar == NULL)
+					{
+						// the speaker is in the universe group but its character info never arrived
+						nlwarning("<CChatManager::chatInGroup> universe sender %s:%x has no character info, message dropped",
+							TheDataset.getEntityId(sender).toString().c_str(), sender.getIndex());
+						return;
+					}
+					if (receiverChar == NULL)
+					{
+						// group membership can arrive before the name registration (cf cbAddToGroup); skip until it does
+						nldebug("<CChatManager::chatInGroup> universe member %s:%x has no character info yet, skipped",
+							TheDataset.getEntityId(*itM).toString().c_str(), (*itM).getIndex());
 						continue;
+					}
 
 					// set GM mode if either speaker of listener is a GM
 					bool isGM= senderChar->HavePrivilege || receiverChar->HavePrivilege;
@@ -2131,7 +2213,7 @@ void CChatManager::chatInGroup( TGroupId& grpId, const ucstring& ucstr, const TD
 						IChatUnifierClient::getInstance()->sendFarGuildChatShared(charInfos->Name, uint32(grpId.getShortId()), forwarded);
 					}
 					else
-						IChatUnifierClient::getInstance()->sendFarGuildChat(charInfos->Name, uint32(grpId.getShortId()), ucstr.substr(startPos));
+					IChatUnifierClient::getInstance()->sendFarGuildChat(charInfos->Name, uint32(grpId.getShortId()), ucstr.substr(startPos));
 				}
 			}
 		}
@@ -2152,7 +2234,7 @@ void CChatManager::chatInGroup( TGroupId& grpId, const ucstring& ucstr, const TD
 						IChatUnifierClient::getInstance()->sendUniverseChatShared(charInfos->Name, sessionId, forwarded);
 					}
 					else
-						IChatUnifierClient::getInstance()->sendUniverseChat(charInfos->Name, sessionId, ucstr.substr(startPos));
+					IChatUnifierClient::getInstance()->sendUniverseChat(charInfos->Name, sessionId, ucstr.substr(startPos));
 				}
 			}
 		}
@@ -2173,7 +2255,7 @@ void CChatManager::farChatInGroup(TGroupId &grpId, uint32 homeSessionId, const u
 
 		uint8 startPos = 0;
 		string usedlang;
-		if (EnableDeepL && text.length() > 4 && text[0] == ':' && text[3] == ':') // check lang prefix
+		if (EnableDeepL && text.length() > 4 && isLanguagePrefix(text, 0)) // check lang prefix
 		{
 			usedlang = text.toString().substr(1, 2);
 			startPos = 4;
@@ -2208,7 +2290,7 @@ void CChatManager::farChatInGroup(TGroupId &grpId, uint32 homeSessionId, const u
 						continue;
 				}
 				else if (usedlang != SM->getLanguageCodeString(charInfo->Language))
-					continue;
+				continue;
 			}
 
 			sendFarChat(itGrp->second.Type, *itM, text.substr(startPos), senderName, CEntityId::Unknown, senderCid);
@@ -2224,11 +2306,10 @@ void CChatManager::farChatInGroup(TGroupId &grpId, uint32 homeSessionId, const u
 //	farChatInGroupShared
 //
 //-----------------------------------------------
-void CChatManager::farChatInGroupShared(TGroupId &grpId, uint32 homeSessionId, const CChatMessage &message,
-	const ucstring &senderName)
+void CChatManager::farChatInGroupShared(TGroupId &grpId, uint32 homeSessionId, const CChatMessage &message, const ucstring &senderName)
 {
 	std::map<TGroupId, CChatGroup>::const_iterator group = _Groups.find(grpId);
-	CMessageHistoryEntry *entry = group == _Groups.end() ? NULL : rememberMessage(message);
+	CMessageHistoryEntry *entry = group == _Groups.end() ? nullptr : rememberMessage(message);
 	if (entry)
 	{
 		if (group->second.Type == CChatGroup::universe)
@@ -2256,13 +2337,13 @@ void CChatManager::farChatInGroupShared(TGroupId &grpId, uint32 homeSessionId, c
 void CChatManager::farDynChatShared(TChanID chanId, const ucstring &senderName, const CChatMessage &message)
 {
 	CDynChatChan *chan = _DynChat.getChan(chanId);
-	if (chan == NULL)
+	if (chan == nullptr)
 	{
 		nldebug("IOSCU : dynChanBroadcastShared : cannot find dynamic channel %s to broadcast chat", chanId.toString().c_str());
 		return;
 	}
 	const std::string *name = _ChanNames.getB(chanId);
-	CMessageHistoryEntry *entry = name ? rememberMessage(message) : NULL;
+	CMessageHistoryEntry *entry = name ? rememberMessage(message) : nullptr;
 	if (entry)
 		entry->Channel = "dyn:" + *name;
 
@@ -2706,6 +2787,10 @@ void CChatManager::sendEmoteTextToAudience(  const TDataSetRow& sender,const std
 			return;
 		}
 
+		// the audience line goes out with an invalid sender (see below), so the receivers' ignore lists
+		// are checked here against the real sender; privileged senders are never ignored
+		CCharacterInfos *senderInfos = IOS->getCharInfos( eid );
+		bool senderHavePrivilege = senderInfos != NULL && senderInfos->HavePrivilege;
 		// set the player chat mode and update its audience
 		CChatGroup::TGroupType oldMode = itCl->second->getChatMode();
 		TChanID	oldChan = itCl->second->getDynChatChan();
@@ -2721,10 +2806,13 @@ void CChatManager::sendEmoteTextToAudience(  const TDataSetRow& sender,const std
 			// ignore users in the excluded vector
 			if ( std::find( excluded.begin(),excluded.end(), (*itA) ) == excluded.end() )
 			{
-				static ucstring ucstr = ucstring("");
+				TClientInfoCont::iterator itRecv = _Clients.find( *itA );
+				if( itRecv != _Clients.end() && !senderHavePrivilege && itRecv->second->isInIgnoreList( sender ) )
+					continue;
 				// the phrase
 				uint32 sentId = STRING_MANAGER::sendStringToClient( *itA,phraseId.c_str(),params,&IosLocalSender );
-				sendChat2Ex( CChatGroup::say, *itA, sentId, sender, ucstr, true );
+				// send phrase id with an invalid sender, so that client dont display "toto says : toto bows"
+				sendChat2Ex( CChatGroup::say, *itA, sentId, TDataSetRow::createFromRawIndex( INVALID_DATASET_ROW ) );
 			}
 		}
 		// restore old chat mode
@@ -2922,11 +3010,10 @@ void CChatManager::sendChat( CChatGroup::TGroupType senderChatMode, const TDataS
 					}
 					chatMsg.Content = ucstr;
 					bms.serial( chatMsg );
-					CDynChatChan *dynChannel = senderChatMode == CChatGroup::dyn_chat ? _DynChat.getChan(chanID) : NULL;
+					CDynChatChan *dynChannel = senderChatMode == CChatGroup::dyn_chat ? _DynChat.getChan(chanID) : nullptr;
 					if (_SharedMessage)
 					{
-						appendMessageTrailer(bms, *_SharedMessage, ucstr, *receiverInfos,
-							false, ucstring(), dynChannel && dynChannel->HideBubble);
+						appendMessageTrailer(bms, *_SharedMessage, ucstr, *receiverInfos, false, ucstring(), dynChannel && dynChannel->HideBubble);
 					}
 
 	/*				nldebug("<CChatManager::sendChat> Sending dynamic chat '%s' from client %d to client %s with chat mode %d",
@@ -2961,19 +3048,19 @@ void CChatManager::sendFarChat(const string &name, const ucstring& ucstr, const 
 {
 	const TChanID *chanId = _ChanNames.getA(chan);
 
-	if (chan == "universe")
-	{
-		TGroupId grpId = CEntityId(RYZOMID::chatGroup, 0);
-		farChatInGroup(grpId, 0, ucstr, ucstring("~"+name), senderCid);
-	}
-	else if (chan.substr(0, 6) == "guild:")
-	{
-		TGroupId grpId = CEntityId::Unknown;
-		grpId.fromString(chan.substr(6).c_str());
-		farChatInGroup(grpId, 0, ucstr, ucstring("~"+name), senderCid);
-	}
+		if (chan == "universe")
+		{
+			TGroupId grpId = CEntityId(RYZOMID::chatGroup, 0);
+			farChatInGroup(grpId, 0, ucstr, ucstring("~"+name), senderCid);
+		}
+		else if (chan.substr(0, 6) == "guild:")
+		{
+			TGroupId grpId = CEntityId::Unknown;
+			grpId.fromString(chan.substr(6).c_str());
+			farChatInGroup(grpId, 0, ucstr, ucstring("~"+name), senderCid);
+		}
 	else if (chan.substr(0, 5) == "tell:")
-	{
+		{
 		nlinfo("here:[%s]", ucstr.toUtf8().c_str());
 		farTell(CEntityId::Unknown, ucstring("~"+name), false, ucstring(chan.substr(5)), ucstr);
 	}
@@ -2983,16 +3070,17 @@ void CChatManager::sendFarChat(const string &name, const ucstring& ucstr, const 
 		uint8 startPos = 0;
 		string usedlang;
 		ucstring text = ucstr;
-		if (EnableDeepL && ucstr.length() > 4 && ucstr[0] == ':' && ucstr[3] == ':') // check lang prefix
+		if (EnableDeepL && ucstr.length() > 4 && isLanguagePrefix(ucstr, 0)) // check lang prefix
 		{
 			usedlang = ucstr.toString().substr(1, 2);
 			text = ucstr.substr(4);
 		}
 
-		CDynChatSession *dcc = _DynChat.getChan(*chanId)->getFirstSession();
-		while (dcc)
-		{
-			NLMISC::CEntityId receiverId = TheDataset.getEntityId(dcc->getClient()->getID());
+			CDynChatSession *dcc = _DynChat.getChan(*chanId)->getFirstSession();
+			while (dcc)
+			{
+
+				NLMISC::CEntityId receiverId = TheDataset.getEntityId(dcc->getClient()->getID());
 			CCharacterInfos* charInfo = IOS->getCharInfos(receiverId);
 			nlinfo("%s vs %s", usedlang.c_str(), SM->getLanguageCodeString(charInfo->Language).c_str());
 			TClientInfoCont::iterator itCl = _Clients.find(dcc->getClient()->getID());
@@ -3002,8 +3090,7 @@ void CChatManager::sendFarChat(const string &name, const ucstring& ucstr, const 
 				continue;
 			}
 			bool canSend = !EnableDeepL || usedlang.empty() || usedlang == SM->getLanguageCodeString(charInfo->Language);
-			if (_SharedMessage && EnableDeepL && !usedlang.empty() &&
-				itCl->second->dontReceiveTranslation(_SharedMessage->SourceLanguage))
+			if (_SharedMessage && EnableDeepL && !usedlang.empty() && itCl->second->dontReceiveTranslation(_SharedMessage->SourceLanguage))
 				canSend = _SharedMessage->TranslatedParts.empty();
 			if (canSend)
 				sendFarChat((CChatGroup::TGroupType)12, dcc->getClient()->getID(), text, ucstring("~"+name), *chanId, senderCid);
@@ -3016,8 +3103,7 @@ void CChatManager::sendFarChat(const string &name, const ucstring& ucstr, const 
 //	bridgeReaction
 //
 //-----------------------------------------------
-bool CChatManager::bridgeReaction(const std::string &sender, const std::string &messageId,
-	const std::string &emoji, bool remove)
+bool CChatManager::bridgeReaction(const std::string &sender, const std::string &messageId, const std::string &emoji, bool remove)
 {
 	CMessageHistoryEntry *entry = findMessage(messageId);
 	if (!entry || sender.empty() || sender.size() > CHAT_MESSAGE::MaxReceiverLength)
@@ -3046,8 +3132,125 @@ bool CChatManager::bridgeReaction(const std::string &sender, const std::string &
 			bridgeTell(sender, IOS->getCharInfos(*it), sharedMessageLogText(message));
 		return true;
 	}
-	sendFarChat(sender, sharedMessageLogText(message),
-		channel.compare(0, 4, "dyn:") == 0 ? channel.substr(4) : channel);
+	sendFarChat(sender, sharedMessageLogText(message), channel.compare(0, 4, "dyn:") == 0 ? channel.substr(4) : channel);
+	return true;
+}
+
+//-----------------------------------------------
+//	bridgeRevision
+//
+//-----------------------------------------------
+bool CChatManager::bridgeRevision(const std::string &messageId, bool deleted,
+	const std::string &targetLanguage, const ucstring &text)
+{
+	// Only a message that came from the bridge is revised by it.
+	CMessageHistoryEntry *entry = findMessage(messageId);
+	if (!entry || entry->ExternalId.empty() || entry->Message.SenderId != CEntityId::Unknown)
+		return false;
+	const std::string channel = entry->Channel;
+	const std::string sender = entry->Message.SenderName.toUtf8();
+	const bool tell = channel.compare(0, 5, "tell:") == 0;
+
+	CChatMessage revision;
+	revision.MessageId = newMessageId();
+	revision.SenderName = entry->Message.SenderName;
+	revision.Timestamp = CTime::getSecondsSince1970();
+	revision.SourceLanguage = entry->Message.SourceLanguage;
+	CChatMessagePart reference;
+	reference.Type = CChatMessagePart::Revision;
+	reference.RevisionValue.MessageId = messageId;
+	reference.RevisionValue.Deleted = deleted;
+
+	// The new content of the message as the history keeps it.
+	CChatMessage content = entry->Message;
+	// What a client without revisions shows as a new line.
+	ucstring routed;
+	if (deleted)
+	{
+		if (!targetLanguage.empty() || !text.empty())
+			return false;
+		routed = ucstring("(message deleted)");
+	}
+	else
+	{
+		if (text.empty() || text.size() > CHAT_MESSAGE::MaxSerializedSize / sizeof(ucchar))
+			return false;
+		if (targetLanguage.empty())
+		{
+			content.Parts.clear();
+			content.Mentions.clear();
+			content.NoBubble = false;
+			CChatMessagePart original;
+			original.TextValue = text;
+			content.Parts.push_back(original);
+			if (!tell && text.size() <= CHAT_MESSAGE::MaxTextLength)
+			{
+				// Same rule as for a new message of the bridge.
+				CHAT_MESSAGE::stripNoBubble(content);
+				content.MentionHomeSessionId = IService::getInstance()->getShardId();
+				content.ResolveMentions = true;
+				resolveChatMentions(content);
+			}
+			routed = content.AllowTranslation ?
+				ucstring::makeFromUtf8(":" + routedLanguage(content.SourceLanguage) + ": " + text.toUtf8()) : text;
+		}
+		else
+		{
+			// The translation of the content set by the edit before.
+			if (targetLanguage.size() != 2 || !content.AllowTranslation || targetLanguage == content.SourceLanguage ||
+				content.Parts.size() != 1 || content.Parts[0].Type != CChatMessagePart::Text)
+				return false;
+			revision.TranslationLanguage = targetLanguage;
+			CChatMessagePart translated;
+			translated.TextValue = text;
+			revision.TranslatedParts.push_back(translated);
+			revision.TranslatedParts.push_back(reference);
+			routed.fromUtf8(":" + targetLanguage + ":{:" + content.SourceLanguage + ": " +
+				sharedMessageLogText(content).toUtf8() + "}@{ " + text.toUtf8());
+		}
+		revision.AllowTranslation = content.AllowTranslation;
+		revision.MentionHomeSessionId = content.MentionHomeSessionId;
+		revision.ResolveMentions = content.ResolveMentions;
+		revision.Parts = content.Parts;
+		revision.Mentions = content.Mentions;
+	}
+	revision.Parts.push_back(reference);
+	if (!revision.isValid() || !content.isValid())
+		return false;
+	CMemStream serialized;
+	serialized.serial(revision);
+	if (serialized.length() > CHAT_MESSAGE::MaxSerializedSize)
+		return false;
+
+	// A later quote or translation uses the new content.
+	entry->Message.Parts = content.Parts;
+	entry->Message.Mentions = content.Mentions;
+	entry->Message.NoBubble = content.NoBubble;
+	entry->Message.MentionHomeSessionId = content.MentionHomeSessionId;
+	entry->Message.ResolveMentions = content.ResolveMentions;
+
+	{
+		// Same audience as the revised message, like a reaction.
+		CSharedMessageScope scope(_SharedMessage, revision);
+		if (tell)
+		{
+			const std::set<CEntityId> players = entry->Receivers;
+			for (std::set<CEntityId>::const_iterator it = players.begin(); it != players.end(); ++it)
+				bridgeTell(sender, IOS->getCharInfos(*it), routed);
+		}
+		else
+			sendFarChat(sender, routed, channel.compare(0, 4, "dyn:") == 0 ? channel.substr(4) : channel);
+	}
+
+	if (deleted)
+	{
+		// A deleted message is not quoted, translated or reacted to any more.
+		// Its id leaves _MessageHistoryOrder when it gets to the front.
+		std::map<std::string, std::string>::iterator mapped = _ExternalMessageIds.find(entry->ExternalId);
+		if (mapped != _ExternalMessageIds.end() && mapped->second == messageId)
+			_ExternalMessageIds.erase(mapped);
+		_MessageHistory.erase(messageId);
+	}
 	return true;
 }
 
@@ -3066,18 +3269,10 @@ void CChatManager::bridgeTell(const std::string &sender, const CCharacterInfos *
 //	bridgeChat
 //
 //-----------------------------------------------
-bool CChatManager::bridgeChat(const std::string &sender, const std::string &channel,
-	const std::string &externalId, const std::string &messageId, const std::string &quoteId,
-	const std::string &sourceLanguage, const std::string &targetLanguage, const ucstring &text,
-	const std::string &translatedParts)
+bool CChatManager::bridgeChat(const std::string &sender, const std::string &channel, const std::string &externalId, const std::string &messageId, const std::string &quoteId, const std::string &sourceLanguage, const std::string &targetLanguage, const ucstring &text, const std::string &translatedParts)
 {
 	// Reject malformed payloads, unknown channels and mismatched message references.
-	if (sender.empty() || sender.size() > CHAT_MESSAGE::MaxReceiverLength ||
-		channel.empty() || channel.size() > CHAT_MESSAGE::MaxReceiverLength + 5 ||
-		externalId.size() > CHAT_MESSAGE::MaxSerializedSize ||
-		sourceLanguage.size() != 2 ||
-		(!targetLanguage.empty() && targetLanguage.size() != 2) ||
-		text.empty() || text.size() > CHAT_MESSAGE::MaxSerializedSize / sizeof(ucchar))
+	if (sender.empty() || sender.size() > CHAT_MESSAGE::MaxReceiverLength || channel.empty() || channel.size() > CHAT_MESSAGE::MaxReceiverLength + 5 || externalId.size() > CHAT_MESSAGE::MaxSerializedSize || sourceLanguage.size() != 2 || (!targetLanguage.empty() && targetLanguage.size() != 2) || text.empty() || text.size() > CHAT_MESSAGE::MaxSerializedSize / sizeof(ucchar))
 		return false;
 
 	const std::string::size_type separator = channel.find(':');
@@ -3089,12 +3284,11 @@ bool CChatManager::bridgeChat(const std::string &sender, const std::string &chan
 		if (separator == std::string::npos || separator + 1 == channel.size())
 			return false;
 		dynamicChannel = getChanId(channel.substr(separator + 1));
-		if (_DynChat.getChan(dynamicChannel) == NULL)
+		if (_DynChat.getChan(dynamicChannel) == nullptr)
 			return false;
 		mode = CChatGroup::dyn_chat;
 	}
-	else if (mode == CChatGroup::universe || mode == CChatGroup::guild ||
-		mode == CChatGroup::team || mode == CChatGroup::region)
+	else if (mode == CChatGroup::universe || mode == CChatGroup::guild || mode == CChatGroup::team || mode == CChatGroup::region)
 	{
 		TGroupId groupId = CEntityId(RYZOMID::chatGroup, 0);
 		if (mode == CChatGroup::universe)
@@ -3120,19 +3314,15 @@ bool CChatManager::bridgeChat(const std::string &sender, const std::string &chan
 		if (group != "tell" || separator == std::string::npos || separator + 1 == channel.size())
 			return false;
 	}
-	else if ((mode != CChatGroup::say && mode != CChatGroup::shout) ||
-		separator != std::string::npos || channel != group)
+	else if ((mode != CChatGroup::say && mode != CChatGroup::shout) || separator != std::string::npos || channel != group)
 		return false;
 
 	CChatMessage message;
-	CMessageHistoryEntry *entry = NULL;
+	CMessageHistoryEntry *entry = nullptr;
 	if (!messageId.empty())
 	{
 		entry = findMessage(messageId);
-		if (!entry || entry->Channel != channel || entry->ExternalId != externalId ||
-			entry->Message.Quote.MessageId != quoteId ||
-			entry->Message.SourceLanguage != sourceLanguage || !entry->Message.AllowTranslation ||
-			targetLanguage.empty() || targetLanguage == sourceLanguage)
+		if (!entry || entry->Channel != channel || entry->ExternalId != externalId || entry->Message.Quote.MessageId != quoteId || entry->Message.SourceLanguage != sourceLanguage || !entry->Message.AllowTranslation || targetLanguage.empty() || targetLanguage == sourceLanguage)
 			return false;
 		message = entry->Message;
 		message.TranslationLanguage = targetLanguage;
@@ -3188,14 +3378,12 @@ bool CChatManager::bridgeChat(const std::string &sender, const std::string &chan
 		if (duplicate != _ExternalMessageIds.end())
 		{
 			entry = findMessage(duplicate->second);
-			if (!entry || entry->Channel != channel || entry->Message.SenderName.toUtf8() != sender ||
-				entry->Message.Quote.MessageId != quoteId)
+			if (!entry || entry->Channel != channel || entry->Message.SenderName.toUtf8() != sender || entry->Message.Quote.MessageId != quoteId)
 				return false;
 			_Log.displayNL("chat_bridge|1|%s|%s", base64::encode(externalId).c_str(), duplicate->second.c_str());
 			return true;
 		}
-		if (mode == CChatGroup::say || mode == CChatGroup::shout ||
-			mode == CChatGroup::team || mode == CChatGroup::region)
+		if (mode == CChatGroup::say || mode == CChatGroup::shout || mode == CChatGroup::team || mode == CChatGroup::region)
 			return false;
 		message.MessageId = newMessageId();
 		message.SenderName.fromUtf8(sender);
@@ -3217,8 +3405,7 @@ bool CChatManager::bridgeChat(const std::string &sender, const std::string &chan
 			resolveChatMentions(message);
 		}
 		message.Quote.MessageId = quoteId;
-		if (!resolveQuote(message, channel, CEntityId::Unknown,
-			mode == CChatGroup::tell ? channel.substr(separator + 1) : std::string()))
+		if (!resolveQuote(message, channel, CEntityId::Unknown, mode == CChatGroup::tell ? channel.substr(separator + 1) : std::string()))
 			return false;
 		if (!message.isValid())
 			return false;
@@ -3228,39 +3415,40 @@ bool CChatManager::bridgeChat(const std::string &sender, const std::string &chan
 	if (serialized.length() > CHAT_MESSAGE::MaxSerializedSize)
 		return false;
 
+	CEntityId authorCharId = CEntityId::Unknown;
 	if (mode == CChatGroup::tell && messageId.empty())
 	{
-		// The Zulip author's own character on the receiver's shard gets the line too, as a far tell
-		// from the receiver without message id.
+		// The Zulip author's own character on the receiver's shard gets the line as its own tell
+		// ("You tell: ...") in the window of the Zulip conversation, like a tell written in game.
 		const std::string receiver = channel.substr(separator + 1);
 		const std::string::size_type shard = receiver.find('(');
-		bridgeTell(receiver.substr(0, shard),
-			IOS->getCharInfos(ucstring::makeFromUtf8(sender + (shard == std::string::npos ? std::string() : receiver.substr(shard)))),
-			ucstring("\n@{FF0F}") + ucstring::makeFromUtf8(sender) + ucstring(": ") + text);
+		const CCharacterInfos *author = IOS->getCharInfos(ucstring::makeFromUtf8(sender +
+			(shard == std::string::npos ? std::string() : receiver.substr(shard))));
+		if (author && _Clients.find(author->DataSetIndex) != _Clients.end())
+		{
+			sendOwnTellLine(*author, ucstring::makeFromUtf8("~" + receiver.substr(0, shard)), message);
+			authorCharId = author->EntityId;
+		}
 	}
 
 	ucstring routed;
 	if (!targetLanguage.empty())
-		routed.fromUtf8(":" + targetLanguage + ":{:" + sourceLanguage + ": " +
-			sharedMessageLogText(message).toUtf8() + "}@{ " + text.toUtf8());
+		routed.fromUtf8(":" + targetLanguage + ":{:" + sourceLanguage + ": " + sharedMessageLogText(message).toUtf8() + "}@{ " + text.toUtf8());
 	else if (message.AllowTranslation)
-		routed.fromUtf8(":" + sourceLanguage + ": " + text.toUtf8());
+		routed.fromUtf8(":" + routedLanguage(sourceLanguage) + ": " + text.toUtf8());
 	else
 		routed = text;
 
 	CSharedMessageScope scope(_SharedMessage, message);
-	CCharacterInfos *infos = message.SenderId != CEntityId::Unknown ? IOS->getCharInfos(message.SenderId) : NULL;
-	if (!infos && (mode == CChatGroup::say || mode == CChatGroup::shout ||
-		mode == CChatGroup::team || mode == CChatGroup::region))
+	CCharacterInfos *infos = message.SenderId != CEntityId::Unknown ? IOS->getCharInfos(message.SenderId) : nullptr;
+	if (!infos && (mode == CChatGroup::say || mode == CChatGroup::shout || mode == CChatGroup::team || mode == CChatGroup::region))
 		return false;
 	if (infos)
 	{
 		if (_MutedUsers.find(message.SenderId) != _MutedUsers.end())
 			return false;
 		CChatClient &client = getClient(infos->DataSetIndex);
-		if ((mode == CChatGroup::team && channel != "team:" + client.getTeamChatGroup().toString()) ||
-			(mode == CChatGroup::guild && channel != "guild:" + client.getGuildChatGroup().toString()) ||
-			(mode == CChatGroup::region && channel != "region:" + client.getRegionChatGroup().toString()))
+		if ((mode == CChatGroup::team && channel != "team:" + client.getTeamChatGroup().toString()) || (mode == CChatGroup::guild && channel != "guild:" + client.getGuildChatGroup().toString()) || (mode == CChatGroup::region && channel != "region:" + client.getRegionChatGroup().toString()))
 			return false;
 		if (mode == CChatGroup::dyn_chat)
 		{
@@ -3291,6 +3479,9 @@ bool CChatManager::bridgeChat(const std::string &sender, const std::string &chan
 			return false;
 		entry->Channel = channel;
 		entry->ExternalId = externalId;
+		// The author's character got the line too: it may react to it and quote it.
+		if (authorCharId != CEntityId::Unknown)
+			entry->Receivers.insert(authorCharId);
 		_ExternalMessageIds[externalId] = message.MessageId;
 		_Log.displayNL("chat_bridge|1|%s|%s", base64::encode(externalId).c_str(), message.MessageId.c_str());
 	}
@@ -3309,7 +3500,6 @@ void CChatManager::sendFarChat( CChatGroup::TGroupType senderChatMode, const TDa
 			{
 				if (senderCid > 0 && itCl->second->isInIgnoreList(senderCid))
 					return;
-
 				uint32 senderNameIndex = SM->storeString( senderName );
 
 				// send the string to FE
@@ -3332,11 +3522,10 @@ void CChatManager::sendFarChat( CChatGroup::TGroupType senderChatMode, const TDa
 				}
 				chatMsg.Content = ucstr;
 				bms.serial( chatMsg );
-				CDynChatChan *dynChannel = senderChatMode == CChatGroup::dyn_chat ? _DynChat.getChan(chanID) : NULL;
+				CDynChatChan *dynChannel = senderChatMode == CChatGroup::dyn_chat ? _DynChat.getChan(chanID) : nullptr;
 				if (_SharedMessage)
 				{
-					appendMessageTrailer(bms, *_SharedMessage, ucstr, *receiverInfos,
-						false, ucstring(), dynChannel && dynChannel->HideBubble, senderName);
+					appendMessageTrailer(bms, *_SharedMessage, ucstr, *receiverInfos, false, ucstring(), dynChannel && dynChannel->HideBubble, senderName);
 				}
 
 				msgout.serialBufferWithSize((uint8*)bms.buffer(), bms.length());
@@ -3404,7 +3593,7 @@ void CChatManager::sendChatParam( CChatGroup::TGroupType senderChatMode, const T
 //	sendChat2Ex
 //
 //-----------------------------------------------
-void CChatManager::sendChat2Ex( CChatGroup::TGroupType senderChatMode, const TDataSetRow &receiver, uint32 phraseId, const TDataSetRow &sender, ucstring customTxt, bool isEmote )
+void CChatManager::sendChat2Ex( CChatGroup::TGroupType senderChatMode, const TDataSetRow &receiver, uint32 phraseId, const TDataSetRow &sender, ucstring customTxt )
 {
 	CCharacterInfos * charInfos = NULL;
 	if( sender.isValid() /* != CEntityId::Unknown*/ )
@@ -3447,17 +3636,8 @@ void CChatManager::sendChat2Ex( CChatGroup::TGroupType senderChatMode, const TDa
 				GenericXmlMsgHeaderMngr.pushNameToStream( "STRING:CHAT2", bms );
 
 				CChatMsg2 chatMsg;
-				if (isEmote)
-				{
-					TDataSetRow senderFake = TDataSetRow::createFromRawIndex( INVALID_DATASET_ROW );
-					chatMsg.CompressedIndex = senderFake.getCompressedIndex();
-					chatMsg.SenderNameId = 0;
-				}
-				else
-				{
-					chatMsg.CompressedIndex = sender.getCompressedIndex();
-					chatMsg.SenderNameId = charInfos ? charInfos->NameIndex : 0; // empty string if there is no sender
-				}
+				chatMsg.CompressedIndex = sender.getCompressedIndex();
+				chatMsg.SenderNameId = charInfos ? charInfos->NameIndex : 0; // empty string if there is no sender
 				chatMsg.ChatMode = (uint8) senderChatMode;
 				chatMsg.PhraseId = phraseId;
 				chatMsg.CustomTxt = customTxt;
@@ -3643,10 +3823,10 @@ void CChatManager::tell2( const TDataSetRow& sender, const TDataSetRow& receiver
 //-----------------------------------------------
 bool CChatManager::tell( const TDataSetRow& sender, const string& receiverIn, const ucstring& ucstr )
 {
-	const bool structuredMessage = _SharedMessage != NULL;
+	const bool structuredMessage = _SharedMessage != nullptr;
 	TClientInfoCont::iterator itCl = _Clients.find( sender );
 	CChatMessage legacyMessage;
-	const CChatMessage *legacyMetadata = NULL;
+	const CChatMessage *legacyMetadata = nullptr;
 	if (!_SharedMessage && itCl != _Clients.end() && prepareLegacyMessage(sender, ucstr, legacyMessage))
 		legacyMetadata = &legacyMessage;
 	CSharedMessageScope legacyScope(_SharedMessage, legacyMetadata);
@@ -3719,13 +3899,42 @@ bool CChatManager::tell( const TDataSetRow& sender, const string& receiverIn, co
 					if ( _UsersIgnoringTells.find( receiverInfos->EntityId ) != _UsersIgnoringTells.end() )
 					{
 						// send special message to user (same message as if the receiver was offline)
-						SM_STATIC_PARAMS_1( vect, STRING_MANAGER::literal );
-						vect[0].Literal = ucstring( receiver );
+						TVectorParamCheck vect;
 						uint32 phraseId = STRING_MANAGER::sendStringToClient( senderInfos->DataSetIndex, "TELL_PLAYER_UNKNOWN", vect, &IosLocalSender );
 						sendChat2Ex( CChatGroup::tell, senderInfos->DataSetIndex, phraseId );
 						return false;
 					}
 				}
+
+				// info for log the chat message
+				string senderName = senderInfos->Name.toString();
+/*
+				{
+					if (senderInfos == NULL)
+					{
+						senderName = TheDataset.getEntityId(sender).toString();
+					}
+					else
+						senderName = senderInfos->Name.toString();
+				}
+*/
+
+				// info for log the chat message
+				string receiverName = receiverInfos->Name.toString();
+/*
+				{
+					CCharacterInfos *ci = IOS->getCharInfos(senderInfos->EntityId);
+					if (ci == NULL)
+					{
+						receiverName = receiverInfos->EntityId.toString();
+					}
+					else
+						receiverName = receiverInfos->Name.toString();
+				}
+*/
+
+				_Log.displayNL("'%s' to '%s' (%s) : \t\"%s\"", senderName.c_str(), receiverName.c_str(), "tell", ucstr.toString().c_str() );
+
 
 				// if the client doesn't know this dynamic string(name of sender), we send it to him
 				// send the string to FE
@@ -3766,15 +3975,15 @@ bool CChatManager::tell( const TDataSetRow& sender, const string& receiverIn, co
 		else
 		{
 			nlwarning("<CChatManager::tell> client %s:%x is unknown",
-				TheDataset.getEntityId(receiverInfos->DataSetIndex).toString().c_str(),
-				receiverInfos->DataSetIndex.getIndex());
+				TheDataset.getEntityId(receiverInfos->DataSetIndex).toString().c_str(), receiverInfos->DataSetIndex.getIndex());
 			return dropTell(senderInfos->EntityId, receiverInfos->ShortName.toUtf8(), structuredMessage);
 		}
 	}
 	else
 	{
-		// look for named group chat
-		std::map<TStringId, TGroupId>::iterator it(_GroupNames.find(CStringMapper::map(receiver)));
+		// look for named group chat (the name comes from the client: find() does not keep it, map() would forever)
+		TStringId receiverId = CStringMapper::find(receiver);
+		std::map<TStringId, TGroupId>::iterator it(receiverId != CStringMapper::emptyId() ? _GroupNames.find(receiverId) : _GroupNames.end());
 		if (it != _GroupNames.end())
 		{
 			// we found one
@@ -3805,8 +4014,7 @@ bool CChatManager::tell( const TDataSetRow& sender, const string& receiverIn, co
 				// ERROR : not in this chat group !!!!!
 				nlwarning("<CChatManager::tell> The receiver %s is unknown, no tell message sent",receiver.c_str());
 
-				SM_STATIC_PARAMS_1( vect, STRING_MANAGER::literal );
-				vect[0].Literal = ucstring( receiver );
+				TVectorParamCheck vect;
 				uint32 phraseId = STRING_MANAGER::sendStringToClient( senderInfos->DataSetIndex, "TELL_PLAYER_UNKNOWN", vect, &IosLocalSender );
 				sendChat2Ex( CChatGroup::tell, senderInfos->DataSetIndex, phraseId );
 				return false;
@@ -3814,7 +4022,7 @@ bool CChatManager::tell( const TDataSetRow& sender, const string& receiverIn, co
 		}
 		else if (IChatUnifierClient::getInstance() != NULL)
 		{
-			if (senderMuted && receiverInfos && receiverInfos->HavePrivilege == false)
+			if(	senderMuted && receiverInfos && receiverInfos->HavePrivilege == false )
 			{
 				nldebug("IOSCM: tell The player %s:%x is muted and %s have no privilege",
 					TheDataset.getEntityId(sender).toString().c_str(),
@@ -3826,7 +4034,6 @@ bool CChatManager::tell( const TDataSetRow& sender, const string& receiverIn, co
 			string::size_type p0 = senderName.find('(');
 			if (p0 != string::npos)
 				senderName = senderName.substr(0, p0);
-
 			if (_SharedMessage)
 			{
 				// The bridge and the sender's own line get the receiver as typed, like the log line
@@ -3842,20 +4049,21 @@ bool CChatManager::tell( const TDataSetRow& sender, const string& receiverIn, co
 					entry->Channel = "tell:" + receiver;
 			}
 			else
-				_Log.displayNL("tell:%s|%s|%d|%s|%s", receiverIn.c_str(), senderName.c_str(), 1, "*", ucstr.toUtf8().c_str() );
+
+			_Log.displayNL("tell:%s|%s|%d|%s|%s", receiverIn.c_str(), senderName.c_str(), 1, "*", ucstr.toUtf8().c_str() );
 			return true;
 		}
 		else
 		{
-			SM_STATIC_PARAMS_1( vect, STRING_MANAGER::literal );
-			vect[0].Literal = ucstring( receiver );
+			// TELL_PLAYER_UNKNOWN does not repeat the name the client typed: a literal parameter is kept in the
+			// string cache, and its file, for good
+			TVectorParamCheck vect;
 			uint32 phraseId = STRING_MANAGER::sendStringToClient( senderInfos->DataSetIndex, "TELL_PLAYER_UNKNOWN", vect, &IosLocalSender );
 			sendChat2Ex( CChatGroup::tell, senderInfos->DataSetIndex, phraseId );
 		}
 	}
 	return false;
 } // tell //
-
 //-----------------------------------------------
 //	tellShared
 //
@@ -3864,21 +4072,17 @@ bool CChatManager::tellShared(const TDataSetRow &sender, const std::string &rece
 {
 	CChatMessage prepared = message;
 	// A plain tell sent this way keeps the meaning of its leading '>', as in prepareLegacyMessage.
-	const bool bypassTranslation = prepared.Quote.MessageId.empty() && prepared.Parts.size() == 1 &&
-		prepared.Parts[0].Type == CChatMessagePart::Text && !prepared.Parts[0].TextValue.empty() &&
-		prepared.Parts[0].TextValue[0] == '>';
+	const bool bypassTranslation = prepared.Quote.MessageId.empty() && prepared.Parts.size() == 1 && prepared.Parts[0].Type == CChatMessagePart::Text && !prepared.Parts[0].TextValue.empty() && prepared.Parts[0].TextValue[0] == '>';
 	if (!prepareSharedMessage(sender, prepared, bypassTranslation, CChatGroup::tell))
 		return false;
 	CCharacterInfos *senderInfos = IOS->getCharInfos(prepared.SenderId);
 	if (!senderInfos)
 		return false;
 	const std::string target = CShardNames::getInstance().makeFullNameFromRelative(senderInfos->HomeSessionId, receiver);
-	if (!resolveQuote(prepared, "tell:" + target, prepared.SenderId, target) ||
-		!resolveReaction(prepared, "tell:" + target, prepared.SenderId, target) || !prepared.isValid())
+	if (!resolveQuote(prepared, "tell:" + target, prepared.SenderId, target) || !resolveReaction(prepared, "tell:" + target, prepared.SenderId, target) || !prepared.isValid())
 		return false;
 	// The reacted tell; a reaction does not enter the history, so it stays where it is.
-	const CMessageHistoryEntry *original = CHAT_MESSAGE::isReaction(prepared) ?
-		findMessage(prepared.Parts[0].ReactionValue.MessageId) : NULL;
+	const CMessageHistoryEntry *original = CHAT_MESSAGE::isReaction(prepared) ? findMessage(prepared.Parts[0].ReactionValue.MessageId) : nullptr;
 	if (original && original->Dropped)
 	{
 		// Nobody but its sender has a dropped tell, so nobody else gets a reaction on it.
@@ -3888,13 +4092,37 @@ bool CChatManager::tellShared(const TDataSetRow &sender, const std::string &rece
 	CSharedMessageScope scope(_SharedMessage, prepared);
 	const bool delivered = tell(sender, receiver, sharedMessageLogText(prepared));
 	// A reaction follows the reacted tell to the bridge, wherever the character of that name is now.
-	if (!original || (!original->Exported && original->ExternalId.empty()) ||
-		_MutedUsers.find(prepared.SenderId) != _MutedUsers.end())
+	if (!original || (!original->Exported && original->ExternalId.empty()) || _MutedUsers.find(prepared.SenderId) != _MutedUsers.end())
 		return delivered;
 	logSharedMessage(prepared, original->Channel, prepared.SourceLanguage);
 	if (!delivered)
 		echoTellShared(prepared.SenderId, ucstring(receiver), prepared);
 	return true;
+}
+
+//-----------------------------------------------
+//	sendOwnTellLine
+//
+//-----------------------------------------------
+void CChatManager::sendOwnTellLine(const CCharacterInfos &senderInfos, const ucstring &receiver, const CChatMessage &message)
+{
+	// The client shows it as "You tell: ..." in the window of the receiver.
+	CMessage echo("IMPULS_CH_ID");
+	uint8 channel = 1;
+	NLMISC::CEntityId senderId = senderInfos.EntityId;
+	echo.serial(senderId);
+	echo.serial(channel);
+	CBitMemStream stream;
+	GenericXmlMsgHeaderMngr.pushNameToStream("STRING:TELL", stream);
+	TDataSetIndex compressedIndex = senderInfos.DataSetIndex.getCompressedIndex();
+	uint32 receiverNameIndex = SM->storeString(receiver);
+	stream.serial(compressedIndex);
+	stream.serial(receiverNameIndex);
+	ucstring text = sharedMessageLogText(message);
+	stream.serial(text);
+	appendMessageTrailer(stream, message, text, senderInfos, true, receiver);
+	echo.serialBufferWithSize((uint8*)stream.buffer(), stream.length());
+	sendMessageViaMirror(TServiceId(senderId.getDynamicId()), echo);
 }
 
 //-----------------------------------------------
@@ -3904,24 +4132,10 @@ bool CChatManager::tellShared(const TDataSetRow &sender, const std::string &rece
 void CChatManager::echoTellShared(const NLMISC::CEntityId &senderCharId, const ucstring &receiver, const CChatMessage &message)
 {
 	CCharacterInfos *senderInfos = IOS->getCharInfos(senderCharId);
-	if (senderInfos == NULL)
+	if (senderInfos == nullptr)
 		return;
 
-	CMessage echo("IMPULS_CH_ID");
-	uint8 channel = 1;
-	echo.serial(senderInfos->EntityId);
-	echo.serial(channel);
-	CBitMemStream stream;
-	GenericXmlMsgHeaderMngr.pushNameToStream("STRING:TELL", stream);
-	TDataSetIndex compressedIndex = senderInfos->DataSetIndex.getCompressedIndex();
-	uint32 receiverNameIndex = SM->storeString(receiver);
-	stream.serial(compressedIndex);
-	stream.serial(receiverNameIndex);
-	ucstring text = sharedMessageLogText(message);
-	stream.serial(text);
-	appendMessageTrailer(stream, message, text, *senderInfos, true, receiver);
-	echo.serialBufferWithSize((uint8*)stream.buffer(), stream.length());
-	sendMessageViaMirror(TServiceId(senderInfos->EntityId.getDynamicId()), echo);
+	sendOwnTellLine(*senderInfos, receiver, message);
 	CMessageHistoryEntry *entry = rememberMessage(message);
 	if (entry)
 	{
@@ -3955,6 +4169,7 @@ bool CChatManager::dropTell(const NLMISC::CEntityId &senderCharId, const std::st
 
 void CChatManager::farTell( const NLMISC::CEntityId &senderCharId, const ucstring &senderName, bool havePrivilege, const ucstring& receiver, const ucstring& ucstr  )
 {
+
 	CCharacterInfos * receiverInfos = IOS->getCharInfos( receiver );
 	if( receiverInfos )
 	{
@@ -3980,6 +4195,7 @@ void CChatManager::farTell( const NLMISC::CEntityId &senderCharId, const ucstrin
 				// info for log the chat message
 				string receiverName = receiverInfos->Name.toString();
 
+
 				// if the client doesn't know this dynamic string(name of sender), we send it to him
 				// send the string to FE
 				CMessage msgout( "IMPULS_CH_ID" );
@@ -3994,8 +4210,7 @@ void CChatManager::farTell( const NLMISC::CEntityId &senderCharId, const ucstrin
 				ftm.Text = ucstr;
 				ftm.serial(bms);
 				if (_SharedMessage)
-					appendMessageTrailer(bms, *_SharedMessage, ucstr, *receiverInfos,
-						false, ucstring(), false, senderName);
+					appendMessageTrailer(bms, *_SharedMessage, ucstr, *receiverInfos, false, ucstring(), false, senderName);
 
 				msgout.serialBufferWithSize((uint8*)bms.buffer(), bms.length());
 				sendMessageViaMirror(TServiceId(receiverInfos->EntityId.getDynamicId()), msgout);
@@ -4073,8 +4288,7 @@ void CChatManager::displayChatGroup(NLMISC::CLog &log, TGroupId gid, CChatGroup 
 		{
 			CCharacterInfos *ci = IOS->getCharInfos(TheDataset.getEntityId(*first));
 			if (ci != NULL)
-				log.displayNL(" - '%s' %s:%x",
-					ci->Name.toUtf8().c_str(),
+				log.displayNL(" - '%s' %s:%x", ci->Name.toUtf8().c_str(),
 					ci->EntityId.toString().c_str(),
 					first->getIndex());
 			else
@@ -4186,7 +4400,7 @@ void CChatManager::sendHistoric(const TDataSetRow &receiver, TChanID chanID)
 	{
 //		sendChat(CChatGroup::dyn_chat, receiver, chan->Historic[k].String, chan->Historic[k].Sender, chanID);
 		const CDynChatChan::CHistoricEntry &entry = chan->Historic[k];
-		CSharedMessageScope scope(_SharedMessage, entry.Message.Parts.empty() ? NULL : &entry.Message);
+		CSharedMessageScope scope(_SharedMessage, entry.Message.Parts.empty() ? nullptr : &entry.Message);
 		sendChat(CChatGroup::dyn_chat, receiver, entry.String, TDataSetRow(), chanID, entry.SenderString);
 	}
 }
@@ -4231,10 +4445,11 @@ ucstring CChatManager::filterClientInput(ucstring &text, bool trimBeginning, boo
 	while (trimEnd && text.size() > 0 && (*(text.rbegin()) == ' ' || *(text.rbegin()) == '\t'))
 		text.resize(text.size()-1);
 
-	if (trimBeginning && pos+3 < text.size() && text[pos] == ':' && text[pos+3] == ':')
+	// A player cannot write a language prefix (":de:", ">:de:"), an emoji like ":+1:" stays whole
+	if (trimBeginning && isLanguagePrefix(text, pos))
 		++pos;
 
-	if (trimBeginning && pos+1 < text.size() && text[pos] == '>' && text[pos+1] == ':')
+	if (trimBeginning && pos < text.size() && text[pos] == '>' && isLanguagePrefix(text, pos + 1))
 		pos += 2;
 
 	// copy string, removing multi white space between words
@@ -4310,6 +4525,7 @@ void CChatManager::unsubscribeCharacterInRingUniverse(const NLMISC::CEntityId &c
 		removeFromGroup(grpUniverse, dsr);
 	}
 }
+
 
 TChanID CChatManager::getChanId(const string name) {
 	const TChanID *chanid = _ChanNames.getA(name);

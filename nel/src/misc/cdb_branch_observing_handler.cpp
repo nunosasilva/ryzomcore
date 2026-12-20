@@ -18,6 +18,9 @@
 // along with this program.  If not, see <http://www.gnu.org/licenses/>.
 
 #include "stdmisc.h"
+
+#ifndef NL_NO_LIBXML2
+
 #include "nel/misc/cdb_branch_observing_handler.h"
 
 #ifdef DEBUG_NEW
@@ -53,14 +56,14 @@ namespace NLMISC{
 				currentHandle = *itr;
 				++itr;
 				
-				if( currentHandle->observer() != NULL )
+				if( currentHandle->observer() != nullptr)
 					currentHandle->observer()->update( currentHandle->owner() );
 				
 				// Update might have removed it
-				if( currentHandle != NULL )
+				if( currentHandle != nullptr)
 					currentHandle->removeFromFlushableList( oldList );
 
-				currentHandle = NULL;
+				currentHandle = nullptr;
 				flushed = true;
 			}
 			triggerFlushObservers();
@@ -73,7 +76,7 @@ namespace NLMISC{
 	void CCDBBranchObservingHandler::reset()
 	{
 		currentList = 0;
-		currentHandle = NULL;
+		currentHandle = nullptr;
 
 		for( uint i = 0; i < MAX_OBS_LST; i++ )
 			flushableObservers[ i ].clear();
@@ -81,7 +84,7 @@ namespace NLMISC{
 
 	void CCDBBranchObservingHandler::addBranchObserver( CCDBNodeBranch *branch, ICDBNode::IPropertyObserver *observer, const std::vector< std::string >& positiveLeafNameFilter )
 	{
-		if( branch == NULL )
+		if( branch == nullptr)
 			return;
 
 		CCDBDBBranchObserverHandle *handle = new CCDBDBBranchObserverHandle( observer, branch, this );
@@ -90,7 +93,7 @@ namespace NLMISC{
 
 	void CCDBBranchObservingHandler::addBranchObserver( CCDBNodeBranch *branch, const char *dbPathFromThisNode, ICDBNode::IPropertyObserver &observer, const char **positiveLeafNameFilter, uint positiveLeafNameFilterSize )
 	{
-		if( branch == NULL )
+		if( branch == nullptr)
 			return;
 
 		CCDBDBBranchObserverHandle *handle = new CCDBDBBranchObserverHandle( &observer, branch, this );
@@ -146,7 +149,7 @@ namespace NLMISC{
 
 	CCDBBranchObservingHandler::CCDBDBBranchObserverHandle::~CCDBDBBranchObserverHandle()
 	{
-		_observer = NULL;
+		_observer = nullptr;
 	}
 
 	bool CCDBBranchObservingHandler::CCDBDBBranchObserverHandle::observesLeaf( const std::string &leafName )
@@ -193,7 +196,7 @@ namespace NLMISC{
 			return;
 
 		if( _handler->currentHandle == this )
-			_handler->currentHandle = NULL;
+			_handler->currentHandle = nullptr;
 
 		_handler->flushableObservers[ list ].erase( itr );
 		_inList[ list ] = false;
@@ -207,3 +210,5 @@ namespace NLMISC{
 	}
 }
 
+
+#endif // NL_NO_LIBXML2

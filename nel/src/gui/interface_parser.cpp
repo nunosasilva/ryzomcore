@@ -3,7 +3,7 @@
 //
 // This source file has been modified by the following contributors:
 // Copyright (C) 2013-2014  Laszlo KIS-ADAM (dfighter) <dfighter1985@gmail.com>
-// Copyright (C) 2013-2020  Jan BOON (Kaetemi) <jan.boon@kaetemi.be>
+// Copyright (C) 2013-2023  Jan BOON (Kaetemi) <jan.boon@kaetemi.be>
 //
 // This program is free software: you can redistribute it and/or modify
 // it under the terms of the GNU Affero General Public License as
@@ -21,6 +21,7 @@
 
 #include "stdpch.h"
 #include <map>
+#include <stack>
 #include "nel/misc/rgba.h"
 #include "nel/gui/interface_parser.h"
 #include "nel/misc/i_xml.h"
@@ -104,7 +105,7 @@ namespace NLGUI
 		// load node name
 		std::string name;
 		f.serial(name);
-		xmlNodePtr node = xmlNewNode(NULL, (const xmlChar *) name.c_str());
+		xmlNodePtr node = xmlNewNode(nullptr, (const xmlChar *) name.c_str());
 		// slod properties
 		uint32 numProp;
 		f.serial(numProp);
@@ -134,7 +135,7 @@ namespace NLGUI
 		cacheUIParsing = false;
 		linkId = 0;
 		editorMode = false;
-		setupCallback = NULL;
+		setupCallback = nullptr;
 	}
 
 	CInterfaceParser::~CInterfaceParser()
@@ -145,7 +146,7 @@ namespace NLGUI
 		_LuaClassAssociation.clear();
 		_Templates.clear();
 		removeAllModules();
-		setupCallback = NULL;
+		setupCallback = nullptr;
 	}
 	/** Convert a string into a memstream
 	  */
@@ -163,7 +164,7 @@ namespace NLGUI
 		destStream.seek(0, NLMISC::IStream::begin);
 	}
 
-	std::string CInterfaceParser::lookup( const std::string &file )
+	std::string CInterfaceParser::lookup(const std::string &file, bool throwException)
 	{
 		std::string filename;
 		
@@ -174,7 +175,7 @@ namespace NLGUI
 				filename = wdpath;
 		}
 		if( filename.empty() )
-			filename = CPath::lookup( file );
+			filename = CPath::lookup(file, throwException);
 
 		return filename;
 	}
@@ -270,7 +271,7 @@ namespace NLGUI
 				//nlwarning("Parsing interface file : %s", it->c_str());
 				nextFileName = *it;
 				CIXml nextRead;
-				xmlNodePtr cur = NULL;
+				xmlNodePtr cur = nullptr;
 				bool saveParseResult = false;
 				bool readFromUncompressedXML = true;
 				if( isFilename && cacheUIParsing )
@@ -389,7 +390,7 @@ namespace NLGUI
 
 		if( ok )
 		{
-			if( CWidgetManager::getInstance()->getPointer() == NULL )
+			if( CWidgetManager::getInstance()->getPointer() == nullptr)
 			{
 				CViewPointer *pointer = dynamic_cast< CViewPointer* >( NLMISC_GET_FACTORY(CViewBase, std::string).createObject( "generic_pointer", CViewBase::TCtorParam() ) );
 				CWidgetManager::getInstance()->setPointer( pointer );
@@ -404,9 +405,10 @@ namespace NLGUI
 	// ----------------------------------------------------------------------------
 	bool CInterfaceParser::parseXMLDocument(xmlNodePtr root, bool reload)
 	{
+		H_AUTO(parseXMLDocument)
 
-		CWidgetManager::SMasterGroup *curRoot = NULL;
-		CInterfaceGroup *rootGroup = NULL;
+		CWidgetManager::SMasterGroup *curRoot = nullptr;
+		CInterfaceGroup *rootGroup = nullptr;
 		//parse templates
 		xmlNodePtr curNode = root->children;
 
@@ -414,6 +416,10 @@ namespace NLGUI
 
 		while (curNode)
 		{
+			// solve all feature flags first
+			nlassert(!m_FlagStack.size());
+			solveFeatureFlags(curNode);
+			
 			// first solve define for the xml node and his sons
 			if(!solveDefine(curNode))
 			{
@@ -445,10 +451,10 @@ namespace NLGUI
 						{
 							nlwarning("Replacing template %s with new version", (const char *) ptr);
 							xmlFreeNode(_Templates[k]);
-							_Templates[k] = NULL;
+							_Templates[k] = nullptr;
 						}
 					}
-					_Templates.erase(std::remove(_Templates.begin(), _Templates.end(), (xmlNodePtr) NULL), _Templates.end());
+					_Templates.erase(std::remove(_Templates.begin(), _Templates.end(), (xmlNodePtr) nullptr), _Templates.end());
 					_Templates.push_back(curNode);
 				}
 				else
@@ -476,7 +482,8 @@ namespace NLGUI
 			else
 			{
 				IParserModule *module = getModuleFor( (char*)( curNode->name ) );
-				if( module != NULL ){
+				if( module != nullptr)
+			    {
 					if( module->canParseInStage( IParserModule::Unresolved ) )
 						module->parse( curNode, rootGroup );
 				}
@@ -503,10 +510,10 @@ namespace NLGUI
 				if (ptr)
 				{
 					rootGroup = CWidgetManager::getInstance()->getMasterGroupFromId (string("ui:") + (const char*)ptr);
-					if (rootGroup == NULL)
+					if (rootGroup == nullptr)
 					{
 						rootGroup = (CInterfaceGroup*)(new CRootGroup(CViewBase::TCtorParam()));
-						rootGroup->parse (root, NULL);
+						rootGroup->parse (root, nullptr);
 						CWidgetManager::SMasterGroup mg;
 						mg.Group = rootGroup;
 						_MasterGroups.push_back (mg);
@@ -593,13 +600,17 @@ namespace NLGUI
 			{
 				if(!parseLUAScript(root))
 				{
-					nlerror ("could not parse 'lua'");
+					// the editor has no client Lua environment, so scripts can fail there
+					if (editorMode)
+						nlwarning("could not parse 'lua'");
+					else
+						nlerror ("could not parse 'lua'");
 				}
 			}
 			else
 			{
 				IParserModule *module = getModuleFor( (char*)( root->name ) );
-				if( module != NULL )
+				if( module != nullptr)
 				{
 					if( module->canParseInStage( IParserModule::Resolved ) )
 						module->parse( root, rootGroup );
@@ -612,6 +623,7 @@ namespace NLGUI
 		// add all modals group to the window list
 		for (uint32 i = 0; i < _MasterGroups.size(); ++i)
 		{
+			H_AUTO(addWindowToMasterGroup)
 
 			CWidgetManager::SMasterGroup &rMG = _MasterGroups[i];
 			// insert all modals
@@ -636,6 +648,8 @@ namespace NLGUI
 		// keep template that have the "keep" flag if we are not reloading
 		// if reloading, always keep the template
 		{
+			H_AUTO(keep_template)
+
 			CXMLAutoPtr ptr;
 			for(uint k = 0; k < _Templates.size(); ++k)
 			{
@@ -651,7 +665,7 @@ namespace NLGUI
 				// free the original node, whether we kept a copy or not
 				xmlUnlinkNode( _Templates[k] );
 				xmlFreeNode( _Templates[k] );
-				_Templates[k] = NULL;
+				_Templates[k] = nullptr;
 			}
 			// keep new list
 			_Templates.swap(keptTemplates);
@@ -671,7 +685,7 @@ namespace NLGUI
 			ptr = (char*)xmlGetProp( node, props->name);
 			nlassert(ptr);
 			//if it begins with a #, it is a reference in the instance attribute
-			if (strchr(ptr, '#') != NULL)
+			if (strchr(ptr, '#') != nullptr)
 			{
 				string LastProp = ptr.str();
 				string NewProp;
@@ -703,12 +717,12 @@ namespace NLGUI
 						{
 							CXMLAutoPtr ptr2((const char*)xmlGetProp( instance, (xmlChar*)"id"));
 							string sTmp;
-							if (ptr2.getDatas() != NULL)
+							if (ptr2.getDatas() != nullptr)
 								sTmp = string("cannot parse template node property: ") + ((const char *) ptr + 1) + string(" in instance : ") + string((const char*)ptr2);
 							else
 								sTmp = string("cannot parse template node property: ") + ((const char *) ptr + 1) + string(" in instance : NULL");
 							// todo hulud interface syntax error
-							nlinfo(sTmp.c_str());
+							nlinfo("%s", sTmp.c_str());
 
 							return false;
 						}
@@ -739,6 +753,7 @@ namespace NLGUI
 	// ----------------------------------------------------------------------------
 	bool CInterfaceParser::parseInstance(xmlNodePtr cur)
 	{
+		H_AUTO(parseInstance)
 		CXMLAutoPtr ptr;
 
 		//try to find the instance template in our template vector. If the template doesn't exist, return false
@@ -796,6 +811,7 @@ namespace NLGUI
 	// ----------------------------------------------------------------------------
 	bool CInterfaceParser::parseVector(xmlNodePtr cur)
 	{
+		H_AUTO(parseVector)
 		//get the number of elements
 		CXMLAutoPtr cSize((const char*) xmlGetProp( cur, (xmlChar*)"_size" ));
 		if (!cSize)
@@ -931,6 +947,7 @@ namespace NLGUI
 	// ----------------------------------------------------------------------------
 	bool CInterfaceParser::parseLink(xmlNodePtr cur, CInterfaceGroup * parentGroup)
 	{
+		H_AUTO(parseLink)
 		CXMLAutoPtr ptr((const char*) xmlGetProp (cur, (xmlChar*)"expr"));
 		if (!ptr)
 		{
@@ -989,6 +1006,7 @@ namespace NLGUI
 	// ----------------------------------------------------------------------------
 	bool CInterfaceParser::parseVariable (xmlNodePtr cur, CInterfaceGroup * /* parentGroup */)
 	{
+		H_AUTO(parseVariable)
 		//get the args
 		CXMLAutoPtr ptr((const char*) xmlGetProp (cur, (xmlChar*)"entry"));
 		if (!ptr)
@@ -1055,25 +1073,12 @@ namespace NLGUI
 			}
 
 			// access the database
-			CInterfaceProperty prop;
+			readVariable(type, value, entry);
 
-			if (type == "sint64")
-				prop.readSInt64(value.c_str(),entry);
-			else if (type == "sint32")
-				prop.readSInt32(value.c_str(),entry);
-			else if (type == "float" || type == "double")
-				prop.readDouble(value.c_str(),entry);
-			else if (type == "bool")
-				prop.readBool(value.c_str(),entry);
-			else if (type == "rgba")
-				prop.readRGBA(value.c_str(),entry);
-			else if (type == "hotspot")
-				prop.readHotSpot(value.c_str(),entry);
-			else if (type == "text")
-			{
-				/*uint textId = addText(value);
-				prop.readSInt32(toString(textId),entry);*/
-			}
+			// keep the declaration, which is the default resetVariables goes back to
+			VariableData &declaration = m_VariableDefaults[entry];
+			declaration.type = type;
+			declaration.value = value;
 		}
 
 		if( editorMode )
@@ -1101,16 +1106,72 @@ namespace NLGUI
 	}
 
 	// ----------------------------------------------------------------------------
+	bool CInterfaceParser::readVariable(const std::string &type, const std::string &value, const std::string &entry)
+	{
+		CInterfaceProperty prop;
+
+		if (type == "sint64")
+			return prop.readSInt64(value.c_str(),entry);
+		else if (type == "sint32")
+			return prop.readSInt32(value.c_str(),entry);
+		else if (type == "float" || type == "double")
+			return prop.readDouble(value.c_str(),entry);
+		else if (type == "bool")
+			return prop.readBool(value.c_str(),entry);
+		else if (type == "rgba")
+			return prop.readRGBA(value.c_str(),entry);
+		else if (type == "hotspot")
+			return prop.readHotSpot(value.c_str(),entry);
+		else if (type == "text")
+		{
+			/*uint textId = addText(value);
+			prop.readSInt32(toString(textId),entry);*/
+		}
+		return false;
+	}
+
+	// ----------------------------------------------------------------------------
+	bool CInterfaceParser::resetVariable( const std::string &entry, const VariableData &declaration )
+	{
+		if( readVariable( declaration.type, declaration.value, entry ) )
+			return true;
+
+		nlwarning( "<CInterfaceParser::resetVariables> '%s' is not reset: its <variable> declaration (type '%s', value '%s') sets no value", entry.c_str(), declaration.type.c_str(), declaration.value.c_str() );
+		return false;
+	}
+
+	// ----------------------------------------------------------------------------
+	uint CInterfaceParser::resetVariables( const std::string &entry )
+	{
+		uint count = 0;
+
+		std::map< std::string, VariableData >::const_iterator itr = m_VariableDefaults.find( entry );
+		if( itr != m_VariableDefaults.end() && resetVariable( itr->first, itr->second ) )
+			++count;
+
+		// every entry below the branch starts with "<entry>:", so they sort together
+		const std::string branch = entry + ":";
+		for( itr = m_VariableDefaults.lower_bound( branch ); itr != m_VariableDefaults.end() && startsWith( itr->first, branch ); ++itr )
+		{
+			if( resetVariable( itr->first, itr->second ) )
+				++count;
+		}
+
+		return count;
+	}
+
+	// ----------------------------------------------------------------------------
 	bool CInterfaceParser::parseOptions (xmlNodePtr cur, CInterfaceGroup * /* parentGroup */)
 	{
+		H_AUTO(parseOptions)
 		// build the options from type
-		CInterfaceOptions *options = NULL;
+		CInterfaceOptions *options = nullptr;
 		CXMLAutoPtr ptr((const char*) xmlGetProp( cur, (xmlChar*)"type" ));
 		if (ptr)
 		{
 			options = NLMISC_GET_FACTORY( CInterfaceOptions, std::string ).createObject( std::string( (const char*)ptr ), CInterfaceOptions::TCtorParam() );
 
-			if( options == NULL )
+			if( options == nullptr)
 				options = new CInterfaceOptions( CInterfaceOptions::TCtorParam() );
 		}
 		else
@@ -1136,7 +1197,7 @@ namespace NLGUI
 		{
 			string optionsParentName = ptr.str();
 			CInterfaceOptions *io = wm->getOptions( optionsParentName );
-			if( io != NULL )
+			if( io != nullptr)
 				options->copyBasicMap( *io );
 		}
 
@@ -1158,12 +1219,13 @@ namespace NLGUI
 	// ----------------------------------------------------------------------------
 	bool CInterfaceParser::parseGroup (xmlNodePtr cur, CInterfaceGroup * parentGroup, bool reload)
 	{
+		H_AUTO(parseGroup)
 		CInterfaceGroup * group;
 		CXMLAutoPtr ptr((const char*) xmlGetProp( cur, (xmlChar*)"type" ));
 		if (ptr)
 		{
 			group = dynamic_cast<CInterfaceGroup*>( NLMISC_GET_FACTORY(CViewBase, std::string).createObject(string((const char*)ptr), CViewBase::TCtorParam()) );
-			if (group == NULL)
+			if (group == nullptr)
 			{
 				group = dynamic_cast<CInterfaceGroup*>(NLMISC_GET_FACTORY(CViewBase, std::string).createObject("interface_group", CViewBase::TCtorParam()));
 			}
@@ -1184,7 +1246,7 @@ namespace NLGUI
 		if (parentGroup)
 		{
 			CGroupList *pList = dynamic_cast<CGroupList*>(parentGroup);
-			if (parentGroup->getElement(group->getId()) != NULL)
+			if (parentGroup->getElement(group->getId()) != nullptr)
 			{
 				// Remove old groupe and replace
 				if (reload)
@@ -1201,7 +1263,7 @@ namespace NLGUI
 				}
 			}
 
-			if (pList != NULL)
+			if (pList != nullptr)
 				pList->addChild (group);
 			else
 				parentGroup->addGroup (group);
@@ -1221,7 +1283,7 @@ namespace NLGUI
 		{
 			string tmp = "cannot parse group "+group->getId();
 			// todo hulud interface syntax error
-			nlinfo (tmp.c_str());
+			nlinfo ("%s", tmp.c_str());
 		}
 		return ok;
 	}
@@ -1248,7 +1310,7 @@ namespace NLGUI
 			else
 			{
 				IParserModule *module = getModuleFor( (char*)( cur->name ) );
-				if( module != NULL )
+				if( module != nullptr)
 				{
 					if( module->canParseInStage( IParserModule::GroupChildren ) )
 						ok = ok && module->parse( cur, parentGroup );
@@ -1264,7 +1326,8 @@ namespace NLGUI
 	// ----------------------------------------------------------------------------
 	bool CInterfaceParser::parseControl (xmlNodePtr cur, CInterfaceGroup * parentGroup, bool reload)
 	{
-		CCtrlBase* ctrl = NULL;
+		H_AUTO(parseControl)
+		CCtrlBase* ctrl = nullptr;
 		CXMLAutoPtr ptr((const char*) xmlGetProp( cur, (xmlChar*)"type" ));
 		if (!ptr)
 		{
@@ -1282,7 +1345,7 @@ namespace NLGUI
 				delete ctrl;
 				return false;
 			}
-			if (parentGroup->getElement(ctrl->getId()) != NULL)
+			if (parentGroup->getElement(ctrl->getId()) != nullptr)
 			{
 				// Remove old groupe and replace
 				if (reload)
@@ -1305,7 +1368,8 @@ namespace NLGUI
 	// ----------------------------------------------------------------------------
 	bool CInterfaceParser::parseView(xmlNodePtr cur, CInterfaceGroup * parentGroup, bool reload)
 	{
-		CViewBase * view=NULL;
+		H_AUTO(parseView)
+		CViewBase * view = nullptr;
 		CXMLAutoPtr ptr((const char*) xmlGetProp( cur, (xmlChar*)"type" ));
 		if (!ptr)
 		{
@@ -1316,12 +1380,18 @@ namespace NLGUI
 
 		view = NLMISC_GET_FACTORY(CViewBase, std::string).createObject(string((const char*)ptr), CViewBase::TCtorParam());
 
-		if ( !strcmp(ptr,"pointer"))
+		// Register whatever pointer class the XML asked for, by TYPE rather than by name.
+		// This used to test `type == "pointer"`, which is the name the Ryzom client
+		// registers its own subclass under - NLGUI's own "generic_pointer" therefore never
+		// got registered, and the fallback at the end of parseInterface replaced it with a
+		// default-constructed pointer carrying no textures at all. Every embedder that is
+		// not the client silently ended up with a cursor that could never draw.
+		if (CViewPointer *pointerView = dynamic_cast<CViewPointer *>(view))
 		{
 			if( editorMode )
 				savePointerSettings( cur );
 
-			CWidgetManager::getInstance()->setPointer( dynamic_cast<CViewPointer*>(view) );
+			CWidgetManager::getInstance()->setPointer( pointerView );
 		}
 
 		//nlinfo("view type %s mem : %d",ptr,view->getMemory());
@@ -1332,7 +1402,7 @@ namespace NLGUI
 				delete view;
 				return false;
 			}
-			if (parentGroup->getElement(view->getId()) != NULL)
+			if (parentGroup->getElement(view->getId()) != nullptr)
 			{
 				// Remove old groupe and replace
 				if ( reload )
@@ -1348,7 +1418,7 @@ namespace NLGUI
 
 			//add the view to the parent group
 			CGroupList *pList = dynamic_cast<CGroupList*>(parentGroup);
-			if (pList != NULL)
+			if (pList != nullptr)
 			{
 				pList->addChild (view);
 			}
@@ -1371,7 +1441,7 @@ namespace NLGUI
 
 		string stmp2 = toLowerAscii(string((const char*)ptr));
 
-		CInterfaceElement *pEltFound = NULL;
+		CInterfaceElement *pEltFound = nullptr;
 		std::vector< CWidgetManager::SMasterGroup > &_MasterGroups = CWidgetManager::getInstance()->getAllMasterGroup();
 		for (uint32 i = 0; i < _MasterGroups.size(); ++i)
 		{
@@ -1387,22 +1457,22 @@ namespace NLGUI
 					break;
 				}
 			}
-			if (pEltFound != NULL)
+			if (pEltFound != nullptr)
 				break;
 		}
-		if (pEltFound == NULL)
+		if (pEltFound == nullptr)
 		{
 			string stmp = string("element not found for tree : ") + string((const char*)ptr);
 			// todo hulud interface syntax error
-			nlinfo(stmp.c_str());
+			nlinfo("%s", stmp.c_str());
 			return false;
 		}
 		CGroupContainer *pIC = dynamic_cast<CGroupContainer*>(pEltFound);
-		if (pIC == NULL)
+		if (pIC == nullptr)
 		{
 			string stmp = string("not a container : ") + pEltFound->getId();
 			// todo hulud interface syntax error
-			nlinfo(stmp.c_str());
+			nlinfo("%s", stmp.c_str());
 			return false;
 		}
 		parentGroup->attachContainer (pIC);
@@ -1424,7 +1494,7 @@ namespace NLGUI
 		string stmp2 = toLowerAscii(string((const char*)ptr));
 
 		std::vector< CWidgetManager::SMasterGroup > &_MasterGroups = CWidgetManager::getInstance()->getAllMasterGroup();
-		CInterfaceElement *pEltFound = NULL;
+		CInterfaceElement *pEltFound = nullptr;
 		for (uint32 i = 0; i < _MasterGroups.size(); ++i)
 		{
 			CWidgetManager::SMasterGroup &rMG = _MasterGroups[i];
@@ -1438,22 +1508,22 @@ namespace NLGUI
 					break;
 				}
 			}
-			if (pEltFound != NULL)
+			if (pEltFound != nullptr)
 				break;
 		}
-		if (pEltFound == NULL)
+		if (pEltFound == nullptr)
 		{
 			string stmp = string("element not found for tree : ") + string((const char*)ptr);
 			// todo hulud interface syntax error
-			nlinfo(stmp.c_str());
+			nlinfo("%s", stmp.c_str());
 			return false;
 		}
 		CGroupContainer *pIC = dynamic_cast<CGroupContainer*>(pEltFound);
-		if (pIC == NULL)
+		if (pIC == nullptr)
 		{
 			string stmp = string("not a container : ") + pEltFound->getId();
 			// todo hulud interface syntax error
-			nlinfo(stmp.c_str());
+			nlinfo("%s", stmp.c_str());
 			return false;
 		}
 		// See if the group should be docked.
@@ -1517,7 +1587,7 @@ namespace NLGUI
 
 	void CInterfaceParser::savePointerSettings( xmlNodePtr node )
 	{
-		if( node == NULL )
+		if( node == nullptr)
 			return;
 
 		xmlAttrPtr prop = node->properties;
@@ -1525,7 +1595,7 @@ namespace NLGUI
 		std::string key;
 		std::string value;
 
-		while( prop != NULL )
+		while( prop != nullptr)
 		{
 			key   = std::string( reinterpret_cast< const char* >( prop->name ) );
 			value = std::string( reinterpret_cast< char* >( prop->children->content ) );
@@ -1538,7 +1608,7 @@ namespace NLGUI
 
 	void CInterfaceParser::saveKeySettings( xmlNodePtr node )
 	{
-		if( node == NULL )
+		if( node == nullptr)
 			return;
 
 		xmlAttrPtr prop = node->properties;
@@ -1551,7 +1621,7 @@ namespace NLGUI
 		std::string value;
 		std::map< std::string, std::string > propMap;
 
-		while( prop != NULL )
+		while( prop != nullptr)
 		{
 			key   = std::string( reinterpret_cast< const char* >( prop->name ) );
 			value = std::string( reinterpret_cast< char* >( prop->children->content ) );
@@ -1594,7 +1664,7 @@ namespace NLGUI
 		std::map< std::string, IParserModule* >::const_iterator itr =
 			moduleMap.find( name );
 		if( itr == moduleMap.end() )
-			return NULL;
+			return nullptr;
 		else
 			return itr->second;
 	}
@@ -1618,7 +1688,7 @@ namespace NLGUI
 		string stmp2 = toLowerAscii(string((const char*)ptr));
 
 		std::vector< CWidgetManager::SMasterGroup > &_MasterGroups = CWidgetManager::getInstance()->getAllMasterGroup();
-		CInterfaceElement *pEltFound = NULL;
+		CInterfaceElement *pEltFound = nullptr;
 		for (uint32 i = 0; i < _MasterGroups.size(); ++i)
 		{
 			CWidgetManager::SMasterGroup &rMG = _MasterGroups[i];
@@ -1633,25 +1703,25 @@ namespace NLGUI
 					break;
 				}
 			}
-			if (pEltFound != NULL)
+			if (pEltFound != nullptr)
 				break;
 		}
 
-		if (pEltFound == NULL)
+		if (pEltFound == nullptr)
 		{
 			string stmp = string("no group found for ") + string((const char*)ptr);
 			// todo hulud interface syntax error
-			nlinfo(stmp.c_str());
+			nlinfo("%s", stmp.c_str());
 			return false;
 		}
 
 		// the element must be a group
 		CInterfaceGroup *pIG = dynamic_cast<CInterfaceGroup*>(pEltFound);
-		if (pIG == NULL)
+		if (pIG == nullptr)
 		{
 			string stmp = string("not a group !") + pEltFound->getId();
 			// todo hulud interface syntax error
-			nlinfo(stmp.c_str());
+			nlinfo("%s", stmp.c_str());
 			return false;
 		}
 
@@ -1660,13 +1730,13 @@ namespace NLGUI
 		{
 			string stmp = string("tree can't have modal group !") + pEltFound->getId();
 			// todo hulud interface syntax error
-			nlinfo(stmp.c_str());
+			nlinfo("%s", stmp.c_str());
 			return false;
 		}
 
 
 		CGroupContainer *pIC = dynamic_cast<CGroupContainer*>(pEltFound);
-		if (pIC != NULL)
+		if (pIC != nullptr)
 		{
 			cur = cur->children;
 			while (cur)
@@ -1683,10 +1753,11 @@ namespace NLGUI
 	// ----------------------------------------------------------------------------
 	bool CInterfaceParser::parseTree (xmlNodePtr cur, CWidgetManager::SMasterGroup *parentGroup)
 	{
+		H_AUTO(parseTree)
 		CXMLAutoPtr ptr((const char*) xmlGetProp( cur, (xmlChar*)"node" ));
 		if (!ptr) return false;
 		std::vector< CWidgetManager::SMasterGroup > &_MasterGroups = CWidgetManager::getInstance()->getAllMasterGroup();
-		CInterfaceElement *pEltFound = NULL;
+		CInterfaceElement *pEltFound = nullptr;
 		for (uint32 i = 0; i < _MasterGroups.size(); ++i)
 		{
 			CWidgetManager::SMasterGroup &rMG = _MasterGroups[i];
@@ -1701,25 +1772,25 @@ namespace NLGUI
 					break;
 				}
 			}
-			if (pEltFound != NULL)
+			if (pEltFound != nullptr)
 				break;
 		}
 
-		if (pEltFound == NULL)
+		if (pEltFound == nullptr)
 		{
 			string stmp = string("no group found for ") + string((const char*)ptr);
 			// todo hulud interface syntax error
-			nlinfo(stmp.c_str());
+			nlinfo("%s", stmp.c_str());
 			return false;
 		}
 
 		// the element must be a group
 		CInterfaceGroup *pIG = dynamic_cast<CInterfaceGroup*>(pEltFound);
-		if (pIG == NULL)
+		if (pIG == nullptr)
 		{
 			string stmp = string("not a group !") + pEltFound->getId();
 			// todo hulud interface syntax error
-			nlinfo(stmp.c_str());
+			nlinfo("%s", stmp.c_str());
 			return false;
 		}
 
@@ -1728,7 +1799,7 @@ namespace NLGUI
 		{
 			string stmp = string("tree can't have modal group !") + pEltFound->getId();
 			// todo hulud interface syntax error
-			nlinfo(stmp.c_str());
+			nlinfo("%s", stmp.c_str());
 			return false;
 		}
 
@@ -1736,7 +1807,7 @@ namespace NLGUI
 		CWidgetManager::getInstance()->addWindowToMasterGroup(parentGroup->Group->getId(), pIG);
 
 		CGroupContainer *pIC = dynamic_cast<CGroupContainer*>(pEltFound);
-		if (pIC != NULL)
+		if (pIC != nullptr)
 		{
 			cur = cur->children;
 			while (cur)
@@ -1751,6 +1822,7 @@ namespace NLGUI
 	// ----------------------------------------------------------------------------
 	bool CInterfaceParser::parseDefine(xmlNodePtr cur)
 	{
+		H_AUTO(parseDefine)
 		CXMLAutoPtr ptr((const char*) xmlGetProp( cur, (xmlChar*)"id" ));
 		if (!ptr || *ptr==0)
 		{
@@ -1817,6 +1889,7 @@ namespace NLGUI
 	// ----------------------------------------------------------------------------
 	bool CInterfaceParser::parseProcedure(xmlNodePtr cur, bool reload)
 	{
+		H_AUTO(parseProcedure)
 		CXMLAutoPtr ptr((const char*) xmlGetProp( cur, (xmlChar*)"id" ));
 		if (!ptr || *ptr==0)
 		{
@@ -1897,13 +1970,14 @@ namespace NLGUI
 
 	void CInterfaceParser::setupOptions()
 	{
-		if( setupCallback != NULL )
+		if( setupCallback != nullptr)
 			setupCallback->setupOptions();
 	}
 
 	// ----------------------------------------------------------------------------
 	bool CInterfaceParser::initCoordsAndLuaScript()
 	{
+		H_AUTO(initCoordsAndLuaScript)
 		// set all position associations
 		for (map<CInterfaceElement*,string>::const_iterator it = _ParentPositionsMap.begin(); it != _ParentPositionsMap.end();it++)
 		{
@@ -1919,7 +1993,7 @@ namespace NLGUI
 			else
 				parentpos = CWidgetManager::getInstance()->getWindowFromId(EltName);
 
-			if (parentpos == NULL)
+			if (parentpos == nullptr)
 			{
 				// todo hulud interface syntax error
 				nlinfo(" the element %s was not found as %s position reference ", EltName.c_str(), pIEL->getId().c_str());
@@ -1951,7 +2025,7 @@ namespace NLGUI
 					parentsize = CWidgetManager::getInstance()->getWindowFromId(EltName);
 			}
 
-			if (parentsize == NULL)
+			if (parentsize == nullptr)
 			{
 				// todo hulud interface syntax error
 				nlinfo(" the element %s was not found as %s size reference ", EltName.c_str(), pIEL->getId().c_str());
@@ -1965,7 +2039,7 @@ namespace NLGUI
 		for (map<CInterfaceElement*,string>::const_iterator it3 = _ParentSizesMaxMap.begin(); it3 != _ParentSizesMaxMap.end(); it3++)
 		{
 			CInterfaceGroup *pIEL = dynamic_cast<CInterfaceGroup*>(it3->first);
-			if (pIEL == NULL) continue;
+			if (pIEL == nullptr) continue;
 			string EltName = it3->second;
 
 			CInterfaceGroup *parent = pIEL->getParent();
@@ -1984,7 +2058,7 @@ namespace NLGUI
 					parentsizemax = CWidgetManager::getInstance()->getWindowFromId(EltName);
 			}
 
-			if (parentsizemax == NULL)
+			if (parentsizemax == nullptr)
 			{
 				// todo hulud interface syntax error
 				nlinfo(" the element %s was not found as %s sizemax reference ", EltName.c_str(), pIEL->getId().c_str());
@@ -2179,6 +2253,7 @@ namespace NLGUI
 	// ***************************************************************************
 	bool				CInterfaceParser::solveDefine(xmlNodePtr cur)
 	{
+		H_AUTO(solveDefine)
 		CXMLAutoPtr ptr;
 
 		//get the node properties
@@ -2220,8 +2295,269 @@ namespace NLGUI
 	}
 
 	// ***************************************************************************
+    bool CInterfaceParser::solveFeatureFlags(xmlNodePtr cur)
+    {
+		xmlNodePtr parent = cur->parent;
+		size_t flagStackBase = m_FlagStack.size();
+		bool featureOn = true;
+		bool skipElse = false;
+
+	    cur = cur->children;
+	    while (cur)
+	    {
+			xmlNodePtr nextCur = cur->next;
+
+			// Check if this node matches is any of the following:
+			// <if />, <elseif />, <else />, or <endif />
+			// <flag />
+			
+			if (xmlStrcmp(cur->name, (const xmlChar *)"if") == 0)
+			{
+				// Get XML attribute `flags`, check against `checkFeatureFlags`
+			    skipElse = !featureOn;
+			    featureOn = !skipElse && checkFeatureFlags((const char *)xmlGetProp(cur, (const xmlChar *)"flags"));
+				m_FlagStack.push(featureOn ? 1 : (skipElse ? 2 : 0));
+				
+				xmlUnlinkNode(cur);
+				xmlFreeNode(cur);
+			}
+		    else if (xmlStrcmp(cur->name, (const xmlChar *)"elseif") == 0)
+		    {
+				if (m_FlagStack.size() <= flagStackBase)
+				{
+					nlwarning("Unexpected <elseif /> in UI XML");
+					featureOn = false;
+					skipElse = true;
+				}
+				else
+				{
+					skipElse = skipElse || featureOn;
+					featureOn = false;
+					if (skipElse)
+						m_FlagStack.top() = 2;
+					if (!skipElse)
+					{
+						featureOn = checkFeatureFlags((const char *)xmlGetProp(cur, (const xmlChar *)"flags"));
+						m_FlagStack.top() = featureOn ? 1 : 0;
+					}
+				}
+				
+				xmlUnlinkNode(cur);
+				xmlFreeNode(cur);
+		    }
+		    else if (xmlStrcmp(cur->name, (const xmlChar *)"else") == 0)
+		    {
+				if (m_FlagStack.size() <= flagStackBase)
+				{
+					nlwarning("Unexpected <elseif /> in UI XML");
+					featureOn = false;
+					skipElse = true;
+				}
+				else
+				{
+					skipElse = skipElse || featureOn;
+					featureOn = !skipElse;
+					m_FlagStack.top() = featureOn ? 1 : 2;
+				}
+				
+				xmlUnlinkNode(cur);
+				xmlFreeNode(cur);
+		    }
+		    else if (xmlStrcmp(cur->name, (const xmlChar *)"endif") == 0)
+		    {
+				if (m_FlagStack.size() <= flagStackBase)
+				{
+					nlwarning("Too many <endif /> in UI XML");
+				}
+				else
+				{
+					m_FlagStack.pop();
+				}
+				featureOn = (m_FlagStack.size() == flagStackBase) || (m_FlagStack.top() == 1);
+				skipElse = !(m_FlagStack.size() == flagStackBase) && (m_FlagStack.top() == 2);
+
+				xmlUnlinkNode(cur);
+				xmlFreeNode(cur);
+		    }
+			else if (xmlStrcmp(cur->name, (const xmlChar *)"flag") == 0)
+			{
+				const char *name = (const char *)xmlGetProp(cur, (const xmlChar *)"name");
+				if (name)
+				{
+					const char *value = (const char *)xmlGetProp(cur, (const xmlChar *)"value");
+					bool flagOn = !value || NLMISC::toBool(value);
+					if (flagOn)
+						m_FeatureFlags.insert(name);
+					else if (m_FeatureFlags.find(name) != m_FeatureFlags.end())
+						m_FeatureFlags.erase(name);
+				}
+
+				xmlUnlinkNode(cur);
+				xmlFreeNode(cur);
+			}
+		    else if (featureOn)
+		    {
+			    // This node is not a feature flag node, so recurse into it
+			    if (!solveFeatureFlags(cur))
+				    return false;
+		    }
+			else
+			{
+				// Remove/delete this node from the xml document
+			    xmlUnlinkNode(cur);
+			    xmlFreeNode(cur);
+			}
+			
+		    cur = nextCur;
+	    }
+
+		while (m_FlagStack.size() > flagStackBase)
+		{
+			m_FlagStack.pop();
+			nlwarning("Missing <endif /> in UI XML");
+		}
+
+		nlassert(m_FlagStack.size() == flagStackBase);
+
+	    return true;
+    }
+
+	// ***************************************************************************
+    bool CInterfaceParser::checkFeatureFlags(const char *str, ptrdiff_t len) const
+    {
+		// Null or empty string means there's no condition, so it passes
+		if (!str || !str[0])
+			return true;
+		
+	    // If length of string not know, calculate now
+	    if (len == 0)
+		    len = strlen(str);
+		
+	    // Flags in the format like "contexticons | (!ryzomcore & ryzomclassic)"
+		// Maximum braces depth of 16
+		// Maximum flag length of 64 UTF-8 bytes
+		// No limit in expression length
+		
+		// Invalid expressions will not fail, but return an undefined result
+
+	    // Parser state
+	    bool stack[16] = {
+		    false, false, false, false,
+		    false, false, false, false,
+		    false, false, false, false,
+		    false, false, false, false
+	    };
+	    bool invStack[16] = {
+		    false, false, false, false,
+		    false, false, false, false,
+		    false, false, false, false,
+		    false, false, false, false
+	    };
+	    char opStack[16] = {
+		    0, 0, 0, 0,
+		    0, 0, 0, 0,
+		    0, 0, 0, 0,
+		    0, 0, 0, 0
+	    };
+	    int stackDepth = 0;
+	    char flagSymbol[64 + 1];
+	    int flagSymbolLen = 0;
+
+	    for (size_t i = 0; i < len; ++i)
+	    {
+		    char c = str[i];
+		    switch (c)
+		    {
+		    case ' ':
+		    case '\t':
+		    case '\r':
+		    case '\n':
+			    // Ignore whitespace
+			    break;
+		    case '!':
+			    invStack[stackDepth] = !invStack[stackDepth];
+			    flagSymbolLen = 0;
+			    break;
+		    case '(':
+			    // Push current state
+			    ++stackDepth;
+			    if (stackDepth >= 16)
+				    return stack[0];
+			    opStack[stackDepth] = 0;
+			    invStack[stackDepth] = false;
+			    flagSymbolLen = 0;
+			    break;
+		    case '|':
+		    case '&':
+		    case ')':
+			    // End of current symbol
+			    if (flagSymbolLen)
+			    {
+				    // Set flag based on previous operator
+				    flagSymbol[flagSymbolLen] = '\0';
+				    bool setFlag = (strcmp(flagSymbol, "true") == 0) ? true : ((strcmp(flagSymbol, "false") == 0) ? false : m_FeatureFlags.find(flagSymbol) != m_FeatureFlags.end());
+				    if (invStack[stackDepth])
+					    setFlag = !setFlag;
+				    invStack[stackDepth] = false;
+				    if (opStack[stackDepth] == '|')
+					    stack[stackDepth] = stack[stackDepth] || setFlag;
+				    else if (opStack[stackDepth] == '&')
+					    stack[stackDepth] = stack[stackDepth] && setFlag;
+				    else
+					    stack[stackDepth] = setFlag;
+			    }
+			    opStack[stackDepth] = c;
+			    flagSymbolLen = 0;
+			    if (c == ')')
+			    {
+				    // Pop current
+				    --stackDepth;
+				    if (stackDepth < 0)
+					    return stack[0];
+				    if (invStack[stackDepth])
+					    stack[stackDepth + 1] = !stack[stackDepth + 1];
+				    invStack[stackDepth] = false;
+				    if (opStack[stackDepth] == '|')
+					    stack[stackDepth] = stack[stackDepth] || stack[stackDepth + 1];
+				    else if (opStack[stackDepth] == '&')
+					    stack[stackDepth] = stack[stackDepth] && stack[stackDepth + 1];
+				    else
+					    stack[stackDepth] = stack[stackDepth + 1];
+				    flagSymbolLen = 0;
+				    break;
+			    }
+			    break;
+		    default:
+			    flagSymbol[flagSymbolLen] = c;
+			    ++flagSymbolLen;
+			    if (flagSymbolLen >= 64)
+				    return stack[0];
+			    break;
+		    }
+	    }
+
+	    if (flagSymbolLen)
+	    {
+		    // Set flag based on previous operator
+		    flagSymbol[flagSymbolLen] = '\0';
+		    bool setFlag = (strcmp(flagSymbol, "true") == 0) ? true : ((strcmp(flagSymbol, "false") == 0) ? false : m_FeatureFlags.find(flagSymbol) != m_FeatureFlags.end());
+		    if (invStack[stackDepth])
+			    setFlag = !setFlag;
+		    if (opStack[stackDepth] == '|')
+			    stack[stackDepth] = stack[stackDepth] || setFlag;
+		    else if (opStack[stackDepth] == '&')
+			    stack[stackDepth] = stack[stackDepth] && setFlag;
+		    else
+			    stack[stackDepth] = setFlag;
+	    }
+
+	    return stack[0];
+    }
+
+	// ***************************************************************************
 	bool CInterfaceParser::parseSheetSelection(xmlNodePtr cur)
 	{
+		H_AUTO(parseSheetSelection)
 		CXMLAutoPtr prop;
 		prop = (char*) xmlGetProp( cur, (xmlChar*)"name" );
 		if (!prop)
@@ -2309,7 +2645,7 @@ namespace NLGUI
 		// if I match...
 		CXMLAutoPtr prop((const char*) xmlGetProp( root, (xmlChar*)"node" ));
 		// not a valide tree node? abort.
-		if (!prop) return NULL;
+		if (!prop) return nullptr;
 		// match?
 		if ( !strcmp((const char*)prop, node ) )
 			return root;
@@ -2328,12 +2664,13 @@ namespace NLGUI
 		}
 
 		// not found
-		return NULL;
+		return nullptr;
 	}
 
 	//==================================================================
 	bool CInterfaceParser::parseAnim(xmlNodePtr cur, CInterfaceGroup * parentGroup)
 	{
+		H_AUTO(parseAnim)
 		CInterfaceAnim *pAnim;
 
 		CXMLAutoPtr ptr;
@@ -2381,12 +2718,12 @@ namespace NLGUI
 	CInterfaceGroup *CInterfaceParser::createGroupInstance(const std::string &templateName, const std::string &parentID, const std::pair<std::string,std::string> *templateParams, uint numParams, bool updateLinks /* = true */)
 	{
 		// create basic xml node that contains infos for the template
-		xmlNodePtr instance = xmlNewNode(NULL, (const xmlChar *) "instance");
+		xmlNodePtr instance = xmlNewNode(nullptr, (const xmlChar *) "instance");
 		if (!instance)
 		{
 			// todo hulud interface syntax error
 			nlwarning("<CInterfaceParser::createGroupInstance> Can't create xml node ");
-			return NULL;
+			return nullptr;
 		}
 		for(uint k = 0; k < numParams; ++k)
 		{
@@ -2398,7 +2735,7 @@ namespace NLGUI
 			// todo hulud interface syntax error
 			nlwarning("<CInterfaceParser::createGroupInstance> cannot create instance from template %s", templateName.c_str());
 			freeXMLNodeAndSibblings(instance);
-			return NULL;
+			return nullptr;
 		}
 
 		// result should contain a group
@@ -2428,24 +2765,24 @@ namespace NLGUI
 					localParentSizesMaxMap.swap(_ParentSizesMaxMap);
 					localLuaClassAssociation.swap(_LuaClassAssociation);
 					freeXMLNodeAndSibblings(instance);
-					return NULL;
+					return nullptr;
 				}
 				freeXMLNodeAndSibblings(instance);
 				CInterfaceGroup *group = dummyGroup.getGroup((uint) 0);
 				dummyGroup.delGroup(group, true);
-				group->setParent(NULL);
-				group->setParentPos(NULL);
+				group->setParent(nullptr);
+				group->setParentPos(nullptr);
 				initCoordsAndLuaScript();
 				localParentPositionsMap.swap(_ParentPositionsMap);
 				localParentSizesMap.swap(_ParentSizesMap);
 				localParentSizesMaxMap.swap(_ParentSizesMaxMap);
 				localLuaClassAssociation.swap(_LuaClassAssociation);
-				if ((group != NULL) && updateLinks)
+				if ((group != nullptr) && updateLinks)
 				{
 					group->updateAllLinks();
 				}
 				CGroupContainer *pGC = dynamic_cast<CGroupContainer*>(group);
-				if (pGC != NULL)
+				if (pGC != nullptr)
 					pGC->setup();
 				return group;
 			}
@@ -2455,7 +2792,7 @@ namespace NLGUI
 		CXMLAutoPtr ptr(xmlGetProp(instance, (const xmlChar *) templateName.c_str()));
 		nlwarning("<CInterfaceParser::createGroupInstance> no group found in template %s", (const char*)ptr);
 		freeXMLNodeAndSibblings(instance);
-		return NULL;
+		return nullptr;
 	}
 
 	// ***************************************************************************
@@ -2464,12 +2801,12 @@ namespace NLGUI
 		std::string elementId;
 
 		// create basic xml node that contains infos for the template
-		xmlNodePtr instance = xmlNewNode(NULL, (const xmlChar *) "instance");
+		xmlNodePtr instance = xmlNewNode(nullptr, (const xmlChar *) "instance");
 		if (!instance)
 		{
 			// todo hulud interface syntax error
 			nlwarning("<CInterfaceParser::addUIElement> Can't create xml node ");
-			return NULL;
+			return nullptr;
 		}
 		for(uint k = 0; k < numParams; ++k)
 		{
@@ -2485,7 +2822,7 @@ namespace NLGUI
 			// todo hulud interface syntax error
 			nlwarning("<CInterfaceParser::addUIElement> cannot create instance from template %s", templateName.c_str());
 			freeXMLNodeAndSibblings(instance);
-			return NULL;
+			return nullptr;
 		}
 
 		CInterfaceElement	*pIE= CWidgetManager::getInstance()->getElementFromId(parentID);
@@ -2495,12 +2832,12 @@ namespace NLGUI
 		{
 			nlwarning("<CInterfaceParser::addUIElement> no parent group %s found ", parentID.c_str());
 			freeXMLNodeAndSibblings(instance);
-			return NULL;
+			return nullptr;
 		}
 
 		// result should contain a group
 		xmlNodePtr currNode = instance->next;
-		CInterfaceElement * newElement = NULL;
+		CInterfaceElement * newElement = nullptr;
 		while (currNode)
 		{
 			if (strcmp((const char *) currNode->name, "group") == 0 && currNode->type == XML_ELEMENT_NODE)
@@ -2508,7 +2845,7 @@ namespace NLGUI
 				if (!parseGroup(currNode, parentGroup, false))
 				{
 					freeXMLNodeAndSibblings(instance);
-					return NULL;
+					return nullptr;
 				}
 				freeXMLNodeAndSibblings(instance);
 				newElement = parentGroup->getGroup(elementId);
@@ -2519,14 +2856,14 @@ namespace NLGUI
 				if (!parseControl(currNode, parentGroup, false))
 				{
 					freeXMLNodeAndSibblings(instance);
-					return NULL;
+					return nullptr;
 				}
 				freeXMLNodeAndSibblings(instance);
 				newElement = parentGroup->getCtrl(elementId);
 				parentGroup->delCtrl((CCtrlBase*)newElement, true);
 			}
 
-			if(newElement != NULL)
+			if(newElement != nullptr)
 			{
 				initCoordsAndLuaScript();
 				if (updateLinks)
@@ -2542,7 +2879,7 @@ namespace NLGUI
 		CXMLAutoPtr ptr(xmlGetProp(instance, (const xmlChar *) templateName.c_str()));
 		nlwarning("<CInterfaceParser::addUIElement> no group found in template %s", (const char *)ptr);
 		freeXMLNodeAndSibblings(instance);
-		return NULL;
+		return nullptr;
 	}
 
 	// ***************************************************************************
@@ -2606,6 +2943,7 @@ namespace NLGUI
 		NLMISC::contReset (_ParentSizesMaxMap);
 		NLMISC::contReset (_LuaClassAssociation);
 		variableCache.clear();
+		m_VariableDefaults.clear();
 		pointerSettings.clear();
 	}
 
@@ -2652,7 +2990,7 @@ namespace NLGUI
 		if( it == _AnimMap.end() )
 		{
 			nlwarning( "anim %s not found", name.c_str() );
-			return NULL;
+			return nullptr;
 		}
 		else
 			return it->second;
@@ -2662,7 +3000,7 @@ namespace NLGUI
 	{
 		TProcedureMap::iterator itr = _ProcedureMap.find( name );
 		if( itr == _ProcedureMap.end() )
-			return NULL;
+			return nullptr;
 
 		return &itr->second;
 	}
@@ -2670,6 +3008,7 @@ namespace NLGUI
 	// ***************************************************************************
 	bool CInterfaceParser::parseStyle(xmlNodePtr cur)
 	{
+		H_AUTO(parseStyle)
 		string		styleId;
 		CXMLAutoPtr prop;
 
@@ -2713,6 +3052,7 @@ namespace NLGUI
 	// ***************************************************************************
 	bool CInterfaceParser::parseLUAScript (xmlNodePtr cur)
 	{
+		H_AUTO(parseLUA)
 		// read fileName
 		CXMLAutoPtr prop;
 		string	fileName;
@@ -2736,6 +3076,7 @@ namespace NLGUI
 	// ***************************************************************************
 	bool				CInterfaceParser::solveStyle(xmlNodePtr cur)
 	{
+		H_AUTO(solveStyle)
 		CXMLAutoPtr ptr;
 
 		// if the node is a style, abort (not recrusive because use "style" as param name)
@@ -2846,7 +3187,7 @@ namespace NLGUI
 			needCheck = false;
 		#endif
 
-		string	pathName= CPath::lookup(fileName, false);
+		string pathName = lookup(fileName, false);
 		if(pathName.empty())
 		{
 			nlwarning("LUA Script '%s' not found", fileName.c_str());
@@ -2877,7 +3218,7 @@ namespace NLGUI
 		}
 		catch(const ELuaError &e)
 		{
-			nlwarning(e.luaWhat().c_str());
+			nlwarning("%s", e.luaWhat().c_str());
 			error= e.luaWhat();
 			return false;
 		}
@@ -2894,7 +3235,7 @@ namespace NLGUI
 			// if fail to reload a script, display the error code
 			if( !loadLUA( *it, error ) )
 			{
-				nlwarning( LuaHelperStuff::formatLuaErrorSysInfo( error ).c_str() );
+				CLuaManager::reportScriptError( error );
 			}
 		}
 	}
@@ -2999,18 +3340,18 @@ namespace NLGUI
 
 	bool CInterfaceParser::serializeVariables( xmlNodePtr parentNode ) const
 	{
-		if( parentNode == NULL )
+		if( parentNode == nullptr)
 			return false;
 
-		xmlNodePtr node = NULL;
+		xmlNodePtr node = nullptr;
 
 		std::map< std::string, VariableData >::const_iterator itr;
 		for( itr = variableCache.begin(); itr != variableCache.end(); ++itr )
 		{
 			const VariableData &data = itr->second;
 
-			node = xmlNewNode( NULL, BAD_CAST "variable" );
-			if( node == NULL )
+			node = xmlNewNode(nullptr, BAD_CAST "variable" );
+			if( node == nullptr)
 				return false;
 
 			xmlAddChild( parentNode, node );
@@ -3032,17 +3373,17 @@ namespace NLGUI
 
 	bool CInterfaceParser::serializeProcs( xmlNodePtr parentNode)  const
 	{
-		if( parentNode == NULL )
+		if( parentNode == nullptr)
 			return false;
 
-		xmlNodePtr procNode = NULL;
-		xmlNodePtr actionNode = NULL;
+		xmlNodePtr procNode = nullptr;
+		xmlNodePtr actionNode = nullptr;
 
 		TProcedureMap::const_iterator itr;
 		for( itr = _ProcedureMap.begin(); itr != _ProcedureMap.end(); ++itr )
 		{
-			procNode = xmlNewNode( NULL, BAD_CAST "proc" );
-			if( procNode == NULL )
+			procNode = xmlNewNode(nullptr, BAD_CAST "proc" );
+			if( procNode == nullptr)
 				return false;
 
 			xmlAddChild( parentNode, procNode );
@@ -3054,8 +3395,8 @@ namespace NLGUI
 			std::vector< CProcAction >::const_iterator itr2;
 			for( itr2 = proc.Actions.begin(); itr2 != proc.Actions.end(); ++itr2 )
 			{
-				actionNode = xmlNewNode( NULL, BAD_CAST "action" );
-				if( actionNode == NULL )
+				actionNode = xmlNewNode(nullptr, BAD_CAST "action" );
+				if( actionNode == nullptr)
 					return false;
 
 				xmlAddChild( procNode, actionNode );
@@ -3079,11 +3420,11 @@ namespace NLGUI
 
 	bool CInterfaceParser::serializePointerSettings( xmlNodePtr parentNode ) const
 	{
-		if( parentNode == NULL )
+		if( parentNode == nullptr)
 			return false;
 
-		xmlNodePtr node = xmlNewNode( NULL, BAD_CAST "view" );
-		if( node == NULL )
+		xmlNodePtr node = xmlNewNode(nullptr, BAD_CAST "view" );
+		if( node == nullptr)
 			return false;
 
 		xmlAddChild( parentNode, node );
@@ -3103,14 +3444,14 @@ namespace NLGUI
 
 	bool CInterfaceParser::serializeKeySettings( xmlNodePtr parentNode ) const
 	{
-		if( parentNode == NULL )
+		if( parentNode == nullptr)
 			return false;
 
 		std::map< std::string, std::map< std::string, std::string > >::const_iterator itr;
 		for( itr = keySettings.begin(); itr != keySettings.end(); ++itr )
 		{
-			xmlNodePtr node = xmlNewNode( NULL, BAD_CAST "key" );
-			if( node == NULL )
+			xmlNodePtr node = xmlNewNode(nullptr, BAD_CAST "key" );
+			if( node == nullptr)
 				return false;
 
 			xmlAddChild( parentNode, node );

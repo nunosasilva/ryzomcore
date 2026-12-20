@@ -7,7 +7,7 @@
 # Python port of game data build pipeline.
 # Export shape
 # 
-# NeL - MMORPG Framework <http://dev.ryzom.com/projects/nel/>
+# NeL - MMORPG Framework <https://wiki.ryzom.dev/>
 # Copyright (C) 2009-2014  by authors
 #
 # This program is free software: you can redistribute it and/or modify
@@ -24,7 +24,7 @@
 # along with this program.  If not, see <http://www.gnu.org/licenses/>.
 # 
 
-import time, sys, os, shutil, subprocess, distutils.dir_util
+import time, sys, os, shutil, subprocess
 sys.path.append("../../configuration")
 
 if os.path.isfile("log.log"):
@@ -55,7 +55,57 @@ if BuildQuality == 0:
 
 
 # Find tools
-# ...
+MeshExport = findTool(log, ToolDirectories, MeshExportTool, ToolSuffix)
+printLog(log, "")
+
+AssimpFormats = [ ".blend", ".obj", ".dae", ".gltf", ".glb" ]
+
+# The NeL sidecar of a model, with its materials and node properties: '<model file name>.nel.gltf'
+# beside it, except that a glTF model drops its '.gltf' first ('tree.obj' has 'tree.obj.nel.gltf',
+# 'tree.gltf' has 'tree.nel.gltf'). This is a copy of the rule of the tools
+# (nel/tools/3d/nel_gltf/nel_sidecar_name.cpp, nelSidecarPathOf): keep the two in step
+NelSidecarSuffix = ".nel.gltf"
+def nelSidecarPathOf(modelPath):
+	if len(modelPath) > len(".gltf") and modelPath[-len(".gltf"):].lower() == ".gltf":
+		return modelPath[:-len(".gltf")] + NelSidecarSuffix
+	return modelPath + NelSidecarSuffix
+
+# A sidecar is never a model (any case)
+def isNelSidecarFileName(fileName):
+	return len(fileName) > len(NelSidecarSuffix) and fileName[-len(NelSidecarSuffix):].lower() == NelSidecarSuffix
+
+# Export assimp shapes
+if MeshExport != "":
+	printLog(log, ">>> Export shape assimp <<<")
+	tagDirectory = ExportBuildDirectory + "/" + ShapeTagExportDirectory
+	mkPath(log, tagDirectory)
+	outDirWithoutCoarse = ExportBuildDirectory + "/" + ShapeNotOptimizedExportDirectory
+	mkPath(log, outDirWithoutCoarse)
+	for dir in ShapeSourceDirectories:
+		srcDirectory = DatabaseDirectory + "/" + dir
+		mkPath(log, srcDirectory)
+		for format in AssimpFormats:
+			files = findFilesNoSubdir(log, srcDirectory, format)
+			for file in files:
+				if isNelSidecarFileName(file):
+					continue
+				srcFile = srcDirectory + "/" + file
+				tagFile = tagDirectory + "/" + file + ".tag"
+				# mesh_export reads the model's sidecar by itself: a newer sidecar exports the model again
+				sidecarFile = nelSidecarPathOf(srcFile)
+				if not needUpdate(log, srcFile, tagFile) and not (os.path.isfile(sidecarFile) and needUpdate(log, sidecarFile, tagFile)):
+					printLog(log, "SKIP " + srcFile)
+					continue
+				printLog(log, "MESH EXPORT " + srcFile)
+				if subprocess.call([ MeshExport, "-d", outDirWithoutCoarse, srcFile ]) != 0:
+					# no tag for a model mesh_export did not export (it said why): the next run tries again
+					printLog(log, "FAIL mesh_export " + srcFile)
+					if os.path.isfile(tagFile):
+						os.remove(tagFile)
+					continue
+				fo = open(tagFile, "w")
+				fo.write(time.strftime("%Y-%m-%d %H:%MGMT", time.gmtime(time.time())) + "\n")
+				fo.close()
 
 # Export shape 3dsmax
 if MaxAvailable:
@@ -75,8 +125,9 @@ if MaxAvailable:
 	outDirAnim = ExportBuildDirectory + "/" + ShapeAnimExportDirectory
 	mkPath(log, outDirAnim)
 	for dir in ShapeSourceDirectories:
-		mkPath(log, DatabaseDirectory + "/" + dir)
-		if (needUpdateDirByTagLog(log, DatabaseDirectory + "/" + dir, ".max", ExportBuildDirectory + "/" + ShapeTagExportDirectory, ".max.tag")):
+		srcDirectory = DatabaseDirectory + "/" + dir
+		mkPath(log, srcDirectory)
+		if (needUpdateDirByTagLog(log, srcDirectory, ".max", tagDirectory, ".max.tag")):
 			scriptSrc = "maxscript/shape_export.ms"
 			scriptDst = MaxUserDirectory + "/scripts/shape_export.ms"
 			outputLogfile = ScriptDirectory + "/processes/shape/log.log"
@@ -87,8 +138,8 @@ if MaxAvailable:
 			if os.path.isfile(scriptDst):
 				os.remove(scriptDst)
 			tagDiff = 1
-			sSrc = open(scriptSrc, "r")
-			sDst = open(scriptDst, "w")
+			sSrc = open(scriptSrc, "r", encoding="latin-1")
+			sDst = open(scriptDst, "w", encoding="latin-1")
 			for line in sSrc:
 				newline = line.replace("%OutputLogfile%", outputLogfile)
 				newline = newline.replace("%MaxSourceDirectory%", maxSourceDir)
@@ -115,7 +166,7 @@ if MaxAvailable:
 				subprocess.call([ Max, "-U", "MAXScript", "shape_export.ms", "-q", "-mi", "-mip" ])
 				if os.path.exists(outputLogfile):
 					try:
-						lSrc = open(outputLogfile, "r")
+						lSrc = open(outputLogfile, "r", encoding="latin-1")
 						for line in lSrc:
 							lineStrip = line.strip()
 							if (len(lineStrip) > 0):

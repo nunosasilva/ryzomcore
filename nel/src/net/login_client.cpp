@@ -1,6 +1,9 @@
 // NeL - MMORPG Framework <http://dev.ryzom.com/projects/nel/>
 // Copyright (C) 2010  Winch Gate Property Limited
 //
+// This source file has been modified by the following contributors:
+// Copyright (C) 2021-2023  Jan BOON (Kaetemi) <jan.boon@kaetemi.be>
+//
 // This program is free software: you can redistribute it and/or modify
 // it under the terms of the GNU Affero General Public License as
 // published by the Free Software Foundation, either version 3 of the
@@ -133,7 +136,7 @@ string CLoginClient::authenticateBegin(const string &loginServiceAddr, const ucs
 	// S01: connect to the LS
 	try
 	{
-		if(_LSCallbackClient == 0)
+		if(_LSCallbackClient == nullptr)
 		{
 			_LSCallbackClient = new CCallbackClient();
 			_LSCallbackClient->addCallbackArray(LSCallbackArray, sizeof(LSCallbackArray) / sizeof(LSCallbackArray[0]));
@@ -144,12 +147,12 @@ string CLoginClient::authenticateBegin(const string &loginServiceAddr, const ucs
 			addr += ":49997";
 		if(_LSCallbackClient->connected())
 			_LSCallbackClient->disconnect();
-		_LSCallbackClient->connect (CInetAddress(addr));
+		_LSCallbackClient->connect (CInetHost(addr));
 	}
 	catch (const ESocket &e)
 	{
 		delete _LSCallbackClient;
-		_LSCallbackClient = 0;
+		_LSCallbackClient = nullptr;
 		nlwarning("Connection refused to LS (addr:%s): %s", loginServiceAddr.c_str(), e.what());
 		return toString("Connection refused to LS (addr:%s): %s", loginServiceAddr.c_str(), e.what());
 	}
@@ -179,7 +182,7 @@ bool CLoginClient::authenticateUpdate(string &error)
 		error = "Disconnected from LS";
 		nlwarning("CLoginClient::authenticateUpdate(): %s", error.c_str());
 		delete _LSCallbackClient;
-		_LSCallbackClient = 0;
+		_LSCallbackClient = nullptr;
 		return false;
 	}
 	_LSCallbackClient->update();
@@ -191,7 +194,7 @@ bool CLoginClient::authenticateUpdate(string &error)
 			nlwarning("CLoginClient::authenticateUpdate(): %s", error.c_str());
 			_LSCallbackClient->disconnect ();
 			delete _LSCallbackClient;
-			_LSCallbackClient = 0;
+			_LSCallbackClient = nullptr;
 		}
 		return false;
 	}
@@ -207,7 +210,7 @@ string CLoginClient::connectToShard(CLoginCookie &lc, const std::string &addr, C
 		//
 		// S12: connect to the FES and send "SV" message to the FES
 		//
-		cnx.connect (CInetAddress(addr));
+		cnx.connect (CInetHost(addr));
 		cnx.addCallbackArray (FESCallbackArray, sizeof(FESCallbackArray)/sizeof(FESCallbackArray[0]));
 
 		// send the cookie
@@ -248,7 +251,7 @@ string CLoginClient::connectToShard (const std::string &addr, CUdpSock &cnx)
 		// If the user denies the connection, the exception ESocket is thrown.
 		// Other firewalls such as Kerio make the send() fail instead.
 		//
-		cnx.connect (CInetAddress(addr));
+		cnx.connect (CInetHost(addr));
 	}
 	catch (const ESocket &e)
 	{
@@ -270,7 +273,7 @@ string CLoginClient::connectToShard (const std::string &addr, CUdpSimSock &cnx)
 		//
 		// See firewall comment in connectToShard(string,CUdpSock)
 		//
-		cnx.connect (CInetAddress(addr));
+		cnx.connect (CInetHost(addr));
 	}
 	catch (const ESocket &e)
 	{
@@ -282,7 +285,7 @@ string CLoginClient::connectToShard (const std::string &addr, CUdpSimSock &cnx)
 
 string CLoginClient::confirmConnection(sint32 shardId)
 {
-	nlassert(_LSCallbackClient != 0 && _LSCallbackClient->connected());
+	nlassert(_LSCallbackClient != nullptr && _LSCallbackClient->connected());
 
 	//
 	// S05: create and send the "CS" message with the shardid choice to the LS
@@ -318,14 +321,14 @@ string CLoginClient::confirmConnection(sint32 shardId)
 	if (!ShardChooseShard)
 	{
 		delete _LSCallbackClient;
-		_LSCallbackClient = 0;
+		_LSCallbackClient = nullptr;
 		return "CLoginClientMtp::confirmConnection(): LS disconnects me";
 	}
 	else
 	{
 		_LSCallbackClient->disconnect ();
 		delete _LSCallbackClient;
-		_LSCallbackClient = 0;
+		_LSCallbackClient = nullptr;
 	}
 
 	if (!ShardChooseShardReason.empty())
@@ -335,7 +338,8 @@ string CLoginClient::confirmConnection(sint32 shardId)
 
 	// ok, we can try to connect to the good front end
 
-	nlinfo("addr: '%s' cookie: %s", ShardChooseShardAddr.c_str(), ShardChooseShardCookie.c_str());
+	// the cookie is the credential of this login, and the log goes with crash reports: the address only
+	nlinfo("addr: '%s'", ShardChooseShardAddr.c_str());
 
 	return "";
 }
@@ -353,7 +357,7 @@ string CLoginClient::wantToConnectToShard(sint32 shardId, string &ip, string &co
 
 string CLoginClient::selectShardBegin(sint32 shardId)
 {
-	nlassert(_LSCallbackClient != 0 && _LSCallbackClient->connected());
+	nlassert(_LSCallbackClient != nullptr && _LSCallbackClient->connected());
 	
 	ShardChooseShardReason.clear();
 	ShardChooseShard = false;
@@ -362,7 +366,7 @@ string CLoginClient::selectShardBegin(sint32 shardId)
 	{
 		_LSCallbackClient->disconnect();
 		delete _LSCallbackClient;
-		_LSCallbackClient = 0;
+		_LSCallbackClient = nullptr;
 		return "No shard available";
 	}	
 	CLoginClient::CShardEntry *s = getShard(shardId);
@@ -370,7 +374,7 @@ string CLoginClient::selectShardBegin(sint32 shardId)
 	{
 		_LSCallbackClient->disconnect();
 		delete _LSCallbackClient;
-		_LSCallbackClient = 0;
+		_LSCallbackClient = nullptr;
 		return "Invalid shard selected";
 	}
 
@@ -395,7 +399,7 @@ bool CLoginClient::selectShardUpdate(string &error, string &ip, string &cookie)
 		error = "Disconnected from LS";
 		nlwarning("CLoginClient::selectShardUpdate(): %s", error.c_str());
 		delete _LSCallbackClient;
-		_LSCallbackClient = 0;
+		_LSCallbackClient = nullptr;
 		return false;
 	}
 	_LSCallbackClient->update();
@@ -405,10 +409,10 @@ bool CLoginClient::selectShardUpdate(string &error, string &ip, string &cookie)
 		ip = ShardChooseShardAddr;
 		cookie = ShardChooseShardCookie;
 		if (!error.empty()) nlwarning("CLoginClient::selectShardUpdate(): %s", error.c_str());
-		else nlinfo("addr: '%s' cookie: %s", ShardChooseShardAddr.c_str(), ShardChooseShardCookie.c_str());
+		else nlinfo("addr: '%s'", ShardChooseShardAddr.c_str()); // not the cookie: the credential of this login
 		_LSCallbackClient->disconnect ();
 		delete _LSCallbackClient;
-		_LSCallbackClient = 0;
+		_LSCallbackClient = nullptr;
 		return false;
 	}
 	return true;
@@ -421,7 +425,7 @@ CLoginClient::CShardEntry *CLoginClient::getShard (sint32 shardId)
 		if((*it).Id == shardId)
 			return &(*it);
 	}
-	return 0;
+	return nullptr;
 }
 
 

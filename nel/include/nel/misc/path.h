@@ -61,34 +61,43 @@ public:
 	CFileContainer()
 	{
 		_MemoryCompressed = false;
-		_AllFileNames = NULL;
+		_AllFileNames = nullptr;
 	}
 
 	~CFileContainer();
 
 
-	void			addSearchPath (const std::string &path, bool recurse, bool alternative, class IProgressCallback *progressCallBack = NULL);
+	void			addSearchPath (const std::string &path, bool recurse, bool alternative, class IProgressCallback *progressCallBack = nullptr);
 
 	/** Used only for compatibility with the old CPath. In this case, we don't use the map to have the same behavior as the old CPath */
-	void			addSearchPath (const std::string &path) { addSearchPath (path, false, true, NULL); }
+	void			addSearchPath (const std::string &path) { addSearchPath (path, false, true, nullptr); }
 
 	/** Same as AddSearchPath but with a file "c:/autoexec.bat" this file only will included. wildwards *doesn't* work */
-	void			addSearchFile (const std::string &file, bool remap = false, const std::string &virtual_ext = "", class NLMISC::IProgressCallback *progressCallBack = NULL);
+	void			addSearchFile (const std::string &file, bool remap = false, const std::string &virtual_ext = "", class NLMISC::IProgressCallback *progressCallBack = nullptr);
 
 	/** Same as AddSearchPath but with a path file "c:/test.pth" all files name contain in this file will be included (the extention is used to know that it's a path file) */
 	void			addSearchListFile (const std::string &filename, bool recurse, bool alternative);
 
 	/** Same as AddSearchPath but with a big file "c:/test.nbf" all files name contained in the big file will be included  (the extention (Nel Big File) is used to know that it's a big file) */
-	void			addSearchBigFile (const std::string &filename, bool recurse, bool alternative, class NLMISC::IProgressCallback *progressCallBack = NULL);
+	void			addSearchBigFile (const std::string &filename, bool recurse, bool alternative, class NLMISC::IProgressCallback *progressCallBack = nullptr);
 	
 	/** Sale but for .snp (Streamed NeL Package) */
-	void			addSearchStreamedPackage (const std::string &filename, bool recurse, bool alternative, class NLMISC::IProgressCallback *progressCallBack = NULL);
+	void			addSearchStreamedPackage (const std::string &filename, bool recurse, bool alternative, class NLMISC::IProgressCallback *progressCallBack = nullptr);
 
 	/** Same as AddSearchPath but with a xml pack file "c:/test.xml_pack" all files name contained in the xml pack will be included   */
-	void			addSearchXmlpackFile (const std::string &sXmlpackFilename, bool recurse, bool alternative, class NLMISC::IProgressCallback *progressCallBack = NULL);
+	void			addSearchXmlpackFile (const std::string &sXmlpackFilename, bool recurse, bool alternative, class NLMISC::IProgressCallback *progressCallBack = nullptr);
 
 	/** Remove all search path contains in the alternative directories */
 	void			removeAllAlternativeSearchPath ();
+
+	// clang-format off
+	/** Is the directory one of the alternative directories? Compared as standardizePath() gives it. */
+	bool			isAlternativeSearchPath (const std::string &path);
+
+	/** Remove one directory from the alternative directories, leaving the others. Returns false when it is not one of
+	 * them. A recursive addSearchPath() added each subdirectory as an entry of its own. */
+	bool			removeAlternativeSearchPath (const std::string &path);
+	// clang-format on
 
 	// Remove a set of big file from the search paths (and also from CBigFile)
 	void			removeBigFiles(const std::vector<std::string> &bnpFilenames);
@@ -179,7 +188,7 @@ public:
 	 *  \param progressCallBack is a progression callback interface pointer.
 	 *  \param showEverything false skips *.log files and CVS directories
 	 */
-	void			getPathContent (const std::string &path, bool recurse, bool wantDir, bool wantFile, std::vector<std::string> &result, class IProgressCallback *progressCallBack = NULL, bool showEverything=false);
+	void			getPathContent (const std::string &path, bool recurse, bool wantDir, bool wantFile, std::vector<std::string> &result, class IProgressCallback *progressCallBack = nullptr, bool showEverything=false);
 
 	/** Get the full path based on a file/path and the current directory. Example, imagine that the current path is c:\temp and toto is a directory
 	 * getFullPath ("toto") returns "c:/temp/toto/"
@@ -376,28 +385,37 @@ public:
 	 * \param Alternative true if you want to add the path in the Alternative directories.
 	 * \param progressCallBack is a progression callback interface pointer.
 	 */
-	static void			addSearchPath (const std::string &path, bool recurse, bool alternative, class IProgressCallback *progressCallBack = NULL);
+	static void			addSearchPath (const std::string &path, bool recurse, bool alternative, class IProgressCallback *progressCallBack = nullptr);
 
 	/** Used only for compatibility with the old CPath. In this case, we don't use the map to have the same behavior as the old CPath */
-	static void			addSearchPath (const std::string &path) { addSearchPath (path, false, true, NULL); }
+	static void			addSearchPath (const std::string &path) { addSearchPath (path, false, true, nullptr); }
 
 	/** Same as AddSearchPath but with a file "c:/autoexec.bat" this file only will included. wildwards *doesn't* work */
-	static void			addSearchFile (const std::string &file, bool remap = false, const std::string &virtual_ext = "", class NLMISC::IProgressCallback *progressCallBack = NULL);
+	static void			addSearchFile (const std::string &file, bool remap = false, const std::string &virtual_ext = "", class NLMISC::IProgressCallback *progressCallBack = nullptr);
 
 	/** Same as AddSearchPath but with a path file "c:/test.pth" all files name contain in this file will be included (the extention is used to know that it's a path file) */
 	static void			addSearchListFile (const std::string &filename, bool recurse, bool alternative);
 
 	/** Same as AddSearchPath but with a big file "c:/test.nbf" all files name contained in the big file will be included  (the extention (Nel Big File) is used to know that it's a big file) */
-	static void			addSearchBigFile (const std::string &filename, bool recurse, bool alternative, class NLMISC::IProgressCallback *progressCallBack = NULL);
+	static void			addSearchBigFile (const std::string &filename, bool recurse, bool alternative, class NLMISC::IProgressCallback *progressCallBack = nullptr);
 
 	/** Same but Streamed Package */
-	static void			addSearchStreamedPackage (const std::string &filename, bool recurse, bool alternative, class NLMISC::IProgressCallback *progressCallBack = NULL);
+	static void			addSearchStreamedPackage (const std::string &filename, bool recurse, bool alternative, class NLMISC::IProgressCallback *progressCallBack = nullptr);
 
 	/** Same as AddSearchPath but with a xml pack file "c:/test.xml_pack" all files name contained in the xml pack will be included   */
-	static void			addSearchXmlpackFile (const std::string &sXmlpackFilename, bool recurse, bool alternative, class NLMISC::IProgressCallback *progressCallBack = NULL);
+	static void			addSearchXmlpackFile (const std::string &sXmlpackFilename, bool recurse, bool alternative, class NLMISC::IProgressCallback *progressCallBack = nullptr);
 
 	/** Remove all search path contains in the alternative directories */
 	static void			removeAllAlternativeSearchPath ();
+
+	// clang-format off
+	/** Is the directory one of the alternative directories? Compared as standardizePath() gives it. */
+	static bool			isAlternativeSearchPath (const std::string &path);
+
+	/** Remove one directory from the alternative directories, leaving the others. Returns false when it is not one of
+	 * them. A recursive addSearchPath() added each subdirectory as an entry of its own. */
+	static bool			removeAlternativeSearchPath (const std::string &path);
+	// clang-format on
 
 	// Remove a set of big file from the search paths (and also from CBigFile)
 	static void			removeBigFiles(const std::vector<std::string> &bnpFilenames);
@@ -497,7 +515,7 @@ public:
 	 *  \param progressCallBack is a progression callback interface pointer.
 	 *  \param showEverything false skips *.log files and CVS directories
 	 */
-	static void			getPathContent (const std::string &path, bool recurse, bool wantDir, bool wantFile, std::vector<std::string> &result, class IProgressCallback *progressCallBack = NULL, bool showEverything=false);
+	static void			getPathContent (const std::string &path, bool recurse, bool wantDir, bool wantFile, std::vector<std::string> &result, class IProgressCallback *progressCallBack = nullptr, bool showEverything=false);
 
 	/** Get the full path based on a file/path and the current directory. Example, imagine that the current path is c:\temp and toto is a directory
 	 * getFullPath ("toto") returns "c:/temp/toto/"
@@ -614,6 +632,54 @@ struct CFile
 	static std::string getPath (const std::string &filename);
 
 	/**
+	 * Normalize a relative path for use with isSafeFilename():
+	 * - backslashes become forward slashes
+	 * - leading "./" segments and leading slashes are removed (a rooted path is treated as relative)
+	 * - duplicate separators are collapsed
+	 * It does not resolve ".." segments and does not make the path valid or safe by itself;
+	 * call isSafeFilename() on the result.
+	 */
+	static std::string normalizeRelativePath (const std::string &path);
+
+	/**
+	 * Return true when a file name, or with allowSubdirs a relative path, is safe to use below a
+	 * directory of our choosing: no path traversal, no absolute path, no reserved or illegal character.
+	 * The string must be valid UTF-8 (strictly: no overlong sequence, no surrogate, no code point
+	 * above U+10FFFF). Rejected are control characters, the Unicode look-alikes of '/', '\\', ':' and
+	 * '.' that legacy code pages map onto those characters, the Windows-illegal characters
+	 * : * ? " < > |, the replacement character and the byte order mark, any "." or ".." segment,
+	 * a leading separator, and a leading or trailing space or trailing dot in any segment (Windows
+	 * strips those, so the file would get a different name). Longer than 255 bytes is rejected too.
+	 * Windows device names (CON, NUL, COM1, ...) are not checked: see hasWindowsDeviceName().
+	 * Call normalizeRelativePath() first when the input may contain backslashes or "./".
+	 */
+	static bool isSafeFilename (const std::string &filename, bool allowSubdirs);
+
+	/**
+	 * Return true when a segment of the path (between '/' or '\\') is a name Windows opens as a device whatever folder
+	 * and extension it has: CON, PRN, AUX, NUL, COM0 to COM9, LPT0 to LPT9, COM and LPT followed by a superscript
+	 * 1, 2 or 3, CONIN$ and CONOUT$, in any case. Only the part of a segment before its first '.' counts, without its
+	 * trailing spaces ("nul .txt" is NUL). Checked on every system, as such a file cannot be used on Windows.
+	 */
+	static bool hasWindowsDeviceName(const std::string &path);
+
+	/**
+	 * Return true when Windows would not open a path as a local file: a network share (\\host\share, //host/share or
+	 * any mix of slashes), a device or long path (\\.\..., \\?\...) or the NT object namespace (\??\...). Opening such
+	 * a path connects to the host and sends the user's credentials, so a path from untrusted input must not be opened.
+	 * DOS device names (CON, NUL, COM1, ...) are not detected. Always false on other systems, where a leading // is
+	 * the root.
+	 */
+	static bool isNetworkOrDevicePath(const std::string &path);
+
+	/**
+	 * The part of a path after the last '/', '\\' or '@', wherever each is. getFilename looks for a backslash only
+	 * when the path has no slash, and for '@' only when it has neither, so its result can still be a path. Use this to
+	 * look a network or device path up by its file name: CPath::lookup returns a name containing '@' as it is.
+	 */
+	static std::string getFilenameAfterAnySeparator(const std::string &path);
+
+	/**
 	 * Just to know if it is a directory.
 	 * _FileName empty and path not !!!
 	 */
@@ -723,7 +789,7 @@ struct CFile
 	  * \param failIfExists If the destination file exists, nothing is done, and it returns false.
 	  * \return true if the copy succeeded
 	  */
-	static bool copyFile(const std::string &dest, const std::string &src, bool failIfExists = false, class IProgressCallback *progress = NULL);
+	static bool copyFile(const std::string &dest, const std::string &src, bool failIfExists = false, class IProgressCallback *progress = nullptr);
 
 	/** Compare 2 files
 	  * \return true if both files exist and the files have same timestamp and size
@@ -741,6 +807,23 @@ struct CFile
 	  */
 	static bool moveFile(const std::string &dest, const std::string &src);
 
+	/** Move a file over another one, which it replaces
+	 * A destination that exists is replaced in one step and is never deleted first: under its name there is
+	 * the old file or the new one, and when the move fails, the old one. A read-only destination is replaced
+	 * too. A destination that does not exist is no error, the file is then only moved.
+	 * Both paths must be on the same volume: there is no copy when a rename is not possible.
+	 * NB this keeps the attributes of the moved file, those of the replaced file are lost
+	 * On Windows a destination that other processes have open is replaced as long as they share it for
+	 * deletion, as scanners and indexers do (they keep the old file until they close it); where the system
+	 * or the file system does not know the rename that allows this, any open handle refuses the move.
+	 * A move refused because another process holds one of the two files (a scanner reading the file just
+	 * written) is tried again for a short time: with waits that double from 1 ms, for 100 ms in all.
+	 * What waiting cannot cure (access rights, a directory in the place of the destination) fails at once.
+	 * On the other systems a rename that fails is not tried again.
+	 * \return true if the destination is now the moved file. If false, both files are as they were.
+	 */
+	static bool replaceFile(const std::string &dest, const std::string &src);
+
 	/** Create a directory
 	  *	\return true if success
 	  */
@@ -750,6 +833,19 @@ struct CFile
 	  *	\return true if success
 	  */
 	static bool	createDirectoryTree(const std::string &dirname);
+
+	/** Tell if files can be created in a directory.
+	 * The test writes to the directory: it creates an empty file named nl_wtest_<process id>_<n>.tmp
+	 * and removes it at once, which also covers read-only volumes and access rights that the permission
+	 * bits do not show. A file that exists is never opened or replaced. On Windows the file is deleted
+	 * by the system when it is closed, nothing can stay behind. Elsewhere it is unlinked, and a directory
+	 * where that fails is reported as not writable, with a warning that names the file left there.
+	 * The path is used as given: a relative path (".") is not turned into an absolute one first.
+	 * The answer is also false when the path of the directory leaves no room for the name of the test file
+	 * (up to 25 characters) within the path length limit of the system, even if a shorter name still fits.
+	 * \return true if the directory exists and a file can be created in it
+	 */
+	static bool isDirectoryWritable(const std::string &dirname);
 
 	/** Try to set the file access to read/write if not already set.
 	 * On linux/macOS also set +x on directory.
@@ -763,6 +859,15 @@ struct CFile
 	 * \return true if file exists and +x was set, false if operation failed.
 	 */
 	static bool setExecutable(const std::string &filename);
+
+	/** Whether a name can name a file in a folder on every system the tools run on, so that a name read from a file (the
+	 * name of a node, of an instance group) never names a file of another folder or a device. Refused: an empty name,
+	 * one that is not valid UTF-8, a control character, one of the characters / \ : * ? " < > |, and the names of the
+	 * devices of Windows (CON, PRN, AUX, NUL, COM1 to COM9, LPT1 to LPT9, also with a superscript digit, the part before
+	 * the first dot without its final spaces, any case). Dots, spaces and letters of any language are fine.
+	 * \param why receives the reason when the name is refused (may be NULL).
+	 */
+	static bool isUsableFileName(const std::string &fileName, std::string *why = NULL);
 
 	/** Delete a file if possible (change the write access if possible)
 	* \return true if the delete occurs.
@@ -778,6 +883,12 @@ struct CFile
 	*	Call this method to get a temporary output filename. If you have successfully saved your data, delete the old filename and move the new one.
 	*/
 	static void getTemporaryOutputFilename (const std::string &originalFilename, std::string &tempFilename);
+
+	/** Tell if a name is one getTemporaryOutputFilename() gives: a file name followed by ".tmp" and a number.
+	 * Such a file is being written, or was kept because it could not take the place of its file: code that
+	 * lists a directory of saves leaves it out.
+	 */
+	static bool isTemporaryOutputFilename(const std::string &filename);
 };
 
 } // NLMISC

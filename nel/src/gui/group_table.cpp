@@ -1,5 +1,5 @@
 // Ryzom - MMORPG Framework <http://dev.ryzom.com/projects/ryzom/>
-// Copyright (C) 2010-2019  Winch Gate Property Limited
+// Copyright (C) 2010-2021  Winch Gate Property Limited
 //
 // This source file has been modified by the following contributors:
 // Copyright (C) 2013-2014  Laszlo KIS-ADAM (dfighter) <dfighter1985@gmail.com>
@@ -44,6 +44,17 @@ namespace NLGUI
 	bool CGroupCell::DebugUICell = false;
 
 	// ----------------------------------------------------------------------------
+	sint32 CGroupCell::limitSpan(sint32 span, sint32 maxSpan, const char *name)
+	{
+		if (span > maxSpan)
+		{
+			nlwarning("A %s of %d is larger than %d, %d is used", name, span, maxSpan, maxSpan);
+			return maxSpan;
+		}
+		return std::max((sint32)1, span);
+	}
+
+	// ----------------------------------------------------------------------------
 	CGroupCell::CGroupCell(const TCtorParam &param)
 	: CInterfaceGroup(param)
 	{
@@ -76,12 +87,12 @@ namespace NLGUI
 		if (Border)
 		{
 			delete Border;
-			Border = NULL;
+			Border = nullptr;
 		}
 		if (Background)
 		{
 			delete Background;
-			Background = NULL;
+			Background = nullptr;
 		}
 	}
 
@@ -285,7 +296,7 @@ namespace NLGUI
 		{
 			sint32 i;
 			if (fromString( value, i ) )
-				ColSpan = std::max(1, i);
+				ColSpan = limitSpan(i, MaxColSpan, "colspan");
 			return;
 		}
 		else
@@ -293,7 +304,7 @@ namespace NLGUI
 		{
 			sint32 i;
 			if (fromString( value, i ) )
-				RowSpan = std::max(1, i);
+				RowSpan = limitSpan(i, MaxRowSpan, "rowspan");
 			return;
 		}
 		else
@@ -303,8 +314,8 @@ namespace NLGUI
 	xmlNodePtr CGroupCell::serialize( xmlNodePtr parentNode, const char *type ) const
 	{
 		xmlNodePtr node = CInterfaceGroup::serialize( parentNode, type );
-		if( node == NULL )
-			return NULL;
+		if( node == nullptr)
+			return nullptr;
 
 		xmlSetProp( node, BAD_CAST "type", BAD_CAST "cell" );
 		
@@ -480,7 +491,7 @@ namespace NLGUI
 		{
 			sint32 i;
 			if (fromString((const char*)ptr, i))
-				ColSpan = std::max(1, i);
+				ColSpan = limitSpan(i, MaxColSpan, "colspan");
 		}
 		//
 		ptr = (char*) xmlGetProp( cur, (xmlChar*)"rowspan" );
@@ -488,7 +499,7 @@ namespace NLGUI
 		{
 			sint32 i;
 			if (fromString((const char*)ptr, i))
-				RowSpan = std::max(1, i);
+				RowSpan = limitSpan(i, MaxRowSpan, "rowspan");
 		}
 
 		return true;
@@ -516,7 +527,7 @@ namespace NLGUI
 			if (Background)
 			{
 				uint8 CurrentAlpha = 255;
-				CGroupTable *table = NULL;
+				CGroupTable *table = nullptr;
 				if (getParent ())
 				{
 					table = static_cast<CGroupTable*> (getParent ());
@@ -675,13 +686,13 @@ namespace NLGUI
 		if (Border)
 		{
 			delete Border;
-			Border = NULL;
+			Border = nullptr;
 		}
 
 		if (Background)
 		{
 			delete Background;
-			Background = NULL;
+			Background = nullptr;
 		}
 
 	/*	uint i;
@@ -799,6 +810,19 @@ namespace NLGUI
 
 					// remember column index for later use
 					cell->TableColumnIndex = column;
+
+					// A span covers the columns the table has, but adds none past MaxColSpan: the spans of many cells
+					// would make the table as many columns wide as they add up to. The cell keeps the span it gets,
+					// which the placement below reads.
+					{
+						uint maxColumns = std::max((uint)_Columns.size(), (uint)CGroupCell::MaxColSpan);
+						if (column + (uint)cell->ColSpan > maxColumns)
+						{
+							nlwarning("The colspan %d of cell '%s' would make its table wider than %u columns, %u is used",
+							    cell->ColSpan, cell->getId().c_str(), maxColumns, maxColumns - column);
+							cell->ColSpan = (sint32)(maxColumns - column);
+						}
+					}
 
 					// new column, set rowspan from current <TD>
 					_Columns[column].RowSpan = cell->RowSpan;
@@ -1289,7 +1313,7 @@ namespace NLGUI
 	// ----------------------------------------------------------------------------
 	void CGroupTable::checkCoords ()
 	{
-		if (_Parent != NULL)
+		if (_Parent != nullptr)
 		{
 			sint parentWidth = _Parent->getInnerWidth();
 			if (_LastParentW != (sint) parentWidth)
@@ -1303,10 +1327,10 @@ namespace NLGUI
 				{
 
 					CCtrlBase *pCB = CWidgetManager::getInstance()->getCapturePointerLeft();
-					if (pCB != NULL)
+					if (pCB != nullptr)
 					{
 						CCtrlResizer *pCR = dynamic_cast<CCtrlResizer*>(pCB);
-						if (pCR != NULL)
+						if (pCR != nullptr)
 						{
 							// We are resizing !!!!
 						}
@@ -1460,7 +1484,7 @@ namespace NLGUI
 		}
 
 		// Not found ?
-		if (gr == NULL)
+		if (gr == nullptr)
 			CurrentAlpha = 255;
 
 		if (!_Columns.empty() && !_Rows.empty())
@@ -1606,8 +1630,8 @@ namespace NLGUI
 	xmlNodePtr CGroupTable::serialize( xmlNodePtr parentNode, const char *type ) const
 	{
 		xmlNodePtr node = CInterfaceGroup::serialize( parentNode, type );
-		if( node == NULL )
-			return NULL;
+		if( node == nullptr)
+			return nullptr;
 
 		xmlSetProp( node, BAD_CAST "type", BAD_CAST "table" );
 		if (Border)
@@ -1691,7 +1715,7 @@ namespace NLGUI
 		// parse cells
 		uint row = 0;
 		xmlNodePtr currRow = cur->children;
-		while (currRow != NULL)
+		while (currRow != nullptr)
 		{
 			// look for 'TR' markup
 			if (strcmp((char*)currRow->name,"TR") == 0)
@@ -1700,7 +1724,7 @@ namespace NLGUI
 				xmlNodePtr currCol = currRow->children;
 				bool newLine = true;
 				uint column = 0;
-				while (currCol != NULL)
+				while (currCol != nullptr)
 				{
 					// look for 'TR' markup
 					if (strcmp((char*)currCol->name,"TD") == 0)

@@ -222,7 +222,7 @@ struct yy_buffer_state
 #define YY_BUFFER_EOF_PENDING 2
 	};
 
-static YY_BUFFER_STATE yy_current_buffer = 0;
+static YY_BUFFER_STATE yy_current_buffer = nullptr;
 
 /* We provide macros for accessing buffer states in case in the
  * future we want to put the buffer states in a more general
@@ -240,7 +240,7 @@ static int yy_n_chars;		/* number of characters read into yy_ch_buf */
 int yyleng;
 
 /* Points to current character in buffer. */
-static char *yy_c_buf_p = (char *) 0;
+static char *yy_c_buf_p = (char *) nullptr;
 static int yy_init = 1;		/* whether we need to initialize */
 static int yy_start = 0;	/* start state number */
 
@@ -286,7 +286,7 @@ static void yy_flex_free YY_PROTO(( void * ));
 #define YY_AT_BOL() (yy_current_buffer->yy_at_bol)
 
 typedef unsigned char YY_CHAR;
-FILE *yyin = (FILE *) 0, *yyout = (FILE *) 0;
+FILE *yyin = (FILE *) nullptr, *yyout = (FILE *) nullptr;
 typedef int yy_state_type;
 extern char *yytext;
 #define yytext_ptr yytext
@@ -1968,7 +1968,7 @@ struct cf_value
 	cf_type	Type;
 	int		Int;
 	double	Real;
-	char	String[1024];
+	const char	*String;	// in cf_Strings, see cf_newString()
 };
 // use to parse the file, opened by CConfigFile::reparse()
 CMemStream cf_ifile;
@@ -1993,6 +1993,8 @@ CMemStream cf_ifile;
 /* Externals */
 
 extern int cf_CurrentLine;
+
+extern const char *cf_newString (const string &str);
 
 /* Variables */
 
@@ -2135,9 +2137,9 @@ YY_MALLOC_DECL
 
 YY_DECL
 	{
-	register yy_state_type yy_current_state;
-	register char *yy_cp, *yy_bp;
-	register int yy_act;
+	NL_REGISTER yy_state_type yy_current_state;
+	NL_REGISTER char *yy_cp, *yy_bp;
+	NL_REGISTER int yy_act;
 
 #line 90 "cf_lexical.lpp"
 
@@ -2314,8 +2316,7 @@ YY_RULE_SETUP
 				if (!cf_Ignore)
 				{
 					cflval.Val.Type = T_STRING;
-					strcpy (cflval.Val.String, yytext+1);
-					cflval.Val.String[strlen(cflval.Val.String)-1] = '\0';
+					cflval.Val.String = cf_newString (string (yytext+1, yyleng-2));
 					DEBUG_PRINTF("lex: string '%s' '%s'\n", yytext, cflval.Val.String);
 					return STRING;
 				}
@@ -2328,7 +2329,7 @@ YY_RULE_SETUP
 				if (!cf_Ignore)
 				{
 					cflval.Val.Type = T_STRING;
-					strcpy (cflval.Val.String, yytext);
+					cflval.Val.String = cf_newString (string (yytext, yyleng));
 					DEBUG_PRINTF("lex: variable '%s' '%s'\n", yytext, cflval.Val.String);
 					return VARIABLE;
 				}
@@ -2522,9 +2523,9 @@ case YY_STATE_EOF(INITIAL):
 
 static int yy_get_next_buffer()
 	{
-	register char *dest = yy_current_buffer->yy_ch_buf;
-	register char *source = yytext_ptr;
-	register int number_to_move, i;
+	NL_REGISTER char *dest = yy_current_buffer->yy_ch_buf;
+	NL_REGISTER char *source = yytext_ptr;
+	NL_REGISTER int number_to_move, i;
 	int ret_val;
 
 	if ( yy_c_buf_p > &yy_current_buffer->yy_ch_buf[yy_n_chars + 1] )
@@ -2598,7 +2599,7 @@ static int yy_get_next_buffer()
 				}
 			else
 				/* Can't grow it, we don't own it. */
-				b->yy_ch_buf = 0;
+				b->yy_ch_buf = nullptr;
 
 			if ( ! b->yy_ch_buf )
 				YY_FATAL_ERROR(
@@ -2654,8 +2655,8 @@ static int yy_get_next_buffer()
 
 static yy_state_type yy_get_previous_state()
 	{
-	register yy_state_type yy_current_state;
-	register char *yy_cp;
+	NL_REGISTER yy_state_type yy_current_state;
+	NL_REGISTER char *yy_cp;
 
 	yy_current_state = yy_start;
 
@@ -2691,8 +2692,8 @@ static yy_state_type yy_try_NUL_trans( yy_current_state )
 yy_state_type yy_current_state;
 #endif
 	{
-	register int yy_is_jam;
-	register char *yy_cp = yy_c_buf_p;
+	NL_REGISTER int yy_is_jam;
+	NL_REGISTER char *yy_cp = yy_c_buf_p;
 
 	yy_current_state = yy_NUL_trans[yy_current_state];
 	yy_is_jam = (yy_current_state == 0);
@@ -2712,14 +2713,14 @@ yy_state_type yy_current_state;
 
 #ifndef YY_NO_UNPUT
 #ifdef YY_USE_PROTOS
-static void yyunput( int c, register char *yy_bp )
+static void yyunput( int c, NL_REGISTER char *yy_bp )
 #else
 static void yyunput( c, yy_bp )
 int c;
-register char *yy_bp;
+NL_REGISTER char *yy_bp;
 #endif
 	{
-	register char *yy_cp = yy_c_buf_p;
+	NL_REGISTER char *yy_cp = yy_c_buf_p;
 
 	/* undo effects of setting up yytext */
 	*yy_cp = yy_hold_char;
@@ -2727,10 +2728,10 @@ register char *yy_bp;
 	if ( yy_cp < yy_current_buffer->yy_ch_buf + 2 )
 		{ /* need to shift things up to make room */
 		/* +2 for EOB chars. */
-		register int number_to_move = yy_n_chars + 2;
-		register char *dest = &yy_current_buffer->yy_ch_buf[
+		NL_REGISTER int number_to_move = yy_n_chars + 2;
+		NL_REGISTER char *dest = &yy_current_buffer->yy_ch_buf[
 					yy_current_buffer->yy_buf_size + 2];
-		register char *source =
+		NL_REGISTER char *source =
 				&yy_current_buffer->yy_ch_buf[number_to_move];
 
 		while ( source > yy_current_buffer->yy_ch_buf )
@@ -2928,7 +2929,7 @@ YY_BUFFER_STATE b;
 		return;
 
 	if ( b == yy_current_buffer )
-		yy_current_buffer = (YY_BUFFER_STATE) 0;
+		yy_current_buffer = (YY_BUFFER_STATE) nullptr;
 
 	if ( b->yy_is_our_buffer )
 		yy_flex_free( (void *) b->yy_ch_buf );
@@ -3015,7 +3016,7 @@ yy_size_t size;
 	     base[size-2] != YY_END_OF_BUFFER_CHAR ||
 	     base[size-1] != YY_END_OF_BUFFER_CHAR )
 		/* They forgot to leave room for the EOB's. */
-		return 0;
+		return nullptr;
 
 	b = (YY_BUFFER_STATE) yy_flex_alloc( sizeof( struct yy_buffer_state ) );
 	if ( ! b )
@@ -3024,7 +3025,7 @@ yy_size_t size;
 	b->yy_buf_size = size - 2;	/* "- 2" to take care of EOB's */
 	b->yy_buf_pos = b->yy_ch_buf = base;
 	b->yy_is_our_buffer = 0;
-	b->yy_input_file = 0;
+	b->yy_input_file = nullptr;
 	b->yy_n_chars = b->yy_buf_size;
 	b->yy_is_interactive = 0;
 	b->yy_at_bol = 1;
@@ -3191,7 +3192,7 @@ yyconst char *s2;
 int n;
 #endif
 	{
-	register int i;
+	NL_REGISTER int i;
 	for ( i = 0; i < n; ++i )
 		s1[i] = s2[i];
 	}
@@ -3205,7 +3206,7 @@ static int yy_flex_strlen( s )
 yyconst char *s;
 #endif
 	{
-	register int n;
+	NL_REGISTER int n;
 	for ( n = 0; s[n]; ++n )
 		;
 

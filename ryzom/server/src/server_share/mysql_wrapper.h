@@ -1,6 +1,9 @@
 // Ryzom - MMORPG Framework <http://dev.ryzom.com/projects/ryzom/>
 // Copyright (C) 2010  Winch Gate Property Limited
 //
+// This source file has been modified by the following contributors:
+// Copyright (C) 2021  Jan BOON (Kaetemi) <jan.boon@kaetemi.be>
+//
 // This program is free software: you can redistribute it and/or modify
 // it under the terms of the GNU Affero General Public License as
 // published by the Free Software Foundation, either version 3 of the
@@ -26,8 +29,8 @@
 #include "nel/net/module_common.h"
 #include "game_share/utils.h"
 #ifdef NL_OS_WINDOWS
-# include <WinSock2.h>
-# include <Windows.h>
+# include <winsock2.h>
+# include <windows.h>
 typedef unsigned long ulong;
 #endif
 #ifdef NL_OS_MAC
@@ -47,11 +50,19 @@ namespace MSW
 	/// Utility function to encode a date
 	std::string encodeDate(NLMISC::TTime date);
 
-	/** escape string using 'mysql_real_escape_string' and return a the escaped string.
+	/** escape string using 'mysql_escape_string' (the escape that ignores the connection) and return the escaped string.
 	 *	Note that the function is internally optimized to quickly build the return string
 	 *	with very little overhead.
 	 */
 	const std::string &escapeString(const std::string &str, CConnection &dbCnx);
+
+	/** The text cut at a character boundary to what a text column of maxChars characters takes, so that a strict
+	 *	sql_mode does not refuse the request. What the column counts depends on the character set of the connection:
+	 *	UTF-8 characters with a UTF-8 one, bytes with a single-byte one such as latin1. The text comes back as valid
+	 *	UTF-8: an invalid byte sequence becomes U+FFFD, as does a character outside the BMP on a utf8mb3 connection,
+	 *	which would refuse either.
+	 */
+	std::string fitToColumn(const std::string &text, uint32 maxChars, CConnection &dbCnx);
 
 	class CConnection
 	{
@@ -75,14 +86,23 @@ namespace MSW
 		/// A list of pair name/value of connection option
 		TOptions	_Options;
 
+		/// TLS: path of the CA file that signs the certificate of the server
+		/// (parameter "ca" of the connection line), empty when TLS is not asked.
+		/// Kept here because _Options only keeps a pointer to it.
+		std::string		_SslCa;
+		/// TLS: the "true" given by pointer to the boolean TLS options
+		/// (my_bool of MariaDB Connector/C is a char)
+		char			_SslOn;
+
 		/// Internale connect method (this one do the job)
 		bool _connect();
 
 	public:
-		
+
 		CConnection()
 			:	_MysqlContext(NULL),
-				_Connected(false)
+				_Connected(false),
+				_SslOn(1)
 		{
 		}
 
@@ -101,6 +121,9 @@ namespace MSW
 		void closeConn();
 
 		bool query(const std::string &queryString);
+
+		/// The character set of the connection ("utf8mb4", "latin1"...), empty while there is no connection
+		std::string getCharacterSetName() const;
 
 		uint32 getLastGeneratedId()
 		{

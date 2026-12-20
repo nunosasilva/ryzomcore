@@ -69,6 +69,7 @@
 
 #ifdef NL_OS_WINDOWS
 #include "nel/misc/win_event_emitter.h"
+#include "nel/misc/win_minimized_picture.h"
 #elif defined(NL_OS_MAC)
 #include "mac/cocoa_event_emitter.h"
 #elif defined (NL_OS_UNIX)
@@ -381,6 +382,7 @@ public:
 	virtual bool			setupTexture (ITexture& tex);
 
 	virtual bool			setupTextureEx (ITexture& tex, bool bUpload, bool &bAllUploaded, bool bMustRecreateSharedTexture= false);
+	virtual bool			flushTextureUploads ();
 	virtual bool			uploadTexture (ITexture& tex, NLMISC::CRect& rect, uint8 nNumMipMap);
 	virtual bool			uploadTextureCube (ITexture& tex, NLMISC::CRect& rect, uint8 nNumMipMap, uint8 nNumFace);
 
@@ -484,7 +486,10 @@ public:
 
 	virtual	uint32			profileSetupedMaterials() const;
 
+	// clang-format off
 	virtual	uint32			profileSetupedModelMatrix() const;
+	virtual	uint32			profileSetupedLights() const;
+	// clang-format on
 
 	void					enableUsedTextureMemorySum (bool enable);
 
@@ -520,7 +525,7 @@ public:
 
 	virtual const char*		getDriverInformation ()
 	{
-		return "Opengl 1.2 NeL Driver";
+		return "OpenGL 1.2 NeL Driver";
 	}
 
 	virtual const char*		getVideocardInformation ();
@@ -528,6 +533,17 @@ public:
 	virtual sint			getTotalVideoMemory() const;
 
 	virtual bool			isActive ();
+
+	virtual bool			isWindowMinimized() const;
+	virtual void			restoreWindow();
+
+	virtual void			setMinimizedWindowPictureSupplied(bool supplied);
+	virtual bool			isMinimizedWindowPictureWanted() const;
+
+	/// The frame buffer that takes what is drawn for the window, bound while no texture is the render target:
+	/// the frame buffer of the window (0), or in picture mode the one the driver draws the frames of the
+	/// minimized window into (see setMinimizedWindowPictureSupplied)
+	GLuint					getWindowFrameBuffer() const { return m_WindowFrameBuffer; }
 
 	virtual uint8			getBitPerPixel ();
 
@@ -600,6 +616,7 @@ public:
 
 	virtual void			setLightMapDynamicLight (bool enable, const CLight& light);
 
+	// clang-format off
 	virtual void			enableLightTableMode(bool enable);
 	virtual void			setLightTableSize(uint count);
 	virtual void			setLightTableEntry(uint index, const CLight &light);
@@ -608,7 +625,9 @@ public:
 		const uint8 *factors,
 		uint numLights,
 		uint numPerPixelLights,
-		NLMISC::CRGBA ambient);
+		NLMISC::CRGBA ambient,
+		bool attenuationInFactors);
+	// clang-format on
 
 	virtual void			setAmbientColor (CRGBA color);
 
@@ -717,6 +736,8 @@ public:
 	virtual void			enableClipPlane(uint index, bool enable);
 	virtual void			setClipPlane(uint index, const NLMISC::CPlane &plane);
 	virtual bool			supportVertexProgramClipPlanes() const;
+	/// Why the vertex programs of this context do not clip, NULL when they do (supportVertexProgramClipPlanes)
+	const char *vertexProgramClipPlanesMissing() const;
 
 	GfxMode						_CurrentMode;
 	sint32						_WindowX;
@@ -810,6 +831,28 @@ private:
 
 	TCursorMap					_Cursors;
 
+	/** The context that is current on the thread when the driver releases its display (getCurrentContext), made
+	 *  current again once the display is released (makeCurrentAgain): the one of another driver or of the application.
+	 *  Own: it is the context of this driver, which goes with the display. */
+	struct CCurrentContext
+	{
+		bool Own;
+#ifdef USE_OPENGLES
+		// the OpenGL ES path of this driver has never been built: its context is not put back
+#elif defined(NL_OS_WINDOWS)
+		HDC DC;
+		HGLRC Context;
+#elif defined(NL_OS_MAC)
+		NSOpenGLContext *Context;
+#elif defined(NL_OS_UNIX)
+		Display *XDisplay;
+		GLXDrawable Draw;
+		GLXContext Context;
+#endif
+	};
+	void getCurrentContext(CCurrentContext &context) const;
+	void makeCurrentAgain(const CCurrentContext &context) const;
+
 #ifdef USE_OPENGLES
 	EGLDisplay					_EglDisplay;
 	EGLContext					_EglContext;
@@ -837,6 +880,29 @@ private:
 	DEVMODE						_OldScreenMode;
 	NLMISC::CEventEmitterMulti	_EventEmitter; // this can contains a win emitter and eventually a direct input emitter
 
+	// The pictures of the minimized window that the driver supplies to the desktop compositor, out of the
+	// frames the application draws
+	NLMISC::CWinMinimizedPicture	m_MinimizedPicture;
+	// Picture mode: the window is minimized and the desktop compositor shows a picture of it. The frames are
+	// drawn into a frame buffer object of the driver's own, of the size the window had before it was minimized
+	// (m_WindowFrameBuffer is that object, and getWindowSize gives that size), and read back from it at the
+	// swap. Entered and left at the end of a frame only (see updateMinimizedPictureMode)
+	bool						m_MinimizedPictureMode;
+	uint32						m_MinimizedPictureWidth;
+	uint32						m_MinimizedPictureHeight;
+	// The render buffers of that frame buffer object: the colors, and the depth and stencil in one
+	GLuint						m_MinimizedPictureColorBuffer;
+	GLuint						m_MinimizedPictureDepthStencilBuffer;
+	// It was said in the log that the pictures cannot be supplied with this display adapter
+	bool						m_MinimizedPictureUnsupportedReported;
+	// At the swap in picture mode: the frame that ends is handed over as a picture when one is due, and is
+	// copied to the window when the window was restored while it was drawn
+	void						endMinimizedPictureFrame();
+	// After the swap: picture mode is entered or left for the next frame
+	void						updateMinimizedPictureMode();
+	bool						enterMinimizedPictureMode();
+	void						leaveMinimizedPictureMode();
+
 #elif defined(NL_OS_MAC)
 
 	friend bool							GlWndProc(CDriverGL*, const void*);
@@ -846,6 +912,13 @@ private:
 	NSAutoreleasePool*         _autoreleasePool;
 	uint16                     _backBufferHeight;
 	uint16                     _backBufferWidth;
+
+	// in fullscreen the window covers the screen without a title bar (see setWindowStyle), and the title bar bits of
+	// its style mask, its frame and the presentation options it had before are kept
+	bool                       m_FullscreenWindow;
+	NSUInteger                 m_WindowedStyleMask;
+	NSRect                     m_WindowedFrame;
+	NSUInteger                 m_WindowedPresentationOptions;
 
 	NSView* containerView() { return (NSView*)_win; }
 	void setupApplicationMenu();
@@ -857,6 +930,9 @@ private:
 	friend bool GlWndProc(CDriverGL *driver, XEvent &e);
 
 	Display*					_dpy;
+	// the window manager lists the window as hidden in _NET_WM_STATE, which is how it states a minimized window;
+	// kept up to date by the changes of that property (see GlWndProc)
+	bool						_WindowMinimized;
 	NLMISC::CUnixEventEmitter	_EventEmitter;
 	XVisualInfo*				_visual_info;
 	uint32						_xrandr_version;
@@ -940,6 +1016,13 @@ private:
 	// Current FBO render target
 	CSmartPtr<ITexture>		_RenderTargetFBO;
 
+	// The frame buffer that is bound while no texture is the render target (see getWindowFrameBuffer): 0, the
+	// frame buffer of the window, but in the picture mode of a minimized window
+	GLuint					m_WindowFrameBuffer;
+
+	// A render target without area was refused and reported (setRenderTarget reports it once)
+	bool					m_ZeroAreaRenderTargetReported;
+
 	// Share the same backbuffer for FBO render targets with window size
 	std::vector<CDepthStencilFBO *>	_DepthStencilFBOs;
 
@@ -961,6 +1044,27 @@ private:
 	// Light table
 	bool						_LightTableMode;
 	std::vector<CLight>			_LightTable;
+	// clang-format off
+	/// What a light slot holds since setLights() set it up from an entry of the table, for setLights() to
+	/// leave a slot that it would set up the same. A setup of the slot by anything else (setLightInternal)
+	/// and a change of the entry (forgetLightTableEntries) clear Valid.
+	struct CLightTableSlot
+	{
+		bool			Valid;
+		sint16			TableIndex;
+		uint8			Factor;
+		bool			AttenuationInFactors;
+		NLMISC::CRGBA	Ambient;	// the ambient of the object, for slot 0
+		CLightTableSlot() : Valid(false), TableIndex(-1), Factor(0), AttenuationInFactors(false), Ambient(0, 0, 0, 0) { }
+	};
+	CLightTableSlot				m_LightTableSlot[MaxLight];
+	/// The slot that _UserLight0 is, when setLights() set it up: slot 0 holds it again at the end of a lightmap
+	CLightTableSlot				m_UserLight0Slot;
+	/// The slots that hold an entry of the table from first to end (excluded) no longer hold what they did
+	void						forgetLightTableEntries(uint first, uint end);
+	/// No slot holds what setLights() set it up with
+	void						forgetLightTableSlots();
+	// clang-format on
 
 	//\name description of the per pixel light
 	// @{
@@ -1036,6 +1140,15 @@ private:
 	// Return monitor info and positon in multi monitor setup or false if monitor not found.
 	bool					getMonitorByName(const std::string &name, sint32 &x, sint32 &y, uint32 &w, uint32 &h) const;
 
+#if defined(NL_OS_UNIX) && !defined(NL_OS_MAC)
+	// The rectangles of the monitors of the X screen, the primary monitor first.
+	void					getMonitorRects(std::vector<NLMISC::CRect> &monitors) const;
+#endif
+
+	// Brings a position of the window of the driver that is on no monitor back onto the primary monitor
+	// (IDriver::keepWindowOnMonitors). Returns true if the position was changed.
+	bool					keepWindowPosOnMonitors(sint32 &x, sint32 &y);
+
 	enum EWindowStyle { EWSWindowed, EWSFullscreen };
 
 	void					setWindowSize(uint32 width, uint32 height);
@@ -1051,6 +1164,10 @@ private:
 	// Test if cursor is in the client area. always true when software cursor is used and window visible
 	// (displayed in software when DirectInput is used)
 	bool					isSystemCursorInClientArea();
+
+	// Whether the driver may move the system cursor, which is the user's: on Windows only for a window that is
+	// activated (setWindowActivation) and in the foreground
+	bool					mayMoveSystemCursor();
 
 	// Check if RGBA cursors are supported
 	bool					isAlphaBlendedCursorSupported();
@@ -1083,6 +1200,8 @@ private:
 	bool					setupVertexBuffer(CVertexBuffer& VB);
 	// Activate Texture Environnement. Do it with caching.
 	bool					activateTexture(uint stage, ITexture *tex);
+	// Leaves every stage with no texture bound or enabled, and the cache of the stages follows (see activeFrameBufferObject).
+	void					unbindTextureStages();
 	// NB: this test _CurrentTexEnv[] and _CurrentTexEnvSpecial[].
 	void					activateTexEnvMode(uint stage, const CMaterial::CTexEnv  &env);
 	void					activateTexEnvColor(uint stage, const CMaterial::CTexEnv  &env);
@@ -1161,6 +1280,10 @@ private:
 	/// \name Lightmap.
 	// @{
 	void			computeLightMapInfos(const CMaterial &mat);
+	/// The texture of stage 0 of a LightMap material, or a white one when it has none
+	ITexture *lightMapBaseTexture(const CMaterial &mat);
+	/// The white texture of lightMapBaseTexture
+	NLMISC::CSmartPtr<ITexture> m_WhiteTexture;
 	sint			beginLightMapMultiPass();
 	void			setupLightMapPass(uint pass);
 	void			endLightMapMultiPass();
@@ -1327,13 +1450,16 @@ private:
 
 	/// \name Profiling
 	// @{
+	// clang-format off
 	CPrimitiveProfile									_PrimitiveProfileIn;
 	CPrimitiveProfile									_PrimitiveProfileOut;
 	uint32												_AllocatedTextureMemory;
 	uint32												_NbSetupMaterialCall;
 	uint32												_NbSetupModelMatrixCall;
+	uint32												m_NbSetupLightCall;
 	bool												_SumTextureMemoryUsed;
 	std::vector<CTextureDrvInfosGL *>					_TextureUsed;
+	// clang-format on
 	uint							computeMipMapMemoryUsage(uint w, uint h, GLint glfmt) const;
 
 	// VBHard Lock Profiling
@@ -1683,6 +1809,13 @@ protected:
 	// is the window active ,
 	bool					_WndActive;
 	uint64					_SwapBufferCounter;
+
+	// What the context of the display is, for the report of the driver (IDriver::getDriverReport): its names, its
+	// limits and its extensions
+	void recordContextForReport();
+	// What only this driver knows of its display, for that report
+	virtual void fillDriverReport(CDriverReport &report) const;
+
 public:
 	void incrementResetCounter() { ++_ResetCounter; }
 	bool isWndActive() const { return _WndActive; }

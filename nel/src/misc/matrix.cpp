@@ -317,11 +317,15 @@ void		CMatrix::resetProj()
 // ======================================================================================================
 void		CMatrix::set(const float m44[16])
 {
-	StateBit= MAT_IDENTITY;
-
-	StateBit|= MAT_ROT | MAT_SCALEANY;
 	memcpy(M, m44, 16*sizeof(float));
 	Scale33= 1.0f;
+	setFlags();
+}
+
+void CMatrix::setFlags()
+{
+	StateBit= MAT_IDENTITY;
+	StateBit|= MAT_ROT | MAT_SCALEANY;
 
 	// Check Trans state.
 	if(a14!=0 || a24!=0 || a34!=0)
@@ -1565,31 +1569,6 @@ void		CMatrix::setArbitraryRotK(const CVector &kdir)
 	normalize(CMatrix::ZYX);
 }
 
-// ***************************************************************************
-void CMatrix::setFlags()
-{
-	StateBit= MAT_IDENTITY;
-	StateBit|= MAT_ROT | MAT_SCALEANY;
-
-	// Check Trans state.
-	if(a14!=0 || a24!=0 || a34!=0)
-		StateBit|= MAT_TRANS;
-	else
-		// The trans is identity
-		StateBit&= ~MAT_TRANS;
-
-	// Check Proj state.
-	if(a41!=0 || a42!=0 || a43!=0 || a44!=1)
-		StateBit|= MAT_PROJ;
-	else
-	{
-		// The proj is identity, and is correctly setup!
-		StateBit&= ~MAT_PROJ;
-		StateBit|= MAT_VALIDPROJ;
-	}
-}
-
-// ***************************************************************************
 void CMatrix::frustum(float left, float right, float bottom, float top, float znear, float zfar )
 {
 	// http://www.opengl.org/sdk/docs/man2/xhtml/glFrustum.xml
@@ -1618,7 +1597,6 @@ void CMatrix::frustum(float left, float right, float bottom, float top, float zn
 	setFlags();
 }
 
-// ***************************************************************************
 void CMatrix::ortho(float left, float right, float bottom, float top, float znear, float zfar )
 {
 	// http://www.opengl.org/sdk/docs/man2/xhtml/glOrtho.xml

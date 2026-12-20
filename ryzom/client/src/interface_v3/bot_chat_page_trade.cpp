@@ -98,7 +98,7 @@ public:
 	// the sheet for which help must be updated
 	CDBCtrlSheet *Sheet;
 public:
-	virtual void	infoReceived()
+	virtual void	infoReceived() NL_OVERRIDE
 	{
 		CSheetHelpSetup helpSetup;
 		CInterfaceManager *im = CInterfaceManager::getInstance();
@@ -153,9 +153,9 @@ CBotChatPageTrade::CBotChatPageTrade()
 	_QuantityCheck = 0;
 	_CurrItemIndex = 0;
 	_BuyOnly = false;
-	_CurrItemSheet = NULL;
+	_CurrItemSheet = nullptr;
 	_BuyMean = Money;
-	_FamePriceFactorLeaf = NULL;
+	_FamePriceFactorLeaf = nullptr;
 	_FilterBuyDlgMaxValue= 0;
 	_DownloadComplete = false;
 }
@@ -367,8 +367,8 @@ uint32 CBotChatPageTrade::getCurrItemPriceResale() const
 		CGroupEditBox *resaleMarginBox = dynamic_cast<CGroupEditBox *>(ig->getGroup("header_opened:resell_group:can_resell:choose_resell:edit:eb"));
 		if (!resaleMarginBox) return 0;
 
-		// Calculate the resale price from the resale margin
-		uint32 margin = (uint32)resaleMarginBox->getInputStringAsInt();
+		// Calculate the resale price from the resale margin, which the server caps too
+		uint32 margin = std::min((uint32)resaleMarginBox->getInputStringAsInt(), BOTCHATTYPE::MaxResaleMargin);
 		// temp uint64 because we add case where basePrice= 50000, and margin= 99999% => 50000*99999 > 4gig
 		uint64 basePrice = getCurrItemPrice(false);	// base Price without fame margin
 		return uint32(basePrice + basePrice * margin / 100);
@@ -388,7 +388,7 @@ uint64 CBotChatPageTrade::getCurrItemPrice(bool mulByFame) const
 		{
 			// get the price from the sheet
 			const CItemSheet *pIS = _CurrItemSheet->asItemSheet();
-			if (pIS != NULL)
+			if (pIS != nullptr)
 			{
 				if (pIS->Family == ITEMFAMILY::GUILD_OPTION)
 					return pIS->GuildOption.MoneyCost;
@@ -398,7 +398,7 @@ uint64 CBotChatPageTrade::getCurrItemPrice(bool mulByFame) const
 		{
 			// This is perhaps an outpost building
 			const COutpostBuildingSheet *pOB = _CurrItemSheet->asOutpostBuildingSheet();
-			if (pOB != NULL)
+			if (pOB != nullptr)
 				return pOB->CostDapper;
 		}
 	}
@@ -435,7 +435,7 @@ uint64 CBotChatPageTrade::getCurrItemXP() const
 	{
 		// get the cp from the sheet
 		const CItemSheet *pIS = _CurrItemSheet->asItemSheet();
-		if (pIS != NULL)
+		if (pIS != nullptr)
 		{
 			if (pIS->Family == ITEMFAMILY::GUILD_OPTION)
 				return pIS->GuildOption.XPCost;
@@ -457,7 +457,7 @@ void	CBotChatPageTrade::getItemFactionTypePoints(CDBCtrlSheet *sheet, PVP_CLAN::
 	points= 0;
 
 	// Bad setup => abort
-	if ((_BuyMean != MoneyFactionPoints) ||	(sheet == NULL))
+	if ((_BuyMean != MoneyFactionPoints) ||	(sheet == nullptr))
 		return;
 
 	//CCDBNodeLeaf *currencyLeaf = dynamic_cast<CCDBNodeLeaf *>(sheet->getRootBranch()->getNode(ICDBNode::CTextId("CURRENCY"), false));
@@ -471,7 +471,7 @@ void	CBotChatPageTrade::getItemFactionTypePoints(CDBCtrlSheet *sheet, PVP_CLAN::
 	// bad DB => abort
 	CCDBNodeLeaf *ftLeaf = dynamic_cast<CCDBNodeLeaf *>(sheet->getRootBranch()->getNode(ICDBNode::CTextId("FACTION_TYPE"), false));
 	CCDBNodeLeaf *fppLeaf = dynamic_cast<CCDBNodeLeaf *>(sheet->getRootBranch()->getNode(ICDBNode::CTextId("PRICE"), false));
-	if (ftLeaf == NULL || fppLeaf == NULL)
+	if (ftLeaf == nullptr || fppLeaf == nullptr)
 		return;
 
 	// else copy
@@ -493,6 +493,20 @@ void	CBotChatPageTrade::getCurrItemFactionTypePoints(PVP_CLAN::TPVPClan &pvpClan
 }
 
 // ***************************************************************************
+bool CBotChatPageTrade::isPricedInDappers(CDBCtrlSheet *sheet) const
+{
+	if (_BuyMean == Money)
+		return true;
+	if (_BuyMean != MoneyFactionPoints)
+		return false;
+	// the faction page also lists items priced in dappers
+	PVP_CLAN::TPVPClan fpType;
+	uint32 fpCost;
+	getItemFactionTypePoints(sheet, fpType, fpCost);
+	return fpType == PVP_CLAN::None;
+}
+
+// ***************************************************************************
 uint32 CBotChatPageTrade::getUserFactionPoints(PVP_CLAN::TPVPClan clan) const
 {
 	if ((clan < PVP_CLAN::BeginClans) || (clan > PVP_CLAN::EndClans))
@@ -501,7 +515,7 @@ uint32 CBotChatPageTrade::getUserFactionPoints(PVP_CLAN::TPVPClan clan) const
 	uint32 nClan = clan - PVP_CLAN::BeginClans;
 	CInterfaceManager *pIM = CInterfaceManager::getInstance();
 	CCDBNodeLeaf *pLeaf = NLGUI::CDBManager::getInstance()->getDbProp(toString("LOCAL:USER:FACTION_POINTS_%d:VALUE", nClan), false);
-	if (pLeaf == NULL)
+	if (pLeaf == nullptr)
 		return 0;
 
 	return pLeaf->getValue32();
@@ -517,7 +531,7 @@ void CBotChatPageTrade::notifyDownloadComplete(bool completed)
 	{
 	public:
 		bool DownloadComplete;
-		virtual void visitGroup(CInterfaceGroup *group)
+		virtual void visitGroup(CInterfaceGroup *group) NL_OVERRIDE
 		{
 			CDBGroupListSheetText *dbGroup = dynamic_cast<CDBGroupListSheetText *>(group);
 			if (dbGroup)
@@ -589,8 +603,11 @@ void CBotChatPageTrade::updateTradeModal()
 			if ((_BuyMean == MoneyGuildXP) || (_BuyMean == GuildMoney) || (_BuyMean == GuildMoneyGuildXP))
 			{
 				uint64 totalPrice = (uint64) priceWithoutFame * (uint64) quantity;
-				NLGUI::CDBManager::getInstance()->getDbProp("UI:TEMP:TRADE_ITEM:UNIT_PRICE")->setValue64(totalPrice);
-				NLGUI::CDBManager::getInstance()->getDbProp("UI:TEMP:TRADE_ITEM:UNIT_PRICE_WITH_FAME")->setValue64(totalPrice);
+				// the modal reads the unit and total prices, each with its fame variant; no fame discount applies here
+				NLGUI::CDBManager::getInstance()->getDbProp("UI:TEMP:TRADE_ITEM:UNIT_PRICE")->setValue64(priceWithoutFame);
+				NLGUI::CDBManager::getInstance()->getDbProp("UI:TEMP:TRADE_ITEM:UNIT_PRICE_WITH_FAME")->setValue64(priceWithoutFame);
+				NLGUI::CDBManager::getInstance()->getDbProp("UI:TEMP:TRADE_ITEM:PRICE")->setValue64(totalPrice);
+				NLGUI::CDBManager::getInstance()->getDbProp("UI:TEMP:TRADE_ITEM:PRICE_WITH_FAME")->setValue64(totalPrice);
 				uint64 totalXP = (uint64) getCurrItemXP() * (uint64) quantity;
 				CGuildManager *pGM = CGuildManager::getInstance();
 
@@ -707,17 +724,18 @@ void CBotChatPageTrade::updateTradeModal()
 					{
 						if ((_BuyMean == Money) || (_BuyMean == MoneyFactionPoints))
 						{
-							if (totalPriceWithoutFame > getInventory().getMoney())
+							// an item costs faction points or dappers, never both: its PRICE holds one or the other
+							if (fpType == PVP_CLAN::None && totalPriceWithoutFame > getInventory().getMoney())
 							{
 								if (confirmTradeGroup) confirmTradeGroup->setActive(false);
 								if (cantTradeGroup) cantTradeGroup->setActive(true);
 								if (cantTradeButton)	cantTradeButton->setText(CI18N::get("uiNotEnoughMoney"));
 								if (cantTradeButton)	cantTradeButton->setDefaultContextHelp(CI18N::get("uittNotEnoughMoney"));
 							}
-							else if (_BuyMean == MoneyFactionPoints)
+							else if (fpType != PVP_CLAN::None)
 							{
 								// Check if the player has enough faction point for the object selected
-								if ((confirmTradeGroup != NULL) && (cantTradeButton != NULL) && (cantTradeGroup != NULL))
+								if ((confirmTradeGroup != nullptr) && (cantTradeButton != nullptr) && (cantTradeGroup != nullptr))
 								{
 									if ((fpCost*quantity) > userFactionPoints)
 									{
@@ -837,8 +855,9 @@ void CBotChatPageTrade::setupBuyMeanInModal(CInterfaceGroup *modal)
 	CViewBase *equal = modal->getView("standard_price:total_price:equal");
 	CInterfaceGroup *money = modal->getGroup("standard_price:total_price:item_price");
 	CInterfaceGroup *skillPoints = modal->getGroup("standard_price:total_price:sp");
-	if (equal) equal->setActive(_BuyMean == Money);
-	if (money) money->setActive(_BuyMean == Money);
+	bool dappers = isPricedInDappers(_CurrItemSheet);
+	if (equal) equal->setActive(dappers);
+	if (money) money->setActive(dappers);
 	if (skillPoints) skillPoints->setActive(_BuyMean == SkillPoints);
 }
 
@@ -865,13 +884,13 @@ void CBotChatPageTrade::startBuyDialog(CDBCtrlSheet *sheet, CCtrlBase * /* pCall
 
 	// Set price label
 	CViewText *priceLabel = dynamic_cast<CViewText*>(ig->getView( "standard_price:total_price_header" ));
-	if ( _BuyMean == Money && priceLabel )
+	if (priceLabel)
 	{
-		priceLabel->setText( CI18N::get( "uiPrice" ) );
-		priceLabel->setActive(true);
+		bool dappers = isPricedInDappers(sheet);
+		if (dappers)
+			priceLabel->setText(CI18N::get("uiPrice"));
+		priceLabel->setActive(dappers);
 	}
-	else
-		priceLabel->setActive( false );
 
 	// show quantity dialog if a correct item (only stackable items etc....)
 	uint	defaultQuantity= initQuantityMode(false, sheet);
@@ -1079,6 +1098,16 @@ void CBotChatPageTrade::setFocusOnEditBox(CInterfaceGroup *ebi)
 }
 
 // ***************************************************************************************
+const char *CBotChatPageTrade::getBuildingLossWarning() const
+{
+	// a guild changing hall keeps its inventory, unlike a player's apartment (the server tells them apart the same way)
+	static const CSheetId s_GuildBuilding("guild_main_building.sitem");
+	if (_CurrItemSheet && _CurrItemSheet->getSheetId() == (sint32)s_GuildBuilding.asInt())
+		return "uiQReplaceGuildHall";
+	return "uiQReplaceAppartment";
+}
+
+// ***************************************************************************************
 bool CBotChatPageTrade::isTradeValid( bool enableResale ) const
 {
 	// If the Current Item has been canceled (eg: move out), then not valid!
@@ -1148,8 +1177,10 @@ bool CBotChatPageTrade::isTradeValid( bool enableResale ) const
 			}
 			if (_BuyMean == MoneyFactionPoints)
 			{
-				return ((totalPrice <= getInventory().getMoney()) &&
-						(quantity*fpCost <= getUserFactionPoints(fpType)));
+				// an item costs faction points or dappers, never both: its PRICE holds one or the other
+				if (fpType != PVP_CLAN::None)
+					return (uint64)quantity * fpCost <= getUserFactionPoints(fpType);
+				return totalPrice <= getInventory().getMoney();
 			}
 			else if (_BuyMean == SkillPoints)
 			{
@@ -1348,7 +1379,7 @@ void CBotChatPageTrade::cancelTrade()
 	_UsePriceRetire = false;
 	_CannotValidateBecauseRetireNotAvailable = false;
 	_QuantityCheck = 0;
-	_CurrItemSheet = NULL;
+	_CurrItemSheet = nullptr;
 	_CurrItemCheck.reset();
 }
 
@@ -1570,9 +1601,9 @@ void	CBotChatPageTrade::setupResellGroup(bool sellMode, uint defaultQuantity, CI
 			if (eb)
 			{
 				sint32	resaleMargin= NLGUI::CDBManager::getInstance()->getDbProp( "UI:SAVE:TRADE_ITEM:RESALE_MARGIN" )->getValue32();
-				clamp(resaleMargin, 0, (sint32)MaxResaleMargin);
+				clamp(resaleMargin, 0, (sint32)BOTCHATTYPE::MaxResaleMargin);
 				eb->setInputString( toString( resaleMargin ) );
-				eb->setPositiveIntegerMaxValue(MaxResaleMargin);
+				eb->setPositiveIntegerMaxValue(BOTCHATTYPE::MaxResaleMargin);
 			}
 		}
 	}
@@ -1674,8 +1705,8 @@ void	CBotChatPageTrade::setupFactionPointPrice(bool /* sellMode */, uint default
 		// Setup quantity view in this group
 		setupPriceGroupQuantity(fpGroup, defaultQuantity);
 
-		// setup faction name according to pvp clan
-		string		factionName= PVP_CLAN::toString(fpType);
+		// setup faction name according to pvp clan (the translated name is displayed, the enum name only builds keys)
+		string factionName = CI18N::get("uiFactionPoint_" + PVP_CLAN::toString(fpType));
 		CViewText	*vt= dynamic_cast<CViewText*>(fpGroup->getView("unit_price_header"));
 		if(vt)
 		{
@@ -1693,8 +1724,8 @@ void	CBotChatPageTrade::setupFactionPointPrice(bool /* sellMode */, uint default
 
 		// setup icon according to pvp clan
 		CInterfaceManager	*pIM= CInterfaceManager::getInstance();
-		factionName = NLMISC::toLowerAscii(factionName);
-		string	factionIcon= CWidgetManager::getInstance()->getParser()->getDefine(toString("faction_icon_%s", factionName.c_str()));
+		string factionIconName = NLMISC::toLowerAscii(PVP_CLAN::toString(fpType));
+		string factionIcon = CWidgetManager::getInstance()->getParser()->getDefine(toString("faction_icon_%s", factionIconName.c_str()));
 		CViewBitmap		*vBmp= dynamic_cast<CViewBitmap*>(fpGroup->getView("unit_price:item_price:icone"));
 		if(vBmp)	vBmp->setTexture(factionIcon);
 		vBmp= dynamic_cast<CViewBitmap*>(fpGroup->getView("total_price:item_price:icone"));
@@ -1736,7 +1767,7 @@ void	CBotChatPageTrade::startChangeBuyFilterDialog(const std::string &dbext, con
 	setFocusOnEditBox(ig->getGroup("edit_min:eb"));
 
 	// go
-	CWidgetManager::getInstance()->enableModalWindow(NULL, ig);
+	CWidgetManager::getInstance()->enableModalWindow(nullptr, ig);
 }
 
 // ***************************************************************************
@@ -1824,7 +1855,7 @@ void		CBotChatPageTrade::startChangeBuyFilterMPDialog()
 	if(!ig)	return;
 
 	// go
-	CWidgetManager::getInstance()->enableModalWindow(NULL, ig);
+	CWidgetManager::getInstance()->enableModalWindow(nullptr, ig);
 }
 
 // ***************************************************************************
@@ -2020,7 +2051,7 @@ void		CBotChatPageTrade::startChangeBuyFilterClassDialog()
 	if(!ig)	return;
 
 	// go
-	CWidgetManager::getInstance()->enableModalWindow(NULL, ig);
+	CWidgetManager::getInstance()->enableModalWindow(nullptr, ig);
 }
 
 
@@ -2098,7 +2129,7 @@ void		CBotChatPageTrade::startChangeBuyFilterItemTypeDialog()
 	if(!ig)	return;
 
 	// go
-	CWidgetManager::getInstance()->enableModalWindow(NULL, ig);
+	CWidgetManager::getInstance()->enableModalWindow(nullptr, ig);
 }
 
 // ***************************************************************************
@@ -2137,7 +2168,7 @@ void		CBotChatPageTrade::startDestroyItemDialog()
 	// show the modal
 	CInterfaceGroup		*ig= dynamic_cast<CInterfaceGroup*>(CWidgetManager::getInstance()->getElementFromId(WIN_BOT_CHAT_DESTROY_ITEM));
 	if(!ig)	return;
-	CWidgetManager::getInstance()->enableModalWindow(NULL, ig);
+	CWidgetManager::getInstance()->enableModalWindow(nullptr, ig);
 }
 
 // ***************************************************************************
@@ -2213,7 +2244,7 @@ void		CBotChatPageTrade::confirmDestroyItemDialog()
 // the player has clicked on an item to buy it
 class CAHBuyItem : public IActionHandler
 {
-	virtual void execute (CCtrlBase *pCaller, const string &/* params */)
+	virtual void execute (CCtrlBase *pCaller, const string &/* params */) NL_OVERRIDE
 	{
 		CDBCtrlSheet *sheet = dynamic_cast<CDBCtrlSheet *>(pCaller);
 		BotChatPageAll->Trade->startBuyDialog(sheet, pCaller);
@@ -2225,7 +2256,7 @@ REGISTER_ACTION_HANDLER(CAHBuyItem, "buy_item");
 // the player has clicked on an item to sell it
 class CAHSellItem : public IActionHandler
 {
-	virtual void execute (CCtrlBase *pCaller, const string &/* params */)
+	virtual void execute (CCtrlBase *pCaller, const string &/* params */) NL_OVERRIDE
 	{
 		CDBCtrlSheet *sheet = dynamic_cast<CDBCtrlSheet *>(pCaller);
 		BotChatPageAll->Trade->startSellDialog(sheet, pCaller);
@@ -2238,7 +2269,7 @@ REGISTER_ACTION_HANDLER(CAHSellItem, "sell_item");
 // confirm sell or buy item
 class CAHConfirmTrade : public IActionHandler
 {
-	virtual void execute (CCtrlBase * /* pCaller */, const string &params)
+	virtual void execute (CCtrlBase * /* pCaller */, const string &params) NL_OVERRIDE
 	{
 		CInterfaceManager	*pIM= CInterfaceManager::getInstance();
 
@@ -2252,7 +2283,8 @@ class CAHConfirmTrade : public IActionHandler
 		case 1:		enableResale = true; break;
 		default: // 2: comes only from Enter of Shift+Enter key from an edit box or in the modal window
 			{
-				enableResale = !Driver->AsyncListener.isKeyPushed(KeySHIFT);
+				const NLGUI::CEventDescriptorKey& keyEvent = CWidgetManager::getInstance()->getLastKeyEvent();
+				enableResale = ! keyEvent.getKeyShift();
 			}
 		}
 
@@ -2277,8 +2309,8 @@ class CAHConfirmTrade : public IActionHandler
 		else
 		{
 			// need to ask user first. Important unexecpected consequence, so use a warning icon
-			pIM->validMessageBox(CInterfaceManager::WarningIconMsg, CI18N::get("uiQReplaceAppartment"),
-				"confirm_trade", toString("resale=%d|noconfirm=1", (uint)enableResale));
+			pIM->validMessageBox(CInterfaceManager::WarningIconMsg, CI18N::get(BotChatPageAll->Trade->getBuildingLossWarning()),
+			    "confirm_trade", toString("resale=%d|noconfirm=1", (uint)enableResale));
 		}
 	}
 };
@@ -2289,7 +2321,7 @@ REGISTER_ACTION_HANDLER(CAHConfirmTrade, "confirm_trade");
 // Trade has been canceled
 class CAHCancelTrade : public IActionHandler
 {
-	virtual void execute (CCtrlBase * /* pCaller */, const string &/* params */)
+	virtual void execute (CCtrlBase * /* pCaller */, const string &/* params */) NL_OVERRIDE
 	{
 		BotChatPageAll->Trade->cancelTrade();
 	}
@@ -2301,7 +2333,7 @@ REGISTER_ACTION_HANDLER(CAHCancelTrade, "cancel_trade");
 // Request to Change the Min/Max of Price or quantity
 class CAHEnterChangeBotChatBuyFilter : public IActionHandler
 {
-	virtual void execute (CCtrlBase * /* pCaller */, const string &params)
+	virtual void execute (CCtrlBase * /* pCaller */, const string &params) NL_OVERRIDE
 	{
 		string dbext= getParam(params, "dbext");
 		string title= getParam(params, "title");
@@ -2317,7 +2349,7 @@ REGISTER_ACTION_HANDLER(CAHEnterChangeBotChatBuyFilter, "enter_change_botchat_bu
 // Validate Change the Min/Max of Price or quantity
 class CAHConfirmChangeBotChatBuyFilter : public IActionHandler
 {
-	virtual void execute(CCtrlBase * /* pCaller */, const string &/* params */)
+	virtual void execute(CCtrlBase * /* pCaller */, const string &/* params */) NL_OVERRIDE
 	{
 		BotChatPageAll->Trade->confirmChangeBuyFilterDialog();
 	}
@@ -2329,7 +2361,7 @@ REGISTER_ACTION_HANDLER(CAHConfirmChangeBotChatBuyFilter ,"confirm_change_botcha
 // Reset the Min/Max of Price or quantity
 class CAHResetBotChatBuyFilter : public IActionHandler
 {
-	virtual void execute(CCtrlBase * /* pCaller */, const string &/* params */)
+	virtual void execute(CCtrlBase * /* pCaller */, const string &/* params */) NL_OVERRIDE
 	{
 		BotChatPageAll->Trade->resetBuyFilterDialog();
 	}
@@ -2341,7 +2373,7 @@ REGISTER_ACTION_HANDLER(CAHResetBotChatBuyFilter, "reset_botchat_buy_filter");
 // Min EditBox validated, give focus to max EditBox.
 class CAHChangeBotChatBuyFilterGiveFocusToMax : public IActionHandler
 {
-	virtual void execute(CCtrlBase * /* pCaller */, const string &/* params */)
+	virtual void execute(CCtrlBase * /* pCaller */, const string &/* params */) NL_OVERRIDE
 	{
 		BotChatPageAll->Trade->giveFocusToMaxEBChangeBuyFilterDialog();
 	}
@@ -2354,7 +2386,7 @@ REGISTER_ACTION_HANDLER(CAHChangeBotChatBuyFilterGiveFocusToMax ,"change_botchat
 // Request to Change the Min/Max of Price or quantity
 class CAHEnterChangeBotChatBuyFilterMP : public IActionHandler
 {
-	virtual void execute (CCtrlBase * /* pCaller */, const string &/* params */)
+	virtual void execute (CCtrlBase * /* pCaller */, const string &/* params */) NL_OVERRIDE
 	{
 		BotChatPageAll->Trade->startChangeBuyFilterMPDialog();
 	}
@@ -2366,7 +2398,7 @@ REGISTER_ACTION_HANDLER(CAHEnterChangeBotChatBuyFilterMP, "enter_change_botchat_
 // Validate Change the Min/Max of Price or quantity
 class CAHConfirmChangeBotChatBuyFilterMP : public IActionHandler
 {
-	virtual void execute(CCtrlBase * /* pCaller */, const string &params)
+	virtual void execute(CCtrlBase * /* pCaller */, const string &params) NL_OVERRIDE
 	{
 		BotChatPageAll->Trade->confirmChangeBuyFilterMPDialog(RM_FABER_TYPE::toFaberType(params));
 	}
@@ -2378,7 +2410,7 @@ REGISTER_ACTION_HANDLER(CAHConfirmChangeBotChatBuyFilterMP, "confirm_change_botc
 // Ask for Refresh of the User list
 class CAHBotChatRefreshResale : public IActionHandler
 {
-	virtual void execute(CCtrlBase * /* pCaller */, const string &/* params */)
+	virtual void execute(CCtrlBase * /* pCaller */, const string &/* params */) NL_OVERRIDE
 	{
 		BotChatPageAll->Trade->refreshResale();
 	}
@@ -2390,7 +2422,7 @@ REGISTER_ACTION_HANDLER(CAHBotChatRefreshResale, "botchat_refresh_resale");
 // client requires change of Item Class bounds
 class CAHEnterChangeBotChatBuyFilterClass : public IActionHandler
 {
-	virtual void execute (CCtrlBase * /* pCaller */, const string &/* params */)
+	virtual void execute (CCtrlBase * /* pCaller */, const string &/* params */) NL_OVERRIDE
 	{
 		BotChatPageAll->Trade->startChangeBuyFilterClassDialog();
 	}
@@ -2402,7 +2434,7 @@ REGISTER_ACTION_HANDLER(CAHEnterChangeBotChatBuyFilterClass, "enter_change_botch
 // client confirms change of Item Class bounds
 class CAHConfirmChangeBotChatBuyFilterClass : public IActionHandler
 {
-	virtual void execute (CCtrlBase * /* pCaller */, const string &/* params */)
+	virtual void execute (CCtrlBase * /* pCaller */, const string &/* params */) NL_OVERRIDE
 	{
 		BotChatPageAll->Trade->confirmChangeBuyFilterClassDialog();
 	}
@@ -2414,7 +2446,7 @@ REGISTER_ACTION_HANDLER(CAHConfirmChangeBotChatBuyFilterClass, "confirm_change_b
 // client confirms change of Item Class bounds
 class CAHResetBotChatBuyFilterClass : public IActionHandler
 {
-	virtual void execute (CCtrlBase * /* pCaller */, const string &/* params */)
+	virtual void execute (CCtrlBase * /* pCaller */, const string &/* params */) NL_OVERRIDE
 	{
 		BotChatPageAll->Trade->resetBuyFilterClassDialog();
 	}
@@ -2426,7 +2458,7 @@ REGISTER_ACTION_HANDLER(CAHResetBotChatBuyFilterClass, "reset_botchat_buy_filter
 class CHandlerBotChatTTItemType : public IActionHandler
 {
 public:
-	void execute (CCtrlBase * /* pCaller */, const std::string &/* sParams */)
+	void execute (CCtrlBase * /* pCaller */, const std::string &/* sParams */) NL_OVERRIDE
 	{
 		// \todo yoyo: for now disable tooltip
 		CWidgetManager::getInstance()->setContextHelpText(std::string());
@@ -2438,7 +2470,7 @@ REGISTER_ACTION_HANDLER(CHandlerBotChatTTItemType, "botchat_tt_item_type");
 // ***************************************************************************
 class CAHEnterChangeBotchatBuyFilterItemType : public IActionHandler
 {
-	void execute (CCtrlBase * /* pCaller */, const std::string &/* sParams */)
+	void execute (CCtrlBase * /* pCaller */, const std::string &/* sParams */) NL_OVERRIDE
 	{
 		BotChatPageAll->Trade->startChangeBuyFilterItemTypeDialog();
 	}
@@ -2449,7 +2481,7 @@ REGISTER_ACTION_HANDLER(CAHEnterChangeBotchatBuyFilterItemType, "enter_change_bo
 // ***************************************************************************
 class CAHConfirmChangeBotchatBuyFilterItemType : public IActionHandler
 {
-	void execute (CCtrlBase *pCaller, const std::string &/* sParams */)
+	void execute (CCtrlBase *pCaller, const std::string &/* sParams */) NL_OVERRIDE
 	{
 		ITEM_TYPE::TItemType	itemType= ITEM_TYPE::UNDEFINED;
 
@@ -2475,7 +2507,7 @@ REGISTER_ACTION_HANDLER(CAHConfirmChangeBotchatBuyFilterItemType, "confirm_chang
 // ***************************************************************************
 class CAHBotChatRefilItemTypeChoiceList : public IActionHandler
 {
-	void execute (CCtrlBase * /* pCaller */, const std::string &sParams)
+	void execute (CCtrlBase * /* pCaller */, const std::string &sParams) NL_OVERRIDE
 	{
 		CInterfaceManager	*pIM= CInterfaceManager::getInstance();
 
@@ -2528,7 +2560,7 @@ REGISTER_ACTION_HANDLER(CAHBotChatRefilItemTypeChoiceList, "botchat_refill_item_
 // ***************************************************************************
 class CAHBotChatEnterDestroy : public IActionHandler
 {
-	virtual void execute(CCtrlBase * /* pCaller */, const std::string &/* sParams */)
+	virtual void execute(CCtrlBase * /* pCaller */, const std::string &/* sParams */) NL_OVERRIDE
 	{
 		BotChatPageAll->Trade->startDestroyItemDialog();
 	}
@@ -2538,7 +2570,7 @@ REGISTER_ACTION_HANDLER(CAHBotChatEnterDestroy, "botchat_enter_destroy");
 // ***************************************************************************
 class CAHBotChatConfirmDestroy : public IActionHandler
 {
-	virtual void execute(CCtrlBase * /* pCaller */, const std::string &/* sParams */)
+	virtual void execute(CCtrlBase * /* pCaller */, const std::string &/* sParams */) NL_OVERRIDE
 	{
 		BotChatPageAll->Trade->confirmDestroyItemDialog();
 	}
@@ -2548,7 +2580,7 @@ REGISTER_ACTION_HANDLER(CAHBotChatConfirmDestroy, "botchat_confirm_destroy");
 // ***************************************************************************
 class CAHBotChatChangeResaleMargin : public IActionHandler
 {
-	virtual void execute(CCtrlBase * /* pCaller */, const std::string &sParams)
+	virtual void execute(CCtrlBase * /* pCaller */, const std::string &sParams) NL_OVERRIDE
 	{
 		CInterfaceManager *pIM = CInterfaceManager::getInstance();
 		CInterfaceGroup *ig = dynamic_cast<CInterfaceGroup *>(CWidgetManager::getInstance()->getElementFromId(WIN_BOT_CHAT_SELL_BUY_ITEM));
@@ -2559,7 +2591,7 @@ class CAHBotChatChangeResaleMargin : public IActionHandler
 			sint32 delta;
 			fromString(sParams, delta);
 			sint32 newValue = resaleMarginBox->getInputStringAsInt() + delta;
-			clamp(newValue, 0, (sint32)CBotChatPageTrade::MaxResaleMargin);
+			clamp(newValue, 0, (sint32)BOTCHATTYPE::MaxResaleMargin);
 			resaleMarginBox->setInputStringAsInt( newValue );
 		}
 	}

@@ -42,6 +42,7 @@
 #   include <sys/types.h>
 #   include <sys/stat.h>
 #	include <dirent.h>
+#	include <fcntl.h>
 #   include <unistd.h>
 #	include <cstdio>
 #   include <cerrno>
@@ -91,7 +92,7 @@ CFileContainer::~CFileContainer()
 	if( _AllFileNames )
 	{
 		delete[] _AllFileNames;
-		_AllFileNames = NULL;
+		_AllFileNames = nullptr;
 	}
 }
 
@@ -101,7 +102,7 @@ void CPath::releaseInstance()
 	{
 		NLMISC::INelContext::getInstance().releaseSingletonPointer("CPath", _Instance);
 		delete _Instance;
-		_Instance = NULL;
+		_Instance = nullptr;
 	}
 }
 
@@ -205,7 +206,7 @@ void CFileContainer::getFileListByName(const std::string &extension, const std::
 			for (; first != last; ++ first)
 			{
 				string ext = SSMext.get(first->idExt);
-				if (strstr(first->Name, name.c_str()) != NULL && (ext == extension || extension.empty()))
+				if (strstr(first->Name, name.c_str()) != nullptr && (ext == extension || extension.empty()))
 				{
 					filenames.push_back(first->Name);
 				}
@@ -266,7 +267,7 @@ void CFileContainer::getFileListByPath(const std::string &extension, const std::
 				string ext = SSMext.get(first->idExt);
 				string p = SSMpath.get(first->idPath);
 
-				if (strstr(p.c_str(), path.c_str()) != NULL && (ext == extension || extension.empty()))
+				if (strstr(p.c_str(), path.c_str()) != nullptr && (ext == extension || extension.empty()))
 				{
 					filenames.push_back(first->Name);
 				}
@@ -317,7 +318,7 @@ CFileContainer::CMCFileEntry *CFileContainer::MCfind (const std::string &filenam
 		if (FileComp.specialCompare(*it, filename.c_str()) == 0)
 			return &(*it);
 	}
-	return NULL;
+	return nullptr;
 }
 
 sint CFileContainer::findExtension (const string &ext1, const string &ext2)
@@ -553,7 +554,7 @@ string CFileContainer::lookup (const string &filename, bool throwException, bool
 	{
 		CMCFileEntry *pMCFE = MCfind(str);
 		// If found in the map, returns it
-		if (pMCFE != NULL)
+		if (pMCFE != nullptr)
 		{
 			string fname, path = SSMpath.get(pMCFE->idPath);
 			if (pMCFE->Remapped)
@@ -585,6 +586,9 @@ string CFileContainer::lookup (const string &filename, bool throwException, bool
 
 
 	// Try to find in the alternative directories
+	// str was lowercased for the indexed map; an alternative directory holds the real names, so the name as
+	// given is probed too (a case-sensitive filesystem never matches an uppercase name through the lowercased one)
+	string givenName = CFile::getFilename(filename);
 	for (uint i = 0; i < _AlternativePaths.size(); i++)
 	{
 		string s = _AlternativePaths[i] + str;
@@ -592,6 +596,15 @@ string CFileContainer::lookup (const string &filename, bool throwException, bool
 		{
 			NL_DISPLAY_PATH("PATH: CPath::lookup(%s): found in the alternative directory: '%s'", str.c_str(), s.c_str());
 			return s;
+		}
+		if (givenName != str)
+		{
+			s = _AlternativePaths[i] + givenName;
+			if ( CFile::fileExists(s) )
+			{
+				NL_DISPLAY_PATH("PATH: CPath::lookup(%s): found in the alternative directory: '%s'", str.c_str(), s.c_str());
+				return s;
+			}
 		}
 
 		// try with the remapping
@@ -676,7 +689,7 @@ bool CFileContainer::exists (const std::string &filename)
 	{
 		CMCFileEntry *pMCFE = MCfind(str);
 		// If found in the vector, returns it
-		if (pMCFE != NULL)
+		if (pMCFE != nullptr)
 			return true;
 	}
 	else
@@ -755,9 +768,10 @@ std::string CFileContainer::getCurrentPath ()
 #ifdef NL_OS_WINDOWS
 	wchar_t buffer[1024];
 
-	if (_wgetcwd(buffer, 1024) == NULL)
+	// no current directory: it was deleted, cannot be read, or its path is longer than the buffer
+	if (_wgetcwd(buffer, 1024) == nullptr)
 	{
-		nlwarning("PATH: _wgetcwd() failed: %d (%s) -- current directory deleted or inaccessible?", errno, strerror(errno));
+		nlwarning("PATH: Can't get the current directory: (errno %d) %s", errno, strerror(errno));
 		return std::string();
 	}
 
@@ -765,9 +779,10 @@ std::string CFileContainer::getCurrentPath ()
 #else
 	char buffer [1024];
 
-	if (getcwd(buffer, 1024) == NULL)
+	// no current directory: it was deleted, cannot be read, or its path is longer than the buffer
+	if (getcwd(buffer, 1024) == nullptr)
 	{
-		nlwarning("PATH: getcwd() failed: %d (%s) -- current directory deleted or inaccessible?", errno, strerror(errno));
+		nlwarning("PATH: Can't get the current directory: (errno %d) %s", errno, strerror(errno));
 		return std::string();
 	}
 
@@ -956,7 +971,7 @@ void CFileContainer::getPathContent (const string &path, bool recurse, bool want
 
 	DIR *dir = opendir (path.c_str());
 
-	if (dir == NULL)
+	if (dir == nullptr)
 	{
 		NL_DISPLAY_PATH("PATH: CPath::getPathContent(%s, %d, %d, %d): could not open the directory", path.c_str(), recurse, wantDir, wantFile);
 		return;
@@ -968,7 +983,7 @@ void CFileContainer::getPathContent (const string &path, bool recurse, bool want
 	for(;;)
 	{
 		dirent *de = readdir(dir);
-		if (de == NULL)
+		if (de == nullptr)
 		{
 			NL_DISPLAY_PATH("PATH: CPath::getPathContent(%s, %d, %d, %d): end of directory", path.c_str(), recurse, wantDir, wantFile);
 			break;
@@ -1054,6 +1069,33 @@ void CFileContainer::removeAllAlternativeSearchPath ()
 	_AlternativePaths.clear ();
 	clearMissingFiles ();
 	NL_DISPLAY_PATH("PATH: CPath::RemoveAllAternativeSearchPath(): removed");
+}
+
+bool CPath::isAlternativeSearchPath(const std::string &path)
+{
+	return getInstance()->_FileContainer.isAlternativeSearchPath(path);
+}
+
+bool CFileContainer::isAlternativeSearchPath(const std::string &path)
+{
+	std::string newPath = standardizePath(path);
+	return std::find(_AlternativePaths.begin(), _AlternativePaths.end(), newPath) != _AlternativePaths.end();
+}
+
+bool CPath::removeAlternativeSearchPath(const std::string &path)
+{
+	return getInstance()->_FileContainer.removeAlternativeSearchPath(path);
+}
+
+bool CFileContainer::removeAlternativeSearchPath(const std::string &path)
+{
+	std::string newPath = standardizePath(path);
+	std::vector<std::string>::iterator it = std::find(_AlternativePaths.begin(), _AlternativePaths.end(), newPath);
+	if (it == _AlternativePaths.end())
+		return false;
+	_AlternativePaths.erase(it);
+	NL_DISPLAY_PATH("PATH: CPath::removeAlternativeSearchPath(%s): removed", newPath.c_str());
+	return true;
 }
 
 
@@ -1371,7 +1413,7 @@ void CFileContainer::addSearchBigFile (const string &sBigFilename, bool recurse,
 	nlassert(!_MemoryCompressed);
 
 	FILE *Handle = nlfopen (sBigFilename, "rb");
-	if (Handle == NULL)
+	if (Handle == nullptr)
 	{
 		nlwarning ("PATH: CPath::addSearchBigFile(%s, %d, %d): can't open file, skip it", sBigFilename.c_str(), recurse, alternative);
 		return;
@@ -1584,7 +1626,7 @@ void CFileContainer::addSearchXmlpackFile (const string &sXmlpackFilename, bool 
 	// Open and read the xmlpack file header
 
 	FILE *Handle = nlfopen (sXmlpackFilename, "rb");
-	if (Handle == NULL)
+	if (Handle == nullptr)
 	{
 		nlwarning ("PATH: CPath::addSearchXmlpackFile(%s, %d, %d): can't open file, skip it", sXmlpackFilename.c_str(), recurse, alternative);
 		return;
@@ -1880,7 +1922,7 @@ void CFileContainer::memoryCompress()
 			// This is a file included in a bigfile (so the name is in the bigfile manager)
 			sTmp = sTmp.substr(0, sTmp.size()-1);
 			_MCFiles[nNb].Name = CBigFile::getInstance().getFileNamePtr(rFE.Name, sTmp);
-			if (_MCFiles[nNb].Name == NULL)
+			if (_MCFiles[nNb].Name == nullptr)
 			{
 				nlerror("memoryCompress: failed to find named file in big file: %s",SSMpath.get(rFE.idPath));
 			}
@@ -1996,16 +2038,28 @@ std::string CFileContainer::getTemporaryDirectory()
 	static std::string path;
 	if (path.empty())
 	{
+		std::string tempDir;
+
+#ifdef NL_OS_WINDOWS
+		// in UTF-8: getenv gives the variable in the code page of the system, without the letters that page lacks
+		const wchar_t *temp = _wgetenv(L"TEMP");
+		const wchar_t *tmp = _wgetenv(L"TMP");
+
+		if (temp)
+			tempDir = wideToUtf8(temp);
+
+		if (tempDir.empty() && tmp)
+			tempDir = wideToUtf8(tmp);
+#else
 		const char *temp = getenv("TEMP");
 		const char *tmp = getenv("TMP");
-
-		std::string tempDir;
 
 		if (temp)
 			tempDir = temp;
 
 		if (tempDir.empty() && tmp)
 			tempDir = tmp;
+#endif
 
 #ifdef NL_OS_UNIX
 		if (tempDir.empty())
@@ -2048,6 +2102,213 @@ string CFile::getFilename (const string &filename)
 		return filename.substr (pos + 1);
 	else
 		return filename;
+}
+
+string CFile::normalizeRelativePath (const string &path)
+{
+	string result;
+	result.reserve(path.size());
+
+	bool leading = true;
+	char prev = 0;
+	for (string::size_type i = 0; i < path.size(); ++i)
+	{
+		char c = path[i];
+		if (c == '\\')
+			c = '/';
+		if (leading)
+		{
+			if (c == '/')
+				continue; // skip leading separators
+			if (c == '.' && i + 1 < path.size() && (path[i + 1] == '/' || path[i + 1] == '\\'))
+			{
+				++i;
+				continue; // skip leading "./" segments
+			}
+			leading = false;
+		}
+		if (prev == '/' && c == '/')
+			continue; // skip duplicate separators
+		prev = c;
+		result += c;
+	}
+
+	return result;
+}
+
+// Strict UTF-8 decoding for isSafeFilename(): false for a truncated, malformed or overlong sequence,
+// a surrogate or a code point above U+10FFFF. CUtfStringView is deliberately lenient and would
+// decode an overlong "\xC0\xAF" as '/', which is exactly the kind of input this check exists for.
+static bool decodeStrictUtf8 (const string &s, string::size_type &offset, uint32 &c)
+{
+	const uint8 b0 = (uint8)s[offset];
+	uint len;
+	uint32 minValue;
+	if (b0 < 0x80)
+	{
+		c = b0;
+		offset += 1;
+		return true;
+	}
+	else if ((b0 & 0xE0) == 0xC0) { len = 2; c = b0 & 0x1F; minValue = 0x80; }
+	else if ((b0 & 0xF0) == 0xE0) { len = 3; c = b0 & 0x0F; minValue = 0x800; }
+	else if ((b0 & 0xF8) == 0xF0) { len = 4; c = b0 & 0x07; minValue = 0x10000; }
+	else return false; // a continuation byte or a 0xF8+ lead byte
+	if (offset + len > s.size())
+		return false;
+	for (uint i = 1; i < len; ++i)
+	{
+		const uint8 b = (uint8)s[offset + i];
+		if ((b & 0xC0) != 0x80)
+			return false;
+		c = (c << 6) | (b & 0x3F);
+	}
+	if (c < minValue)
+		return false; // overlong
+	if (c > 0x10FFFF || (c >= 0xD800 && c <= 0xDFFF))
+		return false;
+	offset += len;
+	return true;
+}
+
+bool CFile::isSafeFilename (const string &filename, bool allowSubdirs)
+{
+	if (filename.empty())
+		return false;
+	if (filename.size() > 255)
+	{
+		// Largest file name on common Linux file systems (per element; Windows limits the whole
+		// absolute path to 260); anything longer is refused before further validation
+		return false;
+	}
+
+	uint32 prev = 0;
+	string::size_type offset = 0;
+	while (offset < filename.size())
+	{
+		uint32 c;
+		if (!decodeStrictUtf8(filename, offset, c))
+			return false;
+
+		// Forbidden code points: control characters, the Unicode equivalents of path characters
+		// that legacy code pages map onto '/', '\\', ':' or '.', surrogates, the replacement
+		// character, the byte order mark, and the characters Windows forbids in a name
+		if (c <= 0x1F // control characters (C0)
+			|| c == 0x7F // control character (DEL)
+			|| (c >= 0x80 && c <= 0x9F) // control characters (C1)
+			|| c == 0xFF0E // Fullwidth Full Stop (period equivalent)
+			|| c == 0xFF0F // Fullwidth Solidus (forward slash equivalent, CP 874, 1250-1258)
+			|| c == 0xFF3C // Fullwidth Reverse Solidus (backslash equivalent, CP 874, 1250-1258)
+			|| c == 0xFF1A // Fullwidth Colon (colon equivalent, CP 874, 1250-1258)
+			|| c == 0x2215 // Division Slash (forward slash equivalent, CP 1250, 1252, 1254)
+			|| c == 0x2216 // Set Minus (backslash equivalent, CP 1250, 1252, 1254)
+			|| c == 0x2044 // Fraction Slash (forward slash equivalent, CP 1250, 1252, 1254)
+			|| c == 0x2236 // Ratio (colon equivalent, CP 1250, 1252, 1254)
+			|| c == 0x0589 // Armenian Full Stop (colon equivalent, CP 1250, 1252, 1254)
+			|| c == 0x00A5 // Yen Sign (backslash equivalent, CP 932 Japanese)
+			|| c == 0x20A9 // Won Sign (backslash equivalent, CP 949, 1361 Korean)
+			|| c == 0x00B4 // Acute Accent (forward slash equivalent, CP 1253 Greek)
+			|| (c >= 0xD800 && c <= 0xDFFF) // UTF-16 surrogates
+			|| c > 0x10FFFF // above the Unicode range
+			|| c == 0xFFFD // Replacement Character
+			|| c == 0xFEFF // Byte Order Mark
+			|| c == ':' || c == '*' // illegal in a Windows file name
+			|| c == '?' || c == '"' || c == '<' || c == '>' || c == '|')
+		{
+			return false;
+		}
+		if (allowSubdirs)
+		{
+			if ((prev == '.' || prev == ' ') && (c == '/' || c == '\\'))
+			{
+				// A segment ending in a dot or a space: Windows strips those, and this also
+				// catches the "." and ".." segments
+				return false;
+			}
+			if ((prev == '/' || prev == '\\') && c == ' ')
+			{
+				// A segment starting with a space: Windows strips it
+				return false;
+			}
+		}
+		else if (c == '/' || c == '\\')
+		{
+			return false; // no subdirectories, so no separators
+		}
+		prev = c;
+	}
+
+	// A leading or trailing space or a trailing dot is stripped by Windows and gives a different
+	// file name (only U+0020, other whitespace is kept). This also rejects "." and ".." themselves.
+	if (filename[0] == ' ' || filename[filename.size() - 1] == ' ' || filename[filename.size() - 1] == '.')
+		return false;
+
+	// No leading separator
+	if (filename[0] == '/' || filename[0] == '\\')
+		return false;
+
+	return true;
+}
+
+bool CFile::hasWindowsDeviceName(const string &path)
+{
+	string::size_type start = 0;
+	for (;;)
+	{
+		// a colon ends a name too: Windows takes "COM1:" as the device, and "C:COM1" names COM1 after a drive
+		string::size_type end = path.find_first_of("/\\:", start);
+		if (end == string::npos)
+			end = path.size();
+
+		// the name before the first dot, without the spaces that end it
+		string::size_type nameEnd = path.find('.', start);
+		if (nameEnd == string::npos || nameEnd > end)
+			nameEnd = end;
+		while (nameEnd > start && path[nameEnd - 1] == ' ')
+			--nameEnd;
+		const string name = toUpperAscii(path.substr(start, nameEnd - start));
+
+		if (name == "CON" || name == "PRN" || name == "AUX" || name == "NUL" || name == "CONIN$" || name == "CONOUT$")
+			return true;
+		if (name.size() >= 4 && (name.compare(0, 3, "COM") == 0 || name.compare(0, 3, "LPT") == 0))
+		{
+			// a digit, or a superscript one, two or three (U+00B9, U+00B2, U+00B3)
+			const string number = name.substr(3);
+			if ((number.size() == 1 && number[0] >= '0' && number[0] <= '9') || number == "\xC2\xB9" || number == "\xC2\xB2"
+			    || number == "\xC2\xB3")
+				return true;
+		}
+
+		if (end == path.size())
+			return false;
+		start = end + 1;
+	}
+}
+
+bool CFile::isNetworkOrDevicePath(const string &path)
+{
+#ifdef NL_OS_WINDOWS
+	if (path.size() < 2 || (path[0] != '/' && path[0] != '\\'))
+		return false;
+
+	// \\host\share, \\.\device, \\?\path, and the same with forward slashes
+	if (path[1] == '/' || path[1] == '\\')
+		return true;
+
+	// \??\path, which Win32 passes on to the NT object namespace unchanged
+	return path.size() >= 4 && path[1] == '?' && path[2] == '?' && (path[3] == '/' || path[3] == '\\');
+#else
+	nlunreferenced(path);
+	return false;
+#endif
+}
+
+string CFile::getFilenameAfterAnySeparator(const string &path)
+{
+	string::size_type pos = path.find_last_of("/\\@");
+	if (pos == string::npos)
+		return path;
+	return path.substr(pos + 1);
 }
 
 string CFile::getFilenameWithoutExtension (const string &filename)
@@ -2463,7 +2724,7 @@ void CFile::checkFileChange (TTime frequency)
 			if(CFile::getFileModificationDate(FileToCheck[i].FileName) != FileToCheck[i].LastModified)
 			{
 				// need to reload it
-				if(FileToCheck[i].Callback != NULL)
+				if(FileToCheck[i].Callback != nullptr)
 					FileToCheck[i].Callback(FileToCheck[i].FileName);
 
 				FileToCheck[i].LastModified = CFile::getFileModificationDate(FileToCheck[i].FileName);
@@ -2474,7 +2735,7 @@ void CFile::checkFileChange (TTime frequency)
 	}
 }
 
-static bool CopyMoveFile(const std::string &dest, const std::string &src, bool copyFile, bool failIfExists = false, IProgressCallback *progress = NULL)
+static bool CopyMoveFile(const std::string &dest, const std::string &src, bool copyFile, bool failIfExists = false, IProgressCallback *progress = nullptr)
 {
 	if (dest.empty() || src.empty()) return false;
 	std::string sdest = CPath::standardizePath(dest,false);
@@ -2490,15 +2751,17 @@ static bool CopyMoveFile(const std::string &dest, const std::string &src, bool c
 			totalSize = CFile::getFileSize(ssrc);
 		}
 		FILE *fp1 = nlfopen(ssrc, "rb");
-		if (fp1 == NULL)
+		if (fp1 == nullptr)
 		{
 			nlwarning ("PATH: CopyMoveFile error: can't fopen in read mode '%s'", ssrc.c_str());
 			return false;
 		}
 		FILE *fp2 = nlfopen(sdest, "wb");
-		if (fp2 == NULL)
+		if (fp2 == nullptr)
 		{
 			nlwarning ("PATH: CopyMoveFile error: can't fopen in read write mode '%s'", sdest.c_str());
+			// the source is not left open: on Windows an open file cannot be replaced or deleted
+			fclose(fp1);
 			return false;
 		}
 		static char buffer [1000];
@@ -2527,8 +2790,22 @@ static bool CopyMoveFile(const std::string &dest, const std::string &src, bool c
 			s = fread(buffer, 1, sizeof(buffer), fp1);
 		}
 
+		// The copy is complete only if the source was read to its end and the destination is closed: what
+		// is still buffered is written by the close, so a small file meets a full disk there.
+		const bool readFailed = ferror(fp1) != 0;
 		fclose(fp1);
-		fclose(fp2);
+		const bool closeFailed = fclose(fp2) != 0;
+		const int closeErrno = closeFailed ? errno : 0;
+		if (readFailed)
+		{
+			nlwarning("Error copying '%s' to '%s', reading failed.", ssrc.c_str(), sdest.c_str());
+			return false;
+		}
+		if (closeFailed)
+		{
+			nlwarning("Error copying '%s' to '%s', closing the copy failed, error %d (%s).", ssrc.c_str(), sdest.c_str(), closeErrno, strerror(closeErrno));
+			return false;
+		}
 		if (progress) progress->progress(1.f);
 	}
 	else
@@ -2656,6 +2933,222 @@ bool CFile::moveFile(const std::string &dest, const std::string &src)
 	return CopyMoveFile(dest, src, false);
 }
 
+#ifdef NL_OS_WINDOWS
+// replaceFile: how long a move that another process blocks is tried again, in milliseconds. The callers
+// include the main loop of a service, which cannot wait for seconds.
+static const sint64 s_ReplaceFileRetryMs = 100;
+
+// The rename with POSIX semantics. The SDK declares it (FileRenameInfoEx, the Flags member of FILE_RENAME_INFO
+// and the two flags named below) only when the minimal system of the build is Windows 10 RS1 or later, which
+// it is not here, so it is declared again. Whether the running system and the file system know it shows when
+// the call is made: by a function that is missing, or by the error it gives.
+struct CFileRenameInfoEx // FILE_RENAME_INFO
+{
+	DWORD Flags;
+	HANDLE RootDirectory;
+	DWORD FileNameLength;
+	WCHAR FileName[1];
+};
+static const int s_FileRenameInfoEx = 22; // FileRenameInfoEx of FILE_INFO_BY_HANDLE_CLASS
+static const DWORD s_FileRenameReplaceIfExists = 0x1; // FILE_RENAME_FLAG_REPLACE_IF_EXISTS
+static const DWORD s_FileRenamePosixSemantics = 0x2; // FILE_RENAME_FLAG_POSIX_SEMANTICS
+// Bit 0x40 of the same flags: a read-only destination is replaced as it is. The SDK headers have no name for
+// this bit and do not say from which version of the system it is known.
+static const DWORD s_FileRenameIgnoreReadOnly = 0x40;
+typedef BOOL(WINAPI *TSetFileInformationByHandle)(HANDLE, int, LPVOID, DWORD);
+
+/** Rename a file over another one with POSIX semantics, in one step of the file system.
+ * A destination that other handles have open is replaced as long as they share it for deletion, which a plain
+ * replacing move refuses: they keep the old file, which is gone when the last of them is closed. When this
+ * fails nothing is changed.
+ * \param ignoreReadOnly ask for a read-only destination to be replaced as it is, which not every version of
+ * the system knows. Without it a read-only destination is refused.
+ * \param unsupported set when the error says that the system, an emulation of it or the file system does not
+ * know this rename: the caller then uses the next way to replace
+ * \return 0 or the error of the system
+ */
+static DWORD posixReplaceFile(const std::wstring &wideSrc, const std::wstring &wideDest, bool ignoreReadOnly, bool &unsupported)
+{
+	unsupported = false;
+
+	HMODULE kernel = GetModuleHandleW(L"kernel32.dll");
+	TSetFileInformationByHandle setFileInformationByHandle = NULL;
+	if (kernel != NULL)
+		setFileInformationByHandle = (TSetFileInformationByHandle)GetProcAddress(kernel, "SetFileInformationByHandle");
+	if (setFileInformationByHandle == NULL)
+	{
+		unsupported = true;
+		return ERROR_CALL_NOT_IMPLEMENTED;
+	}
+
+	// the new name is given as a full path
+	const DWORD fullSize = GetFullPathNameW(wideDest.c_str(), 0, NULL, NULL);
+	if (fullSize == 0)
+		return GetLastError();
+	std::vector<WCHAR> fullDest(fullSize);
+	const DWORD fullLength = GetFullPathNameW(wideDest.c_str(), fullSize, &fullDest[0], NULL);
+	if (fullLength == 0 || fullLength >= fullSize)
+		return fullLength == 0 ? GetLastError() : ERROR_BUFFER_OVERFLOW;
+
+	// a rename needs the right to delete the old name, and nothing else of the file
+	HANDLE file = CreateFileW(wideSrc.c_str(), DELETE | SYNCHRONIZE, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, NULL, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, NULL);
+	if (file == INVALID_HANDLE_VALUE)
+		return GetLastError();
+
+	const size_t nameBytes = fullLength * sizeof(WCHAR);
+	std::vector<uint8> buffer(offsetof(CFileRenameInfoEx, FileName) + nameBytes + sizeof(WCHAR), 0);
+	CFileRenameInfoEx *info = (CFileRenameInfoEx *)&buffer[0];
+	info->Flags = s_FileRenameReplaceIfExists | s_FileRenamePosixSemantics;
+	if (ignoreReadOnly)
+		info->Flags |= s_FileRenameIgnoreReadOnly;
+	info->RootDirectory = NULL;
+	info->FileNameLength = (DWORD)nameBytes;
+	memcpy(info->FileName, &fullDest[0], nameBytes);
+
+	DWORD error = 0;
+	if (setFileInformationByHandle(file, s_FileRenameInfoEx, info, (DWORD)buffer.size()) == 0)
+	{
+		error = GetLastError();
+		unsupported = error == ERROR_INVALID_PARAMETER || error == ERROR_INVALID_FUNCTION
+		    || error == ERROR_NOT_SUPPORTED || error == ERROR_CALL_NOT_IMPLEMENTED;
+	}
+	CloseHandle(file);
+	return error;
+}
+
+/** Tell if waiting can cure a move that was refused: only when a handle of another process is in its way.
+ * A sharing or lock violation says so. "Access is denied" does not say who denies, so the destination is
+ * asked: if it can be opened for deletion, or is refused only because a handle that does not share deletion
+ * holds it, its access rights are not what refused the move.
+ */
+static bool replaceBlockedByAHolder(DWORD error, const std::wstring &wideDest)
+{
+	if (error == ERROR_SHARING_VIOLATION || error == ERROR_LOCK_VIOLATION)
+		return true;
+	if (error != ERROR_ACCESS_DENIED)
+		return false;
+
+	HANDLE probe = CreateFileW(wideDest.c_str(), DELETE, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, NULL, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, NULL);
+	if (probe != INVALID_HANDLE_VALUE)
+	{
+		CloseHandle(probe);
+		return true;
+	}
+	return GetLastError() == ERROR_SHARING_VIOLATION;
+}
+#endif
+
+bool CFile::replaceFile(const std::string &dest, const std::string &src)
+{
+	if (dest.empty() || src.empty()) return false;
+	std::string sdest = CPath::standardizePath(dest, false);
+	std::string ssrc = CPath::standardizePath(src, false);
+
+#ifdef NL_OS_WINDOWS
+	std::wstring wideDest = NLMISC::utf8ToWide(sdest);
+	std::wstring wideSrc = NLMISC::utf8ToWide(ssrc);
+
+	// a directory is never replaced by a file, and no waiting changes that
+	const DWORD destAttributes = GetFileAttributesW(wideDest.c_str());
+	if (destAttributes != INVALID_FILE_ATTRIBUTES && (destAttributes & FILE_ATTRIBUTE_DIRECTORY) != 0)
+	{
+		nlwarning("PATH: replaceFile error: can't move '%s' over '%s', which is a directory", ssrc.c_str(), sdest.c_str());
+		return false;
+	}
+
+	// Three ways to replace, each one rename by the file system without a copy, so the destination is never
+	// seen missing or half written, and a failure changes nothing. The next one is used when the system, an
+	// emulation of it or the file system says that it does not know the one before, or refuses a read-only
+	// destination in the first:
+	// 0. the rename with POSIX semantics that ignores the read-only flag. It also replaces a destination that
+	//    scanners, indexers or sync agents hold open, as they share it for deletion, and a read-only one as
+	//    it is;
+	// 1. the same rename without the bit for the read-only flag, for a system that knows the rename and not
+	//    that bit;
+	// 2. the plain replacing move (no MOVEFILE_COPY_ALLOWED), which any other handle on the destination
+	//    refuses.
+	// The last two do not replace a read-only file: its flag is cleared first, as deleteFile() clears it
+	// before it deletes, and is put back if the file is not replaced after all.
+	// A move that a handle of another process blocks is tried again for a short time, with waits that double
+	// from 1 ms: such a hold usually lasts milliseconds. The time is measured, as a wait lasts up to a timer
+	// tick longer than asked; the waits asked for are counted too, so that a clock that steps cannot prolong
+	// the tries. What waiting cannot cure (access rights, a missing file, another volume) fails at once.
+	const bool destReadOnly = destAttributes != INVALID_FILE_ATTRIBUTES && (destAttributes & FILE_ATTRIBUTE_READONLY) != 0;
+	uint way = 0;
+	bool destFlagCleared = false;
+	DWORD lastError = 0;
+	const TTime startTime = CTime::getLocalTime();
+	sint64 askedMs = 0;
+	sint64 waitMs = 1;
+	for (;;)
+	{
+		if (way < 2)
+		{
+			bool unsupported;
+			lastError = posixReplaceFile(wideSrc, wideDest, way == 0, unsupported);
+			// A system that does not know the bit for the read-only flag may ignore the bit instead of
+			// refusing the call: the read-only destination is then what it refuses, with "access is denied".
+			// That is taken as not knowing the bit. If the refusal has another cause the next way meets it
+			// as well: it then fails with the same error, and the flag it cleared is put back.
+			if (way == 0 && destReadOnly && lastError == ERROR_ACCESS_DENIED)
+				unsupported = true;
+			if (unsupported)
+			{
+				++way;
+				if (!destFlagCleared && destReadOnly)
+				{
+					DWORD writableAttributes = destAttributes & ~(DWORD)FILE_ATTRIBUTE_READONLY;
+					if (writableAttributes == 0)
+						writableAttributes = FILE_ATTRIBUTE_NORMAL;
+					// if this fails, so does the move, and that error is the one reported
+					destFlagCleared = SetFileAttributesW(wideDest.c_str(), writableAttributes) != 0;
+				}
+				continue;
+			}
+		}
+		else
+		{
+			lastError = MoveFileExW(wideSrc.c_str(), wideDest.c_str(), MOVEFILE_REPLACE_EXISTING) != 0 ? 0 : GetLastError();
+		}
+		if (lastError == 0)
+			return true;
+
+		if (!replaceBlockedByAHolder(lastError, wideDest))
+			break;
+		const sint64 elapsedMs = std::max((sint64)(CTime::getLocalTime() - startTime), askedMs);
+		if (elapsedMs >= s_ReplaceFileRetryMs)
+			break;
+		const sint64 thisWaitMs = std::min(waitMs, s_ReplaceFileRetryMs - elapsedMs);
+		nlSleep((uint32)thisWaitMs);
+		askedMs += thisWaitMs;
+		waitMs *= 2;
+	}
+
+	if (destFlagCleared)
+		SetFileAttributesW(wideDest.c_str(), destAttributes);
+
+	nlwarning("PATH: replaceFile error: can't move '%s' over '%s', error %u (%s)",
+	    ssrc.c_str(),
+	    sdest.c_str(),
+	    (uint)lastError,
+	    NLMISC::formatErrorMessage((sint)lastError).c_str());
+	return false;
+#else
+	// rename replaces the destination in one step, whatever its access rights: the rights that count are
+	// those of the directory
+	if (rename(ssrc.c_str(), sdest.c_str()) == -1)
+	{
+		nlwarning("PATH: replaceFile error: can't rename '%s' over '%s', error %d (%s)",
+		    ssrc.c_str(),
+		    sdest.c_str(),
+		    errno,
+		    strerror(errno));
+		return false;
+	}
+	return true;
+#endif
+}
+
 bool CFile::createDirectory(const std::string &filename)
 {
 #ifdef NL_OS_WINDOWS
@@ -2698,6 +3191,55 @@ bool CFile::createDirectoryTree(const std::string &filename)
 	}
 
 	return lastResult;
+}
+
+bool CFile::isDirectoryWritable(const std::string &dirname)
+{
+	if (!isDirectory(dirname))
+		return false;
+
+	// The probe is created as a new file: a file that exists is never opened, its name is skipped.
+	// The process id keeps two processes that test the same directory apart.
+#ifdef NL_OS_WINDOWS
+	const uint processId = (uint)GetCurrentProcessId();
+#else
+	const uint processId = (uint)getpid();
+#endif
+	const std::string directory = CPath::standardizePath(dirname);
+	const uint maxTries = 8;
+	for (uint i = 0; i < maxTries; ++i)
+	{
+		const std::string probe = directory + toString("nl_wtest_%u_%u.tmp", processId, i);
+#ifdef NL_OS_WINDOWS
+		// The system deletes the file when the handle is closed, whatever happens to the process in between
+		HANDLE h = CreateFileW(nlUtf8ToWide(probe), GENERIC_WRITE | DELETE, 0, NULL, CREATE_NEW, FILE_ATTRIBUTE_TEMPORARY | FILE_FLAG_DELETE_ON_CLOSE, NULL);
+		if (h != INVALID_HANDLE_VALUE)
+		{
+			CloseHandle(h);
+			return true;
+		}
+		if (GetLastError() != ERROR_FILE_EXISTS)
+			return false;
+#else
+		int fd = open(probe.c_str(), O_CREAT | O_EXCL | O_WRONLY, S_IRUSR | S_IWUSR);
+		if (fd != -1)
+		{
+			close(fd);
+			if (unlink(probe.c_str()) == -1)
+			{
+				// a directory that keeps what is written to it is not one to work in
+				nlwarning("PATH: Can't delete the write test file '%s': (errno %d) %s", probe.c_str(), errno, strerror(errno));
+				return false;
+			}
+			return true;
+		}
+		if (errno != EEXIST)
+			return false;
+#endif
+	}
+
+	nlwarning("PATH: Can't test if '%s' is writable, the %u write test file names of this process are in use", dirname.c_str(), maxTries);
+	return false;
 }
 
 bool CPath::makePathRelative (const std::string &basePath, std::string &relativePath)
@@ -2823,8 +3365,9 @@ std::string CPath::makePathAbsolute( const std::string &relativePath, const std:
 				// parent directory
 				if (token == "..")
 				{
-					// remove last directory
-					directoryParts.pop_back();
+					// remove last directory, but not the root: a ".." above it stays at the root
+					if (directoryParts.size() > 1)
+						directoryParts.pop_back();
 				}
 				else
 				{
@@ -2882,11 +3425,11 @@ bool CFile::setRWAccess(const std::string &filename)
 #ifdef NL_OS_WINDOWS
 	std::wstring wideFile = NLMISC::utf8ToWide(filename);
 
-	// if the file exists and there's no write access
-	if (_waccess (wideFile.c_str(), 00) == 0 && _waccess (wideFile.c_str(), 06) == -1)
+	// if the file exists (the else below is for a file that does not exist, as on the other systems)
+	if (_waccess (wideFile.c_str(), 00) == 0)
 	{
-		// try to set the read/write access
-		if (_wchmod (wideFile.c_str(), _S_IREAD | _S_IWRITE) == -1)
+		// and there's no write access, try to set the read/write access
+		if (_waccess (wideFile.c_str(), 06) == -1 && _wchmod (wideFile.c_str(), _S_IREAD | _S_IWRITE) == -1)
 		{
 			if (INelContext::getInstance().getAlreadyCreateSharedAmongThreads())
 			{
@@ -2959,6 +3502,106 @@ bool CFile::setExecutable(const std::string &filename)
 	return true;
 }
 
+// Whether text is well-formed UTF-8: no overlong form, no surrogate, nothing past the last code point
+static bool isWellFormedUtf8(const std::string &text)
+{
+	size_t i = 0;
+	while (i < text.size())
+	{
+		const unsigned char c = (unsigned char)text[i];
+		uint32 length;
+		uint32 min;
+		uint32 cp;
+		if (c < 0x80)
+		{
+			++i;
+			continue;
+		}
+		if ((c & 0xE0) == 0xC0)
+		{
+			length = 2;
+			min = 0x80;
+			cp = c & 0x1F;
+		}
+		else if ((c & 0xF0) == 0xE0)
+		{
+			length = 3;
+			min = 0x800;
+			cp = c & 0x0F;
+		}
+		else if ((c & 0xF8) == 0xF0)
+		{
+			length = 4;
+			min = 0x10000;
+			cp = c & 0x07;
+		}
+		else
+		{
+			return false;
+		}
+		if (text.size() - i < length)
+			return false;
+		for (uint32 k = 1; k < length; ++k)
+		{
+			const unsigned char t = (unsigned char)text[i + k];
+			if ((t & 0xC0) != 0x80)
+				return false;
+			cp = (cp << 6) | (t & 0x3F);
+		}
+		if (cp < min || (cp >= 0xD800 && cp <= 0xDFFF) || cp > 0x10FFFF)
+			return false;
+		i += length;
+	}
+	return true;
+}
+
+bool CFile::isUsableFileName(const std::string &fileName, std::string *why)
+{
+	std::string reason;
+	if (fileName.empty())
+	{
+		reason = "it is empty";
+	}
+	else if (!isWellFormedUtf8(fileName))
+	{
+		reason = "it is not valid UTF-8";
+	}
+	else
+	{
+		for (size_t i = 0; i < fileName.size() && reason.empty(); ++i)
+		{
+			const unsigned char c = (unsigned char)fileName[i];
+			if (c < 0x20 || c == 0x7F)
+				reason = "it holds a control character";
+			else if (strchr("/\\:*?\"<>|", c))
+				reason = toString("it holds '%c', which a file name cannot hold on every system", (char)c);
+		}
+	}
+	if (reason.empty())
+	{
+		// Windows takes the part before the first dot, without the spaces that end it, for the device
+		std::string base = fileName.substr(0, fileName.find('.'));
+		while (!base.empty() && base[base.size() - 1] == ' ')
+			base.erase(base.size() - 1);
+		base = toLowerAscii(base);
+		bool device = base == "con" || base == "prn" || base == "aux" || base == "nul";
+		// COM and LPT with a digit, or with a superscript 1, 2 or 3
+		if (base.size() >= 4 && (base.compare(0, 3, "com") == 0 || base.compare(0, 3, "lpt") == 0))
+		{
+			const std::string number = base.substr(3);
+			device = device || (number.size() == 1 && number[0] >= '0' && number[0] <= '9') || number == "\xC2\xB9" || number == "\xC2\xB2"
+			    || number == "\xC2\xB3";
+		}
+		if (device)
+			reason = "it is the name of a device on Windows";
+	}
+	if (reason.empty())
+		return true;
+	if (why)
+		*why = reason;
+	return false;
+}
+
 bool CFile::deleteFile(const std::string &filename)
 {
 	setRWAccess(filename);
@@ -3000,6 +3643,20 @@ void CFile::getTemporaryOutputFilename (const std::string &originalFilename, std
 	do
 		tempFilename = originalFilename+".tmp"+toString (i++);
 	while (CFile::isExists(tempFilename));
+}
+
+bool CFile::isTemporaryOutputFilename(const std::string &filename)
+{
+	// ".tmp" and one or more digits, at the end of a name that has something before them
+	std::string::size_type pos = filename.size();
+	while (pos > 0 && filename[pos - 1] >= '0' && filename[pos - 1] <= '9')
+		--pos;
+	if (pos == filename.size() || pos < 5)
+		return false;
+	if (filename.compare(pos - 4, 4, ".tmp") != 0)
+		return false;
+	const char before = filename[pos - 5];
+	return before != '/' && before != '\\';
 }
 
 } // NLMISC

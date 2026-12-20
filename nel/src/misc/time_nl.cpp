@@ -24,10 +24,11 @@
 #include "nel/misc/thread.h"
 
 #ifdef NL_OS_WINDOWS
-#	include <MMSystem.h>
+#	include <mmsystem.h>
 #elif defined (NL_OS_UNIX)
 #	include <sys/time.h>
 #	include <unistd.h>
+#	include <cerrno>
 #endif
 
 #ifdef NL_OS_MAC
@@ -305,7 +306,7 @@ void CTime::probeTimerInfo(CTime::CTimerInfo &result)
  */
 uint32 CTime::getSecondsSince1970 ()
 {
-	return uint32(time(NULL));
+	return uint32(time(nullptr));
 }
 
 
@@ -412,7 +413,7 @@ TTime CTime::getLocalTime ()
 
 	// This is affected by system time changes.
 	struct timeval tv;
-	if ( gettimeofday( &tv, NULL) != 0 )
+	if ( gettimeofday( &tv, nullptr) != 0 )
 		nlerror ("Can't get time of day");
 	return (TTime)tv.tv_sec * (TTime)1000 + (TTime)tv.tv_usec / (TTime)1000;
 
@@ -448,14 +449,25 @@ TTicks CTime::getPerformanceTime ()
 	// RDTSC - Read time-stamp counter into EDX:EAX.
 	__asm__ volatile (".byte 0x0f, 0x31" : "=A" (x));
 	return x;
-#else // HAVE_X86
-	static bool firstWarn = true;
-	if (firstWarn)
+#elif defined(HAVE_AARCH64)
+	uint64 x;
+	// reads Counter-timer Virtual Count Register
+	__asm__ volatile ("mrs %0, cntvct_el0" : "=r" (x));
+	return x;
+#else // HAVE_X86 / HAVE_AARCH64
+	// Any other processor, and Emscripten: the monotonic clock, in nanoseconds
+	struct timespec ts;
+	if (clock_gettime(CLOCK_MONOTONIC, &ts) != 0)
 	{
-		nlwarning ("TTicks CTime::getPerformanceTime () is not implemented for your processor, returning 0");
-		firstWarn = false;
+		static bool firstWarn = true;
+		if (firstWarn)
+		{
+			nlwarning("TTicks CTime::getPerformanceTime (): clock_gettime(CLOCK_MONOTONIC) failed with errno %d, returning 0", errno);
+			firstWarn = false;
+		}
+		return 0;
 	}
-	return 0;
+	return (TTicks)ts.tv_sec * (TTicks)1000000000ULL + (TTicks)ts.tv_nsec;
 #endif // HAVE_X86
 
 #endif // NL_OS_WINDOWS
@@ -486,9 +498,20 @@ double CTime::ticksToSecond (TTicks ticks)
 		static double factor = 0.0;
 		if (factor == 0.0)
 		{
+			// a tick is numer / denom nanoseconds, so there are 1e9 * denom / numer ticks in a second
+			// computed once, so a failure is reported once
 			mach_timebase_info_data_t tbInfo;
-			mach_timebase_info(&tbInfo);
-			factor = 1000000000.0 * (double)tbInfo.numer / (double)tbInfo.denom;
+			tbInfo.numer = 0;
+			tbInfo.denom = 0;
+			kern_return_t result = mach_timebase_info(&tbInfo);
+			if (result != KERN_SUCCESS || tbInfo.numer == 0 || tbInfo.denom == 0)
+			{
+				nlwarning("TIME: mach_timebase_info gave error %d and timebase %u/%u, a tick is taken as a nanosecond",
+				    (sint)result, (uint)tbInfo.numer, (uint)tbInfo.denom);
+				tbInfo.numer = 1;
+				tbInfo.denom = 1;
+			}
+			factor = 1000000000.0 * (double)tbInfo.denom / (double)tbInfo.numer;
 		}
 		return double(ticks / factor);
 	}

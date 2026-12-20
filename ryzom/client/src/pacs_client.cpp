@@ -45,11 +45,11 @@ using namespace NLPACS;
 ////////////
 // GLOBAL //
 ////////////
-UMoveContainer		*PACS = 0;
-UGlobalRetriever	*GR = 0;
-URetrieverBank		*RB = 0;
+UMoveContainer		*PACS = nullptr;
+UGlobalRetriever	*GR = nullptr;
+URetrieverBank		*RB = nullptr;
 const float			LRRefeshRadius = 400.f;
-CIGCallback			*IGCallbacks = 0;
+CIGCallback			*IGCallbacks = nullptr;
 // World Images
 const uint8 staticWI  = 0;	//  Static World Image
 const uint8 dynamicWI = 1;	// Dynamic World Image
@@ -77,11 +77,11 @@ const uint16 UserDataEntity	= 3;
 void initPACS(const char* rbank, const char* gr, NLMISC::IProgressCallback &/* progress */)
 {
 	// Check old PACS is well released.
-	nlassertex(RB==0,   ("RB should be Null before the init."));
-	nlassertex(GR==0,   ("GR should be Null before the init."));
-	nlassertex(PACS==0, ("PACS should be Null before the init."));
+	nlassertex(RB==nullptr,   ("RB should be Null before the init."));
+	nlassertex(GR==nullptr,   ("GR should be Null before the init."));
+	nlassertex(PACS==nullptr, ("PACS should be Null before the init."));
 
-	if(rbank != 0 && gr != 0)
+	if(rbank != nullptr && gr != nullptr)
 	{
 		RB = NLPACS::URetrieverBank::createRetrieverBank(rbank, false);
 		GR = NLPACS::UGlobalRetriever::createGlobalRetriever(gr, RB);
@@ -89,19 +89,19 @@ void initPACS(const char* rbank, const char* gr, NLMISC::IProgressCallback &/* p
 		{
 			CAABBox		cbox = GR->getBBox();
 
-			uint gw = (uint)(cbox.getHalfSize().x*2.0 / RYZOM_ENTITY_SIZE_MAX) + 1;
-			uint gh = (uint)(cbox.getHalfSize().y*2.0 / RYZOM_ENTITY_SIZE_MAX) + 1;
+			// The count is rounded down: a cell is not smaller than RYZOM_PACS_PRIMITIVE_SIZE_MAX (unless the world is)
+			uint gw = std::max((uint)(cbox.getHalfSize().x*2.0 / RYZOM_PACS_PRIMITIVE_SIZE_MAX), (uint)1);
+			uint gh = std::max((uint)(cbox.getHalfSize().y*2.0 / RYZOM_PACS_PRIMITIVE_SIZE_MAX), (uint)1);
 
-
-			PACS = UMoveContainer::createMoveContainer(GR, gw, gh, RYZOM_ENTITY_SIZE_MAX, 2);
+			PACS = UMoveContainer::createMoveContainer(GR, gw, gh, RYZOM_PACS_PRIMITIVE_SIZE_MAX, 2);
 		}
 		else
 			nlwarning("Could not create global retriever for %s, %s", rbank, gr);
 	}
 
 	// Try to create a PACS with another method.
-	if(PACS == 0)
-		PACS = UMoveContainer::createMoveContainer(15000.0, -25000.0, 20000.0, -20000.0, 16, 16, RYZOM_ENTITY_SIZE_MAX, 2);
+	if(PACS == nullptr)
+		PACS = UMoveContainer::createMoveContainer(15000.0, -25000.0, 20000.0, -20000.0, 16, 16, RYZOM_PACS_PRIMITIVE_SIZE_MAX, 2);
 
 	// Set the static world image.
 	if(PACS)
@@ -119,24 +119,22 @@ void releasePACS ()
 	// Move container presents ?
 	if (PACS)
 	{
-		// Every primitive handle held outside the container must be cleared before it is freed
-		EntitiesMngr.removeCollision();
-		EntitiesMngr.removeShapePrimitives();
-
+		// The primitives go with the container, no handle may outlive it
+		EntitiesMngr.forgetShapePrimitives(PACS);
 		UMoveContainer::deleteMoveContainer (PACS);
-		PACS = NULL;
+		PACS = nullptr;
 	}
 	// Global retriever presents ?
 	if (GR)
 	{
 		UGlobalRetriever::deleteGlobalRetriever (GR);
-		GR = NULL;
+		GR = nullptr;
 	}
 	// Retriever bank loader ?
 	if (RB)
 	{
 		URetrieverBank::deleteRetrieverBank (RB);
-		RB = NULL;
+		RB = nullptr;
 	}
 }// initPACS //
 
@@ -147,12 +145,12 @@ void releasePACS ()
 UInstanceGroup *getCluster(const UGlobalPosition &gp)
 {
 	// Cannot find the cluster if GR is Null.
-	if(GR==0)
-		return 0;
+	if(GR==nullptr)
+		return nullptr;
 
 	const string &strPos = GR->getIdentifier(gp);
 	if(strPos.empty())
-		return 0;
+		return nullptr;
 	// try to find the ig in the loaded ig map
 	std::map<std::string, UInstanceGroup *>::const_iterator igIt = IGLoaded.find(toLowerAscii(strPos));
 	if (igIt != IGLoaded.end())
@@ -176,7 +174,7 @@ UInstanceGroup *getCluster(const UGlobalPosition &gp)
 	else
 	{
 		nlwarning("getCluster : %s : unknown Identifier.", strPos.c_str());
-		return 0;
+		return nullptr;
 	}
 }// getCluster //
 
@@ -193,7 +191,7 @@ void initLandscapeIGCallbacks()
 void releaseLandscapeIGCallbacks()
 {
 	delete IGCallbacks;
-	IGCallbacks = NULL;
+	IGCallbacks = nullptr;
 }
 
 ///===================================================================================
@@ -203,7 +201,7 @@ void addPacsPrim(const std::string &fileName)
 	std::string ppName = NLMISC::toLowerAscii(NLMISC::CFile::getFilenameWithoutExtension(fileName));
 	if (PacsPrims.find(ppName) != PacsPrims.end())
 	{
-		nlwarning(("Pacs primitive " + ppName + " already has been inserted").c_str());
+		nlwarning("%s", ("Pacs primitive " + ppName + " already has been inserted").c_str());
 		return;
 	}
 	CUniquePtr<NLPACS::UPrimitiveBlock> pb(NLPACS::UPrimitiveBlock::createPrimitiveBlockFromFile(fileName));

@@ -37,7 +37,7 @@ end
 -------------------------------------------------------------------------------------
 -- get translation id for a property, as an ucstring
 function r2:getPropertyTranslation(prop)
-	local translationId = r2:getPropertyTranslationId(prop)		
+	local translationId = r2:getPropertyTranslationId(prop)
 	if (i18n.hasTranslation(translationId)) then
 		return i18n.get(translationId)
 	else

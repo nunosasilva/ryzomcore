@@ -1,5 +1,5 @@
 // Ryzom - MMORPG Framework <http://dev.ryzom.com/projects/ryzom/>
-// Copyright (C) 2010-2020  Winch Gate Property Limited
+// Copyright (C) 2010-2021  Winch Gate Property Limited
 //
 // This source file has been modified by the following contributors:
 // Copyright (C) 2013  Laszlo KIS-ADAM (dfighter) <dfighter1985@gmail.com>
@@ -47,7 +47,7 @@ namespace NLGUI
 			CGroupHTML *groupHtml = dynamic_cast<CGroupHTML*>(CWidgetManager::getInstance()->getElementFromId("ui:interface:webig:content:html"));
 			if (groupHtml) {
 				groupHtml->removeImageDownload(_HtmlDownload, dynamic_cast<CViewBase*>(this));
-				_HtmlDownload = NULL;
+				_HtmlDownload = nullptr;
 			}
 		}
 	}
@@ -253,8 +253,8 @@ namespace NLGUI
 	xmlNodePtr CViewBitmap::serialize( xmlNodePtr parentNode, const char *type ) const
 	{
 		xmlNodePtr node = CViewBase::serialize( parentNode, type );
-		if( node == NULL )
-			return NULL;
+		if( node == nullptr)
+			return nullptr;
 
 		xmlSetProp( node, BAD_CAST "type", BAD_CAST "bitmap" );
 		xmlSetProp( node, BAD_CAST "color", BAD_CAST toString( _Color ).c_str() );
@@ -297,7 +297,7 @@ namespace NLGUI
 		if (! CViewBase::parse(cur,parentGroup) )
 		{
 			string tmp = string("cannot parse view:")+getId()+", parent:"+parentGroup->getId();
-			nlinfo (tmp.c_str());
+			nlinfo ("%s", tmp.c_str());
 			return false;
 		}
 
@@ -468,7 +468,11 @@ namespace NLGUI
 	// ----------------------------------------------------------------------------
 	void CViewBitmap::setTexture(const std::string & TxName)
 	{
-		if (TxName.find("://") != string::npos || TxName.find("//") == 0)
+		// Only a web URL is downloaded (the browser downloads http and https only). Any other name goes to the renderer,
+		// as the names addImageDownload sets here: a data: URL, which the renderer decodes, or a local file, which can be
+		// named by a file: URL. One of those containing "://" went back to addImageDownload, which set it here again,
+		// until the stack overflowed.
+		if (startsWithCaseInsensitiveAscii(TxName, "http://") || startsWithCaseInsensitiveAscii(TxName, "https://") || startsWith(TxName, "//"))
 		{
 			CGroupHTML *groupHtml = dynamic_cast<CGroupHTML*>(CWidgetManager::getInstance()->getElementFromId("ui:interface:webig:content:html"));
 			if (groupHtml) {
@@ -486,7 +490,7 @@ namespace NLGUI
 				CGroupHTML *groupHtml = dynamic_cast<CGroupHTML*>(CWidgetManager::getInstance()->getElementFromId("ui:interface:webig:content:html"));
 				if (groupHtml)
 					groupHtml->removeImageDownload(_HtmlDownload, dynamic_cast<CViewBase*>(this));
-				_HtmlDownload = NULL;
+				_HtmlDownload = nullptr;
 			}
 			_TextureId.setTexture (TxName.c_str (), _TxtOffsetX, _TxtOffsetY, _TxtWidth, _TxtHeight, false);
 		}

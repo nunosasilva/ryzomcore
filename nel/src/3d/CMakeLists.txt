@@ -136,6 +136,8 @@ SOURCE_GROUP(Driver FILES
         ../../include/nel/3d/dru.h
         event_mouse_listener.cpp
         ../../include/nel/3d/event_mouse_listener.h
+        nav_mouse_listener.cpp
+        ../../include/nel/3d/nav_mouse_listener.h
         index_buffer.cpp
         ../../include/nel/3d/index_buffer.h
         init_3d.cpp
@@ -163,6 +165,8 @@ SOURCE_GROUP(Driver FILES
         ../../include/nel/3d/vertex_program.h
         vertex_program_parse.cpp
         ../../include/nel/3d/vertex_program_parse.h
+        glsl_block_struct_reads.cpp
+        ../../include/nel/3d/glsl_block_struct_reads.h
         pixel_program.cpp
         ../../include/nel/3d/pixel_program.h
         geometry_program.cpp
@@ -627,8 +631,6 @@ SOURCE_GROUP(vegetable FILES
         ../../include/nel/3d/vegetable_clip_block.h
         vegetable_def.cpp
         ../../include/nel/3d/vegetable_def.h
-        vegetable_extra.cpp
-        ../../include/nel/3d/vegetable_extra.h
         vegetable_instance_group.cpp
         ../../include/nel/3d/vegetable_instance_group.h
         vegetable_light_ex.cpp
@@ -649,7 +651,9 @@ SOURCE_GROUP(Util FILES
         matrix_3x4.cpp
         ../../include/nel/3d/matrix_3x4.h
         radix_sort.cpp
-        ../../include/nel/3d/radix_sort.h)
+        ../../include/nel/3d/radix_sort.h
+        skyline_packer.cpp
+        ../../include/nel/3d/skyline_packer.h)
 SOURCE_GROUP(Lighting FILES
         ig_surface_light.cpp
         ../../include/nel/3d/ig_surface_light.h
@@ -720,18 +724,30 @@ SOURCE_GROUP(Stereo FILES
 
 NL_TARGET_LIB(nel3d ${HEADERS} ${SRC})
 add_library(NeL::3d ALIAS nel3d)
-if(NOT TARGET NeL::misc)
-  add_library(NeL::misc ALIAS nelmisc)
-endif()
 set_target_properties(nel3d PROPERTIES EXPORT_NAME 3d)
 
-INCLUDE_DIRECTORIES(${FREETYPE_INCLUDE_DIRS})
-INCLUDE_DIRECTORIES(${LIBVR_INCLUDE_DIR})
-
-TARGET_LINK_LIBRARIES(nel3d nelmisc ${FREETYPE_LIBRARIES} ${LIBOVR_LIBRARIES} ${LIBVR_LIBRARY})
-TARGET_COMPILE_DEFINITIONS(nel3d PRIVATE ${LIBOVR_DEFINITIONS} ${LIBVR_DEFINITIONS})
+TARGET_LINK_LIBRARIES(nel3d
+        #PUBLIC
+        NeL::misc
+        #PRIVATE
+        ${LIBOVR_LIBRARIES}
+        ${LIBVR_LIBRARY}
+)
+TARGET_COMPILE_DEFINITIONS(nel3d
+        PRIVATE
+        ${LIBOVR_DEFINITIONS}
+        ${LIBVR_DEFINITIONS}
+)
+TARGET_INCLUDE_DIRECTORIES(nel3d
+        PRIVATE
+        ${LIBVR_INCLUDE_DIR}
+)
 
 IF(FREETYPE_FOUND)
+    TARGET_LINK_LIBRARIES(nel3d
+            #PRIVATE
+            Freetype::Freetype
+    )
     TARGET_COMPILE_DEFINITIONS(nel3d PRIVATE HAVE_FREETYPE)
 ELSE()
     TARGET_COMPILE_DEFINITIONS(nel3d PRIVATE NL_DONT_USE_EXTERNAL_CODE)
@@ -747,10 +763,15 @@ IF(WITH_PCH)
   target_precompile_headers(nel3d PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/std3d.h)
 ENDIF()
 
+# what a static nel3d needs, for nel-3d.pc
+SET(PC_REQUIRES_PRIVATE "")
+IF(FREETYPE_FOUND)
+  SET(PC_REQUIRES_PRIVATE "freetype2")
+ENDIF()
 NL_GEN_PC(nel-3d.pc)
 
-IF((WITH_INSTALL_LIBRARIES AND WITH_STATIC) OR NOT WITH_STATIC)
-  INSTALL(TARGETS nel3d LIBRARY DESTINATION ${NL_LIB_PREFIX} ARCHIVE DESTINATION ${NL_LIB_PREFIX} COMPONENT libraries)
+IF(WITH_INSTALL_LIBRARIES OR NOT WITH_STATIC)
+  INSTALL(TARGETS nel3d EXPORT "${project_export_name}" LIBRARY DESTINATION ${NL_LIB_PREFIX} ARCHIVE DESTINATION ${NL_LIB_PREFIX} COMPONENT libraries)
 ENDIF()
 
 ADD_SUBDIRECTORY(driver)

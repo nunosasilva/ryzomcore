@@ -106,26 +106,26 @@ public:
 		text = preparePhraseFile(phrases, true);
 	}
 
-	void onEquivalent(uint addIndex, uint refIndex, TPhraseDiffContext &context)
+	void onEquivalent(uint addIndex, uint refIndex, TPhraseDiffContext &context) NL_OVERRIDE
 	{
 		context.Diff.push_back(context.Reference[refIndex]);
 	}
-	void onAdd(uint addIndex, uint refIndex, TPhraseDiffContext &context)
+	void onAdd(uint addIndex, uint refIndex, TPhraseDiffContext &context) NL_OVERRIDE
 	{
 		context.Diff.push_back(context.Addition[addIndex]);
 		LOGPARSE("Using newly added phrase '%s'", context.Diff.back().Identifier.c_str());
 	}
-	void onRemove(uint addIndex, uint refIndex, TPhraseDiffContext &context)
+	void onRemove(uint addIndex, uint refIndex, TPhraseDiffContext &context) NL_OVERRIDE
 	{
 		// nothing to do because we don't insert bad value
 		LOGPARSE("Removing phrase '%s'", context.Reference[refIndex].Identifier.c_str());
 	}
-	void onChanged(uint addIndex, uint refIndex, TPhraseDiffContext &context)
+	void onChanged(uint addIndex, uint refIndex, TPhraseDiffContext &context) NL_OVERRIDE
 	{
 		context.Diff.push_back(context.Addition[addIndex]);
 		LOGPARSE("Using changed phrase '%s'", context.Diff.back().Identifier.c_str());
 	}
-	void onSwap(uint newIndex, uint refIndex, TPhraseDiffContext &context)
+	void onSwap(uint newIndex, uint refIndex, TPhraseDiffContext &context) NL_OVERRIDE
 	{
 		// don't swap.
 	}
@@ -185,28 +185,28 @@ public:
 //		nldebug("%s", debug.c_str());
 	}
 
-	void onEquivalent(uint addIndex, uint refIndex, TStringDiffContext &context)
+	void onEquivalent(uint addIndex, uint refIndex, TStringDiffContext &context) NL_OVERRIDE
 	{
 		context.Diff.push_back(context.Reference[refIndex]);
 	}
-	void onAdd(uint addIndex, uint refIndex, TStringDiffContext &context)
+	void onAdd(uint addIndex, uint refIndex, TStringDiffContext &context) NL_OVERRIDE
 	{
 		context.Diff.push_back(context.Addition[addIndex]);
 		context.Diff.back().Text = ucstring("<NEW>")+context.Diff.back().Text;
 		LOGPARSE("Adding new clause '%s'", context.Diff.back().Identifier.c_str());	
 	}
-	void onRemove(uint addIndex, uint refIndex, TStringDiffContext &context)
+	void onRemove(uint addIndex, uint refIndex, TStringDiffContext &context) NL_OVERRIDE
 	{
 		// nothing to do because we don't insert bad value
 		LOGPARSE("removing clause '%s'", context.Reference[refIndex].Identifier.c_str());	
 	}
-	void onChanged(uint addIndex, uint refIndex, TStringDiffContext &context)
+	void onChanged(uint addIndex, uint refIndex, TStringDiffContext &context) NL_OVERRIDE
 	{
 		context.Diff.push_back(context.Addition[addIndex]);
 		context.Diff.back().Text = ucstring("<CHG>")+context.Diff.back().Text;
 		LOGPARSE("Changing clause '%s'", context.Diff.back().Identifier.c_str());	
 	}
-	void onSwap(uint newIndex, uint refIndex, TStringDiffContext &context)
+	void onSwap(uint newIndex, uint refIndex, TStringDiffContext &context) NL_OVERRIDE
 	{
 		// don't swap.
 	}
@@ -325,25 +325,25 @@ public:
 		text = prepareExcelSheet(diff);
 	}
 
-	void onEquivalent(uint addIndex, uint refIndex, TWordsDiffContext &context)
+	void onEquivalent(uint addIndex, uint refIndex, TWordsDiffContext &context) NL_OVERRIDE
 	{
 		context.Diff.push_back(context.Reference[refIndex]);
 	}
-	void onAdd(uint addIndex, uint refIndex, TWordsDiffContext &context)
+	void onAdd(uint addIndex, uint refIndex, TWordsDiffContext &context) NL_OVERRIDE
 	{
 		context.Diff.push_back(context.Addition[addIndex]);
 		LOGPARSE("Using newly sheet row %s", context.Diff.getData(context.Diff.size()-1, 1).toString().c_str());
 	}
-	void onRemove(uint addIndex, uint refIndex, TWordsDiffContext &context)
+	void onRemove(uint addIndex, uint refIndex, TWordsDiffContext &context) NL_OVERRIDE
 	{
 		// nothing to do because we don't insert bad value
 	}
-	void onChanged(uint addIndex, uint refIndex, TWordsDiffContext &context)
+	void onChanged(uint addIndex, uint refIndex, TWordsDiffContext &context) NL_OVERRIDE
 	{
 		context.Diff.push_back(context.Addition[addIndex]);
 		LOGPARSE("Using changed sheet row %s", context.Diff.getData(context.Diff.size()-1, 1).toString().c_str());
 	}
-	void onSwap(uint newIndex, uint refIndex, TWordsDiffContext &context)
+	void onSwap(uint newIndex, uint refIndex, TWordsDiffContext &context) NL_OVERRIDE
 	{
 		// don't swap.
 	}
@@ -513,8 +513,17 @@ void CStringManager::parsePhraseDoc(ucstring &doc, uint langNum)
 			while (++first != last)
 			{
 				block.push_back(*first);
-				if (*first == ']')
+				if (*first == '\\' && first + 1 != last)
+					// an escaped mark does not end the text
+					block.push_back(*++first);
+				else if (*first == ']')
 					break;
+			}
+			if (first == last)
+			{
+				// the text is not closed, the block is reported as malformed below
+				blocks.push_back(block);
+				break;
 			}
 		}
 	}
@@ -1859,8 +1868,20 @@ void CStringManager::init(NLMISC::CLog *log)
 		loadCache();
 	}
 
-	// store the initial empty string
-	storeString(ucstring(""));
+	// store the initial empty string, at id 0, the id the client keeps for it and never asks for
+	if (storeString(ucstring("")) != 0 && !_TestOnly)
+	{
+		// A cache made while storeString could leave a blank entry before the first string, or a damaged one, has it
+		// elsewhere: it is started again, with a new timestamp, which makes the clients drop their own cache.
+		nlwarning("<CStringManager::init> the string cache has the empty string at id %u instead of 0, it is cleared", _StringIdx[ucstring()]);
+		CFile::deleteFile(_CacheFilename);
+		_StringIdx.clear();
+		_StringBase.clear();
+		_CacheLoaded = false;
+		loadCache();
+		if (storeString(ucstring("")) != 0)
+			nlerror("<CStringManager::init> the string cache %s could not be cleared", _CacheFilename.c_str());
+	}
 
 	// Load the sheets Id.
 	NLMISC::CSheetId::init(false);

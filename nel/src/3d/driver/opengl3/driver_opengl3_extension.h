@@ -26,7 +26,6 @@
 #include "nel/misc/string_common.h"
 
 #include "driver_opengl3_extension_def.h"
-#include <vector>
 
 namespace	NL3D {
 namespace NLDRIVERGL3 {
@@ -43,6 +42,11 @@ struct	CGlExtensions
 	bool	GLCore;
 	bool	ARBSeparateShaderObjects;
 	GLint	MaxFragmentTextureImageUnits;
+	// The OpenGL ES 3.00 shading language of the linked programs: OpenGL 4.3 or GL_ARB_ES3_compatibility
+	// on a desktop context, always under OpenGL ES
+	// clang-format off
+	bool	ARBES3Compatibility;
+	// clang-format on
 
 	// Platform/driver detection
 	bool	IsANGLE;           // ANGLE renderer detected (via GL_RENDERER)
@@ -50,21 +54,15 @@ struct	CGlExtensions
 	bool	IsAndroidPlatform; // Running on Android (compile-time or navigator.userAgent)
 
 	// Optional extensions
-	/** Per-format compressed texture support, resolved once from the extension list by
-	  * resolveCompressedTextureSupport(). They are separate because the formats are: desktop
-	  * GL advertises GL_EXT_texture_compression_s3tc for all three, while GLES/WebGL and some
-	  * Android drivers advertise GL_EXT_texture_compression_dxt1 or the ANGLE_* family, which
-	  * cover a subset. Keeping them apart is what lets a DXT1-only driver upload DXT1 data
-	  * compressed instead of decompressing everything on the CPU.
-	  */
-	bool	CompressedDXT1;		// s3tc / EXT_dxt1 / ANGLE_dxt1 / GL_S3_s3tc
-	bool	CompressedDXT3;		// s3tc / ANGLE_dxt3 / GL_S3_s3tc
-	bool	CompressedDXT5;		// s3tc / ANGLE_dxt5 / GL_S3_s3tc
-	bool	EXTTextureCompressionS3TC; // the desktop "all three formats" extension, kept for logging
+	bool	EXTTextureCompressionS3TC;
 	bool	EXTTextureFilterAnisotropic;
 	float	EXTTextureFilterAnisotropicMaximum;
-	bool	ARBInvalidateSubdata;
 	bool	AMDPinnedMemory;
+	// glBufferStorage, from OpenGL 4.4 or GL_ARB_buffer_storage. Never set under OpenGL ES,
+	// where the functions are linked and this one is not part of ES 3.0.
+	bool	ARBBufferStorage;
+	// glBindBuffersRange, from OpenGL 4.4 or GL_ARB_multi_bind. Never set under OpenGL ES.
+	bool	ARBMultiBind;
 
 	// Extensions to get memory info
 	bool	NVXGPUMemoryInfo;
@@ -91,9 +89,7 @@ public:
 		GLCore = false;
 		ARBSeparateShaderObjects = false;
 		MaxFragmentTextureImageUnits = 0;
-		CompressedDXT1 = false;
-		CompressedDXT3 = false;
-		CompressedDXT5 = false;
+		ARBES3Compatibility = false;
 
 		IsANGLE = false;
 #ifdef NL_OS_WINDOWS
@@ -110,8 +106,9 @@ public:
 		EXTTextureCompressionS3TC = false;
 		EXTTextureFilterAnisotropic = false;
 		EXTTextureFilterAnisotropicMaximum = 0.f;
-		ARBInvalidateSubdata = false;
 		AMDPinnedMemory = false;
+		ARBBufferStorage = false;
+		ARBMultiBind = false;
 
 		NVXGPUMemoryInfo = false;
 		ATIMeminfo = false;
@@ -139,6 +136,7 @@ public:
 
 		result += "\n  Programs: ";
 		result += ARBSeparateShaderObjects ? "ARBSeparateShaderObjects " : "";
+		result += ARBES3Compatibility ? "ARBES3Compatibility " : "";
 
 		result += "\n  Texturing: ";
 		result += ARBMultiTexture ? "ARBMultiTexture " : "";
@@ -149,7 +147,8 @@ public:
 
 		result += "\n  Buffers: ";
 		result += AMDPinnedMemory ? "AMDPinnedMemory " : "";
-		result += ARBInvalidateSubdata ? "ARBInvalidateSubdata " : "";
+		result += ARBBufferStorage ? "ARBBufferStorage " : "";
+		result += ARBMultiBind ? "ARBMultiBind " : "";
 
 		result += "\n  Memory info: ";
 		result += NVXGPUMemoryInfo ? "NVXGPUMemoryInfo " : "";
@@ -182,14 +181,6 @@ public:
 	}
 
 };
-
-/** Resolve CompressedDXT1/3/5 from a GL extension list (the glGetStringi entries).
-
-	Pure: no GL call and no driver state, so it is unit-tested in nelvp_glsl_test without a
-	context. Every name that grants a format is accepted, because one binary runs on desktop
-	GL (S3TC), on GLES/WebGL (the EXT/ANGLE subsets) and on old S3 drivers (GL_S3_s3tc).
-*/
-void	resolveCompressedTextureSupport(const std::vector<const char *> &glext, CGlExtensions &ext);
 
 // ***************************************************************************
 
@@ -263,6 +254,7 @@ namespace NLDRIVERGL3 {
 
 #define nglBindBuffer glBindBuffer
 #define nglBindBufferBase glBindBufferBase
+#define nglBindBufferRange glBindBufferRange
 #define nglGetUniformBlockIndex glGetUniformBlockIndex
 #define nglUniformBlockBinding glUniformBlockBinding
 #define nglDeleteBuffers glDeleteBuffers
@@ -279,6 +271,7 @@ namespace NLDRIVERGL3 {
 #define nglMapBufferRange glMapBufferRange
 #define nglFlushMappedBufferRange glFlushMappedBufferRange
 #define nglCopyBufferSubData glCopyBufferSubData
+// glBufferStorage not available in GLES 3.0
 
 #define nglGenQueries glGenQueries
 #define nglDeleteQueries glDeleteQueries
@@ -309,7 +302,6 @@ namespace NLDRIVERGL3 {
 #define nglBlitFramebuffer glBlitFramebuffer
 #define nglRenderbufferStorageMultisample glRenderbufferStorageMultisample
 #define nglFramebufferTextureLayer glFramebufferTextureLayer
-#define nglInvalidateFramebuffer glInvalidateFramebuffer
 
 #define nglActiveTexture glActiveTexture
 
@@ -464,6 +456,8 @@ extern PFNGLUNIFORMMATRIX2FVPROC						nglUniformMatrix2fv;
 extern PFNGLUNIFORMMATRIX3FVPROC						nglUniformMatrix3fv;
 extern PFNGLUNIFORMMATRIX4FVPROC						nglUniformMatrix4fv;*/
 extern PFNGLVERTEXATTRIBPOINTERPROC						nglVertexAttribPointer;
+extern PFNGLGETVERTEXATTRIBIVPROC						nglGetVertexAttribiv;
+extern PFNGLGETVERTEXATTRIBPOINTERVPROC					nglGetVertexAttribPointerv;
 
 extern PFNGLGENVERTEXARRAYSPROC							nglGenVertexArrays;
 extern PFNGLDELETEVERTEXARRAYSPROC						nglDeleteVertexArrays;
@@ -471,6 +465,8 @@ extern PFNGLBINDVERTEXARRAYPROC							nglBindVertexArray;
 
 extern PFNGLBINDBUFFERPROC								nglBindBuffer;
 extern PFNGLBINDBUFFERBASEPROC							nglBindBufferBase;
+extern PFNGLBINDBUFFERRANGEPROC							nglBindBufferRange;
+extern PFNGLGETINTEGERI_VPROC							nglGetIntegeri_v;
 extern PFNGLGETUNIFORMBLOCKINDEXPROC					nglGetUniformBlockIndex;
 extern PFNGLUNIFORMBLOCKBINDINGPROC						nglUniformBlockBinding;
 extern PFNGLDELETEBUFFERSPROC							nglDeleteBuffers;
@@ -517,7 +513,6 @@ extern PFNGLGENERATEMIPMAPPROC							nglGenerateMipmap;
 extern PFNGLBLITFRAMEBUFFERPROC							nglBlitFramebuffer;
 extern PFNGLRENDERBUFFERSTORAGEMULTISAMPLEPROC			nglRenderbufferStorageMultisample;
 extern PFNGLFRAMEBUFFERTEXTURELAYERPROC					nglFramebufferTextureLayer;
-extern PFNGLINVALIDATEFRAMEBUFFERPROC					nglInvalidateFramebuffer;
 
 extern PFNGLACTIVETEXTUREPROC							nglActiveTexture;
 
@@ -539,6 +534,12 @@ extern PFNGLCLIENTWAITSYNCPROC							nglClientWaitSync;
 extern PFNGLWAITSYNCPROC								nglWaitSync;
 extern PFNGLGETINTEGER64VPROC							nglGetInteger64v;
 extern PFNGLGETSYNCIVPROC								nglGetSynciv;
+
+// GL_ARB_buffer_storage
+extern NEL_PFNGLBUFFERSTORAGEPROC						nglBufferStorage;
+
+// GL_ARB_multi_bind
+extern NEL_PFNGLBINDBUFFERSRANGEPROC					nglBindBuffersRange;
 
 // GL_ARB_separate_shader_objects
 extern PFNGLUSEPROGRAMSTAGESPROC						nglUseProgramStages;
@@ -648,6 +649,14 @@ extern NEL_PFNGLXGETSWAPINTERVALMESAPROC		nglXGetSwapIntervalMESA;
 #endif
 
 #endif // !USE_OPENGLES3
+
+// GL_KHR_debug (or GL_ARB_debug_output), loaded only for IDriver::DiagnosticDebugOutput, see setupDebugOutput()
+extern NEL_PFNGLDEBUGMESSAGECALLBACKPROC nglDebugMessageCallback;
+extern NEL_PFNGLDEBUGMESSAGECONTROLPROC nglDebugMessageControl;
+
+/// Loads the functions of the debug output of the current context; false when it has none. khrDebug: the
+/// output is the one of GL_KHR_debug (OpenGL 4.3), with its GL_DEBUG_OUTPUT switch, not GL_ARB_debug_output.
+bool setupDebugOutput(bool &khrDebug);
 
 } // NLDRIVERGL3
 } // NL3D

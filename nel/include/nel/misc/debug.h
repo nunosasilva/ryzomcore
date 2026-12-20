@@ -2,7 +2,7 @@
 // Copyright (C) 2010  Winch Gate Property Limited
 //
 // This source file has been modified by the following contributors:
-// Copyright (C) 2015-2020  Jan BOON (Kaetemi) <jan.boon@kaetemi.be>
+// Copyright (C) 2015-2023  Jan BOON (Kaetemi) <jan.boon@kaetemi.be>
 //
 // This program is free software: you can redistribute it and/or modify
 // it under the terms of the GNU Affero General Public License as
@@ -84,7 +84,7 @@ extern CMsgBoxDisplayer *DefaultMsgBoxDisplayer;
 //
 
 // internal use only
-void createDebug (const char *logPath = NULL, bool logInFile = true, bool eraseLastLog = false);
+void createDebug (const char *logPath = nullptr, bool logInFile = true, bool eraseLastLog = false);
 
 /// Do not call this, unless you know what you're trying to do (it kills debug)!
 void destroyDebug();
@@ -117,6 +117,28 @@ void setCrashCallback(TCrashCallback crashCallback);
 // For Crash report window. allow to know if a crash has already raised in the application
 bool	isCrashAlreadyReported();
 void	setCrashAlreadyReported(bool state);
+
+/**
+ * The log file whose end goes into the report that the handler of crash signals writes (Unix). By default that is
+ * the log.log of createDebug; a program that logs to a file of its own instead names that file here. A relative
+ * name is taken from the current directory of the moment of the call.
+ */
+void setCrashReportLogFile(const std::string &fileName);
+
+/**
+ * Tells the handler of crash signals (Unix) that the end of the program that follows, by abort() or by the trap of
+ * NLMISC_BREAKPOINT, is reported already, as a fatal error is: such an end writes no second report. Only for code
+ * that ends the program right after its report. A report the program survives says nothing about a later crash.
+ */
+void markEndOfProgramReported();
+
+#ifdef NL_OS_UNIX
+/**
+ * The crash report tool on Unix, as report() and the handler of crash signals start it: crash_report beside the
+ * running program, else in a directory of PATH. Looked for once. Empty when the tool is in neither place.
+ */
+std::string getCrashReportToolPath();
+#endif
 
 
 // This very amazing macro __FUNCTION__ doesn't exist on VC6, map it to NULL
@@ -160,6 +182,44 @@ void	setCrashAlreadyReported(bool state);
 #define NL_LOC_MSG __FILE__ "(" NL_MACRO_TO_STR(__LINE__) ") : Message: "
 #define NL_LOC_WRN __FILE__ "(" NL_MACRO_TO_STR(__LINE__) ") : Warning Msg: "
 
+ //
+ // Following are internal functions, you should never use them
+ //
+
+ /// Never use this function (internal use only)
+void nlFatalError (const char *format, ...);
+
+/// Never use this function but call the nlerror macro (internal use only)
+void nlError (const char *format, ...);
+
+struct CSetLogPosition
+{
+private:
+	CLog *m_Log;
+	// the position the log had before: set when a message is logged while the arguments of another one are
+	// evaluated, and given back to that one when this message is done (setPosition() writes it, before m_Locked)
+	CLog::CPosition m_Previous;
+	// whether setPosition() took the log's mutex, which a log without displayer does not: only that is released,
+	// whatever the displayers are when the message is done
+	bool m_Locked;
+
+public:
+	inline CSetLogPosition(CLog *log, sint line, const char *fileName, const char *funcName = nullptr) : m_Log(log), m_Locked(log->setPosition(line, fileName, funcName, m_Previous))
+	{
+	};
+	inline ~CSetLogPosition()
+	{
+		if (m_Locked)
+			m_Log->unsetPosition(m_Previous);
+	}
+
+	CLog *log() const { return m_Log; }
+	
+	typedef void (*TError)(const char *format, ...);
+	TError error() { return NLMISC::nlError; }
+	TError fatalError() { return NLMISC::nlFatalError; }
+};
+
 
 /**
  * \def nldebug(exp)
@@ -182,7 +242,7 @@ void	setCrashAlreadyReported(bool state);
 #	endif
 #else // NL_NO_DEBUG
 	extern bool DisableNLDebug;
-#	define nldebug if (NLMISC::DisableNLDebug) {} else (NLMISC::createDebug(), NLMISC::INelContext::getInstance().getDebugLog()->setPosition( __LINE__, __FILE__, __FUNCTION__ ), NLMISC::INelContext::getInstance().getDebugLog())->displayNL
+#	define nldebug if (NLMISC::DisableNLDebug) {} else (NLMISC::createDebug(), NLMISC::CSetLogPosition(NLMISC::INelContext::getInstance().getDebugLog(), __LINE__, __FILE__, __FUNCTION__ ).log())->displayNL
 #endif // NL_NO_DEBUG
 
 /**
@@ -196,7 +256,7 @@ void	setCrashAlreadyReported(bool state);
 #		define nlinfo 0&&
 #	endif
 #else // NL_NO_DEBUG
-#	define nlinfo (NLMISC::createDebug(), NLMISC::INelContext::getInstance().getInfoLog()->setPosition( __LINE__, __FILE__, __FUNCTION__ ), NLMISC::INelContext::getInstance().getInfoLog())->displayNL
+#	define nlinfo (NLMISC::createDebug(), NLMISC::CSetLogPosition(NLMISC::INelContext::getInstance().getInfoLog(), __LINE__, __FILE__, __FUNCTION__ ).log())->displayNL
 #endif // NL_NO_DEBUG
 
 /**
@@ -224,7 +284,7 @@ void	setCrashAlreadyReported(bool state);
 #		define nlwarning 0&&
 #	endif
 #else // NL_NO_DEBUG
-#	define nlwarning (NLMISC::createDebug(), NLMISC::INelContext::getInstance().getWarningLog()->setPosition( __LINE__, __FILE__, __FUNCTION__ ), NLMISC::INelContext::getInstance().getWarningLog())->displayNL
+#	define nlwarning (NLMISC::createDebug(), NLMISC::CSetLogPosition(NLMISC::INelContext::getInstance().getWarningLog(), __LINE__, __FILE__, __FUNCTION__ ).log())->displayNL
 #endif // NL_NO_DEBUG
 
 /**
@@ -257,7 +317,7 @@ void	setCrashAlreadyReported(bool state);
 	}
  *\endcode
  */
-#define nlerror (NLMISC::createDebug (), NLMISC::INelContext::getInstance().getErrorLog()->setPosition( __LINE__, __FILE__, __FUNCTION__ ), NLMISC::nlFatalError)
+#define nlerror (NLMISC::createDebug (), NLMISC::CSetLogPosition(NLMISC::INelContext::getInstance().getErrorLog(), __LINE__, __FILE__, __FUNCTION__ ).fatalError())
 
 
 /**
@@ -265,7 +325,7 @@ void	setCrashAlreadyReported(bool state);
  * Same as nlerror but it doesn't generate any exceptions. It's used only in very specific case, for example, when you
  * call a nlerror in a catch block (look the service.cpp)
  */
-#define nlerrornoex (NLMISC::createDebug (), NLMISC::INelContext::getInstance().getErrorLog()->setPosition( __LINE__, __FILE__, __FUNCTION__ ), NLMISC::nlError)
+#define nlerrornoex (NLMISC::createDebug (), NLMISC::CSetLogPosition(NLMISC::INelContext::getInstance().getErrorLog(), __LINE__, __FILE__, __FUNCTION__ ).error())
 
 
 /**
@@ -394,7 +454,14 @@ extern bool _assertex_stop_1(bool &ignoreNextTime);
 #define nlassume(exp) do { } while (0)
 #endif
 
-#ifdef NL_NO_ASSERT
+#if defined(NL_COMP_GCC) && (GCC_VERSION >= 40500)
+// This may evaluate the expression at runtime if it has side effects, so it is not a desirable nlassume implementation in release mode
+#define nlassumeex(exp) do { if (!(exp)) __builtin_unreachable(); } while (0)
+#else
+#define nlassumeex(exp) nlassume(exp)
+#endif
+
+#ifdef NL_NO_DEBUG
 #	define nlassert(exp) nlassume(exp)
 #	define nlassertonce(exp) nlassume(exp)
 #	define nlassertex(exp, str) nlassume(exp)
@@ -407,29 +474,39 @@ extern bool _assertex_stop_1(bool &ignoreNextTime);
 
 // Linux set of asserts is reduced due to that there is no message box displayer
 
+// In a debug build these asserts end the program at their breakpoint whatever the answer to their report was, so
+// they say first that this end is reported: the handler of crash signals writes no second report of it.
+#ifdef NL_DEBUG
+#define NLMISC_ASSERT_BREAKPOINT do { NLMISC::markEndOfProgramReported(); NLMISC_BREAKPOINT; } while (0)
+#else
+#define NLMISC_ASSERT_BREAKPOINT NLMISC_BREAKPOINT
+#endif
+
 #define nlassert(exp) \
 do { \
 	bool _expResult_ = (exp) ? true : false; \
 	if (!(_expResult_)) { \
 		NLMISC::createDebug (); \
-		NLMISC::INelContext::getInstance().getAssertLog()->setPosition (__LINE__, __FILE__, __FUNCTION__); \
+		NLMISC::CSetLogPosition logPos__(NLMISC::INelContext::getInstance().getAssertLog(), __LINE__, __FILE__, __FUNCTION__); \
 		NLMISC::INelContext::getInstance().getAssertLog()->displayNL ("\"%s\" ", #exp); \
-		NLMISC_BREAKPOINT; \
+		NLMISC_ASSERT_BREAKPOINT; \
 	} \
 	nlassume(_expResult_); \
 } while(0)
 
 #define nlassertonce(exp) nlassert(exp)
 
+// The expression and the message of the program are one line of the assert log: the message box displayer makes
+// a report of every line, and this is one failed assert.
 #define nlassertex(exp, str) \
 do { \
 	bool _expResult_ = (exp) ? true : false; \
 	if (!(_expResult_)) { \
 		NLMISC::createDebug (); \
-		NLMISC::INelContext::getInstance().getAssertLog()->setPosition (__LINE__, __FILE__, __FUNCTION__); \
-		NLMISC::INelContext::getInstance().getAssertLog()->displayNL ("\"%s\" ", #exp); \
+		NLMISC::CSetLogPosition logPos__(NLMISC::INelContext::getInstance().getAssertLog(), __LINE__, __FILE__, __FUNCTION__); \
+		NLMISC::INelContext::getInstance().getAssertLog()->display ("\"%s\" ", #exp); \
 		NLMISC::INelContext::getInstance().getAssertLog()->displayRawNL str; \
-		NLMISC_BREAKPOINT; \
+		NLMISC_ASSERT_BREAKPOINT; \
 	} \
 	nlassume(_expResult_); \
 } while(0)
@@ -632,12 +709,14 @@ template<class T, class U>	inline T	type_cast(U o)
 	}
 }
 
-/** Compile time assertion
+/** Compile time assertion (works at namespace, class, and function scope)
   */
 #ifdef NL_ISO_CPP0X_AVAILABLE
 #	define nlctassert(cond) static_assert((cond), "Compile time assert in "#cond)
 #else
-#	define nlctassert(cond) (void)sizeof(uint[(cond) ? 1 : 0])
+#	define nlctassert_join2(a, b) a##b
+#	define nlctassert_join(a, b) nlctassert_join2(a, b)
+#	define nlctassert(cond) typedef char nlctassert_join(nlctassert_, __LINE__)[(cond) ? 1 : -1]
 #endif
 
 /**
@@ -749,12 +828,12 @@ class CInstanceCounterManager
 	public:
 		static CInstanceCounterManager &getInstance()
 		{
-			if (_Instance == NULL)
+			if (_Instance == nullptr)
 			{
 				/* the nel context MUST be initialised */
 //				nlassert(NLMISC::NelContext != NULL);
 				void *ptr = NLMISC::INelContext::getInstance().getSingletonPointer("CInstanceCounterManager");
-				if (ptr == NULL)
+				if (ptr == nullptr)
 				{
 					/* allocate the singleton and register it */
 					_Instance = new CInstanceCounterManager;
@@ -796,7 +875,7 @@ class CInstanceCounterLocalManager
 public:
 	static CInstanceCounterLocalManager &getInstance()
 	{
-		if (_Instance == NULL)
+		if (_Instance == nullptr)
 		{
 			_Instance = new CInstanceCounterLocalManager;
 		}
@@ -805,10 +884,10 @@ public:
 
 	static void releaseInstance()
 	{
-		if (_Instance != NULL)
+		if (_Instance != nullptr)
 		{
 			delete _Instance;
-			_Instance = NULL;
+			_Instance = nullptr;
 		}
 	}
 
@@ -911,12 +990,6 @@ private:
 //
 // Following are internal functions, you should never use them
 //
-
-/// Never use this function (internal use only)
-void nlFatalError (const char *format, ...);
-
-/// Never use this function but call the nlerror macro (internal use only)
-void nlError (const char *format, ...);
 
 #define NL_CRASH_DUMP_FILE "nel_debug.dmp"
 

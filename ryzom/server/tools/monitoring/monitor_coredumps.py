@@ -7,10 +7,13 @@ import configparser
 from subprocess import Popen, PIPE
 from datetime import datetime
 
+
 config = configparser.ConfigParser()
 config.read("/etc/ryzom/rtz.ini")
 zulip_client = zulip.Client(email=config["zulip"]["email"], api_key=config["zulip"]["key"], site=config["zulip"]["site"])
 config.read("/etc/ryzom/shard.ini")
+# Root of the shard (/srv/shard), from shard.ini: this script runs through the symbolic link tools -> the clone, so its own path is not the shard root
+SHARD_ROOT = config["shard"]["path"]
 
 def sendNotif(message):
 	global config, zulip_client
@@ -19,7 +22,7 @@ def sendNotif(message):
 	request = {
 		"type": message_type,
 		"to": "📈 MONITORING",
-		"topic": config["shard"]["emoji"]+" "+config["shard"]["name"].title()+" - 💔 Crashs",
+		"topic": config["shard"].get("emoji", "")+" "+config["shard"]["name"].title()+" - 💔 Crashs",
 		"content": user[0].upper()+user[1:]+":"+message,
 	}
 	result = zulip_client.send_message(request)
@@ -53,13 +56,13 @@ def export_gdb(pid):
 		print("Invalid core")
 		return
 	print("Getting backtrace with gdb of", sbin, "...")
-	p = Popen(["schroot", "-c", "atys", "--", "gdb", "/home/nevrax/shard/sbin/"+sbin, "/tmp/"+pid+".core"], stdout=PIPE, stdin=PIPE, stderr=PIPE, text=True)
+	p = Popen(["gdb", SHARD_ROOT+"/sbin/"+sbin, "/tmp/"+pid+".core"], stdout=PIPE, stdin=PIPE, stderr=PIPE, text=True)
 	stdout_data = p.communicate(input="bt\n")[0]
 	if sbin == "ryzom_ai_service":
 		logname = sbin+"_"+line.split(" -N")[1].split(" ")[0]
 	else:
 		logname = sbin
-	with open("/home/nevrax/shard/crashs/"+date+"_"+logname+".log", "w") as f:
+	with open(SHARD_ROOT+"/crashs/"+date+"_"+logname+".log", "w") as f:
 		f.write(stdout_data)
 	sendNotif("Crash of **"+sbin+"**\n```\n"+stdout_data+"\n```\n")
 	sys.stdout.flush()

@@ -1,0 +1,5779 @@
+/**
+ * \file ut_3d_driver.it.cpp
+ * \brief The 3D drivers on the graphics card of the machine that runs the tests: each driver in a window that
+ * is never shown, what it logs while it starts, and small scenes drawn with it and read back.
+ * \author Jan Boon (Kaetemi)
+ * \author Claude Opus 5.5
+ */
+
+// NeL - MMORPG Framework <https://wiki.ryzom.dev/>
+// Copyright (C) 2026  Jan BOON (Kaetemi) <jan.boon@kaetemi.be>
+//
+// This program is free software: you can redistribute it and/or modify
+// it under the terms of the GNU Affero General Public License as
+// published by the Free Software Foundation, either version 3 of the
+// License, or (at your option) any later version.
+//
+// This program is distributed in the hope that it will be useful,
+// but WITHOUT ANY WARRANTY; without even the implied warranty of
+// MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
+// GNU Affero General Public License for more details.
+//
+// You should have received a copy of the GNU Affero General Public License
+// along with this program.  If not, see <http://www.gnu.org/licenses/>.
+
+#include "ut_3d_driver_support.h"
+#include "ut_3d_mrm_levels.h"
+
+#include <nel/misc/app_context.h>
+#include <nel/misc/common.h>
+#include <nel/misc/debug.h>
+#include <nel/misc/displayer.h>
+#include <nel/misc/mem_stream.h>
+#include <nel/misc/plane.h>
+#include <nel/misc/time_nl.h>
+
+#include <nel/3d/bloom_effect.h>
+#include <nel/3d/camera.h>
+#include <nel/3d/driver_user.h>
+#include <nel/3d/flare_model.h>
+#include <nel/3d/flare_shape.h>
+#include <nel/3d/frustum.h>
+#include <nel/3d/gpu_skin_vp.h>
+#include <nel/3d/landscapevb_allocator.h>
+#include <nel/3d/vegetable_def.h>
+#include <nel/3d/light.h>
+#include <nel/3d/material.h>
+#include <nel/3d/mesh.h>
+#include <nel/3d/mesh_mrm.h>
+#include <nel/3d/mesh_mrm_skinned.h>
+#include <nel/3d/mesh_multi_lod.h>
+#include <nel/3d/mesh_multi_lod_instance.h>
+#include <nel/3d/meshvp_wind_tree.h>
+#include <nel/3d/occlusion_query.h>
+#include <nel/3d/primitive_profile.h>
+#include <nel/3d/register_3d.h>
+#include <nel/3d/scene.h>
+#include <nel/3d/scene_user.h>
+#include <nel/3d/scissor.h>
+#include <nel/3d/shape.h>
+#include <nel/3d/shape_bank.h>
+#include <nel/3d/skeleton_model.h>
+#include <nel/3d/skeleton_shape.h>
+#include <nel/3d/texture_blank.h>
+#include <nel/3d/texture_cube.h>
+#include <nel/3d/texture_mem.h>
+#include <nel/3d/texture_offscreen.h>
+#include <nel/3d/transform_shape.h>
+#include <nel/3d/u_bone.h>
+#include <nel/3d/u_camera.h>
+#include <nel/3d/u_driver.h>
+#include <nel/3d/u_instance.h>
+#include <nel/3d/u_scene.h>
+#include <nel/3d/u_skeleton.h>
+#include <nel/3d/vertex_program.h>
+
+#include <gtest/gtest.h>
+
+#ifdef NL_OS_WINDOWS
+#ifndef NOMINMAX
+#define NOMINMAX
+#endif
+#include <windows.h>
+#endif
+
+#include <algorithm>
+#include <cstdlib>
+#include <cstring>
+#include <map>
+#include <set>
+#include <sstream>
+
+using namespace NLMISC;
+using namespace NL3D;
+
+namespace {
+
+const uint32 s_Size = 128;
+const CRGBA s_Background(20, 30, 40, 255);
+
+/// A NeL context for the whole run
+class CDriverTestEnvironment : public testing::Environment
+{
+public:
+	void SetUp() override
+	{
+		m_Context = new CApplicationContext();
+		createDebug();
+		// the logs of the drivers go into the files of the output directory, the console keeps the results
+		CLog *logs[4] = { DebugLog, InfoLog, WarningLog, ErrorLog };
+		for (uint i = 0; i < 4; ++i)
+			logs[i]->removeDisplayer("DEFAULT_SD");
+	}
+	void TearDown() override
+	{
+		delete m_Context;
+		m_Context = nullptr;
+	}
+
+private:
+	CApplicationContext *m_Context = nullptr;
+};
+
+testing::Environment *const s_Environment = testing::AddGlobalTestEnvironment(new CDriverTestEnvironment());
+
+std::string logTypeName(CLog::TLogType type)
+{
+	switch (type)
+	{
+	case CLog::LOG_DEBUG:
+		return "DBG";
+	case CLog::LOG_INFO:
+		return "INF";
+	case CLog::LOG_WARNING:
+		return "WRN";
+	case CLog::LOG_ERROR:
+		return "ERR";
+	case CLog::LOG_ASSERT:
+		return "AST";
+	default:
+		return "???";
+	}
+}
+
+std::string formatLog(const std::vector<CLogCapture::CLine> &lines)
+{
+	std::string result;
+	for (size_t i = 0; i < lines.size(); ++i)
+		result += logTypeName(lines[i].Type) + " " + lines[i].Text + "\n";
+	return result;
+}
+
+std::string formatDebugMessages(const std::vector<CGlDebugMessage> &messages)
+{
+	std::string result;
+	for (size_t i = 0; i < messages.size(); ++i)
+		result += toString("source 0x%x type 0x%x id %u severity 0x%x: %s\n", messages[i].Source, messages[i].Type, messages[i].Id,
+		    messages[i].Severity, messages[i].Text.c_str());
+	return result;
+}
+
+/// The lines that say something went wrong or that the driver chose a lesser path
+std::vector<std::string> problemLines(const std::vector<CLogCapture::CLine> &lines)
+{
+	std::vector<std::string> result;
+	for (size_t i = 0; i < lines.size(); ++i)
+	{
+		const std::string lower = toLowerAscii(lines[i].Text);
+		// allowed: the extensions the drivers look for and do without (an older card's or another vendor's)
+		if (lower.find("opengl extension '") != std::string::npos && lower.find("' was not found") != std::string::npos)
+			continue;
+		if (lower.find("openggl extension '") != std::string::npos && lower.find("' was not found") != std::string::npos)
+			continue;
+		bool problem = lines[i].Type == CLog::LOG_WARNING || lines[i].Type == CLog::LOG_ERROR || lines[i].Type == CLog::LOG_ASSERT;
+		problem = problem || lower.find("fall back") != std::string::npos || lower.find("falling back") != std::string::npos
+		    || lower.find("failed") != std::string::npos;
+		if (problem)
+			result.push_back(logTypeName(lines[i].Type) + " " + lines[i].Text);
+	}
+	return result;
+}
+
+std::string formatProgramStats(const IDriver::CProgramStats &stats)
+{
+	return toString("combined programs %s, linked %s, clip planes in the %s; draws: %u linked, %u separable, %u separable because not linkable, %u per-material, %u failed; %u programs held",
+	    stats.CombinedPrograms ? "yes" : "NO", stats.LinkedPrograms ? "yes" : "no", stats.PixelClipPlanes ? "pixel programs" : "vertex programs",
+	    stats.LinkedDraws, stats.SeparableDraws, stats.UnlinkedDraws, stats.PerMaterialDraws, stats.FailedDraws, stats.HeldPrograms);
+}
+
+/** The programs a driver with programs of its own drew with since before: the combined programs only, never a fall
+ * back to the programs generated for each material (a reference that the tests select where they compare it, see
+ * testPerMaterialCases), no draw it could not set up. */
+void checkProgramStats(IDriver *drv, const IDriver::CProgramStats &before, const char *what)
+{
+	IDriver::CProgramStats stats;
+	if (!drv->getProgramStats(stats))
+		return;
+	EXPECT_TRUE(stats.CombinedPrograms) << what << ": the driver fell back to the programs of each material: " << formatProgramStats(stats);
+	EXPECT_EQ(stats.PerMaterialDraws, before.PerMaterialDraws) << what << ": draws with the programs of each material: " << formatProgramStats(stats);
+	EXPECT_EQ(stats.FailedDraws, before.FailedDraws) << what << ": draws whose programs could not be set up: " << formatProgramStats(stats);
+	EXPECT_EQ(stats.UnlinkedDraws, before.UnlinkedDraws) << what << ": draws with programs that could not be linked: " << formatProgramStats(stats);
+}
+
+/// One shared driver for all the tests of a driver
+template <TTestDriver D>
+class CDriverIT : public testing::Test
+{
+public:
+	static void SetUpTestSuite()
+	{
+		s_Driver = new CTestDriver();
+		s_Skip.clear();
+		s_Error.clear();
+		TTicks start = CTime::getPerformanceTime();
+		s_Open = s_Driver->open(D, s_Size, s_Size, s_Skip, s_Error);
+		s_StartupSeconds = CTime::ticksToSecond(CTime::getPerformanceTime() - start);
+		std::string text = toString("driver %s, open %s in %.3f s\n", testDriverName(D), s_Open ? "yes" : "no", s_StartupSeconds);
+		if (!s_Skip.empty())
+			text += "skipped: " + s_Skip + "\n";
+		if (!s_Error.empty())
+			text += "error: " + s_Error + "\n";
+		if (s_Open)
+		{
+			text += toString("driver information: %s\n", s_Driver->driver()->getDriverInformation());
+			text += toString("video card: %s\n", s_Driver->driver()->getVideocardInformation());
+			text += s_Driver->glStrings();
+			text += toString("GL debug output: %s\n", (s_Driver->diagnostics() & IDriver::DiagnosticDebugOutput) ? "in the log of the driver" : (s_Driver->debugOutputEnabled() ? "caught by the test" : "off"));
+			IDriver::CProgramStats stats;
+			if (s_Driver->driver()->getProgramStats(stats))
+				text += "programs: " + formatProgramStats(stats) + "\n";
+		}
+		text += "--- startup log ---\n" + formatLog(s_Driver->startupLog());
+		saveText(text, toString("%s_open.txt", testDriverName(D)));
+	}
+
+	static void TearDownTestSuite()
+	{
+		if (s_Driver)
+		{
+			std::string text = formatDebugMessages(s_Driver->debugMessages());
+			saveText(text, toString("%s_gl_debug.txt", testDriverName(D)));
+		}
+		delete s_Driver;
+		s_Driver = nullptr;
+	}
+
+protected:
+	void SetUp() override
+	{
+		if (!s_Open)
+		{
+			if (!s_Skip.empty())
+				GTEST_SKIP() << s_Skip;
+			FAIL() << s_Error;
+		}
+		// (a test may have made a context of its own current)
+		s_Driver->driver()->activate();
+		m_LogStart = s_Driver->log().size();
+		m_DebugStart = s_Driver->debugMessageCount();
+		s_Driver->driver()->getProgramStats(m_StatsBefore);
+	}
+
+	void TearDown() override
+	{
+		if (!s_Open)
+			return;
+		const testing::TestInfo *info = testing::UnitTest::GetInstance()->current_test_info();
+		std::vector<CLogCapture::CLine> lines = s_Driver->log().lines(m_LogStart);
+		std::vector<CGlDebugMessage> messages = s_Driver->debugMessages(m_DebugStart);
+		std::string text = "--- log ---\n" + formatLog(lines) + "--- GL debug ---\n" + formatDebugMessages(messages);
+		saveText(text, toString("%s_%s.txt", testDriverName(D), info->name()));
+		std::vector<std::string> problems = problemLines(lines);
+		for (size_t i = 0; i < problems.size(); ++i)
+			std::cout << "  [" << testDriverName(D) << " log] " << problems[i] << std::endl;
+		for (size_t i = 0; i < messages.size(); ++i)
+			std::cout << "  [" << testDriverName(D) << " GL debug] " << messages[i].Text << std::endl;
+		checkProgramStats(s_Driver->driver(), m_StatsBefore, info->name());
+	}
+
+public:
+	static CTestDriver *s_Driver;
+	static bool s_Open;
+	static std::string s_Skip;
+	static std::string s_Error;
+	static double s_StartupSeconds;
+	size_t m_LogStart = 0;
+	size_t m_DebugStart = 0;
+	IDriver::CProgramStats m_StatsBefore;
+};
+
+template <TTestDriver D>
+CTestDriver *CDriverIT<D>::s_Driver = nullptr;
+template <TTestDriver D>
+bool CDriverIT<D>::s_Open = false;
+template <TTestDriver D>
+std::string CDriverIT<D>::s_Skip;
+template <TTestDriver D>
+std::string CDriverIT<D>::s_Error;
+template <TTestDriver D>
+double CDriverIT<D>::s_StartupSeconds = 0.0;
+
+typedef CDriverIT<TestDriverOpenGl> CUTDriverOpenGl;
+typedef CDriverIT<TestDriverOpenGl3> CUTDriverOpenGl3;
+typedef CDriverIT<TestDriverDirect3d> CUTDriverDirect3d;
+typedef CDriverIT<TestDriverOpenGlEs3> CUTDriverOpenGlEs3;
+
+// ***************************************************************************
+// Helpers
+
+void drawMesh(IDriver *drv, CVertexBuffer &vb, CIndexBuffer &ib, CMaterial &mat)
+{
+	CMatrix model;
+	model.identity();
+	drv->setupModelMatrix(model);
+	drv->activeVertexBuffer(vb);
+	drv->activeIndexBuffer(ib);
+	drv->renderTriangles(mat, 0, ib.getNumIndexes() / 3);
+}
+
+void beginFrame(IDriver *drv)
+{
+	drv->clear2D(s_Background);
+	drv->clearZBuffer();
+	drv->clearStencilBuffer();
+}
+
+void endFrame(IDriver *drv, CBitmap &picture)
+{
+	drv->getBuffer(picture);
+	drv->swapBuffers();
+}
+
+/// A checker texture of 16x16 pixels, colours a and b, alpha 255 on a and 64 on b
+CSmartPtr<ITexture> makeChecker(CRGBA a, CRGBA b, uint checks = 4)
+{
+	const uint size = 16;
+	uint8 *pixels = new uint8[size * size * 4];
+	for (uint y = 0; y < size; ++y)
+	{
+		for (uint x = 0; x < size; ++x)
+		{
+			bool first = (((x * checks) / size) + ((y * checks) / size)) % 2 == 0;
+			CRGBA c = first ? a : b;
+			uint8 *p = pixels + (y * size + x) * 4;
+			p[0] = c.R;
+			p[1] = c.G;
+			p[2] = c.B;
+			p[3] = first ? 255 : 64;
+		}
+	}
+	CTextureMem *texture = new CTextureMem(pixels, size * size * 4, true, false, size, size);
+	texture->setFilterMode(ITexture::Nearest, ITexture::NearestMipMapOff);
+	return texture;
+}
+
+CSmartPtr<ITexture> makeSolid(CRGBA c)
+{
+	const uint size = 4;
+	uint8 *pixels = new uint8[size * size * 4];
+	for (uint i = 0; i < size * size; ++i)
+	{
+		pixels[i * 4 + 0] = c.R;
+		pixels[i * 4 + 1] = c.G;
+		pixels[i * 4 + 2] = c.B;
+		pixels[i * 4 + 3] = c.A;
+	}
+	CTextureMem *texture = new CTextureMem(pixels, size * size * 4, true, false, size, size);
+	texture->setFilterMode(ITexture::Nearest, ITexture::NearestMipMapOff);
+	return texture;
+}
+
+CSmartPtr<ITexture> makeCube()
+{
+	CTextureCube *cube = new CTextureCube();
+	const CRGBA colors[6] = { CRGBA(255, 0, 0), CRGBA(0, 255, 0), CRGBA(0, 0, 255), CRGBA(255, 255, 0), CRGBA(255, 0, 255), CRGBA(0, 255, 255) };
+	for (uint f = 0; f < 6; ++f)
+	{
+		// a cube is shared by the names of its faces
+		CSmartPtr<ITexture> face = makeSolid(colors[f]);
+		static_cast<CTextureMem *>((ITexture *)face)->setShareName(toString("nl_3d_driver_it_cube_face_%u", f));
+		cube->setTexture((CTextureCube::TFace)f, face);
+	}
+	// sharp edges between the faces: OpenGL ES and Direct3D filter across them, desktop OpenGL does not, and the
+	// comparisons are about the directions looked up
+	cube->setFilterMode(ITexture::Nearest, ITexture::NearestMipMapOff);
+	return cube;
+}
+
+// ***************************************************************************
+// Startup
+
+template <TTestDriver D>
+void testStartup(CDriverIT<D> &)
+{
+	CTestDriver *d = CDriverIT<D>::s_Driver;
+	std::vector<std::string> problems = problemLines(d->startupLog());
+	std::cout << "  " << testDriverName(D) << " started in " << CDriverIT<D>::s_StartupSeconds << " s" << std::endl;
+	std::cout << "  " << d->driver()->getDriverInformation() << " / " << d->driver()->getVideocardInformation() << std::endl;
+	std::cout << d->glStrings();
+	for (size_t i = 0; i < problems.size(); ++i)
+		std::cout << "  [" << testDriverName(D) << " startup] " << problems[i] << std::endl;
+	IDriver::CProgramStats stats;
+	if (d->driver()->getProgramStats(stats))
+	{
+		std::cout << "  programs: " << formatProgramStats(stats) << std::endl;
+		EXPECT_TRUE(stats.CombinedPrograms) << "the driver fell back to the programs of each material";
+	}
+	EXPECT_TRUE(problems.empty()) << problems.size() << " lines of the startup log say something failed or fell back (see " << testDriverName(D) << "_open.txt)";
+}
+
+// ***************************************************************************
+// The report of the driver (IDriver::getDriverReport): what the driver draws through, what the application gets, what
+// the device can do, and what the driver chose for its display, each choice logged once
+
+template <TTestDriver D>
+void testDriverReport(CDriverIT<D> &)
+{
+	CTestDriver *d = CDriverIT<D>::s_Driver;
+	IDriver *drv = d->driver();
+	CDriverReport report;
+	drv->getDriverReport(report);
+	saveText(report.toText(), toString("%s_report.txt", testDriverName(D)));
+	std::cout << "  the report of the driver is in " << testDriverName(D) << "_report.txt: " << report.Entries.size() << " lines, "
+	          << report.Extensions.size() << " extensions" << std::endl;
+
+	EXPECT_EQ(report.DisplayState, CDriverReport::DisplayStarted);
+	EXPECT_TRUE(report.DisplayFailure.empty()) << report.DisplayFailure;
+	EXPECT_EQ(report.getValue("driver"), drv->getDriverInformation());
+
+	// every line has its key once, a label and a value, and the lines are by kind
+	std::set<std::string> keys;
+	uint decisions = 0;
+	for (size_t i = 0; i < report.Entries.size(); ++i)
+	{
+		const CDriverReportEntry &entry = report.Entries[i];
+		EXPECT_TRUE(keys.insert(entry.Key).second) << entry.Key << " is there twice";
+		EXPECT_FALSE(entry.Key.empty());
+		EXPECT_FALSE(entry.Label.empty()) << entry.Key;
+		EXPECT_FALSE(entry.Value.empty()) << entry.Key;
+		if (i > 0)
+			EXPECT_LE(report.Entries[i - 1].Kind, entry.Kind) << entry.Key;
+		if (entry.Kind == CDriverReportEntry::Decision)
+			++decisions;
+	}
+
+	// the lines of the features are what the queries of the driver tell the engine
+	EXPECT_EQ(report.isYes("bloom"), drv->supportBloomEffect());
+	// the antialiasing filter (CFXAA) needs what the bloom needs, and a profile its pixel program is written in: the
+	// line of the feature holds with the lines of the report it rests on
+	if (report.isYes("fxaa"))
+	{
+		EXPECT_TRUE(report.isYes("bloom"));
+		EXPECT_TRUE(report.isYes("non_power_of_two_textures"));
+		const std::string pixelProfiles = " " + report.getValue("pixel_program_profiles") + " ";
+		EXPECT_TRUE(pixelProfiles.find(" glsl300esf ") != std::string::npos || pixelProfiles.find(" glsl330f ") != std::string::npos
+		    || pixelProfiles.find(" arbfp1 ") != std::string::npos || pixelProfiles.find(" ps_2_0 ") != std::string::npos)
+		    << pixelProfiles;
+	}
+	// every driver of the tests draws it on a device of today
+	EXPECT_TRUE(report.isYes("fxaa")) << report.getValue("fxaa");
+	EXPECT_EQ(report.isYes("gpu_skinning"), drv->supportVertexProgram(IProgram::glsl3vi) && drv->supportLargeUBOArrays());
+	EXPECT_EQ(report.isYes("water_shader"), drv->supportWaterShader());
+	EXPECT_EQ(report.isYes("water_scene_reflections"), drv->supportWaterShader() && drv->supportVertexProgramClipPlanes());
+	EXPECT_EQ(report.isYes("lens_flares"), drv->supportOcclusionQuery());
+	EXPECT_EQ(report.isYes("monitor_colors"), drv->supportMonitorColorProperties());
+	EXPECT_EQ(report.getValue("texture_stages"), toString("%u", drv->getNbTextureStages()));
+	EXPECT_EQ(report.isYes("blend_constant_alpha"), drv->supportBlendConstantAlpha());
+	// a feature that is not there says why
+	for (size_t i = 0; i < report.Entries.size(); ++i)
+	{
+		const CDriverReportEntry &entry = report.Entries[i];
+		if (entry.Kind == CDriverReportEntry::Feature && entry.Value != "yes")
+			EXPECT_FALSE(entry.Reason.empty()) << entry.Key << " is '" << entry.Value << "' without a reason";
+	}
+
+	// each driver has its device and its choices
+	EXPECT_GT(decisions, 0u);
+	if (D == TestDriverDirect3d)
+	{
+		EXPECT_FALSE(report.getValue("adapter").empty());
+		EXPECT_FALSE(report.getValue("vertex_processing").empty());
+		EXPECT_TRUE(report.Extensions.empty());
+	}
+	else
+	{
+		EXPECT_FALSE(report.getValue("renderer").empty());
+		EXPECT_FALSE(report.getValue("version").empty());
+		EXPECT_GT(report.Extensions.size(), 10u);
+		EXPECT_TRUE(std::is_sorted(report.Extensions.begin(), report.Extensions.end()));
+	}
+	if (D == TestDriverOpenGl)
+	{
+		EXPECT_FALSE(report.getValue("vertex_buffers").empty());
+		EXPECT_FALSE(report.getValue("vertex_programs").empty());
+	}
+	if (D == TestDriverOpenGl3 || D == TestDriverOpenGlEs3)
+	{
+		EXPECT_EQ(report.getValue("material_programs"), "combined");
+		EXPECT_EQ(report.getValue("combined_program_linking"), "linked programs");
+		EXPECT_FALSE(report.getValue("buffer_mode").empty());
+		EXPECT_FALSE(report.getValue("linked_program_language").empty());
+		EXPECT_FALSE(report.getValue("clip_planes").empty());
+		IDriver::CProgramStats stats;
+		ASSERT_TRUE(drv->getProgramStats(stats));
+		EXPECT_EQ(report.getValue("clip_planes") == "in the pixel programs", stats.PixelClipPlanes);
+	}
+
+	// a choice is logged once when the display is set, as the report has it
+	const std::vector<CLogCapture::CLine> &startup = d->startupLog();
+	for (size_t i = 0; i < report.Entries.size(); ++i)
+	{
+		const CDriverReportEntry &entry = report.Entries[i];
+		if (entry.Kind != CDriverReportEntry::Decision)
+			continue;
+		const std::string line = "3D: " + entry.Label + ": " + entry.Value;
+		uint count = 0;
+		for (size_t j = 0; j < startup.size(); ++j)
+			count += startup[j].Text.find(line) != std::string::npos ? 1 : 0;
+		EXPECT_EQ(count, 1u) << "'" << line << "' in the log of the display";
+	}
+
+	// the text form holds all of it
+	CDriverReport read;
+	EXPECT_TRUE(read.fromText(report.toText()));
+	EXPECT_EQ(read.toText(), report.toText());
+}
+
+// ***************************************************************************
+// A frame is drawn and read back
+
+template <TTestDriver D>
+void testReadBack(CDriverIT<D> &)
+{
+	IDriver *drv = CDriverIT<D>::s_Driver->driver();
+	CVertexBuffer vb;
+	CIndexBuffer ib;
+	buildRect(vb, ib, -1.f, 0.f, 1.f, 1.f, 0.f, 1, 0);
+	CMaterial mat;
+	mat.initUnlit();
+	mat.setDoubleSided(true);
+	mat.setColor(CRGBA(220, 40, 30));
+	CBitmap picture;
+	for (uint frame = 0; frame < 3; ++frame)
+	{
+		beginFrame(drv);
+		setupFrontView(drv, s_Size, s_Size);
+		drawMesh(drv, vb, ib, mat);
+		endFrame(drv, picture);
+	}
+	savePicture(picture, toString("%s_readback.tga", testDriverName(D)));
+	ASSERT_EQ(picture.getWidth(), s_Size);
+	ASSERT_EQ(picture.getHeight(), s_Size);
+	// the upper half is the rectangle, the lower half the background (y from the top)
+	EXPECT_TRUE(nearColor(pixelAt(picture, s_Size / 2, s_Size / 4), CRGBA(220, 40, 30), 3)) << pixelAt(picture, s_Size / 2, s_Size / 4).toString();
+	EXPECT_TRUE(nearColor(pixelAt(picture, s_Size / 2, (s_Size * 3) / 4), s_Background, 3)) << pixelAt(picture, s_Size / 2, (s_Size * 3) / 4).toString();
+}
+
+// ***************************************************************************
+// Clip planes: what the planar water reflections need
+
+struct CClipCase
+{
+	const char *Name;
+	uint Format;
+	bool Lighting;
+	bool Texture;
+	bool Fog;
+	bool VertexColor;
+	bool LightTable;
+	bool LightMap;
+	bool NelVP;
+};
+
+const CClipCase s_ClipCases[] = {
+	{ "unlit", 0, false, false, false, false, false, false, false },
+	{ "lit", TestVertexNormal, true, false, false, false, false, false, false },
+	{ "textured", TestVertexUV0, false, true, false, false, false, false, false },
+	{ "fog", 0, false, false, true, false, false, false, false },
+	{ "vertex_color", TestVertexColor, false, false, false, true, false, false, false },
+	{ "light_table_ppl", TestVertexNormal, true, false, false, false, true, false, false },
+	{ "lightmap", TestVertexUV0 | TestVertexUV1, false, true, false, false, false, true, false },
+	{ "nelvp", 0, false, false, false, false, false, false, true },
+};
+
+const char *s_ClipNelVP = "!!VP1.0\n"
+                          "DP4 o[HPOS].x, c[0], v[OPOS];\n"
+                          "DP4 o[HPOS].y, c[1], v[OPOS];\n"
+                          "DP4 o[HPOS].z, c[2], v[OPOS];\n"
+                          "DP4 o[HPOS].w, c[3], v[OPOS];\n"
+                          "MOV o[COL0], c[4];\n"
+                          "END\n";
+
+/// The clip cases drawn by a driver, named name in the pictures it saves; the pictures by case and pass in pictures
+/// when it is given
+void drawClipCases(IDriver *drv, const std::string &name, std::map<std::string, CBitmap> *pictures)
+{
+	const CRGBA drawn(230, 200, 30);
+	CSmartPtr<ITexture> white = makeSolid(CRGBA::White);
+	CSmartPtr<CVertexProgram> nelvp = new CVertexProgram();
+	{
+		IProgram::CSource *source = new IProgram::CSource();
+		source->Profile = IProgram::nelvp;
+		source->DisplayName = "test/clip/nelvp";
+		source->setSource(s_ClipNelVP);
+		nelvp->addSource(source);
+	}
+
+	for (uint c = 0; c < sizeof(s_ClipCases) / sizeof(s_ClipCases[0]); ++c)
+	{
+		const CClipCase &cc = s_ClipCases[c];
+		if (cc.NelVP && (!drv->supportVertexProgram(IProgram::nelvp) || !drv->supportVertexProgramClipPlanes()))
+		{
+			std::cout << "  clip case " << cc.Name << ": the driver has no nelvp vertex programs that clip, not checked" << std::endl;
+			continue;
+		}
+		CVertexBuffer vb;
+		CIndexBuffer ib;
+		buildRect(vb, ib, -0.8f, -0.8f, 0.8f, 0.8f, 0.f, 4, cc.Format | (cc.Lighting ? TestVertexNormal : 0), drawn, drawn);
+		CMaterial mat;
+		if (cc.Lighting)
+		{
+			mat.initLighted();
+			mat.setDiffuse(CRGBA::White);
+			mat.setAmbient(CRGBA::Black);
+			mat.setEmissive(CRGBA::Black);
+			mat.setSpecular(CRGBA::Black);
+		}
+		else if (cc.LightMap || cc.NelVP)
+		{
+			// as the engine draws them: lit materials without lights. (An unlit lightmap material adds its colour to
+			// the lightmaps in the OpenGL 3 driver and not in the others; an unlit one with a vertex program draws white
+			// in the Direct3D driver: both are other questions than clipping, see materialCases)
+			mat.initLighted();
+			mat.setDiffuse(CRGBA::Black);
+			mat.setAmbient(CRGBA::Black);
+			mat.setEmissive(CRGBA::Black);
+			mat.setSpecular(CRGBA::Black);
+		}
+		else
+		{
+			mat.initUnlit();
+			mat.setColor(drawn);
+		}
+		mat.setDoubleSided(true);
+		if (cc.Texture)
+			mat.setTexture(0, white);
+		if (cc.LightMap)
+		{
+			mat.setShader(CMaterial::LightMap);
+			mat.setTexture(0, white);
+			mat.setLightMap(0, makeSolid(drawn));
+			mat.setLightMapFactor(0, CRGBA::White);
+		}
+
+		// first without the plane, then with it
+		CRGBA unclippedTop = CRGBA::Black;
+		for (uint pass = 0; pass < 2; ++pass)
+		{
+			const bool clip = (pass == 1);
+			CBitmap picture;
+			for (uint frame = 0; frame < 2; ++frame)
+			{
+				beginFrame(drv);
+				setupFrontView(drv, s_Size, s_Size);
+				if (cc.Fog)
+				{
+					drv->enableFog(true);
+					drv->setupFog(100.f, 200.f, CRGBA(255, 0, 255));
+					drv->setupFogMode(IDriver::FogLinear);
+				}
+				if (cc.Lighting && !cc.LightTable)
+				{
+					CLight light;
+					light.setupDirectional(CRGBA::Black, drawn, CRGBA::Black, CVector(0.f, 1.f, 0.f));
+					drv->setLight(0, light);
+					drv->enableLight(0, true);
+					for (uint i = 1; i < 8; ++i)
+						drv->enableLight((uint8)i, false);
+					drv->setAmbientColor(CRGBA::Black);
+				}
+				if (cc.LightTable)
+				{
+					drv->enableLightTableMode(true);
+					drv->setLightTableSize(1);
+					CLight light;
+					light.setupDirectional(CRGBA::Black, drawn, CRGBA::Black, CVector(0.f, 1.f, 0.f));
+					drv->setLightTableEntry(0, light);
+					sint16 index = 0;
+					uint8 factor = 255;
+					drv->setLights(&index, &factor, 1, 1, CRGBA::Black, false);
+				}
+				if (clip)
+				{
+					CPlane plane;
+					plane.make(CVector::K, CVector::Null);
+					drv->setClipPlane(0, plane);
+					drv->enableClipPlane(0, true);
+				}
+				if (cc.NelVP)
+				{
+					drv->activeVertexProgram(nelvp);
+					drv->setUniformMatrix(IDriver::VertexProgram, 0, IDriver::ModelViewProjection, IDriver::Identity);
+					drv->setUniform4f(IDriver::VertexProgram, 4, drawn.R / 255.f, drawn.G / 255.f, drawn.B / 255.f, 1.f);
+				}
+				CMatrix model;
+				model.identity();
+				drv->setupModelMatrix(model);
+				drv->activeVertexBuffer(vb);
+				drv->activeIndexBuffer(ib);
+				if (cc.NelVP)
+				{
+					drv->setUniformMatrix(IDriver::VertexProgram, 0, IDriver::ModelViewProjection, IDriver::Identity);
+					drv->setUniform4f(IDriver::VertexProgram, 4, drawn.R / 255.f, drawn.G / 255.f, drawn.B / 255.f, 1.f);
+				}
+				drv->renderTriangles(mat, 0, ib.getNumIndexes() / 3);
+				if (cc.NelVP)
+					drv->activeVertexProgram(nullptr);
+				if (clip)
+					drv->enableClipPlane(0, false);
+				if (cc.LightTable)
+					drv->enableLightTableMode(false);
+				if (cc.Fog)
+					drv->enableFog(false);
+				endFrame(drv, picture);
+			}
+			savePicture(picture, toString("%s_clip_%s_%s.tga", name.c_str(), cc.Name, clip ? "on" : "off"));
+			if (pictures)
+				(*pictures)[toString("%s_%s", cc.Name, clip ? "on" : "off")] = picture;
+			const CRGBA top = pixelAt(picture, s_Size / 2, s_Size / 4);
+			const CRGBA bottom = pixelAt(picture, s_Size / 2, (s_Size * 3) / 4);
+			// the colour is the one of the drivers' shading (compared in materialCases); here only the plane matters:
+			// what is above it is drawn the same with and without it, what is below it is gone with it
+			if (clip)
+			{
+				EXPECT_FALSE(nearColor(top, s_Background, 3)) << cc.Name << " clipped: nothing above the plane " << top.toString();
+				EXPECT_TRUE(nearColor(top, unclippedTop, 3)) << cc.Name << " clipped: above the plane " << top.toString() << ", without the plane " << unclippedTop.toString();
+				EXPECT_TRUE(nearColor(bottom, s_Background, 3)) << cc.Name << ": below the plane, not clipped: " << bottom.toString();
+			}
+			else
+			{
+				unclippedTop = top;
+				EXPECT_FALSE(nearColor(top, s_Background, 3)) << cc.Name << " unclipped: nothing above the plane";
+				EXPECT_TRUE(nearColor(bottom, top, 3)) << cc.Name << " unclipped: below the plane " << bottom.toString() << ", above it " << top.toString();
+				// every case is made to draw this colour
+				EXPECT_TRUE(nearColor(top, drawn, 12)) << cc.Name << ": drawn " << top.toString() << ", made to draw " << drawn.toString();
+			}
+		}
+	}
+}
+
+template <TTestDriver D>
+void testClipPlane(CDriverIT<D> &)
+{
+	drawClipCases(CDriverIT<D>::s_Driver->driver(), testDriverName(D), nullptr);
+}
+
+// ***************************************************************************
+// Materials and states drawn by every driver, compared with the legacy OpenGL driver
+
+struct CMaterialCase
+{
+	const char *Name;
+	uint Format; // TTestVertexFormat
+	bool Sphere;
+	CMaterial::TShader Shader;
+	int Lights; // 0 none, 1 directional, 2 point, 3 spot, 4 all three, 5 spot with a cutoff of a half turn, 6 spot of exponent 0,
+	            // 7 spot of exponent 0 with a cutoff between a quarter and a half turn, turned away from the sphere
+	bool Specular;
+	bool VertexColorLighted;
+	int Textures; // 2D textures on the first stages
+	int TexEnv; // 0 default modulate, 1 add on stage 1, 2 interpolate constant, 3 add signed, 4 mad, 5 replace diffuse alpha
+	int TexGen; // -1 none, else CMaterial::TTexCoordGenMode on stage 0
+	bool UserTexMat;
+	int Cube; // 0 none, 1 stage 1 (specular shader), 2 stage 0 with reflection texgen, 3 stage 1 with reflection texgen
+	int Fog; // -1 none, else IDriver::TFogMode
+	bool AlphaTest;
+	bool Blend;
+	int LightMaps;
+	bool LightMapX2;
+	int TableLights; // light table mode with this many lights, all per pixel when TablePerPixel
+	bool TablePerPixel;
+	int Opacity; // of a lit material: the alpha of its diffuse, which the lit vertices take (the vertex colour's with vcl)
+};
+
+// clang-format off
+const CMaterialCase s_MaterialCases[] = {
+	//  name                      format                                            sphere shader                 lights spec   vcl    tex env gen uTM    cube fog  aTest  blend  lm x2     table ppl opa
+	{ "unlit_color",              0,                                                true,  CMaterial::Normal,     0,     false, false, 0,  0,  -1, false, 0,   -1,  false, false, 0, false, 0,    false, 255 },
+	{ "unlit_vertex_color",       TestVertexColor,                                  true,  CMaterial::Normal,     0,     false, false, 0,  0,  -1, false, 0,   -1,  false, false, 0, false, 0,    false, 255 },
+	{ "lit_directional",          TestVertexNormal,                                 true,  CMaterial::Normal,     1,     false, false, 0,  0,  -1, false, 0,   -1,  false, false, 0, false, 0,    false, 255 },
+	{ "lit_point",                TestVertexNormal,                                 true,  CMaterial::Normal,     2,     false, false, 0,  0,  -1, false, 0,   -1,  false, false, 0, false, 0,    false, 255 },
+	{ "lit_spot",                 TestVertexNormal,                                 true,  CMaterial::Normal,     3,     false, false, 0,  0,  -1, false, 0,   -1,  false, false, 0, false, 0,    false, 255 },
+	{ "lit_spot_half_turn",       TestVertexNormal,                                 true,  CMaterial::Normal,     5,     false, false, 0,  0,  -1, false, 0,   -1,  false, false, 0, false, 0,    false, 255 },
+	{ "lit_spot_exponent_0",      TestVertexNormal,                                 true,  CMaterial::Normal,     6,     false, false, 0,  0,  -1, false, 0,   -1,  false, false, 0, false, 0,    false, 255 },
+	{ "lit_spot_wide_cutoff",     TestVertexNormal,                                 true,  CMaterial::Normal,     7,     false, false, 0,  0,  -1, false, 0,   -1,  false, false, 0, false, 0,    false, 255 },
+	{ "lit_all_specular",         TestVertexNormal,                                 true,  CMaterial::Normal,     4,     true,  false, 0,  0,  -1, false, 0,   -1,  false, false, 0, false, 0,    false, 255 },
+	{ "lit_vertex_color",         TestVertexNormal | TestVertexColor,               true,  CMaterial::Normal,     1,     false, true,  0,  0,  -1, false, 0,   -1,  false, false, 0, false, 0,    false, 255 },
+	{ "lit_no_normal",            0,                                                true,  CMaterial::Normal,     1,     false, false, 0,  0,  -1, false, 0,   -1,  false, false, 0, false, 0,    false, 255 },
+	{ "secondary_color",          TestVertexSecondaryColor | TestVertexColor,       true,  CMaterial::Normal,     0,     false, false, 0,  0,  -1, false, 0,   -1,  false, false, 0, false, 0,    false, 255 },
+	{ "tex_modulate",             TestVertexUV0 | TestVertexColor,                  true,  CMaterial::Normal,     0,     false, false, 1,  0,  -1, false, 0,   -1,  false, false, 0, false, 0,    false, 255 },
+	{ "tex_lit",                  TestVertexUV0 | TestVertexNormal,                 true,  CMaterial::Normal,     1,     false, false, 1,  0,  -1, false, 0,   -1,  false, false, 0, false, 0,    false, 255 },
+	{ "tex2_add",                 TestVertexUV0 | TestVertexUV1,                    true,  CMaterial::Normal,     0,     false, false, 2,  1,  -1, false, 0,   -1,  false, false, 0, false, 0,    false, 255 },
+	{ "tex2_interpolate_const",   TestVertexUV0 | TestVertexUV1,                    true,  CMaterial::Normal,     0,     false, false, 2,  2,  -1, false, 0,   -1,  false, false, 0, false, 0,    false, 255 },
+	{ "tex2_add_signed",          TestVertexUV0 | TestVertexUV1,                    true,  CMaterial::Normal,     0,     false, false, 2,  3,  -1, false, 0,   -1,  false, false, 0, false, 0,    false, 255 },
+	{ "tex2_mad",                 TestVertexUV0 | TestVertexUV1 | TestVertexColor,  true,  CMaterial::Normal,     0,     false, false, 2,  4,  -1, false, 0,   -1,  false, false, 0, false, 0,    false, 255 },
+	{ "tex4_stages",              TestVertexUV0 | TestVertexUV1,                    true,  CMaterial::Normal,     0,     false, false, 4,  0,  -1, false, 0,   -1,  false, false, 0, false, 0,    false, 255 },
+	{ "tex_one_uv_two_stages",    TestVertexUV0,                                    true,  CMaterial::Normal,     0,     false, false, 2,  0,  -1, false, 0,   -1,  false, false, 0, false, 0,    false, 255 },
+	{ "tex_alpha_test",           TestVertexUV0,                                    true,  CMaterial::Normal,     0,     false, false, 1,  5,  -1, false, 0,   -1,  true,  false, 0, false, 0,    false, 255 },
+	{ "tex_blend",                TestVertexUV0,                                    true,  CMaterial::Normal,     0,     false, false, 1,  5,  -1, false, 0,   -1,  false, true,  0, false, 0,    false, 255 },
+	{ "texgen_sphere",            TestVertexNormal,                                 true,  CMaterial::Normal,     0,     false, false, 1,  0,  CMaterial::TexCoordGenReflect, false, 0, -1, false, false, 0, false, 0, false, 255 },
+	{ "texgen_object",            0,                                                true,  CMaterial::Normal,     0,     false, false, 1,  0,  CMaterial::TexCoordGenObjectSpace, false, 0, -1, false, false, 0, false, 0, false, 255 },
+	{ "texgen_eye",               0,                                                true,  CMaterial::Normal,     0,     false, false, 1,  0,  CMaterial::TexCoordGenEyeSpace, false, 0, -1, false, false, 0, false, 0, false, 255 },
+	{ "user_tex_matrix",          TestVertexUV0,                                    true,  CMaterial::Normal,     0,     false, false, 1,  0,  -1, true,  0,   -1,  false, false, 0, false, 0,    false, 255 },
+	{ "cube_reflect_stage0",      TestVertexNormal,                                 true,  CMaterial::Normal,     0,     false, false, 0,  0,  CMaterial::TexCoordGenReflect, false, 2, -1, false, false, 0, false, 0, false, 255 },
+	{ "cube_reflect_user_matrix", TestVertexNormal,                                 true,  CMaterial::Normal,     0,     false, false, 0,  0,  CMaterial::TexCoordGenReflect, true,  2, -1, false, false, 0, false, 0, false, 255 },
+	{ "cube_reflect_stage1",      TestVertexNormal | TestVertexUV0,                 true,  CMaterial::Normal,     0,     false, false, 1,  0,  -1, false, 3,   -1,  false, false, 0, false, 0,    false, 255 },
+	{ "specular_shader",          TestVertexNormal | TestVertexUV0,                 true,  CMaterial::Specular,   1,     false, false, 1,  0,  -1, false, 1,   -1,  false, false, 0, false, 0,    false, 255 },
+	{ "user_color",               TestVertexUV0,                                    true,  CMaterial::UserColor,  0,     false, false, 1,  0,  -1, false, 0,   -1,  false, false, 0, false, 0,    false, 255 },
+	{ "lightmap_1",               TestVertexUV0 | TestVertexUV1,                    true,  CMaterial::LightMap,   0,     false, false, 1,  0,  -1, false, 0,   -1,  false, false, 1, false, 0,    false, 255 },
+	{ "lightmap_3_x2",            TestVertexUV0 | TestVertexUV1,                    true,  CMaterial::LightMap,   0,     false, false, 1,  0,  -1, false, 0,   -1,  false, false, 3, true,  0,    false, 255 },
+	{ "fog_linear",               TestVertexNormal,                                 true,  CMaterial::Normal,     1,     false, false, 0,  0,  -1, false, 0,   IDriver::FogLinear, false, false, 0, false, 0, false, 255 },
+	{ "fog_exp",                  TestVertexNormal,                                 true,  CMaterial::Normal,     1,     false, false, 0,  0,  -1, false, 0,   IDriver::FogExp, false, false, 0, false, 0, false, 255 },
+	{ "fog_exp2_textured",        TestVertexNormal | TestVertexUV0,                 true,  CMaterial::Normal,     1,     false, false, 1,  0,  -1, false, 0,   IDriver::FogExp2, false, false, 0, false, 0, false, 255 },
+	{ "table_lights_vertex",      TestVertexNormal,                                 true,  CMaterial::Normal,     0,     true,  false, 0,  0,  -1, false, 0,   -1,  false, false, 0, false, 4,    false, 255 },
+	{ "table_lights_pixel",       TestVertexNormal,                                 true,  CMaterial::Normal,     0,     true,  false, 0,  0,  -1, false, 0,   -1,  false, false, 0, false, 4,    true,  255 },
+	{ "table_lights_pixel_vcl",   TestVertexNormal | TestVertexColor,               true,  CMaterial::Normal,     0,     false, true,  0,  0,  -1, false, 0,   -1,  false, false, 0, false, 4,    true,  255 },
+	{ "lit_translucent",          TestVertexNormal,                                 true,  CMaterial::Normal,     1,     false, false, 0,  0,  -1, false, 0,   -1,  false, true,  0, false, 0,    false, 150 },
+	{ "lit_spec_translucent",     TestVertexNormal,                                 true,  CMaterial::Normal,     4,     true,  false, 0,  0,  -1, false, 0,   -1,  false, true,  0, false, 0,    false, 150 },
+	{ "tex_lit_translucent",      TestVertexUV0 | TestVertexNormal,                 true,  CMaterial::Normal,     1,     false, false, 1,  0,  -1, false, 0,   -1,  false, true,  0, false, 0,    false, 150 },
+	{ "lit_vcl_translucent",      TestVertexNormal | TestVertexColor | TestVertexColorAlpha, true, CMaterial::Normal, 1, false, true,  0,  0,  -1, false, 0,   -1,  false, true,  0, false, 0,    false, 150 },
+	{ "table_pixel_translucent",  TestVertexNormal,                                 true,  CMaterial::Normal,     0,     true,  false, 0,  0,  -1, false, 0,   -1,  false, true,  0, false, 4,    true,  150 },
+};
+// clang-format on
+
+void setupCaseLights(IDriver *drv, const CMaterialCase &mc)
+{
+	for (uint i = 0; i < 8; ++i)
+		drv->enableLight((uint8)i, false);
+	drv->setAmbientColor(CRGBA(30, 30, 30));
+	if (mc.Lights == 1 || mc.Lights == 4)
+	{
+		CLight light;
+		light.setupDirectional(CRGBA(20, 20, 20), CRGBA(230, 220, 200), CRGBA(255, 255, 255), CVector(1.f, 1.f, -1.f).normed());
+		drv->setLight(0, light);
+		drv->enableLight(0, true);
+	}
+	if (mc.Lights == 2 || mc.Lights == 4)
+	{
+		CLight light;
+		light.setupPointLight(CRGBA::Black, CRGBA(60, 200, 255), CRGBA(255, 255, 255), CVector(-1.5f, -2.f, 1.5f), CVector::Null);
+		light.setupAttenuation(1.f, 6.f);
+		drv->setLight(1, light);
+		drv->enableLight(1, true);
+	}
+	if (mc.Lights == 3 || mc.Lights == 4)
+	{
+		CLight light;
+		const CVector pos(1.5f, -2.5f, 1.f);
+		light.setupSpotLight(CRGBA::Black, CRGBA(255, 120, 60), CRGBA(255, 255, 255), pos, (CVector::Null - pos).normed(), 1.f, 0.6f);
+		light.setupAttenuation(2.f, 8.f);
+		light.setupSpotExponent(0.3f);
+		drv->setLight(2, light);
+		drv->enableLight(2, true);
+	}
+	if (mc.Lights == 5 || mc.Lights == 6)
+	{
+		// a cutoff of a half turn is no cone (legacy OpenGL takes it as 180 degrees: a point light, its exponent left
+		// out); an exponent of 0 is no falloff in the cone
+		CLight light;
+		const CVector pos(1.5f, -2.5f, 1.f);
+		if (mc.Lights == 5)
+			light.setupSpotLight(CRGBA::Black, CRGBA(255, 120, 60), CRGBA(255, 255, 255), pos, (CVector::Null - pos).normed(), 2.f, (float)NLMISC::Pi);
+		else
+			light.setupSpotLight(CRGBA::Black, CRGBA(255, 120, 60), CRGBA(255, 255, 255), pos, (CVector::Null - pos).normed(), 0.f, 0.6f);
+		light.setupAttenuation(2.f, 8.f);
+		drv->setLight(2, light);
+		drv->enableLight(2, true);
+	}
+	if (mc.Lights == 7)
+	{
+		// a cutoff between a quarter and a half turn, which legacy OpenGL does not take (GL_SPOT_CUTOFF is [0, 90] or
+		// 180 degrees): a half space in every driver. The axis of the spot is 95 degrees from the centre of the
+		// sphere, which is seen within 20 degrees of it: a cutoff of 126 degrees would light all of it, the half space
+		// lights the side nearest to its axis
+		CLight light;
+		const CVector pos(1.5f, -2.5f, 1.f);
+		const CVector toSphere = (CVector::Null - pos).normed();
+		const CVector side = (CVector::K ^ toSphere).normed(); // towards the viewer
+		const float away = (float)NLMISC::Pi * 95.f / 180.f;
+		const CVector axis = (toSphere * cosf(away) + side * sinf(away)).normed();
+		light.setupSpotLight(CRGBA::Black, CRGBA(255, 120, 60), CRGBA(255, 255, 255), pos, axis, 0.f, (float)NLMISC::Pi * 0.7f);
+		light.setupAttenuation(2.f, 8.f);
+		drv->setLight(2, light);
+		drv->enableLight(2, true);
+	}
+	if (mc.TableLights > 0)
+	{
+		drv->enableLightTableMode(true);
+		drv->setLightTableSize((uint)mc.TableLights);
+		sint16 indices[8];
+		uint8 factors[8];
+		for (int i = 0; i < mc.TableLights; ++i)
+		{
+			CLight light;
+			if (i == 0)
+				light.setupDirectional(CRGBA::Black, CRGBA(120, 120, 140), CRGBA(200, 200, 200), CVector(0.3f, 1.f, -0.5f).normed());
+			else
+			{
+				const float angle = (float)i * 2.1f;
+				light.setupPointLight(CRGBA::Black, CRGBA((uint8)(80 * i), 200, (uint8)(255 - 60 * i)), CRGBA(255, 255, 255),
+				    CVector(cosf(angle) * 1.6f, -1.6f, sinf(angle) * 1.6f), CVector::Null);
+				light.setupAttenuation(1.f, 4.f);
+			}
+			drv->setLightTableEntry((uint)i, light);
+			indices[i] = (sint16)i;
+			factors[i] = 255;
+		}
+		// the lights keep the attenuation of their entry: the factors hold none
+		drv->setLights(indices, factors, (uint)mc.TableLights, mc.TablePerPixel ? (uint)mc.TableLights : 0, CRGBA(30, 30, 30), false);
+	}
+}
+
+void setupCaseMaterial(CMaterial &mat, const CMaterialCase &mc, std::vector<CSmartPtr<ITexture>> &keep)
+{
+	const bool lighting = mc.Lights > 0 || mc.TableLights > 0;
+	if (lighting)
+	{
+		mat.initLighted();
+		mat.setDiffuse(CRGBA(255, 255, 255));
+		mat.setAmbient(CRGBA(60, 60, 60));
+		mat.setEmissive(CRGBA(10, 0, 20));
+		mat.setSpecular(mc.Specular ? CRGBA(255, 255, 255) : CRGBA::Black);
+		mat.setShininess(20.f);
+		mat.setLightedVertexColor(mc.VertexColorLighted);
+		mat.setOpacity((uint8)mc.Opacity);
+	}
+	else
+	{
+		mat.initUnlit();
+		mat.setColor(CRGBA(200, 180, 120));
+	}
+	mat.setShader(mc.Shader);
+	const CRGBA checkA[4] = { CRGBA(250, 60, 40), CRGBA(40, 250, 60), CRGBA(40, 60, 250), CRGBA(250, 250, 40) };
+	const CRGBA checkB[4] = { CRGBA(240, 240, 240), CRGBA(20, 20, 20), CRGBA(128, 128, 128), CRGBA(60, 20, 90) };
+	for (int t = 0; t < mc.Textures; ++t)
+	{
+		CSmartPtr<ITexture> tex = makeChecker(checkA[t], checkB[t], 2 + t * 2);
+		keep.push_back(tex);
+		mat.setTexture((uint8)t, tex);
+	}
+	if (mc.Cube == 1)
+	{
+		CSmartPtr<ITexture> cube = makeCube();
+		keep.push_back(cube);
+		mat.setTexture(1, cube);
+	}
+	else if (mc.Cube == 2)
+	{
+		CSmartPtr<ITexture> cube = makeCube();
+		keep.push_back(cube);
+		mat.setTexture(0, cube);
+	}
+	else if (mc.Cube == 3)
+	{
+		CSmartPtr<ITexture> cube = makeCube();
+		keep.push_back(cube);
+		mat.setTexture(1, cube);
+		mat.setTexCoordGen(1, true);
+		mat.setTexCoordGenMode(1, CMaterial::TexCoordGenReflect);
+	}
+	switch (mc.TexEnv)
+	{
+	case 1:
+		mat.texEnvOpRGB(1, CMaterial::Add);
+		break;
+	case 2:
+		mat.texEnvOpRGB(1, CMaterial::InterpolateConstant);
+		mat.texConstantColor(1, CRGBA(255, 255, 255, 96));
+		break;
+	case 3:
+		mat.texEnvOpRGB(1, CMaterial::AddSigned);
+		break;
+	case 4:
+		mat.texEnvOpRGB(1, CMaterial::Mad);
+		mat.texEnvArg2RGB(1, CMaterial::Diffuse, CMaterial::SrcColor);
+		break;
+	case 5:
+		mat.texEnvOpAlpha(0, CMaterial::Replace);
+		mat.texEnvArg0Alpha(0, CMaterial::Texture, CMaterial::SrcAlpha);
+		break;
+	default:
+		break;
+	}
+	if (mc.TexGen >= 0)
+	{
+		mat.setTexCoordGen(0, true);
+		mat.setTexCoordGenMode(0, (CMaterial::TTexCoordGenMode)mc.TexGen);
+	}
+	if (mc.UserTexMat)
+	{
+		CMatrix m;
+		m.identity();
+		m.rotateZ(0.5f);
+		m.scale(CVector(2.f, 1.5f, 1.f));
+		mat.enableUserTexMat(0, true);
+		mat.setUserTexMat(0, m);
+	}
+	if (mc.AlphaTest)
+	{
+		mat.setAlphaTest(true);
+		mat.setAlphaTestThreshold(0.5f);
+	}
+	if (mc.Blend)
+	{
+		mat.setBlend(true);
+		mat.setBlendFunc(CMaterial::srcalpha, CMaterial::invsrcalpha);
+		mat.setZWrite(false);
+	}
+	if (mc.Shader == CMaterial::UserColor)
+		mat.setUserColor(CRGBA(60, 160, 255));
+	for (int l = 0; l < mc.LightMaps; ++l)
+	{
+		const CRGBA lm[3] = { CRGBA(200, 100, 50), CRGBA(40, 150, 40), CRGBA(30, 30, 160) };
+		CSmartPtr<ITexture> tex = makeChecker(lm[l], CRGBA(80, 80, 80), 2);
+		keep.push_back(tex);
+		mat.setLightMap((uint)l, tex);
+		mat.setLightMapFactor((uint)l, CRGBA(255, 255, 255));
+	}
+	if (mc.LightMapX2)
+		mat.setLightMapMulx2(true);
+}
+
+/** Why a driver draws a material case otherwise than legacy OpenGL, or null when it draws it the same: within a
+ * mean difference of 2 and 3 % of the pixels that differ by more than 24 (rasterisation, precision, and the edges of
+ * the faces of cube maps, which OpenGL ES always filters seamlessly) */
+const char *legacyDifference(TTestDriver d, const std::string &name)
+{
+	if (name == "lit_no_normal")
+		return "lit vertices without normals: legacy OpenGL lights them with its current normal (0, 0, 1), the others with none (the drivers but legacy OpenGL are compared with OpenGL 3)";
+	(void)d; // the difference left is the one of every driver
+	return nullptr;
+}
+
+/// Draws a case and reads it back; without the sphere, the floor of the case alone
+void renderMaterialCase(IDriver *drv, const CMaterialCase &mc, CBitmap &picture, bool extendedView = false, bool sphere = true)
+{
+	CVertexBuffer vb;
+	CIndexBuffer ib;
+	if (mc.Sphere)
+		buildSphere(vb, ib, 1.4f, 32, 16, mc.Format);
+	std::vector<CSmartPtr<ITexture>> keep;
+	CMaterial mat;
+	setupCaseMaterial(mat, mc, keep);
+
+	CVertexBuffer floorVb;
+	CIndexBuffer floorIb;
+	CMaterial floorMat;
+	floorMat.initUnlit();
+	floorMat.setDoubleSided(true);
+	floorMat.setColor(CRGBA(90, 90, 90));
+	buildRect(floorVb, floorIb, -3.f, -3.f, 3.f, 3.f, 1.6f, 1, 0);
+
+	for (uint frame = 0; frame < 2; ++frame)
+	{
+		beginFrame(drv);
+		setupPerspectiveView(drv, s_Size, s_Size, extendedView);
+		if (mc.Fog >= 0)
+		{
+			drv->enableFog(true);
+			drv->setupFog(4.0f, 7.5f, CRGBA(100, 120, 140));
+			drv->setupFogMode((IDriver::TFogMode)mc.Fog, 0.25f);
+		}
+		setupCaseLights(drv, mc);
+		CMatrix model;
+		model.identity();
+		drv->setupModelMatrix(model);
+		drv->activeVertexBuffer(floorVb);
+		drv->activeIndexBuffer(floorIb);
+		drv->renderTriangles(floorMat, 0, floorIb.getNumIndexes() / 3);
+		if (sphere)
+		{
+			drv->setupModelMatrix(model);
+			drv->activeVertexBuffer(vb);
+			drv->activeIndexBuffer(ib);
+			drv->renderTriangles(mat, 0, ib.getNumIndexes() / 3);
+		}
+		if (mc.TableLights > 0)
+			drv->enableLightTableMode(false);
+		drv->enableFog(false);
+		endFrame(drv, picture);
+	}
+}
+
+const uint s_NumMaterialCases = sizeof(s_MaterialCases) / sizeof(s_MaterialCases[0]);
+
+/// The pictures of the material cases, by driver and case: drawn by the test of the driver, or by a driver of its own
+/// when a test compares with a driver whose test does not run in the process
+std::map<std::string, CBitmap> s_CasePictures[TestDriverCount];
+/// The floor of the cases alone, by driver
+CBitmap s_FloorPicture[TestDriverCount];
+
+void renderCasePictures(IDriver *drv, TTestDriver d)
+{
+	for (uint c = 0; c < s_NumMaterialCases; ++c)
+		renderMaterialCase(drv, s_MaterialCases[c], s_CasePictures[d][s_MaterialCases[c].Name]);
+	renderMaterialCase(drv, s_MaterialCases[0], s_FloorPicture[d], false, false);
+}
+
+/** The pictures of a driver to compare with: the ones its test drew, or drawn now by a driver of its own. False with
+ * the reason when the build has no such driver or the driver cannot draw here. */
+bool casePictures(TTestDriver d, std::string &reason)
+{
+	if (s_CasePictures[d].size() == s_NumMaterialCases)
+		return true;
+	if (!testDriverBuilt(d))
+	{
+		reason = toString("this build has no %s driver to compare with", testDriverName(d));
+		return false;
+	}
+	CTestDriver own;
+	std::string skip, error;
+	if (!own.open(d, s_Size, s_Size, skip, error))
+	{
+		reason = toString("the %s driver, to compare with, cannot draw here: %s", testDriverName(d), (skip.empty() ? error : skip).c_str());
+		return false;
+	}
+	renderCasePictures(own.driver(), d);
+	return true;
+}
+
+/** How far a driver may draw a case from the picture it is compared with: a mean difference of the channels, and a
+ * largest difference of a channel that at most a share of the pixels exceed (rasterisation and precision differ
+ * between drivers at the edges of the faces and in the gradients). */
+struct CCaseBound
+{
+	double Mean;
+	int Difference;
+	double Share;
+};
+
+/** The bound of a case for a driver compared with legacy OpenGL (or legacy OpenGL with Direct3D), by class of case: the
+ * differences that the class has between the drivers, for the reason given with it. At most 0.5 % of the pixels may
+ * exceed the difference: those are the pixels at the edges of the faces, which drivers rasterise and filter otherwise
+ * (OpenGL ES filters across the faces of cube maps, its texels at the edge of the sphere differ by up to the whole
+ * range). */
+CCaseBound caseBound(TTestDriver d, const CMaterialCase &mc)
+{
+	const std::string name = mc.Name;
+	CCaseBound bound;
+	bound.Share = 0.005;
+	// the same colours: rounding
+	bound.Mean = 0.25;
+	bound.Difference = 2;
+	if (mc.Specular && (mc.Lights > 0 || mc.TableLights > 0))
+	{
+		// a specular light: legacy OpenGL lights the specular for a viewer at infinity (it leaves
+		// GL_LIGHT_MODEL_LOCAL_VIEWER false), the others for the viewer where it is; the OpenGL 3 programs light
+		// the per-pixel lights per pixel
+		bound.Mean = 1.0;
+		bound.Difference = 32;
+	}
+	else if (mc.TablePerPixel)
+	{
+		// lights lit per pixel by the OpenGL 3 programs, per vertex by the others
+		bound.Mean = 0.2;
+		bound.Difference = 8;
+	}
+	if (d == TestDriverDirect3d)
+	{
+		if (mc.Fog >= 0)
+		{
+			// Direct3D computes the fog per vertex (D3DRS_FOGVERTEXMODE) and interpolates it
+			bound.Mean = 1.0;
+			bound.Difference = 12;
+		}
+		else if (name == "lit_spot")
+		{
+			// a spot cone narrower than a half space: Direct3D falls off linearly from an inner cone (CDriverD3D::setLightInternal)
+			bound.Mean = 0.5;
+			bound.Difference = 28;
+		}
+	}
+	return bound;
+}
+
+/// The colours that a case has at known pixels in every driver: the background, the floor, and the colour of an unlit
+/// sphere at its middle
+void checkKnownPixels(const CMaterialCase &mc, const CBitmap &picture, const char *driver)
+{
+	EXPECT_TRUE(nearColor(pixelAt(picture, s_Size - 4, s_Size - 4), s_Background, 1))
+	    << driver << " " << mc.Name << ": the background is " << pixelAt(picture, s_Size - 4, s_Size - 4).toString();
+	if (mc.Fog < 0)
+	{
+		EXPECT_TRUE(nearColor(pixelAt(picture, 12, 12), CRGBA(90, 90, 90), 1))
+		    << driver << " " << mc.Name << ": the floor is " << pixelAt(picture, 12, 12).toString();
+	}
+	if (std::string(mc.Name) == "unlit_color")
+	{
+		EXPECT_TRUE(nearColor(pixelAt(picture, s_Size / 2, s_Size / 2), CRGBA(200, 180, 120), 1))
+		    << driver << " " << mc.Name << ": the middle of the sphere is " << pixelAt(picture, s_Size / 2, s_Size / 2).toString();
+	}
+}
+
+/// Compares the pictures of a case, reports it, and checks it against its bound
+void compareCase(TTestDriver d, const CMaterialCase &mc, const CBitmap &picture, const CBitmap &reference, const char *with, std::stringstream &report,
+    const CCaseBound *boundOf = nullptr)
+{
+	double mean, share;
+	compareBitmaps(picture, reference, 24, mean, share);
+	const CCaseBound bound = boundOf ? *boundOf : caseBound(d, mc);
+	const int largest = differenceOverShare(picture, reference, 0.0);
+	const int overShare = differenceOverShare(picture, reference, bound.Share);
+	const int over1 = differenceOverShare(picture, reference, 0.01);
+	const int over01 = differenceOverShare(picture, reference, 0.001);
+	report << toString("  %-26s with %s: mean %6.2f, largest %3d, over 1 %% %3d, over 0.1 %% %3d, over %.1f %% %3d (bound %3d)", mc.Name, with, mean,
+	    largest, over1, over01, bound.Share * 100.0, overShare, bound.Difference)
+	       << "\n";
+	EXPECT_LE(mean, bound.Mean) << mc.Name << " is drawn otherwise than by " << with;
+	EXPECT_LE(overShare, bound.Difference) << mc.Name << " is drawn otherwise than by " << with << ": more than " << bound.Share * 100.0
+	                                       << " % of the pixels differ by more than " << bound.Difference;
+}
+
+template <TTestDriver D>
+void testMaterialCases(CDriverIT<D> &)
+{
+	IDriver *drv = CDriverIT<D>::s_Driver->driver();
+	std::stringstream report;
+	s_CasePictures[D].clear();
+	for (uint c = 0; c < s_NumMaterialCases; ++c)
+	{
+		const CMaterialCase &mc = s_MaterialCases[c];
+		const size_t logStart = CDriverIT<D>::s_Driver->log().size();
+		CBitmap &picture = s_CasePictures[D][mc.Name];
+		renderMaterialCase(drv, mc, picture);
+		savePicture(picture, toString("%s_case_%s.tga", testDriverName(D), mc.Name));
+		std::vector<std::string> problems = problemLines(CDriverIT<D>::s_Driver->log().lines(logStart));
+		for (size_t i = 0; i < problems.size(); ++i)
+			report << "  " << mc.Name << " log: " << problems[i] << "\n";
+	}
+	renderMaterialCase(drv, s_MaterialCases[0], s_FloorPicture[D], false, false);
+
+	// every case draws its sphere in front of the floor, with the colours the case gives some of its pixels
+	for (uint c = 0; c < s_NumMaterialCases; ++c)
+	{
+		const CMaterialCase &mc = s_MaterialCases[c];
+		const CBitmap &picture = s_CasePictures[D][mc.Name];
+		EXPECT_GT(countDiffering(picture, s_FloorPicture[D], 8), 300u) << mc.Name << ": the sphere is not drawn";
+		checkKnownPixels(mc, picture, testDriverName(D));
+	}
+
+	// legacy OpenGL is the reference of the others, and Direct3D its second witness; a driver whose test does not run
+	// in the process draws the pictures to compare with now
+	const TTestDriver with = D == TestDriverOpenGl ? TestDriverDirect3d : TestDriverOpenGl;
+	std::string reason;
+	const bool compared = casePictures(with, reason);
+	drv->activate();
+	if (compared)
+	{
+		for (uint c = 0; c < s_NumMaterialCases; ++c)
+		{
+			const CMaterialCase &mc = s_MaterialCases[c];
+			const char *difference = legacyDifference(D == TestDriverOpenGl ? with : D, mc.Name);
+			if (difference)
+			{
+				report << "  " << mc.Name << ": not compared with " << testDriverName(with) << " (" << difference << ")\n";
+				continue;
+			}
+			compareCase(D == TestDriverOpenGl ? with : D, mc, s_CasePictures[D][mc.Name], s_CasePictures[with][mc.Name], testDriverName(with), report);
+		}
+	}
+
+	// lit vertices without normals: the drivers but legacy OpenGL agree, with OpenGL 3 as the reference
+	if (D != TestDriverOpenGl && D != TestDriverOpenGl3)
+	{
+		std::string reasonGl3;
+		const bool gl3 = casePictures(TestDriverOpenGl3, reasonGl3);
+		drv->activate();
+		for (uint c = 0; gl3 && c < s_NumMaterialCases; ++c)
+		{
+			const CMaterialCase &mc = s_MaterialCases[c];
+			if (std::string(mc.Name) == "lit_no_normal")
+				compareCase(D, mc, s_CasePictures[D][mc.Name], s_CasePictures[TestDriverOpenGl3][mc.Name], testDriverName(TestDriverOpenGl3), report);
+		}
+		if (!gl3)
+			report << "  lit_no_normal: not compared (" << reasonGl3 << ")\n";
+	}
+	std::cout << report.str();
+	saveText(report.str(), toString("%s_cases.txt", testDriverName(D)));
+	if (!compared)
+		GTEST_SKIP() << "the cases are not compared: " << reason;
+}
+
+// ***************************************************************************
+// The generated texture coordinates with the view set up as the scene does it (setupViewMatrixEx, with the camera
+// position): the same picture as with setupViewMatrix. Direct3D reflected otherwise with setupViewMatrix.
+
+template <TTestDriver D>
+void testViewSetup(CDriverIT<D> &)
+{
+	IDriver *drv = CDriverIT<D>::s_Driver->driver();
+	const char *names[] = { "specular_shader", "cube_reflect_stage0", "cube_reflect_user_matrix", "cube_reflect_stage1", "texgen_sphere", "texgen_eye" };
+	for (uint n = 0; n < sizeof(names) / sizeof(names[0]); ++n)
+		for (uint c = 0; c < sizeof(s_MaterialCases) / sizeof(s_MaterialCases[0]); ++c)
+		{
+			const CMaterialCase &mc = s_MaterialCases[c];
+			if (strcmp(mc.Name, names[n]) != 0)
+				continue;
+			CBitmap plain, extended;
+			renderMaterialCase(drv, mc, plain);
+			renderMaterialCase(drv, mc, extended, true);
+			savePicture(extended, toString("%s_view_ex_%s.tga", testDriverName(D), mc.Name));
+			double mean, share;
+			compareBitmaps(extended, plain, 24, mean, share);
+			std::cout << toString("  %-26s with setupViewMatrixEx: mean difference %6.2f, %5.1f %%", mc.Name, mean, share * 100.0) << std::endl;
+			EXPECT_LE(mean, 2.0) << mc.Name << " is drawn otherwise with setupViewMatrixEx";
+			EXPECT_LE(share, 0.03) << mc.Name << " is drawn otherwise with setupViewMatrixEx";
+		}
+}
+
+// ***************************************************************************
+// The cost of drawing many objects with many materials: what the combined programs are for
+
+template <TTestDriver D>
+void testDrawCost(CDriverIT<D> &)
+{
+	// a driver of its own, without the diagnostics of the others (a debug context checks more)
+	CTestDriver own;
+	std::string skip, error;
+	if (!own.open(D, s_Size, s_Size, skip, error, -1, 0))
+	{
+		if (!skip.empty())
+			GTEST_SKIP() << skip;
+		FAIL() << error;
+	}
+	IDriver *drv = own.driver();
+	IDriver::CProgramStats statsBefore;
+	drv->getProgramStats(statsBefore);
+	// 32 x 16 small spheres, each with a material of its own; a quarter of them textured, half lit, some with a second
+	// stage, some with alpha test: the material changes on every draw
+	const uint columns = 32;
+	const uint rows = 16;
+	const uint count = columns * rows;
+	CVertexBuffer vb;
+	CIndexBuffer ib;
+	buildSphere(vb, ib, 0.06f, 8, 6, TestVertexNormal | TestVertexUV0 | TestVertexUV1);
+	std::vector<CSmartPtr<ITexture>> textures;
+	for (uint t = 0; t < 4; ++t)
+		textures.push_back(makeChecker(CRGBA((uint8)(60 * t), 200, (uint8)(255 - 60 * t)), CRGBA::White, 2 + t));
+	std::vector<CMaterial> materials(count);
+	for (uint i = 0; i < count; ++i)
+	{
+		CMaterial &mat = materials[i];
+		if (i % 2)
+		{
+			mat.initLighted();
+			mat.setDiffuse(CRGBA((uint8)(i * 7), (uint8)(i * 13), (uint8)(i * 29)));
+			mat.setSpecular((i % 3) ? CRGBA::White : CRGBA::Black);
+			mat.setShininess(8.f + (float)(i % 5) * 4.f);
+		}
+		else
+		{
+			mat.initUnlit();
+			mat.setColor(CRGBA((uint8)(i * 11), (uint8)(i * 5), (uint8)(i * 3)));
+		}
+		if (i % 4 == 0)
+			mat.setTexture(0, textures[(i / 4) % 4]);
+		if (i % 8 == 0)
+		{
+			mat.setTexture(1, textures[(i / 8 + 1) % 4]);
+			mat.texEnvOpRGB(1, (i % 16) ? CMaterial::Add : CMaterial::Modulate);
+		}
+		if (i % 12 == 0)
+		{
+			mat.setAlphaTest(true);
+			mat.setAlphaTestThreshold(0.3f);
+		}
+	}
+
+	CBitmap picture;
+	const uint warmup = 20;
+	const uint frames = (D == TestDriverOpenGlEs3) ? 60 : 200;
+	std::string text;
+	// first all the draws with one material, then each with its own
+	for (uint scenario = 0; scenario < 2; ++scenario)
+	{
+		std::vector<double> times, submits;
+		for (uint frame = 0; frame < warmup + frames; ++frame)
+		{
+			TTicks start = CTime::getPerformanceTime();
+			beginFrame(drv);
+			setupFrontView(drv, s_Size, s_Size);
+			for (uint l = 0; l < 8; ++l)
+				drv->enableLight((uint8)l, false);
+			CLight light;
+			light.setupDirectional(CRGBA(30, 30, 30), CRGBA(230, 230, 230), CRGBA::White, CVector(0.5f, 1.f, -0.5f).normed());
+			drv->setLight(0, light);
+			drv->enableLight(0, true);
+			drv->activeVertexBuffer(vb);
+			drv->activeIndexBuffer(ib);
+			for (uint i = 0; i < count; ++i)
+			{
+				CMatrix model;
+				model.identity();
+				model.setPos(CVector(-0.95f + 1.9f * (float)(i % columns) / (float)(columns - 1), 0.f, -0.9f + 1.8f * (float)(i / columns) / (float)(rows - 1)));
+				drv->setupModelMatrix(model);
+				drv->renderTriangles(materials[scenario == 0 ? 1 : i], 0, ib.getNumIndexes() / 3);
+			}
+			double submitted = CTime::ticksToSecond(CTime::getPerformanceTime() - start);
+			drv->finish();
+			double seconds = CTime::ticksToSecond(CTime::getPerformanceTime() - start);
+			if (frame == warmup + frames - 1)
+				drv->getBuffer(picture);
+			drv->swapBuffers();
+			if (frame >= warmup)
+			{
+				times.push_back(seconds * 1000.0);
+				submits.push_back(submitted * 1000.0);
+			}
+		}
+		savePicture(picture, toString("%s_draw_cost_%u.tga", testDriverName(D), scenario));
+		std::sort(times.begin(), times.end());
+		std::sort(submits.begin(), submits.end());
+		double sum = 0.0;
+		for (size_t i = 0; i < times.size(); ++i)
+			sum += times[i];
+		const double median = times[times.size() / 2];
+		const double mean = sum / (double)times.size();
+		const double submitMedian = submits[submits.size() / 2];
+		const std::string line = toString("%s: %u draws with %s, %u frames: submitted in %.3f ms (median, %.2f us per draw), finished in %.3f ms (median; mean %.3f, min %.3f, max %.3f)",
+		    testDriverName(D), count, scenario == 0 ? "one material" : "a material each", frames, submitMedian, submitMedian * 1000.0 / (double)count,
+		    median, mean, times.front(), times.back());
+		std::cout << "  " << line << std::endl;
+		text += line + "\n";
+	}
+	IDriver::CProgramStats stats;
+	std::string programs;
+	if (drv->getProgramStats(stats))
+		programs = "  programs: " + formatProgramStats(stats);
+	std::cout << programs << std::endl;
+	saveText(text + programs + "\n", toString("%s_draw_cost.txt", testDriverName(D)));
+	EXPECT_FALSE(isUniform(picture));
+	checkProgramStats(drv, statsBefore, "drawCost");
+}
+
+// ***************************************************************************
+// Occlusion queries: what the lens flares use
+
+/// The visible count of a query once its result is there (a few frames at most)
+bool waitQuery(IDriver *drv, IOcclusionQuery *query, uint &visible)
+{
+	for (uint i = 0; i < 1000; ++i)
+	{
+		IOcclusionQuery::TOcclusionType type = query->getOcclusionType();
+		if (type != IOcclusionQuery::NotAvailable)
+		{
+			visible = query->getVisibleCount();
+			return true;
+		}
+		drv->flush();
+		nlSleep(1);
+	}
+	return false;
+}
+
+template <TTestDriver D>
+void testOcclusionQuery(CDriverIT<D> &)
+{
+	IDriver *drv = CDriverIT<D>::s_Driver->driver();
+	if (!drv->supportOcclusionQuery())
+		GTEST_SKIP() << "the driver has no occlusion queries";
+	// an occluder in front, a small rectangle behind it and one beside it
+	CVertexBuffer occluderVb, hiddenVb, shownVb;
+	CIndexBuffer occluderIb, hiddenIb, shownIb;
+	buildRect(occluderVb, occluderIb, -0.6f, -0.6f, 0.6f, 0.6f, -1.f, 1, 0);
+	buildRect(hiddenVb, hiddenIb, -0.2f, -0.2f, 0.2f, 0.2f, 1.f, 1, 0);
+	buildRect(shownVb, shownIb, 0.7f, 0.7f, 0.9f, 0.9f, 1.f, 1, 0);
+	CMaterial occluder, probe;
+	occluder.initUnlit();
+	occluder.setDoubleSided(true);
+	occluder.setColor(CRGBA(100, 100, 100));
+	// a probe as the flares draw it: no colour, no depth written, depth tested
+	probe.initUnlit();
+	probe.setDoubleSided(true);
+	probe.setColor(CRGBA::White);
+	probe.setZWrite(false);
+	IOcclusionQuery *hidden = drv->createOcclusionQuery();
+	IOcclusionQuery *shown = drv->createOcclusionQuery();
+	ASSERT_TRUE(hidden != nullptr && shown != nullptr);
+	for (uint frame = 0; frame < 3; ++frame)
+	{
+		beginFrame(drv);
+		setupFrontView(drv, s_Size, s_Size);
+		drawMesh(drv, occluderVb, occluderIb, occluder);
+		drv->setColorMask(false, false, false, false);
+		hidden->begin();
+		drawMesh(drv, hiddenVb, hiddenIb, probe);
+		hidden->end();
+		shown->begin();
+		drawMesh(drv, shownVb, shownIb, probe);
+		shown->end();
+		drv->setColorMask(true, true, true, true);
+		CBitmap picture;
+		endFrame(drv, picture);
+		uint hiddenCount = 0, shownCount = 0;
+		ASSERT_TRUE(waitQuery(drv, hidden, hiddenCount)) << "no result of the query of the hidden rectangle";
+		ASSERT_TRUE(waitQuery(drv, shown, shownCount)) << "no result of the query of the visible rectangle";
+		EXPECT_EQ(hidden->getOcclusionType(), IOcclusionQuery::Occluded) << "frame " << frame;
+		EXPECT_EQ(hiddenCount, 0u) << "frame " << frame;
+		EXPECT_EQ(shown->getOcclusionType(), IOcclusionQuery::NotOccluded) << "frame " << frame;
+		// 0.1 x 0.1 of a 2 x 2 view of 128 x 128: about 164 samples (a query of "any sample" says 1)
+		EXPECT_GT(shownCount, 0u) << "frame " << frame;
+		if (frame == 0)
+			std::cout << "  visible samples: hidden " << hiddenCount << ", shown " << shownCount << std::endl;
+	}
+	drv->deleteOcclusionQuery(hidden);
+	drv->deleteOcclusionQuery(shown);
+}
+
+// ***************************************************************************
+// Tests in a process of their own
+
+#ifdef NL_OS_WINDOWS
+/** Runs one test in a process of its own, with the tests of the other drivers out of its way: the vertex
+ * programs of the engine (the wind tree's among them) are static and belong to the first driver that compiles
+ * them. Returns RunHere when this is that process, RanElsewhere or SkippedElsewhere when the test ran in its own. */
+enum TOwnProcess
+{
+	RunHere,
+	RanElsewhere,
+	SkippedElsewhere
+};
+
+TOwnProcess runInOwnProcess(const char *suite, const char *test)
+{
+	char value[8];
+	if (GetEnvironmentVariableA("NL_3D_DRIVER_IT_OWN_PROCESS", value, sizeof(value)) > 0)
+		return RunHere;
+	char exe[MAX_PATH];
+	GetModuleFileNameA(nullptr, exe, MAX_PATH);
+	std::string command = toString("\"\"%s\" --gtest_filter=%s.%s\"", exe, suite, test);
+	SetEnvironmentVariableA("NL_3D_DRIVER_IT_OWN_PROCESS", "1");
+	FILE *child = _popen(command.c_str(), "r");
+	SetEnvironmentVariableA("NL_3D_DRIVER_IT_OWN_PROCESS", nullptr);
+	if (!child)
+	{
+		ADD_FAILURE() << "the process of " << suite << "." << test << " cannot be started";
+		return RanElsewhere;
+	}
+	std::string output;
+	char buffer[512];
+	while (fgets(buffer, sizeof(buffer), child))
+		output += buffer;
+	const int code = _pclose(child);
+	std::cout << output;
+	if (output.find("[  SKIPPED ]") != std::string::npos && code == 0)
+		return SkippedElsewhere;
+	EXPECT_EQ(code, 0) << suite << "." << test << " failed in its own process";
+	return RanElsewhere;
+}
+#endif
+
+// ***************************************************************************
+// A texture as render target, then drawn
+
+/// Draws into a texture target, then the target full screen; name says what came before, for the pictures
+void checkRenderTarget(IDriver *drv, TTestDriver d, const char *name)
+{
+	// a frame buffer object target, as the render target manager of the engine makes them
+	CSmartPtr<CTextureOffscreen> target = new CTextureOffscreen();
+	target->setRenderTarget(true);
+	target->setReleasable(false);
+	target->resize(64, 64);
+	target->setFilterMode(ITexture::Nearest, ITexture::NearestMipMapOff);
+	target->setWrapS(ITexture::Clamp);
+	target->setWrapT(ITexture::Clamp);
+	EXPECT_TRUE(drv->setupTexture(*target));
+
+	CVertexBuffer upperVb, quadVb;
+	CIndexBuffer upperIb, quadIb;
+	buildRect(upperVb, upperIb, -1.f, 0.f, 1.f, 1.f, 0.f, 1, 0);
+	buildRect(quadVb, quadIb, -1.f, -1.f, 1.f, 1.f, 0.f, 1, TestVertexUV0);
+	CMaterial colour, textured;
+	colour.initUnlit();
+	colour.setDoubleSided(true);
+	colour.setColor(CRGBA(40, 200, 90));
+	textured.initUnlit();
+	textured.setDoubleSided(true);
+	textured.setTexture(0, target);
+
+	CBitmap picture;
+	for (uint frame = 0; frame < 2; ++frame)
+	{
+		const bool set = drv->setRenderTarget(target, 0, 0, 64, 64);
+		EXPECT_TRUE(set) << "no render target";
+		if (!set)
+			return;
+		drv->clear2D(CRGBA(200, 30, 160));
+		drv->clearZBuffer();
+		setupFrontView(drv, 64, 64);
+		drawMesh(drv, upperVb, upperIb, colour);
+		CBitmap targetPicture;
+		drv->getBuffer(targetPicture);
+		if (frame == 1)
+			savePicture(targetPicture, toString("%s_%s_itself.tga", testDriverName(d), name));
+		drv->setRenderTarget(nullptr);
+		beginFrame(drv);
+		setupFrontView(drv, s_Size, s_Size);
+		drawMesh(drv, quadVb, quadIb, textured);
+		endFrame(drv, picture);
+	}
+	savePicture(picture, toString("%s_%s.tga", testDriverName(d), name));
+	// the target was drawn with its upper half green and lower half magenta, then shown full screen: which half
+	// comes on top depends on where the driver has the first row of a render target (textureCoordinateAlternativeMode)
+	const CRGBA upper = pixelAt(picture, s_Size / 2, s_Size / 4);
+	const CRGBA lower = pixelAt(picture, s_Size / 2, (s_Size * 3) / 4);
+	const CRGBA green(40, 200, 90), magenta(200, 30, 160);
+	const bool upright = nearColor(upper, green, 4) && nearColor(lower, magenta, 4);
+	const bool flipped = nearColor(upper, magenta, 4) && nearColor(lower, green, 4);
+	std::cout << "  the render target shows " << (upright ? "upright" : (flipped ? "upside down" : "neither way")) << " through texture coordinates from the top, alternative mode "
+	          << (drv->textureCoordinateAlternativeMode() ? "on" : "off") << std::endl;
+	EXPECT_TRUE(upright || flipped) << "upper " << upper.toString() << ", lower " << lower.toString();
+}
+
+template <TTestDriver D>
+void testRenderTarget(CDriverIT<D> &)
+{
+	checkRenderTarget(CDriverIT<D>::s_Driver->driver(), D, "render_target");
+}
+
+// ***************************************************************************
+// Render targets made, drawn into and released: the frame buffer objects and the depth and stencil render buffers
+// made for them go with them. The legacy OpenGL driver kept the frame buffer object of every target it released
+
+#ifdef NL_OS_WINDOWS
+typedef unsigned char(APIENTRY *TGlIsName)(unsigned name);
+
+/// glIsFramebuffer and glIsRenderbuffer of the context of a driver; false when it has none
+bool glNameQueries(TTestDriver d, TGlIsName &isFramebuffer, TGlIsName &isRenderbuffer)
+{
+	isFramebuffer = nullptr;
+	isRenderbuffer = nullptr;
+	if (d == TestDriverOpenGlEs3)
+	{
+		HMODULE gles = GetModuleHandleA("libGLESv2.dll");
+		if (gles)
+		{
+			isFramebuffer = (TGlIsName)GetProcAddress(gles, "glIsFramebuffer");
+			isRenderbuffer = (TGlIsName)GetProcAddress(gles, "glIsRenderbuffer");
+		}
+	}
+	else if (d == TestDriverOpenGl || d == TestDriverOpenGl3)
+	{
+		typedef PROC(WINAPI * TWglGetProcAddress)(LPCSTR name);
+		HMODULE gl = GetModuleHandleA("opengl32.dll");
+		TWglGetProcAddress getProc = gl ? (TWglGetProcAddress)GetProcAddress(gl, "wglGetProcAddress") : nullptr;
+		if (getProc)
+		{
+			// (the legacy driver makes them through EXT_framebuffer_object)
+			isFramebuffer = (TGlIsName)getProc("glIsFramebuffer");
+			if (!isFramebuffer)
+				isFramebuffer = (TGlIsName)getProc("glIsFramebufferEXT");
+			isRenderbuffer = (TGlIsName)getProc("glIsRenderbuffer");
+			if (!isRenderbuffer)
+				isRenderbuffer = (TGlIsName)getProc("glIsRenderbufferEXT");
+		}
+	}
+	return isFramebuffer && isRenderbuffer;
+}
+
+/// How many of the names below 4096 are objects of the kind the query asks for, in the current context
+uint countGlNames(TGlIsName is)
+{
+	uint count = 0;
+	for (unsigned name = 1; name < 4096; ++name)
+	{
+		if (is(name))
+			++count;
+	}
+	return count;
+}
+#endif
+
+template <TTestDriver D>
+void testRenderTargetsReleased(CDriverIT<D> &)
+{
+#ifndef NL_OS_WINDOWS
+	GTEST_SKIP() << "the names of the GL objects are asked through the functions of opengl32 or libGLESv2 (Windows only)";
+#else
+	if (D == TestDriverDirect3d)
+		GTEST_SKIP() << "the Direct3D driver draws into a render target without frame buffer objects";
+	TGlIsName isFramebuffer, isRenderbuffer;
+	if (!glNameQueries(D, isFramebuffer, isRenderbuffer))
+		GTEST_SKIP() << "the context has no glIsFramebuffer or no glIsRenderbuffer";
+	IDriver *drv = CDriverIT<D>::s_Driver->driver();
+	drv->activate();
+	const uint framebuffers = countGlNames(isFramebuffer);
+	const uint renderbuffers = countGlNames(isRenderbuffer);
+
+	CVertexBuffer vb;
+	CIndexBuffer ib;
+	buildRect(vb, ib, -1.f, 0.f, 1.f, 1.f, 0.f, 1, 0);
+	CMaterial colour;
+	colour.initUnlit();
+	colour.setDoubleSided(true);
+	colour.setColor(CRGBA(40, 200, 90));
+	// targets of three sizes, each size with depth and stencil render buffers of its own while a target of it lives
+	for (uint k = 0; k < 9; ++k)
+	{
+		const uint32 size = 32 + 16 * (k % 3);
+		CSmartPtr<CTextureOffscreen> target = new CTextureOffscreen();
+		target->setRenderTarget(true);
+		target->setReleasable(false);
+		target->resize(size, size);
+		target->setFilterMode(ITexture::Nearest, ITexture::NearestMipMapOff);
+		target->setWrapS(ITexture::Clamp);
+		target->setWrapT(ITexture::Clamp);
+		ASSERT_TRUE(drv->setupTexture(*target));
+		ASSERT_TRUE(drv->setRenderTarget(target, 0, 0, size, size)) << "no render target of " << size << " pixels";
+		drv->clear2D(CRGBA(200, 30, 160));
+		drv->clearZBuffer();
+		setupFrontView(drv, size, size);
+		drawMesh(drv, vb, ib, colour);
+		drv->setRenderTarget(nullptr);
+		if (k == 0)
+		{
+			// while it lives, the target has a frame buffer object and depth and stencil render buffers
+			EXPECT_EQ(framebuffers + 1, countGlNames(isFramebuffer)) << "the target drew without a frame buffer object of its own";
+			EXPECT_LT(renderbuffers, countGlNames(isRenderbuffer)) << "the target drew without depth and stencil render buffers";
+		}
+	}
+	std::cout << "  frame buffer objects " << framebuffers << " before the targets, " << countGlNames(isFramebuffer) << " after; render buffers "
+	          << renderbuffers << " before, " << countGlNames(isRenderbuffer) << " after" << std::endl;
+	EXPECT_EQ(framebuffers, countGlNames(isFramebuffer)) << "the frame buffer objects of released render targets stay";
+	EXPECT_EQ(renderbuffers, countGlNames(isRenderbuffer)) << "the render buffers of released render targets stay";
+#endif
+}
+
+// ***************************************************************************
+// Drawing after a specular material and then a material of one lightmap. The Direct3D driver drew wrong after this
+// sequence (unlit colours far too dark and with another alpha, nothing at all into a render target), until other
+// materials had been drawn: the lightmap effect, validated over the state the specular material left, had no technique
+// and no state manager, and set the device behind the state cache (cube_reflect_stage0 before lightmap_1 did the same).
+// The material cases run this sequence too, before the tests after them.
+
+template <TTestDriver D>
+void testStateAfterLightmap(CDriverIT<D> &)
+{
+	IDriver *drv = CDriverIT<D>::s_Driver->driver();
+	const char *sequence[] = { "specular_shader", "lightmap_1" };
+	for (uint s = 0; s < 2; ++s)
+		for (uint c = 0; c < sizeof(s_MaterialCases) / sizeof(s_MaterialCases[0]); ++c)
+			if (strcmp(s_MaterialCases[c].Name, sequence[s]) == 0)
+			{
+				CBitmap before;
+				renderMaterialCase(drv, s_MaterialCases[c], before);
+			}
+	// an unlit rectangle of one colour
+	CVertexBuffer vb;
+	CIndexBuffer ib;
+	buildRect(vb, ib, -0.5f, -0.5f, 0.5f, 0.5f, 0.f, 1, 0);
+	CMaterial colour;
+	colour.initUnlit();
+	colour.setDoubleSided(true);
+	colour.setColor(CRGBA(220, 20, 20));
+	beginFrame(drv);
+	setupFrontView(drv, s_Size, s_Size);
+	drawMesh(drv, vb, ib, colour);
+	CBitmap picture;
+	endFrame(drv, picture);
+	savePicture(picture, toString("%s_after_lightmap.tga", testDriverName(D)));
+	const CRGBA middle = pixelAt(picture, s_Size / 2, s_Size / 2);
+	std::cout << "  an unlit rectangle after a specular and a lightmap material: " << middle.toString() << std::endl;
+	EXPECT_TRUE(nearColor(middle, CRGBA(220, 20, 20), 3)) << middle.toString();
+	// and into a render target
+	checkRenderTarget(drv, D, "render_target_after_lightmap");
+}
+
+// The lights that setLights gives to be lit per pixel are lights of the light table mode: the user lights that are set
+// up after it, with the mode left, are lit as they were before it
+template <TTestDriver D>
+void testStateAfterLightTable(CDriverIT<D> &)
+{
+	IDriver *drv = CDriverIT<D>::s_Driver->driver();
+	const CMaterialCase *lit = nullptr, *table = nullptr;
+	for (uint c = 0; c < s_NumMaterialCases; ++c)
+	{
+		if (strcmp(s_MaterialCases[c].Name, "lit_all_specular") == 0)
+			lit = &s_MaterialCases[c];
+		if (strcmp(s_MaterialCases[c].Name, "table_lights_pixel") == 0)
+			table = &s_MaterialCases[c];
+	}
+	ASSERT_TRUE(lit && table);
+	CBitmap before, between, after;
+	renderMaterialCase(drv, *lit, before);
+	renderMaterialCase(drv, *table, between);
+	renderMaterialCase(drv, *lit, after);
+	savePicture(after, toString("%s_lit_after_light_table.tga", testDriverName(D)));
+	const int difference = differenceOverShare(before, after, 0.0);
+	std::cout << "  " << lit->Name << " after " << table->Name << " differs from it before by " << difference << std::endl;
+	EXPECT_EQ(difference, 0) << lit->Name << " is lit otherwise after the lights of a light table were lit per pixel";
+}
+
+// ***************************************************************************
+// Compressed textures (DXTC): a block of one colour each
+
+/// A 4x4 texture of one block of the given compressed format, of the colour c (RGB 565) and alpha a
+CSmartPtr<ITexture> makeCompressed(CBitmap::TType type, uint16 c565, uint8 alpha)
+{
+	std::vector<uint8> block;
+	if (type == CBitmap::DXTC3)
+	{
+		// explicit alpha, 4 bits per pixel
+		const uint8 a4 = (uint8)((alpha >> 4) | (alpha & 0xf0));
+		for (uint i = 0; i < 8; ++i)
+			block.push_back(a4);
+	}
+	else if (type == CBitmap::DXTC5)
+	{
+		// interpolated alpha: both ends the alpha, every index 0
+		block.push_back(alpha);
+		block.push_back(alpha);
+		for (uint i = 0; i < 6; ++i)
+			block.push_back(0);
+	}
+	// colour block: both ends the colour, every index 0
+	block.push_back((uint8)(c565 & 0xff));
+	block.push_back((uint8)(c565 >> 8));
+	block.push_back((uint8)(c565 & 0xff));
+	block.push_back((uint8)(c565 >> 8));
+	for (uint i = 0; i < 4; ++i)
+		block.push_back(0);
+	uint8 *data = new uint8[block.size()];
+	memcpy(data, &block[0], block.size());
+	CTextureMem *texture = new CTextureMem(data, (uint32)block.size(), true, false, 4, 4, type);
+	texture->setFilterMode(ITexture::Nearest, ITexture::NearestMipMapOff);
+	return texture;
+}
+
+template <TTestDriver D>
+void testCompressedTextures(CDriverIT<D> &)
+{
+	IDriver *drv = CDriverIT<D>::s_Driver->driver();
+	struct CCase
+	{
+		const char *Name;
+		CBitmap::TType Type;
+	};
+	const CCase cases[3] = { { "DXTC1", CBitmap::DXTC1 }, { "DXTC3", CBitmap::DXTC3 }, { "DXTC5", CBitmap::DXTC5 } };
+	// RGB 565 of (255, 130, 0): 0xfc00 | (32 << 5) = 0xfc00 | 0x0400
+	const uint16 orange565 = (31 << 11) | (32 << 5) | 0;
+	const CRGBA orange(255, 130, 0);
+	CVertexBuffer vb;
+	CIndexBuffer ib;
+	buildRect(vb, ib, -1.f, -1.f, 1.f, 1.f, 0.f, 1, TestVertexUV0);
+	for (uint c = 0; c < 3; ++c)
+	{
+		CMaterial mat;
+		mat.initUnlit();
+		mat.setDoubleSided(true);
+		CSmartPtr<ITexture> texture = makeCompressed(cases[c].Type, orange565, 255);
+		mat.setTexture(0, texture);
+		CBitmap picture;
+		for (uint frame = 0; frame < 2; ++frame)
+		{
+			beginFrame(drv);
+			setupFrontView(drv, s_Size, s_Size);
+			drawMesh(drv, vb, ib, mat);
+			endFrame(drv, picture);
+		}
+		const CRGBA middle = pixelAt(picture, s_Size / 2, s_Size / 2);
+		EXPECT_TRUE(nearColor(middle, orange, 8)) << cases[c].Name << ": " << middle.toString();
+	}
+}
+
+// ***************************************************************************
+// Depth read back, scissor, stencil and depth bias
+
+template <TTestDriver D>
+void testStates(CDriverIT<D> &)
+{
+	IDriver *drv = CDriverIT<D>::s_Driver->driver();
+	CVertexBuffer fullVb, smallVb;
+	CIndexBuffer fullIb, smallIb;
+	buildRect(fullVb, fullIb, -1.f, -1.f, 1.f, 1.f, 0.f, 1, 0);
+	buildRect(smallVb, smallIb, -0.5f, -0.5f, 0.5f, 0.5f, 0.f, 1, 0);
+	CMaterial red, blue;
+	red.initUnlit();
+	red.setDoubleSided(true);
+	red.setColor(CRGBA(220, 20, 20));
+	blue.initUnlit();
+	blue.setDoubleSided(true);
+	blue.setColor(CRGBA(20, 20, 220));
+
+	// depth: the rectangle at y = 0 is half way from the near plane (1) to the far one (10)... in a depth
+	// buffer, about 4/9 of the way; the background at 1
+	{
+		beginFrame(drv);
+		setupFrontView(drv, s_Size, s_Size);
+		drawMesh(drv, smallVb, smallIb, red);
+		std::vector<float> depth;
+		drv->getZBuffer(depth);
+		CBitmap picture;
+		endFrame(drv, picture);
+		if ((D == TestDriverOpenGlEs3 || D == TestDriverDirect3d) && depth.empty())
+		{
+			// OpenGL ES 3.0 has no glReadPixels of the depth buffer, the Direct3D driver reads none back
+			std::cout << "  the driver reads back no depth buffer" << std::endl;
+		}
+		else
+		{
+			ASSERT_EQ(depth.size(), (size_t)s_Size * s_Size);
+			const float middle = depth[(s_Size / 2) * s_Size + s_Size / 2];
+			const float corner = depth[2 * s_Size + 2];
+			EXPECT_NEAR(middle, 4.f / 9.f, 0.02f);
+			EXPECT_NEAR(corner, 1.f, 0.001f);
+		}
+	}
+
+	// scissor: only the middle quarter of the full rectangle is drawn
+	{
+		beginFrame(drv);
+		setupFrontView(drv, s_Size, s_Size);
+		CScissor scissor;
+		scissor.init(0.25f, 0.25f, 0.5f, 0.5f);
+		drv->setupScissor(scissor);
+		drawMesh(drv, fullVb, fullIb, red);
+		scissor.initFullScreen();
+		drv->setupScissor(scissor);
+		CBitmap picture;
+		endFrame(drv, picture);
+		savePicture(picture, toString("%s_scissor.tga", testDriverName(D)));
+		EXPECT_TRUE(nearColor(pixelAt(picture, s_Size / 2, s_Size / 2), CRGBA(220, 20, 20), 3));
+		EXPECT_TRUE(nearColor(pixelAt(picture, 4, 4), s_Background, 3));
+		EXPECT_TRUE(nearColor(pixelAt(picture, s_Size / 2, 4), s_Background, 3));
+	}
+
+	// stencil: the small rectangle writes 1, the full one is drawn where the stencil is 1
+	{
+		beginFrame(drv);
+		setupFrontView(drv, s_Size, s_Size);
+		drv->enableStencilTest(true);
+		drv->stencilFunc(IDriver::always, 1, 0xff);
+		drv->stencilOp(IDriver::keep, IDriver::keep, IDriver::replace);
+		drv->stencilMask(0xff);
+		drv->setColorMask(false, false, false, false);
+		drawMesh(drv, smallVb, smallIb, red);
+		drv->setColorMask(true, true, true, true);
+		drv->stencilFunc(IDriver::equal, 1, 0xff);
+		drv->stencilOp(IDriver::keep, IDriver::keep, IDriver::keep);
+		blue.setZFunc(CMaterial::always);
+		drawMesh(drv, fullVb, fullIb, blue);
+		blue.setZFunc(CMaterial::lessequal);
+		drv->enableStencilTest(false);
+		CBitmap picture;
+		endFrame(drv, picture);
+		savePicture(picture, toString("%s_stencil.tga", testDriverName(D)));
+		EXPECT_TRUE(nearColor(pixelAt(picture, s_Size / 2, s_Size / 2), CRGBA(20, 20, 220), 3));
+		EXPECT_TRUE(nearColor(pixelAt(picture, 4, 4), s_Background, 3));
+	}
+
+	// depth bias: two rectangles in one plane, the second drawn with a bias towards the eye wins, then the
+	// first wins over a second drawn with a bias away
+	for (uint pass = 0; pass < 2; ++pass)
+	{
+		beginFrame(drv);
+		setupFrontView(drv, s_Size, s_Size);
+		drawMesh(drv, fullVb, fullIb, red);
+		blue.setZBias(pass == 0 ? -0.05f : 0.05f);
+		drawMesh(drv, smallVb, smallIb, blue);
+		blue.setZBias(0.f);
+		CBitmap picture;
+		endFrame(drv, picture);
+		const CRGBA middle = pixelAt(picture, s_Size / 2, s_Size / 2);
+		if (pass == 0)
+			EXPECT_TRUE(nearColor(middle, CRGBA(20, 20, 220), 3)) << "bias towards the eye: " << middle.toString();
+		else
+			EXPECT_TRUE(nearColor(middle, CRGBA(220, 20, 20), 3)) << "bias away from the eye: " << middle.toString();
+	}
+}
+
+// ***************************************************************************
+// Vertex buffers written every frame, in each usage
+
+template <TTestDriver D>
+void testStreamedVertices(CDriverIT<D> &)
+{
+	IDriver *drv = CDriverIT<D>::s_Driver->driver();
+	const CVertexBuffer::TBufferUsage usages[5] = { CVertexBuffer::SmallStream, CVertexBuffer::FullStream, CVertexBuffer::FullRewrite,
+		CVertexBuffer::PartialWrite, CVertexBuffer::UnsynchronizedWrite };
+	const char *names[5] = { "SmallStream", "FullStream", "FullRewrite", "PartialWrite", "UnsynchronizedWrite" };
+	CMaterial mat;
+	mat.initUnlit();
+	mat.setDoubleSided(true);
+	for (uint u = 0; u < 5; ++u)
+	{
+		// each frame 64 rectangles, each with new vertices and a colour of the frame
+		CBitmap picture;
+		for (uint frame = 0; frame < 6; ++frame)
+		{
+			beginFrame(drv);
+			setupFrontView(drv, s_Size, s_Size);
+			const CRGBA colour((uint8)(40 * frame), (uint8)(250 - 30 * frame), 120);
+			std::vector<CVertexBuffer> vbs(8);
+			std::vector<CIndexBuffer> ibs(8);
+			for (uint i = 0; i < 8; ++i)
+			{
+				const float x0 = -1.f + 0.25f * (float)i;
+				buildRect(vbs[i], ibs[i], x0, -1.f, x0 + 0.25f, 1.f, 0.f, 2, TestVertexColor, colour, colour, usages[u]);
+				drawMesh(drv, vbs[i], ibs[i], mat);
+			}
+			endFrame(drv, picture);
+			for (uint i = 0; i < 8; ++i)
+			{
+				const CRGBA p = pixelAt(picture, (uint)((float)s_Size * (0.0625f + 0.125f * (float)i)), s_Size / 2);
+				EXPECT_TRUE(nearColor(p, colour, 3)) << names[u] << ", frame " << frame << ", rectangle " << i << ": " << p.toString();
+			}
+		}
+	}
+}
+
+// ***************************************************************************
+// The raw draws from a start that is not 0: the start is the first vertex the call draws from
+
+/// Eight cells side by side, each with the primitives of one kind in a colour of its own; two of them are drawn, from
+/// the vertex of a cell that is not the first, and these two and no other must show. The cells are placed so that a
+/// driver that took the start for a number of primitives would draw two other cells of the same buffer.
+void checkRawStart(IDriver *drv, const char *driver)
+{
+	struct CKind
+	{
+		const char *Name;
+		uint Vertices;
+		uint First;
+	};
+	const CKind kinds[4] = { { "points", 1, 2 }, { "lines", 2, 2 }, { "triangles", 3, 2 }, { "quads", 4, 1 } };
+	const CVertexBuffer::TBufferUsage usages[3] = { CVertexBuffer::Immutable, CVertexBuffer::SmallStream, CVertexBuffer::FullStream };
+	const char *usageNames[3] = { "Immutable", "SmallStream", "FullStream" };
+	const uint cells = 8, cellPixels = s_Size / cells, drawn = 2;
+	CMaterial mat;
+	mat.initUnlit();
+	mat.setDoubleSided(true);
+	for (uint u = 0; u < 3; ++u)
+	{
+		for (uint k = 0; k < 4; ++k)
+		{
+			const CKind &kind = kinds[k];
+			CVertexBuffer vb;
+			vb.setVertexFormat(CVertexBuffer::PositionFlag | CVertexBuffer::PrimaryColorFlag);
+			vb.setBufferUsage(usages[u], false);
+			vb.setNumVertices(cells * kind.Vertices);
+			std::vector<CRGBA> colours;
+			{
+				CVertexBufferReadWrite vba;
+				vb.lock(vba);
+				for (uint cell = 0; cell < cells; ++cell)
+				{
+					const CRGBA colour((uint8)(60 + 25 * cell), (uint8)(250 - 25 * cell), (cell & 1) ? 220 : 90);
+					colours.push_back(colour);
+					// the cell in the view, which shows x and z from -1 to 1: its edges two pixels inside, and the centre
+					// of its middle pixel
+					const float pixel = 2.f / (float)s_Size;
+					const float x0 = -1.f + pixel * (float)(cell * cellPixels + 2), x1 = -1.f + pixel * (float)((cell + 1) * cellPixels - 2);
+					const float xm = -1.f + pixel * ((float)(cell * cellPixels + cellPixels / 2) + 0.5f);
+					const float zm = 1.f - pixel * ((float)(s_Size / 2) + 0.5f);
+					CVector v[4];
+					switch (k)
+					{
+					case 0:
+						v[0].set(xm, 0.f, zm);
+						break;
+					case 1:
+						v[0].set(xm, 0.f, -0.5f);
+						v[1].set(xm, 0.f, 0.5f);
+						break;
+					case 2:
+						v[0].set(x0, 0.f, -0.5f);
+						v[1].set(x1, 0.f, -0.5f);
+						v[2].set(xm, 0.f, 0.5f);
+						break;
+					default:
+						v[0].set(x0, 0.f, -0.5f);
+						v[1].set(x1, 0.f, -0.5f);
+						v[2].set(x1, 0.f, 0.5f);
+						v[3].set(x0, 0.f, 0.5f);
+						break;
+					}
+					for (uint i = 0; i < kind.Vertices; ++i)
+					{
+						vba.setVertexCoord(cell * kind.Vertices + i, v[i]);
+						vba.setColor(cell * kind.Vertices + i, colour);
+					}
+				}
+			}
+			CBitmap picture;
+			beginFrame(drv);
+			setupFrontView(drv, s_Size, s_Size);
+			drv->activeVertexBuffer(vb);
+			const uint32 start = kind.First * kind.Vertices;
+			CPrimitiveProfile before, beforeOut, after, afterOut;
+			drv->profileRenderedPrimitives(before, beforeOut);
+			bool rendered = false;
+			switch (k)
+			{
+			case 0:
+				rendered = drv->renderRawPoints(mat, start, drawn);
+				break;
+			case 1:
+				rendered = drv->renderRawLines(mat, start, drawn);
+				break;
+			case 2:
+				rendered = drv->renderRawTriangles(mat, start, drawn);
+				break;
+			default:
+				rendered = drv->renderRawQuads(mat, start, drawn);
+				break;
+			}
+			EXPECT_TRUE(rendered) << driver << ", " << usageNames[u] << ", " << kind.Name;
+			// the profile of the driver counts what a raw draw is given (the quads are counted as quads by the OpenGL
+			// drivers and as two triangles each by the Direct3D driver: not compared)
+			drv->profileRenderedPrimitives(after, afterOut);
+			const uint counted[3] = { after.NPoints - before.NPoints, after.NLines - before.NLines, after.NTriangles - before.NTriangles };
+			for (uint c = 0; c < 3 && k < 3; ++c)
+				EXPECT_EQ(c == k ? drawn : 0u, counted[c])
+				    << driver << ", " << usageNames[u] << ": the profile counts " << counted[c] << " " << kinds[c].Name << " for a draw of " << drawn << " "
+				    << kind.Name;
+			endFrame(drv, picture);
+			savePicture(picture, toString("%s_raw_start_%s_%s.tga", driver, kind.Name, usageNames[u]));
+			for (uint cell = 0; cell < cells; ++cell)
+			{
+				// the colour of the cell around its middle (a line and a point are one pixel wide: the pixels beside it too)
+				bool found = false;
+				const uint column = cell * cellPixels + cellPixels / 2;
+				// (a triangle is looked at in its lower half, where it is wide)
+				const uint row = k == 2 ? s_Size / 2 + s_Size / 8 : s_Size / 2;
+				for (uint y = row - 1; y <= row + 1; ++y)
+					for (uint x = column - 1; x <= column + 1; ++x)
+						found = found || nearColor(pixelAt(picture, x, y), colours[cell], 4);
+				const bool expected = cell >= kind.First && cell < kind.First + drawn;
+				EXPECT_EQ(expected, found) << driver << ", " << usageNames[u] << ", " << kind.Name << " from vertex " << start << ": cell " << cell
+				                           << (expected ? " is not drawn" : " is drawn") << " (" << pixelAt(picture, column, row).toString() << ")";
+			}
+		}
+	}
+}
+
+template <TTestDriver D>
+void testRawStart(CDriverIT<D> &)
+{
+	// On the driver the tests share: the Direct3D driver keeps the index buffer of its quads until it is released, and
+	// the tests after this one open and release drivers of their own meanwhile, each of which checks at its release
+	// that none of its own buffers is left
+	checkRawStart(CDriverIT<D>::s_Driver->driver(), testDriverName(D));
+}
+
+// ***************************************************************************
+// A mesh with the wind tree vertex program, in a scene (the user interface of the drivers)
+
+UDriver::TDriver userDriverType(TTestDriver driver)
+{
+	switch (driver)
+	{
+	case TestDriverOpenGl3:
+		return UDriver::OpenGl3;
+	case TestDriverDirect3d:
+		return UDriver::Direct3d;
+	case TestDriverOpenGlEs3:
+		return UDriver::OpenGlEs3;
+	default:
+		return UDriver::OpenGl;
+	}
+}
+
+/// A fan of quads around the trunk, the vertex colours weigh the three levels of the wind
+CMesh *buildWindTreeMesh()
+{
+	CMesh::CMeshBuild build;
+	// the format of the meshes the wind tree program draws (CMeshGeom::render asserts it where the model is drawn alone, as a
+	// blended one is)
+	build.VertexFlags = CVertexBuffer::PositionFlag | CVertexBuffer::NormalFlag | CVertexBuffer::TexCoord0Flag | CVertexBuffer::PrimaryColorFlag;
+	for (uint stage = 0; stage < CVertexBuffer::MaxStage; ++stage)
+		build.UVRouting[stage] = (uint8)stage;
+	const uint leaves = 8;
+	for (uint l = 0; l < leaves; ++l)
+	{
+		const float angle = 2.f * (float)Pi * (float)l / (float)leaves;
+		const CVector out(cosf(angle), sinf(angle), 0.f);
+		const CVector side(-sinf(angle), cosf(angle), 0.f);
+		const uint32 base = (uint32)build.Vertices.size();
+		build.Vertices.push_back(CVector(0.f, 0.f, 0.2f) - side * 0.1f);
+		build.Vertices.push_back(CVector(0.f, 0.f, 0.2f) + side * 0.1f);
+		build.Vertices.push_back(out * 0.9f + CVector(0.f, 0.f, 0.9f) + side * 0.3f);
+		build.Vertices.push_back(out * 0.9f + CVector(0.f, 0.f, 0.9f) - side * 0.3f);
+		const uint32 quad[2][3] = { { 0, 1, 2 }, { 0, 2, 3 } };
+		for (uint t = 0; t < 2; ++t)
+		{
+			CMesh::CFace face;
+			face.MaterialId = 0;
+			face.SmoothGroup = 0;
+			for (uint k = 0; k < 3; ++k)
+			{
+				const uint32 v = quad[t][k];
+				face.Corner[k].Vertex = (sint32)(base + v);
+				face.Corner[k].Normal = CVector(0.f, -1.f, 0.3f).normed();
+				face.Corner[k].Uvws[0] = CUVW((float)(v & 1), (float)(v >> 1), 0.f);
+				// the outer vertices move with the second and the third level
+				face.Corner[k].Color = v < 2 ? CRGBA(0, 0, 0, 255) : CRGBA(255, 255, 255, 255);
+			}
+			build.Faces.push_back(face);
+		}
+	}
+	CMaterial mat;
+	mat.initLighted();
+	mat.setDoubleSided(true);
+	mat.setDiffuse(CRGBA(60, 200, 60));
+	mat.setAmbient(CRGBA(30, 80, 30));
+	CMeshBase::CMeshBaseBuild base;
+	base.Materials.push_back(mat);
+	CMeshVPWindTree *wind = new CMeshVPWindTree();
+	for (uint level = 0; level < CMeshVPWindTree::HrcDepth; ++level)
+	{
+		wind->Frequency[level] = 0.5f + 0.5f * (float)level;
+		wind->FrequencyWindFactor[level] = 0.f;
+		wind->PowerXY[level] = 0.1f * (float)level;
+		wind->PowerZ[level] = 0.05f * (float)level;
+		wind->Bias[level] = 0.f;
+	}
+	build.MeshVertexProgram = wind;
+	CMesh *mesh = new CMesh();
+	mesh->build(base, build);
+	return mesh;
+}
+
+template <TTestDriver D>
+void testWindTree(CDriverIT<D> &)
+{
+#ifndef NL_OS_WINDOWS
+	GTEST_SKIP() << "the hidden window of the driver tests is made on Windows only";
+#else
+	const TOwnProcess own = runInOwnProcess(testing::UnitTest::GetInstance()->current_test_info()->test_suite_name(), "windTree");
+	if (own == SkippedElsewhere)
+		GTEST_SKIP() << "skipped in its own process";
+	if (own == RanElsewhere)
+		return;
+	CLogCapture log;
+	log.attach();
+	CHiddenWindow window((int)s_Size, (int)s_Size);
+	ASSERT_TRUE(window.isValid()) << window.error();
+	UDriver *drv = nullptr;
+	try
+	{
+		drv = UDriver::createDriver(0, userDriverType(D));
+	}
+	catch (const Exception &e)
+	{
+		GTEST_SKIP() << "the " << testDriverName(D) << " driver cannot be loaded: " << e.what();
+	}
+	if (!drv)
+		GTEST_SKIP() << "this build has no " << testDriverName(D) << " driver";
+	if (!drv->setDisplay(window.child(), UDriver::CMode((uint16)s_Size, (uint16)s_Size, 32, true), false, false))
+	{
+		delete drv;
+		FAIL() << "the " << testDriverName(D) << " driver has no display in the hidden window";
+	}
+	IDriver *idrv = static_cast<CDriverUser *>(drv)->getDriver();
+	{
+		typedef void (*TWindowProc)(IDriver *, HWND, UINT, WPARAM, LPARAM);
+		TWindowProc proc = (TWindowProc)idrv->getWindowProc();
+		if (proc)
+			proc(idrv, (HWND)window.child(), WM_SIZE, SIZE_RESTORED, MAKELPARAM(s_Size, s_Size));
+	}
+	const size_t logStart = log.size();
+	UScene *scene = drv->createScene(false);
+	scene->getCam().setPerspective(float(Pi / 3.0), 1.f, 0.1f, 50.f);
+	scene->getCam().lookAt(CVector(0.f, -3.f, 0.8f), CVector(0.f, 0.f, 0.6f));
+	scene->enableLightingSystem(true);
+	scene->setSunAmbient(CRGBA(60, 60, 60));
+	scene->setSunDiffuse(CRGBA(255, 255, 255));
+	scene->setSunDirection(CVector(0.3f, 1.f, -1.f).normed());
+	CShapeBank *bank = static_cast<CSceneUser *>(scene)->getScene().getShapeBank();
+	bank->add("nl_3d_driver_it_wind_tree.shape", buildWindTreeMesh());
+	UInstance tree = scene->createInstance("nl_3d_driver_it_wind_tree.shape");
+	ASSERT_FALSE(tree.empty());
+	CBitmap first, last;
+	for (uint frame = 0; frame < 30; ++frame)
+	{
+		drv->clearBuffers(s_Background);
+		scene->animate((TGlobalAnimationTime)frame * 0.1);
+		scene->render();
+		if (frame == 1)
+			drv->getBuffer(first);
+		if (frame == 29)
+			drv->getBuffer(last);
+		drv->swapBuffers();
+	}
+	const std::vector<CLogCapture::CLine> lines = log.lines(logStart);
+	const std::vector<std::string> problems = problemLines(lines);
+	saveText(formatLog(lines), toString("%s_wind_tree.txt", testDriverName(D)));
+	savePicture(first, toString("%s_wind_tree_first.tga", testDriverName(D)));
+	savePicture(last, toString("%s_wind_tree_last.tga", testDriverName(D)));
+	for (size_t i = 0; i < problems.size(); ++i)
+		std::cout << "  [" << testDriverName(D) << " wind tree] " << problems[i] << std::endl;
+	EXPECT_TRUE(problems.empty());
+	// the tree is drawn, lit green, and moves in the wind
+	uint green = 0;
+	for (uint y = 0; y < s_Size; ++y)
+		for (uint x = 0; x < s_Size; ++x)
+			green += nearColor(pixelAt(last, x, y), s_Background, 3) ? 0 : 1;
+	double mean, share;
+	compareBitmaps(first, last, 8, mean, share);
+	std::cout << "  " << green << " pixels of the tree, " << share * 100.0 << " % of the pixels changed between frames 1 and 29, the colour of the middle "
+	          << pixelAt(last, s_Size / 2, s_Size / 2).toString() << std::endl;
+	EXPECT_GT(green, 200u) << "the wind tree is not drawn";
+	EXPECT_GT(share, 0.001) << "the wind tree does not move";
+	IDriver::CProgramStats stats;
+	if (idrv->getProgramStats(stats))
+	{
+		std::cout << "  programs: " << formatProgramStats(stats) << std::endl;
+		EXPECT_TRUE(stats.CombinedPrograms);
+		EXPECT_EQ(stats.FailedDraws, 0u);
+		EXPECT_EQ(stats.UnlinkedDraws, 0u);
+	}
+
+	// the tree blended with an opacity of 128 (as the client makes a model transparent): the program gives its lit
+	// vertices the opacity of the material, so the background is seen through the leaves at the same time of the wind
+	{
+		// (after the last frame: the time of a scene does not go back)
+		const TGlobalAnimationTime time = 3.0;
+		CBitmap opaque, translucent;
+		drv->clearBuffers(s_Background);
+		scene->animate(time);
+		scene->render();
+		drv->getBuffer(opaque);
+		drv->swapBuffers();
+		UInstanceMaterial material = tree.getMaterial(0);
+		material.setBlend(true);
+		material.setBlendFunc(UInstanceMaterial::srcalpha, UInstanceMaterial::invsrcalpha);
+		material.setOpacity(128);
+		tree.setOpacity(false);
+		tree.setTransparency(true);
+		drv->clearBuffers(s_Background);
+		scene->animate(time);
+		scene->render();
+		drv->getBuffer(translucent);
+		drv->swapBuffers();
+		savePicture(translucent, toString("%s_wind_tree_translucent.tga", testDriverName(D)));
+		// the pixels of the leaves away from the background: blended, each nearer to the background than opaque (by a
+		// part of the way only where several leaves cover it, which are blended over one another)
+		uint leaves = 0, blended = 0;
+		for (uint y = 0; y < s_Size; ++y)
+		{
+			for (uint x = 0; x < s_Size; ++x)
+			{
+				const CRGBA o = pixelAt(opaque, x, y), t = pixelAt(translucent, x, y);
+				const int away = std::max(std::abs((int)o.R - (int)s_Background.R), std::max(std::abs((int)o.G - (int)s_Background.G), std::abs((int)o.B - (int)s_Background.B)));
+				if (away < 40)
+					continue;
+				++leaves;
+				const int change = std::max(std::abs((int)o.R - (int)t.R), std::max(std::abs((int)o.G - (int)t.G), std::abs((int)o.B - (int)t.B)));
+				blended += change >= 8 ? 1 : 0;
+			}
+		}
+		std::cout << "  blended with an opacity of 128: " << blended << " of " << leaves << " pixels of the leaves show the background" << std::endl;
+		EXPECT_GT(leaves, 200u);
+		EXPECT_GE(blended * 10, leaves * 9) << "the wind tree blended with an opacity of 128 is drawn opaque";
+	}
+
+	// the same scene with the bloom of the client: its blur vertex program with the driver's pixel programs
+	if (idrv->supportBloomEffect())
+	{
+		const size_t bloomLogStart = log.size();
+		CBloomEffect::getInstance().setDriver(drv);
+		CBloomEffect::getInstance().setScene(scene);
+		CBloomEffect::getInstance().init();
+		CBitmap bloomed;
+		for (uint frame = 0; frame < 4; ++frame)
+		{
+			const bool target = drv->beginDefaultRenderTarget();
+			ASSERT_TRUE(target) << "no render target for the bloom";
+			drv->clearBuffers(s_Background);
+			scene->animate((TGlobalAnimationTime)frame * 0.1);
+			scene->render();
+			CBloomEffect::getInstance().applyBloom();
+			drv->endDefaultRenderTarget(scene);
+			drv->getBuffer(bloomed);
+			drv->swapBuffers();
+		}
+		savePicture(bloomed, toString("%s_wind_tree_bloom.tga", testDriverName(D)));
+		const std::vector<std::string> bloomProblems = problemLines(log.lines(bloomLogStart));
+		for (size_t i = 0; i < bloomProblems.size(); ++i)
+			std::cout << "  [" << testDriverName(D) << " bloom] " << bloomProblems[i] << std::endl;
+		EXPECT_TRUE(bloomProblems.empty());
+		uint drawn = 0;
+		for (uint y = 0; y < s_Size; ++y)
+			for (uint x = 0; x < s_Size; ++x)
+				drawn += nearColor(pixelAt(bloomed, x, y), s_Background, 3) ? 0 : 1;
+		std::cout << "  with bloom: " << drawn << " pixels besides the background" << std::endl;
+		EXPECT_GT(drawn, 200u) << "nothing drawn with the bloom";
+		if (idrv->getProgramStats(stats))
+		{
+			std::cout << "  programs: " << formatProgramStats(stats) << std::endl;
+			EXPECT_EQ(stats.FailedDraws, 0u);
+			EXPECT_EQ(stats.UnlinkedDraws, 0u);
+			EXPECT_EQ(stats.PerMaterialDraws, 0u);
+		}
+	}
+	scene->deleteInstance(tree);
+	drv->deleteScene(scene);
+	drv->release();
+	delete drv;
+	log.detach();
+#endif
+}
+
+// ***************************************************************************
+// A flare in a scene: it fades in with the time of the flares (UScene::AnimateFlares) whatever else animate() leaves
+// out, once per flare context and frame however many renders of the frame see it
+
+/// How a frame of the flare test renders the scene, in the left and the right half of the window
+enum TFlareFrame
+{
+	FlareOneView, // one render, in flare context 0
+	FlareTwoEyes, // the left eye in flare context 0, the right eye in context 2, as the client renders a stereo frame
+	FlareOneContextTwice, // two renders in flare context 0 (the water reflection passes of an eye share its context)
+};
+
+/// A flare of a white square at the origin, which fades in over a second: its level in a frame is its intensity
+CFlareShape *buildTestFlare()
+{
+	CFlareShape *flare = new CFlareShape();
+	const uint side = 8;
+	uint8 *pixels = new uint8[side * side * 4];
+	memset(pixels, 255, side * side * 4);
+	flare->setTexture(0, new CTextureMem(pixels, side * side * 4, true, false, side, side));
+	flare->setSize(0, 0.5f);
+	flare->setPersistence(1.f);
+	flare->setMaxViewDist(100.f);
+	return flare;
+}
+
+/// One render of the scene in two parts into a half of the window, in a flare context, as the client renders an eye
+void renderFlareView(UDriver *drv, UScene *scene, uint view, uint flareContext, bool doTrav, bool keepTrav)
+{
+	CViewport viewport;
+	viewport.init(0.5f * (float)view, 0.f, 0.5f, 1.f);
+	drv->setViewport(viewport);
+	scene->setViewport(viewport);
+	scene->setFlareContext(flareContext);
+	scene->beginPartRender();
+	scene->renderPart(UScene::RenderOpaque, true, doTrav, keepTrav);
+	scene->renderPart((UScene::TRenderPart)(UScene::RenderTransparent | UScene::RenderFlare), true, doTrav, keepTrav);
+	scene->endPartRender(!keepTrav, true, keepTrav);
+}
+
+std::string flareLevels(const std::vector<uint> &levels)
+{
+	std::string text;
+	for (size_t i = 0; i < levels.size(); ++i)
+		text += toString(i ? " %u" : "%u", levels[i]);
+	return text;
+}
+
+/// A driver of the user interface and its scene, released with the test whichever way it ends
+struct CUserDriverScope
+{
+	UDriver *Driver = nullptr;
+	UScene *Scene = nullptr;
+	~CUserDriverScope()
+	{
+		if (!Driver)
+			return;
+		if (Scene)
+			Driver->deleteScene(Scene);
+		Driver->release();
+		delete Driver;
+	}
+};
+
+template <TTestDriver D>
+void testFlareFade(CDriverIT<D> &)
+{
+#ifndef NL_OS_WINDOWS
+	GTEST_SKIP() << "the hidden window of the driver tests is made on Windows only";
+#else
+	// the flares draw with a vertex buffer and materials of their own, static ones, which belong to the first driver
+	// that draws a flare in a process
+	const TOwnProcess own = runInOwnProcess(testing::UnitTest::GetInstance()->current_test_info()->test_suite_name(), "flareFade");
+	if (own == SkippedElsewhere)
+		GTEST_SKIP() << "skipped in its own process";
+	if (own == RanElsewhere)
+		return;
+	CLogCapture log;
+	log.attach();
+	CHiddenWindow window((int)(2 * s_Size), (int)s_Size);
+	ASSERT_TRUE(window.isValid()) << window.error();
+	CUserDriverScope scope;
+	try
+	{
+		scope.Driver = UDriver::createDriver(0, userDriverType(D));
+	}
+	catch (const Exception &e)
+	{
+		GTEST_SKIP() << "the " << testDriverName(D) << " driver cannot be loaded: " << e.what();
+	}
+	UDriver *drv = scope.Driver;
+	if (!drv)
+		GTEST_SKIP() << "this build has no " << testDriverName(D) << " driver";
+	ASSERT_TRUE(drv->setDisplay(window.child(), UDriver::CMode((uint16)(2 * s_Size), (uint16)s_Size, 32, true), false, false))
+	    << "the " << testDriverName(D) << " driver has no display in the hidden window";
+	IDriver *idrv = static_cast<CDriverUser *>(drv)->getDriver();
+	{
+		typedef void (*TWindowProc)(IDriver *, HWND, UINT, WPARAM, LPARAM);
+		TWindowProc proc = (TWindowProc)idrv->getWindowProc();
+		if (proc)
+			proc(idrv, (HWND)window.child(), WM_SIZE, SIZE_RESTORED, MAKELPARAM(2 * s_Size, s_Size));
+	}
+	if (!idrv->supportOcclusionQuery())
+		GTEST_SKIP() << "the driver has no occlusion queries, without which a flare is not drawn";
+	const size_t logStart = log.size();
+	scope.Scene = drv->createScene(false);
+	UScene *scene = scope.Scene;
+	scene->getCam().setPerspective(float(Pi / 3.0), 1.f, 0.1f, 50.f);
+	scene->getCam().lookAt(CVector(0.f, -5.f, 0.f), CVector(0.f, 0.f, 0.f));
+	CShapeBank *bank = static_cast<CSceneUser *>(scene)->getScene().getShapeBank();
+	bank->add("nl_3d_driver_it_flare.shape", buildTestFlare());
+
+	struct CRun
+	{
+		const char *Name;
+		TFlareFrame Frames;
+		bool DefaultCall;
+		uint32 Flags;
+		// the frames at the start that leave the flares out
+		uint LeftOut;
+	};
+	const uint32 notFlares = UScene::AnimateAll & ~(uint32)UScene::AnimateFlares;
+	const CRun runs[] = {
+		{ "animate(time), one view", FlareOneView, true, UScene::AnimateAll, 0 },
+		{ "the flares alone, one view", FlareOneView, false, UScene::AnimateFlares, 0 },
+		{ "the flares alone, two eyes", FlareTwoEyes, false, UScene::AnimateFlares, 0 },
+		{ "the flares alone, two renders of one context", FlareOneContextTwice, false, UScene::AnimateFlares, 0 },
+		{ "everything but the flares", FlareOneView, false, notFlares, 0 },
+		{ "the flares left out for 8 frames, then alone", FlareOneView, false, UScene::AnimateFlares, 8 },
+	};
+	const uint numRuns = sizeof(runs) / sizeof(runs[0]);
+	const uint numFrames = 26;
+	const double step = 0.1;
+	double time = 1.0;
+	std::vector<uint> levels[numRuns][2];
+	// a flare of its own for each run, shown in its run only: it starts out of view in every context
+	UInstance flares[numRuns];
+	for (uint r = 0; r < numRuns; ++r)
+	{
+		flares[r] = scene->createInstance("nl_3d_driver_it_flare.shape");
+		ASSERT_FALSE(flares[r].empty());
+		flares[r].hide();
+	}
+	CBitmap picture;
+	for (uint r = 0; r < numRuns; ++r)
+	{
+		const CRun &run = runs[r];
+		flares[r].show();
+		for (uint f = 0; f < numFrames; ++f)
+		{
+			time += step;
+			if (run.DefaultCall)
+				scene->animate(time);
+			else
+				scene->animate(time, f < run.LeftOut ? notFlares : run.Flags);
+			drv->setViewport(CViewport());
+			drv->clearBuffers(CRGBA::Black);
+			switch (run.Frames)
+			{
+			case FlareTwoEyes:
+				renderFlareView(drv, scene, 0, 0, true, true);
+				renderFlareView(drv, scene, 1, 2, false, false);
+				break;
+			case FlareOneContextTwice:
+				renderFlareView(drv, scene, 0, 0, true, true);
+				renderFlareView(drv, scene, 1, 0, false, false);
+				break;
+			default:
+				renderFlareView(drv, scene, 0, 0, true, false);
+				break;
+			}
+			drv->getBuffer(picture);
+			for (uint v = 0; v < 2; ++v)
+				levels[r][v].push_back(pixelAt(picture, v * s_Size + s_Size / 2, s_Size / 2).R);
+			if (r == 0 && f + 1 == numFrames)
+				savePicture(picture, toString("%s_flare.tga", testDriverName(D)));
+			drv->swapBuffers();
+		}
+		flares[r].hide();
+		std::cout << "  " << run.Name << ": " << flareLevels(levels[r][0]);
+		if (run.Frames != FlareOneView)
+			std::cout << " | " << flareLevels(levels[r][1]);
+		std::cout << std::endl;
+	}
+
+	// The call of before: no level while the first occlusion query waits for its result (two frames), then a tenth of
+	// the full level more each frame, to the full level
+	const std::vector<uint> &reference = levels[0][0];
+	const uint full = reference.back();
+	EXPECT_GT(full, 200u) << "the flare is not drawn at full intensity: " << flareLevels(reference);
+	uint firstLit = numFrames;
+	for (uint f = 0; f < numFrames && firstLit == numFrames; ++f)
+		firstLit = reference[f] ? f : numFrames;
+	EXPECT_EQ(firstLit, (uint)CFlareModel::OcclusionTestFrameDelay) << flareLevels(reference);
+	for (uint f = 1; f < numFrames; ++f)
+	{
+		EXPECT_GE(reference[f], reference[f - 1]) << "frame " << f << ": " << flareLevels(reference);
+		// at most the time since the first result: a fade that integrates more than once a frame goes beyond it
+		const double bound = (double)full * std::min(1.0, (double)(f + 1 - CFlareModel::OcclusionTestFrameDelay) * step) + 2.0;
+		EXPECT_LE((double)reference[f], bound) << "frame " << f << ": " << flareLevels(reference);
+	}
+	ASSERT_LT(firstLit + 10, numFrames) << "the flare is lit too late to fade in within the frames: " << flareLevels(reference);
+	EXPECT_EQ(reference[firstLit + 10], full) << "a fade of a second over frames of a tenth: " << flareLevels(reference);
+	// With the flares alone the flare fades in as with every kind, in every context: the frames of the two eyes and the
+	// two renders of one context each integrate the fade once
+	for (uint r = 1; r <= 3; ++r)
+	{
+		EXPECT_EQ(flareLevels(levels[r][0]), flareLevels(reference)) << runs[r].Name;
+		if (runs[r].Frames != FlareOneView)
+			EXPECT_EQ(flareLevels(levels[r][1]), flareLevels(reference)) << runs[r].Name << ", the second render";
+	}
+	// Without the flares it stays out of view
+	for (uint f = 0; f < numFrames; ++f)
+		EXPECT_EQ(levels[4][0][f], 0u) << runs[4].Name << ", frame " << f << ": " << flareLevels(levels[4][0]);
+	// Left out, it stands still at nothing; named again it fades in from there, one frame's time at a time
+	const std::vector<uint> &late = levels[5][0];
+	for (uint f = 0; f < numFrames; ++f)
+	{
+		const uint leftOut = runs[5].LeftOut;
+		const uint expected = f < leftOut ? 0u : reference[std::min(numFrames - 1, f - leftOut + firstLit)];
+		EXPECT_EQ(late[f], expected) << runs[5].Name << ", frame " << f << ": " << flareLevels(late);
+	}
+
+	const std::vector<CLogCapture::CLine> lines = log.lines(logStart);
+	const std::vector<std::string> problems = problemLines(lines);
+	saveText(formatLog(lines), toString("%s_flare.txt", testDriverName(D)));
+	for (size_t i = 0; i < problems.size(); ++i)
+		std::cout << "  [" << testDriverName(D) << " flare] " << problems[i] << std::endl;
+	EXPECT_TRUE(problems.empty());
+	for (uint r = 0; r < numRuns; ++r)
+		scene->deleteInstance(flares[r]);
+	log.detach();
+#endif
+}
+
+// ***************************************************************************
+// The other vertex programs of the engine that the driver links with its pixel programs: the landscape and the
+// vegetables (NeL vertex programs, translated by the driver) and the inserts of the GPU skinning (spliced into the
+// driver's vertex program). The per-pixel lighting of the meshes is a NeL vertex program too, which the OpenGL 3
+// driver does not take (supportPerPixelLighting); the water's programs come with pixel programs of their own. Their
+// uniforms are left as they are: this is about compiling, linking and drawing, not about the picture.
+
+} // namespace
+
+namespace NL3D {
+// the parts of the vegetable programs (vegetable_manager.cpp)
+extern const char *NL3D_FastBendProgram;
+extern const char *NL3D_BendProgramP0;
+extern const char *NL3D_BendProgramP1;
+extern const char *NL3D_LightedStartVegetableProgram;
+extern const char *NL3D_UnlitVegetableProgram;
+extern const char *NL3D_UnlitAlphaBlendVegetableProgram;
+extern const char *NL3D_CommonEndVegetableProgram;
+extern const char *NL3D_VegetableProgramFog;
+}
+
+namespace {
+
+// The program of CVegetableManager, which keeps its class to itself: the same text and the same parameter indices as
+// CVertexProgramVeget
+class CTestVegetableProgram : public CVertexProgram
+{
+public:
+	CTestVegetableProgram(uint vpType, bool fogEnabled)
+	{
+		CSource *source = new CSource();
+		source->Profile = nelvp;
+		source->DisplayName = "nelvp/Veget";
+		std::string text;
+		const bool lighted = vpType == NL3D_VEGETABLE_RDRPASS_LIGHTED || vpType == NL3D_VEGETABLE_RDRPASS_LIGHTED_2SIDED;
+		if (lighted)
+		{
+			source->DisplayName += "/Bend";
+			text = std::string(NL3D_BendProgramP0) + NL3D_BendProgramP1;
+		}
+		else
+		{
+			source->DisplayName += "/FastBend";
+			text = NL3D_FastBendProgram;
+		}
+		switch (vpType)
+		{
+		case NL3D_VEGETABLE_RDRPASS_LIGHTED:
+		case NL3D_VEGETABLE_RDRPASS_LIGHTED_2SIDED:
+			source->DisplayName += "/Lighted";
+			text += NL3D_LightedStartVegetableProgram;
+			break;
+		case NL3D_VEGETABLE_RDRPASS_UNLIT:
+		case NL3D_VEGETABLE_RDRPASS_UNLIT_2SIDED:
+			source->DisplayName += "/Unlit";
+			text += NL3D_UnlitVegetableProgram;
+			break;
+		case NL3D_VEGETABLE_RDRPASS_UNLIT_2SIDED_ZSORT:
+			source->DisplayName += "/UnlitAlphaBlend";
+			text += NL3D_UnlitAlphaBlendVegetableProgram;
+			break;
+		}
+		text += NL3D_CommonEndVegetableProgram;
+		if (fogEnabled)
+		{
+			source->DisplayName += "/Fog";
+			text += NL3D_VegetableProgramFog;
+		}
+		text += "\nEND\n";
+		source->setSource(text);
+		source->ParamIndices["modelViewProjection"] = 0;
+		source->ParamIndices["fog"] = 6;
+		source->ParamIndices["programConstants0"] = 8;
+		source->ParamIndices["directionalLight"] = 9;
+		source->ParamIndices["viewCenter"] = 10;
+		source->ParamIndices["negInvTransDist"] = 11;
+		source->ParamIndices["angleAxis"] = 16;
+		source->ParamIndices["wind"] = 17;
+		source->ParamIndices["cosCoeff0"] = 18;
+		source->ParamIndices["cosCoeff1"] = 19;
+		source->ParamIndices["cosCoeff2"] = 20;
+		source->ParamIndices["quatConstants"] = 21;
+		source->ParamIndices["piConstants"] = 22;
+		source->ParamIndices["lutSize"] = 23;
+		for (uint i = 0; i < NL3D_VEGETABLE_VP_LUT_SIZE; ++i)
+			source->ParamIndices[toString("lut[%i]", i)] = 32 + i;
+		addSource(source);
+	}
+};
+
+/// A vertex program of the engine, for the driver test
+struct CEngineProgram
+{
+	const char *Name;
+	CSmartPtr<CVertexProgram> Program;
+	bool Insert;
+	CSmartPtr<CUniformBuffer> Bones; // the skeleton block of an insert
+	CSmartPtr<CUniformBuffer> Morph; // the morph block of an insert that has one
+};
+
+/// A copy of a program of the engine: the same sources, compiled by the driver object that draws it
+CVertexProgram *copyProgram(const CVertexProgram *program)
+{
+	CVertexProgram *copy = new CVertexProgram();
+	for (size_t i = 0; i < program->getSourceNb(); ++i)
+		copy->addSource(program->getSource(i));
+	return copy;
+}
+
+/// The skeleton block of the skinning inserts with every bone the identity
+CUniformBuffer *makeIdentityBones()
+{
+	CUniformBuffer *bones = new CUniformBuffer();
+	bones->Format.Name = "NlSkeleton";
+	bones->Format.push("bones", CUniformBufferFormat::FloatVec4, NL3D_GPU_SKIN_MAX_BONES * 3);
+	bones->UsageHint = CUniformBuffer::StreamDraw;
+	bones->lock();
+	for (uint bone = 0; bone < NL3D_GPU_SKIN_MAX_BONES; ++bone)
+	{
+		bones->set(bones->Format.offset(0, bone * 3), 1.f, 0.f, 0.f, 0.f);
+		bones->set(bones->Format.offset(0, bone * 3 + 1), 0.f, 1.f, 0.f, 0.f);
+		bones->set(bones->Format.offset(0, bone * 3 + 2), 0.f, 0.f, 1.f, 0.f);
+	}
+	bones->unlock();
+	return bones;
+}
+
+/// The morph block of the skinning insert of MRM meshes: no vertex morphs, the skeleton skins, the values are floats
+/// (scales of 1)
+CUniformBuffer *makeNoMorph()
+{
+	CUniformBuffer *morph = new CUniformBuffer();
+	morph->Format.Name = "NlMorph";
+	morph->Format.push("morphThreshold", CUniformBufferFormat::SInt, 1);
+	morph->Format.push("morphAlpha", CUniformBufferFormat::Float, 1);
+	morph->Format.push("useSkeleton", CUniformBufferFormat::SInt, 1);
+	morph->Format.push("positionScale", CUniformBufferFormat::Float, 1);
+	morph->Format.push("uvScale", CUniformBufferFormat::Float, 1);
+	morph->Format.push("morphNormalScale", CUniformBufferFormat::Float, 1);
+	morph->Format.push("morphWeightScale", CUniformBufferFormat::Float, 1);
+	morph->UsageHint = CUniformBuffer::StreamDraw;
+	morph->lock();
+	morph->setSInt(morph->Format.offset(0), 0x7fffffff);
+	morph->set(morph->Format.offset(1), 1.f);
+	morph->setSInt(morph->Format.offset(2), 1);
+	for (uint i = 3; i < 7; ++i)
+		morph->set(morph->Format.offset(i), 1.f);
+	morph->unlock();
+	return morph;
+}
+
+/// Which skinning inserts makeEngineVertexPrograms gives
+enum TEngineInserts
+{
+	NoInserts,
+	EngineInserts, // the static programs and bone block of the engine, which one driver object of a process compiles (see runInOwnProcess)
+	CopiedInserts // copies of them with blocks of their own (identity bones, no morph), which any driver object compiles
+};
+
+/** The vertex programs of the engine that a driver has: landscape and vegetables (NeL vertex programs), and the
+ * skinning inserts as inserts says */
+std::vector<CEngineProgram> makeEngineVertexPrograms(IDriver *drv, TEngineInserts inserts)
+{
+	std::vector<CEngineProgram> programs;
+	if (drv->supportVertexProgram(IProgram::nelvp))
+	{
+		CEngineProgram p;
+		p.Insert = false;
+		p.Name = "landscape far 0";
+		p.Program = new CVertexProgramLandscape(CLandscapeVBAllocator::Far0);
+		programs.push_back(p);
+		p.Name = "landscape far 1";
+		p.Program = new CVertexProgramLandscape(CLandscapeVBAllocator::Far1);
+		programs.push_back(p);
+		p.Name = "landscape tile";
+		p.Program = new CVertexProgramLandscape(CLandscapeVBAllocator::Tile);
+		programs.push_back(p);
+		p.Name = "landscape tile with lightmap";
+		p.Program = new CVertexProgramLandscape(CLandscapeVBAllocator::Tile, true);
+		programs.push_back(p);
+		p.Name = "vegetable, lighted";
+		p.Program = new CTestVegetableProgram(NL3D_VEGETABLE_RDRPASS_LIGHTED, false);
+		programs.push_back(p);
+		p.Name = "vegetable, lighted, fog";
+		p.Program = new CTestVegetableProgram(NL3D_VEGETABLE_RDRPASS_LIGHTED, true);
+		programs.push_back(p);
+		p.Name = "vegetable, unlit";
+		p.Program = new CTestVegetableProgram(NL3D_VEGETABLE_RDRPASS_UNLIT, false);
+		programs.push_back(p);
+		p.Name = "vegetable, unlit, fog";
+		p.Program = new CTestVegetableProgram(NL3D_VEGETABLE_RDRPASS_UNLIT, true);
+		programs.push_back(p);
+		p.Name = "vegetable, unlit, blended";
+		p.Program = new CTestVegetableProgram(NL3D_VEGETABLE_RDRPASS_UNLIT_2SIDED_ZSORT, false);
+		programs.push_back(p);
+		p.Name = "vegetable, unlit, blended, fog";
+		p.Program = new CTestVegetableProgram(NL3D_VEGETABLE_RDRPASS_UNLIT_2SIDED_ZSORT, true);
+		programs.push_back(p);
+	}
+	if (inserts != NoInserts && drv->supportVertexProgram(IProgram::glsl3vi))
+	{
+		const bool copies = inserts == CopiedInserts;
+		CEngineProgram p;
+		p.Insert = true;
+		p.Name = "GPU skinning insert";
+		p.Program = copies ? copyProgram(getGPUSkinInsertVP()) : getGPUSkinInsertVP();
+		p.Bones = copies ? makeIdentityBones() : getGPUSkinBoneUBO();
+		if (copies)
+			p.Morph = makeNoMorph();
+		programs.push_back(p);
+		p.Name = "GPU skinning insert, simple";
+		p.Program = copies ? copyProgram(getGPUSkinSimpleInsertVP()) : getGPUSkinSimpleInsertVP();
+		p.Morph = nullptr;
+		programs.push_back(p);
+	}
+	return programs;
+}
+
+/** Draws each program with and without fog, with and without a clip plane, and checks that the driver says nothing
+ * and draws each with the programs it is to draw with (its combined ones, or those of each material when perMaterial);
+ * the pictures by program and pass in pictures when it is given */
+void drawEngineVertexPrograms(IDriver *drv, CTestDriver *d, const std::string &driverName, const std::vector<CEngineProgram> &programs,
+    bool perMaterial, std::map<std::string, CBitmap> *pictures)
+{
+	CVertexBuffer vb;
+	CIndexBuffer ib;
+	buildRect(vb, ib, -0.8f, -0.8f, 0.8f, 0.8f, 0.f, 2, TestVertexNormal | TestVertexColor | TestVertexUV0 | TestVertexUV1);
+	CSmartPtr<ITexture> texture = makeChecker(CRGBA(200, 120, 40), CRGBA::White);
+	CMaterial mat;
+	mat.initUnlit();
+	mat.setDoubleSided(true);
+	mat.setTexture(0, texture);
+	for (size_t i = 0; i < programs.size(); ++i)
+	{
+		const size_t logStart = d->log().size();
+		IDriver::CProgramStats before;
+		drv->getProgramStats(before);
+		// with and without fog, with and without a clip plane: the variants the driver links them into
+		for (uint pass = 0; pass < 4; ++pass)
+		{
+			beginFrame(drv);
+			setupFrontView(drv, s_Size, s_Size);
+			// a fog of its own, which the tests before did not set (the rectangle is 5 away, the fog a little more than half)
+			drv->setupFog(2.f, 9.f, CRGBA(60, 90, 140));
+			drv->setupFogMode(IDriver::FogLinear);
+			drv->enableFog((pass & 1) != 0);
+			if (pass & 2)
+			{
+				CPlane plane;
+				plane.make(CVector::K, CVector::Null);
+				drv->setClipPlane(0, plane);
+				drv->enableClipPlane(0, true);
+			}
+			if (programs[i].Insert)
+			{
+				drv->bindUniformBuffer(UBBindingSkeleton, programs[i].Bones);
+				if (programs[i].Morph)
+					drv->bindUniformBuffer(UBBindingVertexProgram, programs[i].Morph);
+			}
+			EXPECT_TRUE(drv->activeVertexProgram(programs[i].Program)) << programs[i].Name;
+			drawMesh(drv, vb, ib, mat);
+			drv->activeVertexProgram(nullptr);
+			if (programs[i].Morph)
+				drv->bindUniformBuffer(UBBindingVertexProgram, nullptr);
+			drv->enableClipPlane(0, false);
+			drv->enableFog(false);
+			CBitmap picture;
+			endFrame(drv, picture);
+			if (pictures)
+			{
+				(*pictures)[toString("%s_%u", programs[i].Name, pass)] = picture;
+				std::string file = toString("%s_engine_%s_%u.tga", driverName.c_str(), programs[i].Name, pass);
+				for (size_t k = 0; k < file.size(); ++k)
+					if (file[k] == ' ' || file[k] == ',')
+						file[k] = '_';
+				savePicture(picture, file);
+			}
+		}
+		const std::vector<std::string> problems = problemLines(d->log().lines(logStart));
+		for (size_t k = 0; k < problems.size(); ++k)
+			std::cout << "  [" << driverName << " " << programs[i].Name << "] " << problems[k] << std::endl;
+		EXPECT_TRUE(problems.empty()) << programs[i].Name;
+		IDriver::CProgramStats stats;
+		if (drv->getProgramStats(stats))
+		{
+			EXPECT_EQ(stats.FailedDraws, before.FailedDraws) << programs[i].Name << ": " << formatProgramStats(stats);
+			EXPECT_EQ(stats.UnlinkedDraws, before.UnlinkedDraws) << programs[i].Name << ": " << formatProgramStats(stats);
+			if (perMaterial)
+				EXPECT_EQ(stats.LinkedDraws, before.LinkedDraws) << programs[i].Name << ": " << formatProgramStats(stats);
+			else
+				EXPECT_EQ(stats.PerMaterialDraws, before.PerMaterialDraws) << programs[i].Name << ": " << formatProgramStats(stats);
+			std::cout << "  " << programs[i].Name << ": " << (stats.LinkedDraws - before.LinkedDraws) << " linked draws, "
+			          << (stats.SeparableDraws - before.SeparableDraws) << " separable, " << (stats.PerMaterialDraws - before.PerMaterialDraws)
+			          << " per material" << std::endl;
+		}
+		else
+		{
+			std::cout << "  " << programs[i].Name << ": drawn" << std::endl;
+		}
+	}
+}
+
+template <TTestDriver D>
+void testEngineVertexPrograms(CDriverIT<D> &)
+{
+#ifndef NL_OS_WINDOWS
+	GTEST_SKIP() << "the hidden window of the driver tests is made on Windows only";
+#else
+	// the skinning inserts are static programs of the engine (see runInOwnProcess)
+	const TOwnProcess own = runInOwnProcess(testing::UnitTest::GetInstance()->current_test_info()->test_suite_name(), "engineVertexPrograms");
+	if (own == SkippedElsewhere)
+		GTEST_SKIP() << "skipped in its own process";
+	if (own == RanElsewhere)
+		return;
+	IDriver *drv = CDriverIT<D>::s_Driver->driver();
+	const std::vector<CEngineProgram> programs = makeEngineVertexPrograms(drv, EngineInserts);
+	if (programs.empty())
+		GTEST_SKIP() << "the driver has neither NeL vertex programs nor vertex program inserts";
+	drawEngineVertexPrograms(drv, CDriverIT<D>::s_Driver, testDriverName(D), programs, false, nullptr);
+#endif
+}
+
+// ***************************************************************************
+// Multisampling
+
+template <TTestDriver D>
+void testAntiAlias(CDriverIT<D> &)
+{
+	if (D != TestDriverDirect3d)
+		GTEST_SKIP() << "the " << testDriverName(D) << " driver ignores GfxMode::AntiAlias: it makes no multisampled display";
+	CTestDriver own;
+	std::string skip, error;
+	if (!own.open(D, s_Size, s_Size, skip, error, 4, 0))
+	{
+		if (!skip.empty())
+			GTEST_SKIP() << skip;
+		FAIL() << "a display with 4 samples: " << error;
+	}
+	IDriver *drv = own.driver();
+	// a triangle with a slanted edge: with samples, its edge has pixels between the two colours
+	CVertexBuffer vb;
+	vb.setVertexFormat(CVertexBuffer::PositionFlag);
+	vb.setBufferUsage(CVertexBuffer::Immutable, false);
+	vb.setNumVertices(3);
+	{
+		CVertexBufferReadWrite vba;
+		vb.lock(vba);
+		vba.setVertexCoord(0, CVector(-0.9f, 0.f, -0.9f));
+		vba.setVertexCoord(1, CVector(0.9f, 0.f, -0.7f));
+		vba.setVertexCoord(2, CVector(-0.9f, 0.f, 0.9f));
+	}
+	CIndexBuffer ib;
+	ib.setFormat(NL_DEFAULT_INDEX_BUFFER_FORMAT);
+	ib.setBufferUsage(CIndexBuffer::Immutable, false);
+	ib.setNumIndexes(3);
+	{
+		CIndexBufferReadWrite iba;
+		ib.lock(iba);
+		iba.setTri(0, 0, 1, 2);
+	}
+	CMaterial mat;
+	mat.initUnlit();
+	mat.setDoubleSided(true);
+	mat.setColor(CRGBA::White);
+	CBitmap picture;
+	for (uint frame = 0; frame < 2; ++frame)
+	{
+		drv->clear2D(CRGBA::Black);
+		drv->clearZBuffer();
+		setupFrontView(drv, s_Size, s_Size);
+		drawMesh(drv, vb, ib, mat);
+		drv->getBuffer(picture);
+		drv->swapBuffers();
+	}
+	savePicture(picture, toString("%s_antialias.tga", testDriverName(D)));
+	uint between = 0;
+	for (uint y = 0; y < s_Size; ++y)
+	{
+		for (uint x = 0; x < s_Size; ++x)
+		{
+			const CRGBA p = pixelAt(picture, x, y);
+			if (p.R > 30 && p.R < 225)
+				++between;
+		}
+	}
+	uint white = 0;
+	for (uint y = 0; y < s_Size; ++y)
+		for (uint x = 0; x < s_Size; ++x)
+			white += pixelAt(picture, x, y).R >= 225 ? 1 : 0;
+	std::cout << "  " << between << " pixels between black and white on the edges, " << white << " white" << std::endl;
+	// getBuffer locks the back buffer, which Direct3D 9 does not allow for a multisampled one (it is resolved by the
+	// present): what comes back is up to the implementation (black on AMD, the samples of one pixel on NVIDIA)
+	if (between == 0)
+		GTEST_SKIP() << "a multisampled display opens, its frame cannot be read back with getBuffer to see its edges";
+}
+
+// ***************************************************************************
+// The programs that the OpenGL 3 driver generates for each material: a reference of the same definition as its
+// combined programs (IDriver::DiagnosticPerMaterialPrograms selects them for a display). The cases are drawn with them
+// and compared with the combined programs and with legacy OpenGL, under the bounds of the combined programs: a change
+// of the combined programs that is not made in the programs of each material fails here. What the programs of each
+// material cannot draw as the combined ones do is a stated limit of the reference (perMaterialLimit), not compared.
+
+/** Why the programs of each material cannot draw a case as the combined programs do, or null when they can. The
+ *  programs of each material are those of the OpenGL 3 driver on a desktop context with separable programs: OpenGL
+ *  ES has none (they are separable GLSL 3.30 programs), and a context without separable programs draws with the
+ *  combined ones whatever the diagnostics ask. */
+const char *perMaterialLimit(const std::string &name)
+{
+	if (name.compare(0, 19, "GPU skinning insert") == 0)
+		return "a vertex program insert is a function spliced into the combined vertex program, and no vertex program "
+		       "of each material has it: the display draws it with that vertex program and the pixel program of each "
+		       "material, which is what is compared";
+	return nullptr;
+}
+
+/// A driver of its own that draws with the programs of each material
+bool openPerMaterial(CTestDriver &own, std::string &skip, std::string &error)
+{
+	return own.open(TestDriverOpenGl3, s_Size, s_Size, skip, error, -1, IDriver::DiagnosticDebugOutput | IDriver::DiagnosticPerMaterialPrograms);
+}
+
+/// The program statistics of a driver that draws with the programs of each material: none of its draws failed
+void checkPerMaterialStats(IDriver *drv)
+{
+	IDriver::CProgramStats stats;
+	ASSERT_TRUE(drv->getProgramStats(stats));
+	EXPECT_FALSE(stats.CombinedPrograms) << formatProgramStats(stats);
+	EXPECT_GT(stats.PerMaterialDraws, 0u) << formatProgramStats(stats);
+	EXPECT_EQ(stats.LinkedDraws, 0u) << formatProgramStats(stats);
+	EXPECT_EQ(stats.FailedDraws, 0u) << formatProgramStats(stats);
+}
+
+template <TTestDriver D>
+void testPerMaterialCases(CDriverIT<D> &)
+{
+	if (D != TestDriverOpenGl3)
+		GTEST_SKIP() << "the programs of each material are the OpenGL 3 driver's (OpenGL ES has none: they are separable GLSL 3.30 programs)";
+	std::string legacyReason, combinedReason;
+	const bool legacy = casePictures(TestDriverOpenGl, legacyReason);
+	const bool combined = casePictures(TestDriverOpenGl3, combinedReason);
+	ASSERT_TRUE(combined) << combinedReason;
+	if (!legacy)
+		std::cout << "  not compared with legacy OpenGL: " << legacyReason << std::endl;
+	CTestDriver own;
+	std::string skip, error;
+	if (!openPerMaterial(own, skip, error))
+	{
+		if (!skip.empty())
+			GTEST_SKIP() << skip;
+		FAIL() << error;
+	}
+	IDriver *drv = own.driver();
+	std::stringstream report;
+	CBitmap floor;
+	renderMaterialCase(drv, s_MaterialCases[0], floor, false, false);
+	for (uint c = 0; c < s_NumMaterialCases; ++c)
+	{
+		const CMaterialCase &mc = s_MaterialCases[c];
+		const size_t logStart = own.log().size();
+		CBitmap picture;
+		renderMaterialCase(drv, mc, picture);
+		savePicture(picture, toString("%s_per_material_case_%s.tga", testDriverName(D), mc.Name));
+		const std::vector<std::string> problems = problemLines(own.log().lines(logStart));
+		for (size_t i = 0; i < problems.size(); ++i)
+			report << "  " << mc.Name << " log: " << problems[i] << "\n";
+		EXPECT_TRUE(problems.empty()) << mc.Name;
+		EXPECT_GT(countDiffering(picture, floor, 8), 300u) << mc.Name << ": the sphere is not drawn";
+		checkKnownPixels(mc, picture, "OpenGL3 per material");
+		const char *limit = perMaterialLimit(mc.Name);
+		if (limit)
+		{
+			report << "  " << mc.Name << ": a limit of the programs of each material, not compared (" << limit << ")\n";
+			continue;
+		}
+		compareCase(TestDriverOpenGl3, mc, picture, s_CasePictures[TestDriverOpenGl3][mc.Name], "the combined programs", report);
+		const char *difference = legacyDifference(TestDriverOpenGl3, mc.Name);
+		if (legacy && !difference)
+			compareCase(TestDriverOpenGl3, mc, picture, s_CasePictures[TestDriverOpenGl][mc.Name], testDriverName(TestDriverOpenGl), report);
+	}
+	std::cout << report.str();
+	saveText(report.str(), toString("%s_per_material_cases.txt", testDriverName(D)));
+	checkPerMaterialStats(drv);
+}
+
+template <TTestDriver D>
+void testPerMaterialRawStart(CDriverIT<D> &)
+{
+	if (D != TestDriverOpenGl3)
+		GTEST_SKIP() << "the programs of each material are the OpenGL 3 driver's";
+	CTestDriver own;
+	std::string skip, error;
+	if (!openPerMaterial(own, skip, error))
+	{
+		if (!skip.empty())
+			GTEST_SKIP() << skip;
+		FAIL() << error;
+	}
+	checkRawStart(own.driver(), "OpenGL3_per_material");
+	checkPerMaterialStats(own.driver());
+}
+
+template <TTestDriver D>
+void testPerMaterialClip(CDriverIT<D> &)
+{
+	if (D != TestDriverOpenGl3)
+		GTEST_SKIP() << "the programs of each material are the OpenGL 3 driver's";
+	std::map<std::string, CBitmap> combined, perMaterial;
+	drawClipCases(CDriverIT<D>::s_Driver->driver(), testDriverName(D), &combined);
+	CTestDriver own;
+	std::string skip, error;
+	if (!openPerMaterial(own, skip, error))
+	{
+		if (!skip.empty())
+			GTEST_SKIP() << skip;
+		FAIL() << error;
+	}
+	drawClipCases(own.driver(), "OpenGL3_per_material", &perMaterial);
+	for (std::map<std::string, CBitmap>::const_iterator it = combined.begin(); it != combined.end(); ++it)
+	{
+		SCOPED_TRACE(it->first);
+		ASSERT_TRUE(perMaterial.count(it->first) != 0);
+		const int difference = differenceOverShare(it->second, perMaterial[it->first], 0.005);
+		std::cout << "  clip " << it->first << ": the programs of each material differ from the combined ones by " << difference
+		          << " (0.5 %), " << differenceOverShare(it->second, perMaterial[it->first], 0.0) << " at most" << std::endl;
+		EXPECT_LE(difference, 2);
+	}
+	checkPerMaterialStats(own.driver());
+	CDriverIT<D>::s_Driver->driver()->activate();
+}
+
+template <TTestDriver D>
+void testPerMaterialEngineVertexPrograms(CDriverIT<D> &)
+{
+	if (D != TestDriverOpenGl3)
+		GTEST_SKIP() << "the programs of each material are the OpenGL 3 driver's";
+	// each driver object compiles programs of its own, the skinning inserts as copies of the engine's. A limit of the
+	// reference: an insert is a function spliced into the combined vertex program, which has no program of each
+	// material; a display that draws with the programs of each material draws it with that vertex program and the
+	// pixel program of each material (perMaterialLimit)
+	IDriver *shared = CDriverIT<D>::s_Driver->driver();
+	std::map<std::string, CBitmap> combined, perMaterial;
+	drawEngineVertexPrograms(shared, CDriverIT<D>::s_Driver, testDriverName(D), makeEngineVertexPrograms(shared, CopiedInserts), false, &combined);
+	CTestDriver own;
+	std::string skip, error;
+	if (!openPerMaterial(own, skip, error))
+	{
+		if (!skip.empty())
+			GTEST_SKIP() << skip;
+		FAIL() << error;
+	}
+	drawEngineVertexPrograms(own.driver(), &own, "OpenGL3 per material", makeEngineVertexPrograms(own.driver(), CopiedInserts), true, &perMaterial);
+	std::cout << "  GPU skinning inserts: " << perMaterialLimit("GPU skinning insert") << std::endl;
+	for (std::map<std::string, CBitmap>::const_iterator it = combined.begin(); it != combined.end(); ++it)
+	{
+		SCOPED_TRACE(it->first);
+		ASSERT_TRUE(perMaterial.count(it->first) != 0);
+		const int difference = differenceOverShare(it->second, perMaterial[it->first], 0.005);
+		std::cout << "  " << it->first << ": the programs of each material differ from the combined ones by " << difference << " (0.5 %), "
+		          << differenceOverShare(it->second, perMaterial[it->first], 0.0) << " at most" << std::endl;
+		EXPECT_LE(difference, 2);
+	}
+	shared->activate();
+}
+
+// ***************************************************************************
+// The lightmap factors of a material that stays the same object: the scene changes them for the light groups that it
+// switches (CMeshBaseInstance::traverseAnimDetail), and the next draw of the material is lit by the factors it has then,
+// with nothing else drawn in between. The material is drawn alone a few frames before (Direct3D records the states of
+// the effect of a material that is drawn with the same parameters a few times). A LightMap material without a texture
+// at stage 0 is drawn as with a white one.
+
+struct CLightmapFactorCase
+{
+	const char *Name;
+	int LightMaps;
+	bool X2;
+	bool Texture; // a texture at stage 0
+};
+
+const CLightmapFactorCase s_LightmapFactorCases[] = {
+	{ "lightmaps_1", 1, false, true },
+	{ "lightmaps_1_x2", 1, true, true },
+	{ "lightmaps_2", 2, false, true },
+	{ "lightmaps_2_x2", 2, true, true },
+	{ "lightmaps_3", 3, false, true },
+	{ "lightmaps_3_x2", 3, true, true },
+	{ "lightmaps_4", 4, false, true },
+	{ "lightmaps_4_x2", 4, true, true },
+	{ "lightmaps_1_no_texture", 1, false, false },
+	{ "lightmaps_2_x2_no_texture", 2, true, false },
+};
+
+/** The steps of a case, the factors of its lightmaps: all white; the last black; all white; the first black; the first
+ * half and the last black (the one lightmap half); all white */
+const uint s_NumLightmapFactorSteps = 6;
+
+CRGBA lightmapStepFactor(uint step, int lightmap, int count)
+{
+	const CRGBA white(255, 255, 255), half(128, 110, 90);
+	switch (step)
+	{
+	case 1: return lightmap == count - 1 ? CRGBA::Black : white;
+	case 3: return lightmap == 0 ? CRGBA::Black : white;
+	case 4:
+		if (lightmap == 0)
+			return half;
+		return lightmap == count - 1 ? CRGBA::Black : white;
+	default: return white;
+	}
+}
+
+/// The factors of a step, a letter for each lightmap from the first: white, half or black
+std::string lightmapStepName(uint step, int count)
+{
+	std::string name;
+	for (int l = 0; l < count; ++l)
+	{
+		const CRGBA f = lightmapStepFactor(step, l, count);
+		name += f == CRGBA::Black ? 'b' : (f == CRGBA(255, 255, 255) ? 'w' : 'h');
+	}
+	return name;
+}
+
+/// The material case of a lightmap factor case, for its bound against legacy OpenGL (caseBound)
+CMaterialCase lightmapFactorMaterialCase(const CLightmapFactorCase &lc)
+{
+	const CMaterialCase mc = { lc.Name, TestVertexUV0 | TestVertexUV1, true, CMaterial::LightMap, 0, false, false, lc.Texture ? 1 : 0, 0, -1, false, 0, -1,
+		false, false, lc.LightMaps, lc.X2, 0, false, 255 };
+	return mc;
+}
+
+/// The pictures of every step of every case (by "<case>_<step>"), one material object for each case
+void drawLightmapFactorCases(IDriver *drv, const std::string &driverName, std::map<std::string, CBitmap> &pictures)
+{
+	CVertexBuffer vb;
+	CIndexBuffer ib;
+	buildSphere(vb, ib, 1.4f, 32, 16, TestVertexUV0 | TestVertexUV1);
+	const CRGBA lightmapColors[4] = { CRGBA(200, 100, 50), CRGBA(40, 150, 40), CRGBA(30, 30, 160), CRGBA(90, 60, 20) };
+	for (uint c = 0; c < sizeof(s_LightmapFactorCases) / sizeof(s_LightmapFactorCases[0]); ++c)
+	{
+		const CLightmapFactorCase &lc = s_LightmapFactorCases[c];
+		std::vector<CSmartPtr<ITexture>> keep;
+		CMaterial mat;
+		mat.initUnlit();
+		mat.setShader(CMaterial::LightMap);
+		if (lc.Texture)
+		{
+			keep.push_back(makeChecker(CRGBA(250, 200, 150), CRGBA(120, 160, 220), 4));
+			mat.setTexture(0, keep.back());
+		}
+		for (int l = 0; l < lc.LightMaps; ++l)
+		{
+			keep.push_back(makeChecker(lightmapColors[l], CRGBA(80, 80, 80), 2));
+			mat.setLightMap((uint)l, keep.back());
+		}
+		mat.setLightMapMulx2(lc.X2);
+		for (uint step = 0; step < s_NumLightmapFactorSteps; ++step)
+		{
+			for (int l = 0; l < lc.LightMaps; ++l)
+				mat.setLightMapFactor((uint)l, lightmapStepFactor(step, l, lc.LightMaps));
+			CBitmap picture;
+			for (uint frame = 0; frame < (step == 0 ? 6u : 1u); ++frame)
+			{
+				beginFrame(drv);
+				setupPerspectiveView(drv, s_Size, s_Size);
+				for (uint i = 0; i < 8; ++i)
+					drv->enableLight((uint8)i, false);
+				drv->setLightMapDynamicLight(false, CLight());
+				CMatrix model;
+				model.identity();
+				drv->setupModelMatrix(model);
+				drv->activeVertexBuffer(vb);
+				drv->activeIndexBuffer(ib);
+				drv->renderTriangles(mat, 0, ib.getNumIndexes() / 3);
+				endFrame(drv, picture);
+			}
+			pictures[toString("%s_%u", lc.Name, step)] = picture;
+			savePicture(picture, toString("%s_%s_%u.tga", driverName.c_str(), lc.Name, step));
+		}
+	}
+}
+
+/// The pictures of the lightmap factor cases by a driver of its own, kept for the tests of the other drivers
+std::map<std::string, CBitmap> s_LightmapFactorPictures[TestDriverCount];
+
+bool lightmapFactorPictures(TTestDriver d, std::string &reason, uint32 diagnostics = IDriver::DiagnosticDebugOutput)
+{
+	if (!s_LightmapFactorPictures[d].empty())
+		return true;
+	if (!testDriverBuilt(d))
+	{
+		reason = toString("this build has no %s driver to compare with", testDriverName(d));
+		return false;
+	}
+	CTestDriver own;
+	std::string skip, error;
+	if (!own.open(d, s_Size, s_Size, skip, error, -1, diagnostics))
+	{
+		reason = toString("the %s driver, to compare with, cannot draw here: %s", testDriverName(d), (skip.empty() ? error : skip).c_str());
+		return false;
+	}
+	drawLightmapFactorCases(own.driver(), testDriverName(d), s_LightmapFactorPictures[d]);
+	return true;
+}
+
+/** Checks the pictures of the lightmap factor cases of a driver: a step with the factors of the first is drawn as the
+ * first, a step with other factors otherwise; and each step as by the reference, under the bound of the case */
+void checkLightmapFactorPictures(TTestDriver d, std::map<std::string, CBitmap> &pictures, std::map<std::string, CBitmap> *reference,
+    const char *with, std::stringstream &report)
+{
+	for (uint c = 0; c < sizeof(s_LightmapFactorCases) / sizeof(s_LightmapFactorCases[0]); ++c)
+	{
+		const CLightmapFactorCase &lc = s_LightmapFactorCases[c];
+		const CBitmap &first = pictures[toString("%s_0", lc.Name)];
+		for (uint step = 0; step < s_NumLightmapFactorSteps; ++step)
+		{
+			const std::string name = toString("%s_%u", lc.Name, step);
+			SCOPED_TRACE(name);
+			const CBitmap &picture = pictures[name];
+			bool sameFactors = true;
+			for (int l = 0; l < lc.LightMaps; ++l)
+				sameFactors = sameFactors && lightmapStepFactor(step, l, lc.LightMaps) == lightmapStepFactor(0, l, lc.LightMaps);
+			const int fromFirst = differenceOverShare(picture, first, 0.0);
+			report << toString("  %-26s step %u (%-3s): from the first step %3d", lc.Name, step, lightmapStepName(step, lc.LightMaps).c_str(), fromFirst);
+			if (sameFactors)
+				EXPECT_EQ(fromFirst, 0) << "the factors of the first step are drawn otherwise";
+			else
+				EXPECT_GT(countDiffering(picture, first, 8), 100u) << "other factors are drawn as the factors of the first step";
+			if (reference)
+			{
+				double mean, share;
+				compareBitmaps(picture, (*reference)[name], 24, mean, share);
+				const CMaterialCase mc = lightmapFactorMaterialCase(lc);
+				const CCaseBound bound = caseBound(d, mc);
+				const int overShare = differenceOverShare(picture, (*reference)[name], bound.Share);
+				report << toString(", with %s: mean %5.2f, largest %3d, over %.1f %% %3d (bound %3d)", with, mean,
+				    differenceOverShare(picture, (*reference)[name], 0.0), bound.Share * 100.0, overShare, bound.Difference);
+				EXPECT_LE(mean, bound.Mean) << "drawn otherwise than by " << with;
+				EXPECT_LE(overShare, bound.Difference) << "drawn otherwise than by " << with;
+			}
+			report << "\n";
+		}
+	}
+}
+
+template <TTestDriver D>
+void testLightmapFactors(CDriverIT<D> &)
+{
+	std::stringstream report;
+	std::map<std::string, CBitmap> pictures;
+	const size_t logStart = CDriverIT<D>::s_Driver->log().size();
+	drawLightmapFactorCases(CDriverIT<D>::s_Driver->driver(), testDriverName(D), pictures);
+	const std::vector<std::string> problems = problemLines(CDriverIT<D>::s_Driver->log().lines(logStart));
+	for (size_t i = 0; i < problems.size(); ++i)
+		report << "  log: " << problems[i] << "\n";
+	EXPECT_TRUE(problems.empty());
+	std::string reason;
+	const bool legacy = D != TestDriverOpenGl && lightmapFactorPictures(TestDriverOpenGl, reason);
+	if (D != TestDriverOpenGl && !legacy)
+		report << "  not compared with legacy OpenGL: " << reason << "\n";
+	checkLightmapFactorPictures(D, pictures, legacy ? &s_LightmapFactorPictures[TestDriverOpenGl] : nullptr, testDriverName(TestDriverOpenGl), report);
+	if (D == TestDriverOpenGl3)
+	{
+		// the programs of each material, against the combined programs and legacy OpenGL
+		std::map<std::string, CBitmap> perMaterial;
+		CTestDriver own;
+		std::string skip, error;
+		if (openPerMaterial(own, skip, error))
+		{
+			drawLightmapFactorCases(own.driver(), "OpenGL3_per_material", perMaterial);
+			report << " the programs of each material:\n";
+			checkLightmapFactorPictures(D, perMaterial, &pictures, "the combined programs", report);
+			if (legacy)
+				checkLightmapFactorPictures(D, perMaterial, &s_LightmapFactorPictures[TestDriverOpenGl], testDriverName(TestDriverOpenGl), report);
+			checkPerMaterialStats(own.driver());
+			CDriverIT<D>::s_Driver->driver()->activate();
+		}
+		else
+			ADD_FAILURE() << (skip.empty() ? error : skip);
+	}
+	std::cout << report.str();
+	saveText(report.str(), toString("%s_lightmap_factors.txt", testDriverName(D)));
+}
+
+// ***************************************************************************
+// Two driver objects of OpenGL drivers in a process: the release of one deletes the objects of its display in its own
+// context, and leaves the context that was current before it, the other's, current again. The other draws on without
+// making its context current itself, and says nothing.
+
+/// The release of a driver of type first while a driver of type second is current; second draws without activate()
+void checkReleaseKeepsContext(TTestDriver first, TTestDriver second)
+{
+	SCOPED_TRACE(toString("%s released while %s is current", testDriverName(first), testDriverName(second)));
+	CTestDriver a, b;
+	std::string skip, error;
+	if (!a.open(first, s_Size, s_Size, skip, error) || !b.open(second, s_Size, s_Size, skip, error))
+	{
+		if (!skip.empty())
+			GTEST_SKIP() << skip;
+		FAIL() << error;
+	}
+	IDriver *drv = b.driver();
+	ASSERT_TRUE(drv->activate());
+	const size_t logStart = b.log().size();
+	const size_t debugStart = b.debugMessageCount();
+	a.close();
+
+	// an unlit rectangle of one colour in the middle, drawn without drv->activate()
+	CVertexBuffer vb;
+	CIndexBuffer ib;
+	buildRect(vb, ib, -0.5f, -0.5f, 0.5f, 0.5f, 0.f, 1, 0);
+	CMaterial colour;
+	colour.initUnlit();
+	colour.setDoubleSided(true);
+	colour.setColor(CRGBA(220, 20, 20));
+	CBitmap picture;
+	beginFrame(drv);
+	setupFrontView(drv, s_Size, s_Size);
+	drawMesh(drv, vb, ib, colour);
+	endFrame(drv, picture);
+	ASSERT_EQ(picture.getWidth(), s_Size);
+	const CRGBA middle = pixelAt(picture, s_Size / 2, s_Size / 2);
+	const CRGBA corner = pixelAt(picture, 4, 4);
+	EXPECT_TRUE(nearColor(middle, CRGBA(220, 20, 20), 3)) << "the middle is " << middle.toString();
+	EXPECT_TRUE(nearColor(corner, s_Background, 3)) << "the corner is " << corner.toString();
+	const std::vector<std::string> problems = problemLines(b.log().lines(logStart));
+	for (size_t i = 0; i < problems.size(); ++i)
+		ADD_FAILURE() << "log: " << problems[i];
+	const std::vector<CGlDebugMessage> messages = b.debugMessages(debugStart);
+	for (size_t i = 0; i < messages.size(); ++i)
+		ADD_FAILURE() << "GL debug: " << messages[i].Text;
+}
+
+template <TTestDriver D>
+void testReleaseKeepsContext(CDriverIT<D> &)
+{
+	if (D == TestDriverDirect3d)
+		GTEST_SKIP() << "the Direct3D driver has no context current on a thread";
+	checkReleaseKeepsContext(D, D);
+	// one of each: legacy OpenGL and OpenGL 3, both ways
+	if (D == TestDriverOpenGl3)
+	{
+		checkReleaseKeepsContext(TestDriverOpenGl, TestDriverOpenGl3);
+		checkReleaseKeepsContext(TestDriverOpenGl3, TestDriverOpenGl);
+	}
+}
+
+// ***************************************************************************
+// The paths of a lesser context, simulated through the diagnostics of the driver: where the context still has a way
+// to draw, the driver says once that it takes it and draws; where it has none, the display is refused with one warning.
+
+/** The lines of a log of a type that hold a text; without a text, the lines of the type but the extensions the drivers
+ * look for and do without (see problemLines) */
+uint countLines(const std::vector<CLogCapture::CLine> &lines, CLog::TLogType type, const char *text)
+{
+	uint count = 0;
+	for (size_t i = 0; i < lines.size(); ++i)
+	{
+		if (lines[i].Type != type)
+			continue;
+		if (text)
+			count += lines[i].Text.find(text) != std::string::npos ? 1 : 0;
+		else
+			count += problemLines(std::vector<CLogCapture::CLine>(1, lines[i])).empty() ? 0 : 1;
+	}
+	return count;
+}
+
+template <TTestDriver D>
+void testLesserContexts(CDriverIT<D> &)
+{
+	if (D != TestDriverOpenGl3 && D != TestDriverOpenGlEs3)
+		GTEST_SKIP() << "the " << testDriverName(D) << " driver has no programs of its own";
+	struct CLesser
+	{
+		const char *Name;
+		uint32 Diagnostics;
+		bool Refused; // the context has nothing to draw with
+		const char *Warning; // the one warning that says what the driver draws with instead
+	};
+	const bool es = D == TestDriverOpenGlEs3;
+	const CLesser cases[] = {
+		{ "a combined vertex program fails", IDriver::DiagnosticFailCombinedVertexProgram, es, es ? nullptr : "programs it generates for each material instead" },
+		{ "a linked pair fails", IDriver::DiagnosticFailLinkedProgram, es, es ? nullptr : "separable combined programs instead" },
+		{ "no separable programs", IDriver::DiagnosticNoSeparablePrograms, false, nullptr },
+		{ "no separable programs, a combined vertex program fails", IDriver::DiagnosticNoSeparablePrograms | IDriver::DiagnosticFailCombinedVertexProgram, true, nullptr },
+		{ "no separable programs, a linked pair fails", IDriver::DiagnosticNoSeparablePrograms | IDriver::DiagnosticFailLinkedProgram, true, nullptr },
+	};
+	// The programs that a lesser context draws with are held to the pictures of legacy OpenGL, as the combined ones
+	// are (materialCases): a lit vertex colour, a lightmap and a texture
+	const char *compared[3] = { "lit_vertex_color", "lightmap_1", "tex_modulate" };
+	std::string referenceReason;
+	const bool reference = casePictures(TestDriverOpenGl, referenceReason);
+	if (!reference)
+		std::cout << "  the cases are not compared with legacy OpenGL: " << referenceReason << std::endl;
+	for (uint c = 0; c < sizeof(cases) / sizeof(cases[0]); ++c)
+	{
+		const CLesser &lesser = cases[c];
+		SCOPED_TRACE(lesser.Name);
+		CTestDriver own;
+		std::string skip, error;
+		const bool opened = own.open(D, s_Size, s_Size, skip, error, -1, IDriver::DiagnosticDebugOutput | lesser.Diagnostics);
+		if (!skip.empty())
+			GTEST_SKIP() << skip;
+		const std::vector<CLogCapture::CLine> &startup = own.startupLog();
+		std::cout << "  " << lesser.Name << ": display " << (opened ? "set" : "refused") << std::endl;
+		EXPECT_EQ(countLines(startup, CLog::LOG_ASSERT, nullptr), 0u);
+		EXPECT_EQ(countLines(startup, CLog::LOG_ERROR, nullptr), 0u);
+		if (lesser.Refused)
+		{
+			EXPECT_FALSE(opened) << "the context has nothing to draw with, the display is to be refused";
+			EXPECT_EQ(countLines(startup, CLog::LOG_WARNING, nullptr), 1u) << "one warning says why the display is refused:\n"
+			                                                               << formatLog(startup);
+			EXPECT_EQ(countLines(startup, CLog::LOG_WARNING, "The display is refused"), 1u);
+			// and the report of the driver has it, with what the driver chose before it gave up
+			CDriverReport refused;
+			own.driver()->getDriverReport(refused);
+			EXPECT_EQ(refused.DisplayState, CDriverReport::DisplayRefused);
+			EXPECT_NE(refused.DisplayFailure.find("The display is refused"), std::string::npos) << refused.DisplayFailure;
+			EXPECT_EQ(refused.DisplayFailure.find('\n'), std::string::npos) << "the one warning is the reason: " << refused.DisplayFailure;
+			EXPECT_FALSE(refused.getValue("driver").empty());
+			EXPECT_EQ(refused.find("bloom"), nullptr) << "a display that is refused gives nothing";
+			// (an OpenGL ES context has no separable programs to begin with, and says "no" itself)
+			if (lesser.Diagnostics & IDriver::DiagnosticNoSeparablePrograms)
+				EXPECT_EQ(refused.getValue("separable_programs"), D == TestDriverOpenGlEs3 ? "no" : "not used");
+			continue;
+		}
+		ASSERT_TRUE(opened) << error;
+		{
+			CDriverReport lesserReport;
+			own.driver()->getDriverReport(lesserReport);
+			EXPECT_EQ(lesserReport.DisplayState, CDriverReport::DisplayStarted);
+			if (lesser.Diagnostics & IDriver::DiagnosticNoSeparablePrograms)
+				EXPECT_EQ(lesserReport.getValue("separable_programs"), D == TestDriverOpenGlEs3 ? "no" : "not used");
+			if (lesser.Diagnostics & IDriver::DiagnosticFailCombinedVertexProgram)
+				EXPECT_EQ(lesserReport.getValue("material_programs"), "generated for each material");
+			else
+				EXPECT_EQ(lesserReport.getValue("material_programs"), "combined");
+			if (lesser.Diagnostics & IDriver::DiagnosticFailLinkedProgram)
+			{
+				EXPECT_EQ(lesserReport.getValue("combined_program_linking"), "separable programs in a pipeline");
+				// the warning is the reason of the choice
+				ASSERT_NE(lesserReport.find("combined_program_linking"), nullptr);
+				EXPECT_NE(lesserReport.find("combined_program_linking")->Reason.find(lesser.Warning), std::string::npos);
+			}
+		}
+		EXPECT_EQ(countLines(startup, CLog::LOG_WARNING, nullptr), lesser.Warning ? 1u : 0u) << formatLog(startup);
+		if (lesser.Warning)
+			EXPECT_EQ(countLines(startup, CLog::LOG_WARNING, lesser.Warning), 1u) << "one warning says what the driver draws with";
+		IDriver *drv = own.driver();
+		const size_t drawStart = own.log().size();
+		// a lit sphere in front of the floor, and the floor alone
+		const CMaterialCase &lit = s_MaterialCases[2];
+		EXPECT_STREQ(lit.Name, "lit_directional");
+		CBitmap picture, floor;
+		renderMaterialCase(drv, lit, picture);
+		renderMaterialCase(drv, lit, floor, false, false);
+		const std::vector<CLogCapture::CLine> drawn = own.log().lines(drawStart);
+		EXPECT_EQ(countLines(drawn, CLog::LOG_WARNING, nullptr) + countLines(drawn, CLog::LOG_ERROR, nullptr), 0u) << "the draws say nothing";
+		EXPECT_GT(countDiffering(picture, floor, 8), 300u) << "the sphere is not drawn";
+		for (uint k = 0; reference && k < 3; ++k)
+		{
+			const CMaterialCase *mc = nullptr;
+			for (uint m = 0; m < s_NumMaterialCases; ++m)
+				if (std::string(s_MaterialCases[m].Name) == compared[k])
+					mc = &s_MaterialCases[m];
+			ASSERT_TRUE(mc != nullptr) << compared[k];
+			CBitmap casePicture;
+			renderMaterialCase(drv, *mc, casePicture);
+			savePicture(casePicture, toString("%s_lesser_%u_%s.tga", testDriverName(D), c, mc->Name));
+			std::stringstream report;
+			compareCase(D, *mc, casePicture, s_CasePictures[TestDriverOpenGl][mc->Name], testDriverName(TestDriverOpenGl), report);
+			std::cout << report.str();
+		}
+		IDriver::CProgramStats stats;
+		ASSERT_TRUE(drv->getProgramStats(stats));
+		EXPECT_EQ(stats.FailedDraws, 0u);
+	}
+}
+
+// A display set again on the same driver object after a lesser or a refused one: what the first display chose for
+// itself (no separable programs, no combined programs) is not the second one's, which draws with the combined programs.
+/// The programs that a driver holds for its display after it drew a lit case (IDriver::CProgramStats::HeldPrograms)
+uint32 drawnHeldPrograms(IDriver *drv)
+{
+	CBitmap picture;
+	renderMaterialCase(drv, s_MaterialCases[2], picture);
+	IDriver::CProgramStats stats;
+	EXPECT_TRUE(drv->getProgramStats(stats));
+	EXPECT_EQ(stats.FailedDraws, 0u) << formatProgramStats(stats);
+	return stats.HeldPrograms;
+}
+
+template <TTestDriver D>
+void testDisplayAgain(CDriverIT<D> &)
+{
+	if (D != TestDriverOpenGl3 && D != TestDriverOpenGlEs3)
+		GTEST_SKIP() << "the " << testDriverName(D) << " driver has no programs of its own";
+	const uint32 firsts[2] = { IDriver::DiagnosticFailCombinedVertexProgram,
+		IDriver::DiagnosticNoSeparablePrograms | IDriver::DiagnosticFailLinkedProgram };
+	const char *names[2] = { "after a display without combined programs (refused on OpenGL ES)", "after a refused display" };
+	for (uint c = 0; c < 2; ++c)
+	{
+		SCOPED_TRACE(names[c]);
+		CTestDriver own;
+		std::string skip, error;
+		own.open(D, s_Size, s_Size, skip, error, -1, IDriver::DiagnosticDebugOutput | firsts[c]);
+		if (!skip.empty())
+			GTEST_SKIP() << skip;
+		ASSERT_TRUE(own.driver() != nullptr) << error;
+		ASSERT_TRUE(own.displayAgain(IDriver::DiagnosticDebugOutput, error)) << error;
+		IDriver *drv = own.driver();
+		IDriver::CProgramStats stats;
+		ASSERT_TRUE(drv->getProgramStats(stats));
+		EXPECT_TRUE(stats.CombinedPrograms);
+		EXPECT_TRUE(stats.LinkedPrograms);
+		const CMaterialCase &lit = s_MaterialCases[2];
+		CBitmap picture, floor;
+		renderMaterialCase(drv, lit, picture);
+		renderMaterialCase(drv, lit, floor, false, false);
+		EXPECT_GT(countDiffering(picture, floor, 8), 300u) << "the sphere is not drawn";
+		ASSERT_TRUE(drv->getProgramStats(stats));
+		EXPECT_EQ(stats.FailedDraws, 0u);
+		EXPECT_EQ(stats.PerMaterialDraws, 0u);
+		EXPECT_GT(stats.LinkedDraws, 0u);
+		if (D == TestDriverOpenGl3)
+		{
+			// the desktop context has its separable programs again: a vertex program with a GLSL 3.30 source only
+			NLMISC::CSmartPtr<CVertexProgram> separable = new CVertexProgram();
+			IProgram::CSource *source = new IProgram::CSource();
+			source->Profile = IProgram::glsl330v;
+			source->DisplayName = "test vertex program with a separable source only";
+			source->Features.NoUniforms = true;
+			source->setSource("#version 330\nlayout(location = 0) in vec4 vposition;\nout gl_PerVertex\n{\n\tvec4 gl_Position;\n};\n"
+			                  "void main()\n{\n\tgl_Position = vec4(vposition.xz * 0.5, 0.0, 1.0);\n}\n");
+			separable->addSource(source);
+			EXPECT_TRUE(drv->activeVertexProgram(separable)) << "the display has no separable programs";
+			drv->activeVertexProgram(nullptr);
+		}
+	}
+
+	// The programs of a display go with it: after a display with every variant of the combined programs, and on
+	// OpenGL 3 one with the programs of each material, the display of the first holds the programs it held, as many
+	// each time it is set again
+	CTestDriver own;
+	std::string skip, error;
+	own.open(D, s_Size, s_Size, skip, error);
+	if (!skip.empty())
+		GTEST_SKIP() << skip;
+	ASSERT_TRUE(own.driver() != nullptr) << error;
+	const uint32 held = drawnHeldPrograms(own.driver());
+	std::cout << "  the display holds " << held << " programs" << std::endl;
+	EXPECT_GT(held, 0u);
+	ASSERT_TRUE(own.displayAgain(IDriver::DiagnosticDebugOutput | IDriver::DiagnosticAllPrograms, error)) << error;
+	const uint32 all = drawnHeldPrograms(own.driver());
+	std::cout << "  with every variant of the combined programs: " << all << std::endl;
+	// an OpenGL ES context has linked programs only: where it clips in its pixel programs, it uses all of them
+	IDriver::CProgramStats stats;
+	ASSERT_TRUE(own.driver()->getProgramStats(stats));
+	if (D == TestDriverOpenGl3 || !stats.PixelClipPlanes)
+		EXPECT_GT(all, held) << "every variant of the combined programs, more than the display uses";
+	else
+		EXPECT_EQ(all, held) << "every variant of the combined programs of an OpenGL ES context that clips in its pixel programs, all of which it uses";
+	if (D == TestDriverOpenGl3)
+	{
+		ASSERT_TRUE(own.displayAgain(IDriver::DiagnosticDebugOutput | IDriver::DiagnosticPerMaterialPrograms, error)) << error;
+		const uint32 perMaterial = drawnHeldPrograms(own.driver());
+		std::cout << "  with the programs of each material: " << perMaterial << std::endl;
+		EXPECT_LT(perMaterial, held) << "the display with the programs of each material holds combined programs";
+	}
+	for (uint again = 0; again < 2; ++again)
+	{
+		ASSERT_TRUE(own.displayAgain(IDriver::DiagnosticDebugOutput, error)) << error;
+		const uint32 heldAgain = drawnHeldPrograms(own.driver());
+		std::cout << "  the first display again: " << heldAgain << std::endl;
+		EXPECT_EQ(heldAgain, held) << "the display holds programs of the displays before it";
+	}
+}
+
+// A pair of programs of the user that cannot be linked, one of them of a linked profile, which has no separable form:
+// it is not drawn (the pipeline would draw with the stage the draw before left there), the driver counts the draws
+// as failed and says once why
+template <TTestDriver D>
+void testUnlinkablePair(CDriverIT<D> &fixture)
+{
+	if (D != TestDriverOpenGl3 && D != TestDriverOpenGlEs3)
+		GTEST_SKIP() << "the " << testDriverName(D) << " driver has no programs of its own";
+	IDriver *drv = CDriverIT<D>::s_Driver->driver();
+	NLMISC::CSmartPtr<CVertexProgram> vp = new CVertexProgram();
+	{
+		IProgram::CSource *source = new IProgram::CSource();
+		source->Profile = IProgram::glsl300esv;
+		source->DisplayName = "test vertex program of a linked profile";
+		source->Features.NoUniforms = true;
+		source->setSource("#version 300 es\nprecision highp float;\nlayout(location = 0) in vec4 vposition;\n"
+		                  "void main()\n{\n\tgl_Position = vec4(vposition.xz * 0.5, 0.0, 1.0);\n}\n");
+		vp->addSource(source);
+	}
+	NLMISC::CSmartPtr<CPixelProgram> pp = new CPixelProgram();
+	{
+		IProgram::CSource *source = new IProgram::CSource();
+		source->Features.NoUniforms = true;
+		if (D == TestDriverOpenGlEs3)
+		{
+			// the pixel program reads a varying that the vertex program does not write: the linker of OpenGL ES
+			// refuses the pair (the desktop linkers of some drivers take it)
+			source->Profile = IProgram::glsl300esf;
+			source->DisplayName = "test pixel program that reads what the vertex program does not write";
+			source->setSource("#version 300 es\nprecision highp float;\nin vec4 vMissing;\nout vec4 fragColor;\n"
+			                  "void main()\n{\n\tfragColor = vMissing;\n}\n");
+		}
+		else
+		{
+			// a pixel program without an OpenGL ES 3.00 source: the pair has nothing to link
+			source->Profile = IProgram::glsl330f;
+			source->DisplayName = "test pixel program without a source to link";
+			source->setSource("#version 330\nout vec4 fragColor;\nvoid main()\n{\n\tfragColor = vec4(1.0, 0.0, 0.0, 1.0);\n}\n");
+		}
+		pp->addSource(source);
+	}
+	CVertexBuffer vb;
+	CIndexBuffer ib;
+	buildRect(vb, ib, -1.f, -1.f, 1.f, 1.f, 0.f, 1, 0);
+	CMaterial mat;
+	mat.initUnlit();
+	mat.setColor(CRGBA(0, 255, 0));
+	IDriver::CProgramStats before, after;
+	drv->getProgramStats(before);
+	const size_t logStart = CDriverIT<D>::s_Driver->log().size();
+	CBitmap cleared, picture;
+	for (uint frame = 0; frame < 2; ++frame)
+	{
+		beginFrame(drv);
+		setupFrontView(drv, s_Size, s_Size);
+		endFrame(drv, cleared);
+		beginFrame(drv);
+		setupFrontView(drv, s_Size, s_Size);
+		EXPECT_TRUE(drv->activeVertexProgram(vp));
+		EXPECT_TRUE(drv->activePixelProgram(pp));
+		drawMesh(drv, vb, ib, mat);
+		drv->activeVertexProgram(nullptr);
+		drv->activePixelProgram(nullptr);
+		endFrame(drv, picture);
+	}
+	drv->getProgramStats(after);
+	const std::vector<CLogCapture::CLine> lines = CDriverIT<D>::s_Driver->log().lines(logStart);
+	EXPECT_EQ(after.FailedDraws - before.FailedDraws, 2u) << "the two draws of the pair are not counted as failed";
+	EXPECT_EQ(countLines(lines, CLog::LOG_WARNING, "are not drawn"), 1u) << "one warning says why the pair is not drawn";
+	EXPECT_EQ(countLines(lines, CLog::LOG_WARNING, "drawn as separable"), 0u);
+	if (D == TestDriverOpenGlEs3)
+		EXPECT_EQ(countLines(lines, CLog::LOG_WARNING, "Linked program link failed"), 1u) << "the pair is linked again for each draw";
+	EXPECT_EQ(countDiffering(picture, cleared, 0), 0u) << "something was drawn with the stages of the pipeline";
+	// the failed draws are the ones the test made: the checks of the fixture count from after them
+	fixture.m_StatsBefore.FailedDraws = after.FailedDraws;
+}
+
+// A pair of programs of the user with a linked and a separable source each, whose linked sources do not link (a uniform
+// block of the same name has other members in each: std140 blocks are active whether they are read or not, and some
+// linkers take varyings that do not match): on a context with separable programs the pair is drawn with its separable sources, with one
+// warning that says so; the draws are counted as separable because not linkable.
+template <TTestDriver D>
+void testSeparableFallback(CDriverIT<D> &fixture)
+{
+	if (D != TestDriverOpenGl3)
+		GTEST_SKIP() << "the " << testDriverName(D) << " driver has no separable programs to draw a pair with";
+	IDriver *drv = CDriverIT<D>::s_Driver->driver();
+	NLMISC::CSmartPtr<CVertexProgram> vp = new CVertexProgram();
+	{
+		IProgram::CSource *linked = new IProgram::CSource();
+		linked->Profile = IProgram::glsl300esv;
+		linked->DisplayName = "test vertex program with both sources (linked)";
+		linked->Features.NoUniforms = true;
+		linked->setSource("#version 300 es\nprecision highp float;\nlayout(location = 0) in vec4 vposition;\n"
+		                  "layout(std140) uniform TestShape\n{\n\tvec4 testA;\n};\n"
+		                  "void main()\n{\n\tgl_Position = vec4(vposition.xz * 0.5, 0.0, 1.0);\n}\n");
+		vp->addSource(linked);
+		IProgram::CSource *separable = new IProgram::CSource();
+		separable->Profile = IProgram::glsl330v;
+		separable->DisplayName = "test vertex program with both sources (separable)";
+		separable->Features.NoUniforms = true;
+		separable->setSource("#version 330\nlayout(location = 0) in vec4 vposition;\nout gl_PerVertex\n{\n\tvec4 gl_Position;\n};\n"
+		                     "void main()\n{\n\tgl_Position = vec4(vposition.xz * 0.5, 0.0, 1.0);\n}\n");
+		vp->addSource(separable);
+	}
+	NLMISC::CSmartPtr<CPixelProgram> pp = new CPixelProgram();
+	{
+		IProgram::CSource *linked = new IProgram::CSource();
+		linked->Profile = IProgram::glsl300esf;
+		linked->DisplayName = "test pixel program with both sources (linked, a uniform block of other members)";
+		linked->Features.NoUniforms = true;
+		linked->setSource("#version 300 es\nprecision highp float;\nlayout(std140) uniform TestShape\n{\n\tvec4 testA;\n\tvec4 testB;\n};\n"
+		                  "out vec4 fragColor;\nvoid main()\n{\n\tfragColor = vec4(0.0, 1.0, 0.0, 1.0);\n}\n");
+		pp->addSource(linked);
+		IProgram::CSource *separable = new IProgram::CSource();
+		separable->Profile = IProgram::glsl330f;
+		separable->DisplayName = "test pixel program with both sources (separable)";
+		separable->Features.NoUniforms = true;
+		separable->setSource("#version 330\nout vec4 fragColor;\nvoid main()\n{\n\tfragColor = vec4(0.0, 1.0, 0.0, 1.0);\n}\n");
+		pp->addSource(separable);
+	}
+	CVertexBuffer vb;
+	CIndexBuffer ib;
+	buildRect(vb, ib, -1.f, -1.f, 1.f, 1.f, 0.f, 1, 0);
+	CMaterial mat;
+	mat.initUnlit();
+	IDriver::CProgramStats before, after;
+	drv->getProgramStats(before);
+	const size_t logStart = CDriverIT<D>::s_Driver->log().size();
+	CBitmap picture;
+	for (uint frame = 0; frame < 2; ++frame)
+	{
+		beginFrame(drv);
+		setupFrontView(drv, s_Size, s_Size);
+		EXPECT_TRUE(drv->activeVertexProgram(vp));
+		EXPECT_TRUE(drv->activePixelProgram(pp));
+		drawMesh(drv, vb, ib, mat);
+		drv->activeVertexProgram(nullptr);
+		drv->activePixelProgram(nullptr);
+		endFrame(drv, picture);
+	}
+	drv->getProgramStats(after);
+	const std::vector<CLogCapture::CLine> lines = CDriverIT<D>::s_Driver->log().lines(logStart);
+	EXPECT_TRUE(nearColor(pixelAt(picture, s_Size / 2, s_Size / 2), CRGBA(0, 255, 0), 3)) << pixelAt(picture, s_Size / 2, s_Size / 2).toString();
+	EXPECT_EQ(after.UnlinkedDraws - before.UnlinkedDraws, 2u) << "the draws of the pair are not drawn as separable programs";
+	EXPECT_EQ(after.FailedDraws, before.FailedDraws);
+	EXPECT_EQ(countLines(lines, CLog::LOG_WARNING, "drawn as separable programs"), 1u) << formatLog(lines);
+	EXPECT_EQ(countLines(lines, CLog::LOG_WARNING, "are not drawn"), 0u) << formatLog(lines);
+	// the draws as separable programs are the ones the test made: the checks of the fixture count from after them
+	fixture.m_StatsBefore.UnlinkedDraws = after.UnlinkedDraws;
+}
+
+// A driver released while programs of the user that it linked are alive: the infos of the programs and of the linked
+// programs go with the driver, the programs after it.
+template <TTestDriver D>
+void testReleaseWithLinkedPrograms(CDriverIT<D> &)
+{
+	if (D != TestDriverOpenGl3 && D != TestDriverOpenGlEs3)
+		GTEST_SKIP() << "the " << testDriverName(D) << " driver has no programs of its own";
+	NLMISC::CSmartPtr<CVertexProgram> vp = new CVertexProgram();
+	{
+		IProgram::CSource *source = new IProgram::CSource();
+		source->Profile = IProgram::glsl300esv;
+		source->DisplayName = "test vertex program linked with a pixel program of the user";
+		source->Features.NoUniforms = true;
+		source->setSource("#version 300 es\nprecision highp float;\nlayout(location = 0) in vec4 vposition;\n"
+		                  "void main()\n{\n\tgl_Position = vec4(vposition.xz * 0.5, 0.0, 1.0);\n}\n");
+		vp->addSource(source);
+	}
+	NLMISC::CSmartPtr<CPixelProgram> pp = new CPixelProgram();
+	{
+		IProgram::CSource *source = new IProgram::CSource();
+		source->Profile = IProgram::glsl300esf;
+		source->DisplayName = "test pixel program linked with a vertex program of the user and the combined one";
+		source->Features.NoUniforms = true;
+		source->setSource("#version 300 es\nprecision highp float;\nout vec4 fragColor;\nvoid main()\n{\n\tfragColor = vec4(0.0, 1.0, 0.0, 1.0);\n}\n");
+		pp->addSource(source);
+	}
+	{
+		CTestDriver own;
+		std::string skip, error;
+		if (!own.open(D, s_Size, s_Size, skip, error))
+		{
+			if (!skip.empty())
+				GTEST_SKIP() << skip;
+			FAIL() << error;
+		}
+		IDriver *drv = own.driver();
+		CVertexBuffer vb;
+		CIndexBuffer ib;
+		buildRect(vb, ib, -1.f, -1.f, 1.f, 1.f, 0.f, 1, 0);
+		CMaterial mat;
+		mat.initUnlit();
+		// the pair (held by the info of the vertex program), then the pixel program with the combined vertex program
+		// (held by the info of the pixel program)
+		for (uint pass = 0; pass < 2; ++pass)
+		{
+			CBitmap picture;
+			for (uint frame = 0; frame < 2; ++frame)
+			{
+				beginFrame(drv);
+				setupFrontView(drv, s_Size, s_Size);
+				if (pass == 0)
+					EXPECT_TRUE(drv->activeVertexProgram(vp));
+				EXPECT_TRUE(drv->activePixelProgram(pp));
+				drawMesh(drv, vb, ib, mat);
+				drv->activeVertexProgram(nullptr);
+				drv->activePixelProgram(nullptr);
+				endFrame(drv, picture);
+			}
+			EXPECT_TRUE(nearColor(pixelAt(picture, s_Size / 2, s_Size / 2), CRGBA(0, 255, 0), 3)) << "pass " << pass << ": "
+			                                                                                      << pixelAt(picture, s_Size / 2, s_Size / 2).toString();
+		}
+		IDriver::CProgramStats stats;
+		ASSERT_TRUE(drv->getProgramStats(stats));
+		EXPECT_EQ(stats.FailedDraws, 0u);
+		// the driver goes while the programs are alive
+		own.close();
+	}
+	vp = nullptr;
+	pp = nullptr;
+}
+
+// The Direct3D driver without pixel shaders (a build with NL_DISABLE_HARDWARE_PIXEL_SHADER, simulated through the
+// diagnostics of the driver): the lightmaps are drawn with the techniques of the effects that have no pixel shader, the
+// texture environments with the fixed function stages, and are held to the pictures of legacy OpenGL; a cloud
+// material, whose effect has a pixel shader, fails its draw with one warning. And the setting of the client that
+// disables the texture shaders (DisableTextureShdr) leaves what the driver draws as it is.
+template <TTestDriver D>
+void testNoPixelShaders(CDriverIT<D> &)
+{
+	if (D != TestDriverDirect3d)
+		GTEST_SKIP() << "the pixel shaders of the " << testDriverName(D) << " driver are not switched off";
+	std::string referenceReason;
+	const bool reference = casePictures(TestDriverOpenGl, referenceReason);
+	if (!reference)
+		GTEST_SKIP() << referenceReason;
+	const char *compared[] = { "lightmap_1", "lightmap_3_x2", "tex_modulate", "tex2_add", "tex2_mad", "lit_directional", "user_color" };
+	const uint comparedCount = sizeof(compared) / sizeof(compared[0]);
+	for (uint pass = 0; pass < 2; ++pass)
+	{
+		const bool noPixelShaders = pass == 0;
+		SCOPED_TRACE(noPixelShaders ? "without pixel shaders" : "with the texture shaders of the client disabled");
+		CTestDriver own;
+		own.DisableTextureShaders = !noPixelShaders;
+		std::string skip, error;
+		if (!own.open(D, s_Size, s_Size, skip, error, -1, noPixelShaders ? IDriver::DiagnosticNoPixelShaders : 0))
+		{
+			if (!skip.empty())
+				GTEST_SKIP() << skip;
+			FAIL() << error;
+		}
+		IDriver *drv = own.driver();
+		EXPECT_EQ(countLines(own.startupLog(), CLog::LOG_WARNING, nullptr), 0u) << formatLog(own.startupLog());
+		EXPECT_EQ(drv->supportCloudRenderSinglePass(), !noPixelShaders);
+		EXPECT_EQ(drv->supportWaterShader(), !noPixelShaders);
+		std::stringstream report;
+		for (uint k = 0; k < comparedCount; ++k)
+		{
+			const CMaterialCase *mc = nullptr;
+			for (uint m = 0; m < s_NumMaterialCases; ++m)
+				if (std::string(s_MaterialCases[m].Name) == compared[k])
+					mc = &s_MaterialCases[m];
+			ASSERT_TRUE(mc != nullptr) << compared[k];
+			CBitmap picture;
+			renderMaterialCase(drv, *mc, picture);
+			savePicture(picture, toString("%s_%s_%s.tga", testDriverName(D), noPixelShaders ? "no_ps" : "no_tex_shdr", mc->Name));
+			// The techniques without a pixel shader light one lightmap a pass with the fixed function stages, which
+			// have one texture factor, and add the passes: the sum of each pass is clamped to white apart, where
+			// legacy OpenGL clamps the sum of the three lightmaps of its pass
+			CCaseBound onePerPass = caseBound(D, *mc);
+			onePerPass.Mean = 0.2;
+			onePerPass.Difference = 12;
+			compareCase(D, *mc, picture, s_CasePictures[TestDriverOpenGl][mc->Name], testDriverName(TestDriverOpenGl), report,
+			    noPixelShaders && mc->LightMaps > 1 ? &onePerPass : nullptr);
+			// the setting of the client changes nothing: the pictures are those of the driver of the test
+			if (!noPixelShaders && s_CasePictures[D].count(mc->Name))
+				EXPECT_EQ(countDiffering(picture, s_CasePictures[D][mc->Name], 0), 0u) << mc->Name << ": the setting of the client changed the picture";
+		}
+		std::cout << report.str();
+		if (noPixelShaders)
+		{
+			// a cloud material: its effect is not there, the draw fails before it is asked for
+			CVertexBuffer vb;
+			CIndexBuffer ib;
+			buildRect(vb, ib, -1.f, -1.f, 1.f, 1.f, 0.f, 1, TestVertexUV0 | TestVertexUV1);
+			CMaterial cloud;
+			cloud.initUnlit();
+			cloud.setShader(CMaterial::Cloud);
+			cloud.setTexture(0, makeSolid(CRGBA::White));
+			cloud.setTexture(1, makeSolid(CRGBA::White));
+			const size_t logStart = own.log().size();
+			CBitmap picture;
+			for (uint frame = 0; frame < 2; ++frame)
+			{
+				beginFrame(drv);
+				setupFrontView(drv, s_Size, s_Size);
+				drawMesh(drv, vb, ib, cloud);
+				endFrame(drv, picture);
+			}
+			const std::vector<CLogCapture::CLine> lines = own.log().lines(logStart);
+			EXPECT_EQ(countLines(lines, CLog::LOG_WARNING, nullptr), 1u) << formatLog(lines);
+			EXPECT_EQ(countLines(lines, CLog::LOG_WARNING, "cloud shader"), 1u) << formatLog(lines);
+		}
+	}
+}
+
+// The lights of the device. A device that lights fewer lights at a time than the driver has slots (simulated through
+// the diagnostics of the driver) has the slots after them neither enabled nor left enabled; a device that is reset
+// is given the settings of its lights again, as it lost them.
+
+/// Two frames of a lit rectangle that faces the lights, with what the frame sets up before the draw; the colour in
+/// the middle of the second
+template <typename TSetup>
+CRGBA drawLitRect(IDriver *drv, CVertexBuffer &vb, CIndexBuffer &ib, CMaterial &mat, const TSetup &setup)
+{
+	CBitmap picture;
+	for (uint frame = 0; frame < 2; ++frame)
+	{
+		beginFrame(drv);
+		setupFrontView(drv, s_Size, s_Size);
+		drv->setAmbientColor(CRGBA::Black);
+		setup(drv);
+		drawMesh(drv, vb, ib, mat);
+		endFrame(drv, picture);
+	}
+	return pixelAt(picture, picture.getWidth() / 2, picture.getHeight() / 2);
+}
+
+struct CSetupTableLights
+{
+	uint Count;
+	void operator()(IDriver *drv) const
+	{
+		const sint16 indices[5] = { 0, 1, 2, 3, 4 };
+		const uint8 factors[5] = { 255, 255, 255, 255, 255 };
+		drv->setLights(indices, factors, Count, 0, CRGBA::Black, false);
+	}
+};
+
+struct CSetupNothing
+{
+	void operator()(IDriver *) const { }
+};
+
+template <TTestDriver D>
+void testDeviceLights(CDriverIT<D> &)
+{
+	if (D != TestDriverDirect3d)
+		GTEST_SKIP() << "the lights of the " << testDriverName(D) << " driver are the ones of its context, the test is of the device of the Direct3D driver";
+	CVertexBuffer vb;
+	CIndexBuffer ib;
+	buildRect(vb, ib, -1.f, -1.f, 1.f, 1.f, 0.f, 1, TestVertexNormal);
+	CMaterial mat;
+	mat.initLighted();
+	mat.setDiffuse(CRGBA::White);
+	mat.setAmbient(CRGBA::Black);
+	mat.setEmissive(CRGBA::Black);
+	mat.setSpecular(CRGBA::Black);
+
+	// five lights of the table on a device that lights three
+	{
+		CTestDriver own;
+		std::string skip, error;
+		if (!own.open(D, s_Size, s_Size, skip, error, -1, IDriver::DiagnosticFewerLights))
+		{
+			if (!skip.empty())
+				GTEST_SKIP() << skip;
+			FAIL() << error;
+		}
+		ASSERT_TRUE((own.diagnostics() & IDriver::DiagnosticFewerLights) != 0);
+		IDriver *drv = own.driver();
+		ASSERT_EQ(drv->getMaxLight(), 3u);
+		drv->enableLightTableMode(true);
+		drv->setLightTableSize(5);
+		const uint8 step = 40;
+		for (uint i = 0; i < 5; ++i)
+		{
+			CLight light;
+			light.setupDirectional(CRGBA::Black, CRGBA(step, step, step), CRGBA::Black, CVector(0.f, 1.f, 0.f));
+			drv->setLightTableEntry(i, light);
+		}
+		// five, then two: the slots of the device only, and none left enabled after them
+		const uint counts[3] = { 5, 2, 5 };
+		for (uint c = 0; c < 3; ++c)
+		{
+			CSetupTableLights setup;
+			setup.Count = counts[c];
+			const CRGBA middle = drawLitRect(drv, vb, ib, mat, setup);
+			const uint8 lit = (uint8)(step * std::min(counts[c], 3u));
+			EXPECT_TRUE(nearColor(middle, CRGBA(lit, lit, lit), 3)) << counts[c] << " lights: " << middle.toString() << ", the lights of the device give " << (uint)lit;
+		}
+		drv->enableLightTableMode(false);
+	}
+
+#ifdef NL_OS_WINDOWS
+	// a light set up once, then the device reset to another size of its window
+	{
+		CTestDriver own;
+		std::string skip, error;
+		if (!own.open(D, s_Size, s_Size, skip, error))
+		{
+			if (!skip.empty())
+				GTEST_SKIP() << skip;
+			FAIL() << error;
+		}
+		IDriver *drv = own.driver();
+		const HWND child = (HWND)own.window();
+		ASSERT_TRUE(child != nullptr);
+		typedef void (*TWindowProc)(IDriver *, HWND, UINT, WPARAM, LPARAM);
+		TWindowProc proc = (TWindowProc)drv->getWindowProc();
+		ASSERT_TRUE(proc != nullptr);
+		const CRGBA colour(200, 120, 60);
+		CLight light;
+		light.setupDirectional(CRGBA::Black, colour, CRGBA::Black, CVector(0.f, 1.f, 0.f));
+		drv->setLight(0, light);
+		drv->enableLight(0, true);
+		for (uint i = 1; i < 8; ++i)
+			drv->enableLight((uint8)i, false);
+		const CRGBA before = drawLitRect(drv, vb, ib, mat, CSetupNothing());
+		EXPECT_TRUE(nearColor(before, colour, 3)) << before.toString();
+		// the window of the test is never shown, its parent is hidden
+		const int size = (int)s_Size + 32;
+		ASSERT_TRUE(SetWindowPos(child, nullptr, 0, 0, size, size, SWP_NOMOVE | SWP_NOZORDER | SWP_NOACTIVATE) != FALSE);
+		proc(drv, child, WM_SIZE, SIZE_RESTORED, MAKELPARAM(size, size));
+		const CRGBA after = drawLitRect(drv, vb, ib, mat, CSetupNothing());
+		EXPECT_TRUE(nearColor(after, before, 3)) << "after the reset of the device " << after.toString() << ", before it " << before.toString();
+	}
+#endif
+}
+
+// The #version line of a source of a linked profile, as the preprocessor allows it: spaces and tabs between the
+// words, a comment after them that ends on the line. A desktop context that compiles the linked programs as GLSL 3.30
+// takes each of these as OpenGL ES 3.00, and refuses a source whose #version line is another, with a warning.
+template <TTestDriver D>
+void testLinkedVersionLines(CDriverIT<D> &)
+{
+	if (D != TestDriverOpenGl3 && D != TestDriverOpenGlEs3)
+		GTEST_SKIP() << "the " << testDriverName(D) << " driver has no programs of its own";
+	IDriver *drv = CDriverIT<D>::s_Driver->driver();
+	const char *const versionLines[] = {
+		"#version 300 es",
+		"#version 300 es   ",
+		"#version 300 es // a comment",
+		"  #  version\t300\tes /* a comment */",
+	};
+	NLMISC::CSmartPtr<CPixelProgram> pp = new CPixelProgram();
+	{
+		IProgram::CSource *source = new IProgram::CSource();
+		source->Profile = IProgram::glsl300esf;
+		source->DisplayName = "test pixel program in green";
+		source->Features.NoUniforms = true;
+		source->setSource("#version 300 es\nprecision highp float;\nout vec4 fragColor;\nvoid main()\n{\n\tfragColor = vec4(0.0, 1.0, 0.0, 1.0);\n}\n");
+		pp->addSource(source);
+	}
+	CVertexBuffer vb;
+	CIndexBuffer ib;
+	buildRect(vb, ib, -1.f, -1.f, 1.f, 1.f, 0.f, 1, 0);
+	CMaterial mat;
+	mat.initUnlit();
+	for (uint v = 0; v < sizeof(versionLines) / sizeof(versionLines[0]); ++v)
+	{
+		SCOPED_TRACE(versionLines[v]);
+		NLMISC::CSmartPtr<CVertexProgram> vp = new CVertexProgram();
+		IProgram::CSource *source = new IProgram::CSource();
+		source->Profile = IProgram::glsl300esv;
+		source->DisplayName = toString("test vertex program with the version line %u", v);
+		source->Features.NoUniforms = true;
+		source->setSource(std::string(versionLines[v]) + "\nprecision highp float;\nlayout(location = 0) in vec4 vposition;\n"
+		    + "void main()\n{\n\tgl_Position = vec4(vposition.xz * 0.5, 0.0, 1.0);\n}\n");
+		vp->addSource(source);
+		const size_t logStart = CDriverIT<D>::s_Driver->log().size();
+		CBitmap picture;
+		for (uint frame = 0; frame < 2; ++frame)
+		{
+			beginFrame(drv);
+			setupFrontView(drv, s_Size, s_Size);
+			EXPECT_TRUE(drv->activeVertexProgram(vp));
+			EXPECT_TRUE(drv->activePixelProgram(pp));
+			drawMesh(drv, vb, ib, mat);
+			drv->activeVertexProgram(nullptr);
+			drv->activePixelProgram(nullptr);
+			endFrame(drv, picture);
+		}
+		EXPECT_TRUE(nearColor(pixelAt(picture, s_Size / 2, s_Size / 2), CRGBA(0, 255, 0), 3)) << pixelAt(picture, s_Size / 2, s_Size / 2).toString();
+		EXPECT_EQ(countLines(CDriverIT<D>::s_Driver->log().lines(logStart), CLog::LOG_WARNING, nullptr), 0u);
+	}
+
+	// another #version line: refused where the driver compiles the linked programs as GLSL 3.30
+	CDriverReport driverReport;
+	drv->getDriverReport(driverReport);
+	const bool desktopGlsl = driverReport.getValue("linked_program_language") == "GLSL 3.30";
+	if (!desktopGlsl)
+	{
+		std::cout << "  this context compiles the linked programs in its OpenGL ES shading language: the refusal of another #version line is not checked" << std::endl;
+		return;
+	}
+	NLMISC::CSmartPtr<CVertexProgram> other = new CVertexProgram();
+	{
+		IProgram::CSource *source = new IProgram::CSource();
+		source->Profile = IProgram::glsl300esv;
+		source->DisplayName = "test vertex program of OpenGL ES 3.10";
+		source->Features.NoUniforms = true;
+		source->setSource("#version 310 es\nprecision highp float;\nlayout(location = 0) in vec4 vposition;\nvoid main()\n{\n\tgl_Position = vposition;\n}\n");
+		other->addSource(source);
+	}
+	const size_t logStart = CDriverIT<D>::s_Driver->log().size();
+	EXPECT_FALSE(drv->activeVertexProgram(other));
+	drv->activeVertexProgram(nullptr);
+	const std::vector<CLogCapture::CLine> lines = CDriverIT<D>::s_Driver->log().lines(logStart);
+	EXPECT_EQ(countLines(lines, CLog::LOG_WARNING, nullptr), 1u) << formatLog(lines);
+	EXPECT_EQ(countLines(lines, CLog::LOG_WARNING, "has no '#version 300 es' line"), 1u) << formatLog(lines);
+}
+
+// ***************************************************************************
+// Every variant of the driver's own programs compiles and links, without a warning
+
+/** What the compilers of the drivers say of a shader they compiled that is not a warning, and is allowed in the
+ * logs: nothing so far (AMD and NVIDIA say nothing of the programs that compile, ANGLE neither). */
+bool allowedCompilerMessage(const std::string &line)
+{
+	(void)line;
+	return false;
+}
+
+template <TTestDriver D>
+void testProgramVariants(CDriverIT<D> &)
+{
+	if (D != TestDriverOpenGl3 && D != TestDriverOpenGlEs3)
+		GTEST_SKIP() << "the " << testDriverName(D) << " driver generates no programs of its own";
+	CTestDriver own;
+	std::string skip, error;
+	const uint32 diagnostics = IDriver::DiagnosticDebugOutput | IDriver::DiagnosticAllPrograms | IDriver::DiagnosticProgramSources;
+	if (!own.open(D, s_Size, s_Size, skip, error, -1, diagnostics))
+	{
+		if (!skip.empty())
+			GTEST_SKIP() << skip;
+		FAIL() << error;
+	}
+	ASSERT_EQ(own.diagnostics() & diagnostics, diagnostics) << "the driver does not build all its program variants on request";
+
+	// the sources, one file each, for a reference compiler (glslangValidator) to check them as well
+	const std::vector<CLogCapture::CLine> &lines = own.startupLog();
+	std::string sourceName, sourceText, compileMessages, list;
+	uint sources = 0;
+	for (size_t i = 0; i <= lines.size(); ++i)
+	{
+		const std::string text = i < lines.size() ? lines[i].Text : std::string();
+		const bool header = text.compare(0, 15, "GL3: source of ") == 0;
+		size_t colon = std::string::npos;
+		const bool sourceLine = !header && text.compare(0, 5, "GL3: ") == 0 && (colon = text.find(": ", 5)) != std::string::npos
+		    && colon > 5 && text.find_first_not_of("0123456789", 5) == colon;
+		if (!sourceName.empty() && (header || !sourceLine))
+		{
+			// the end of a source: a file named by its stage and its number, the list says which program it is
+			const bool vertex = sourceName.compare(0, 2, "VP") == 0;
+			const bool es = sourceText.find("#version 300 es") != std::string::npos;
+			const std::string file = toString("%s_program_%03u.%s.%s", testDriverName(D), sources, es ? "es" : "gl", vertex ? "vert" : "frag");
+			saveText(sourceText, file);
+			list += file + "\t" + sourceName + "\n";
+			++sources;
+			sourceName.clear();
+			sourceText.clear();
+		}
+		if (header)
+		{
+			sourceName = text.substr(15);
+			continue;
+		}
+		if (!sourceName.empty() && sourceLine)
+		{
+			sourceText += text.substr(colon + 2) + "\n";
+			continue;
+		}
+		if (i == lines.size())
+			break;
+		// what the compilers and linkers said of the programs that compiled
+		if (lines[i].Type == CLog::LOG_INFO && text.compare(0, 7, "GL3:   ") == 0 && !allowedCompilerMessage(text))
+			compileMessages += text + "\n";
+	}
+	saveText(list, toString("%s_programs.txt", testDriverName(D)));
+	const std::vector<std::string> problems = problemLines(lines);
+	std::cout << "  " << sources << " programs compiled, their sources are listed in " << testDriverName(D) << "_programs.txt" << std::endl;
+	for (size_t i = 0; i < problems.size(); ++i)
+		std::cout << "  [" << testDriverName(D) << " variants] " << problems[i] << std::endl;
+	EXPECT_GT(sources, 0u);
+	EXPECT_TRUE(problems.empty()) << problems.size() << " lines of the log say that a program variant failed or fell back";
+	EXPECT_TRUE(compileMessages.empty()) << "the compiler or the linker said this of programs that compiled:\n"
+	                                     << compileMessages;
+	IDriver::CProgramStats stats;
+	if (own.driver()->getProgramStats(stats))
+	{
+		std::cout << "  programs: " << formatProgramStats(stats) << std::endl;
+		EXPECT_TRUE(stats.CombinedPrograms);
+	}
+}
+
+// ***************************************************************************
+// IDriver::DiagnosticUniqueProgramSources: every shader text a driver compiles is the text it compiles without the
+// option and a declaration after it that no other text has, of the same driver or of another one of the process, and
+// the driver draws with them what it draws without the option. And the line of the log about what a display compiled
+// and linked until its first buffer swap: once, with what was counted.
+
+/// A shader text that a driver logged (IDriver::DiagnosticProgramSources)
+struct CLoggedSource
+{
+	/// The stage and the name: VP 'name'
+	std::string Name;
+	/// Its lines, without the empty ones at its end
+	std::vector<std::string> Lines;
+};
+
+/// The shader texts in the lines of a log, in the order they were compiled in
+std::vector<CLoggedSource> loggedSources(const std::vector<CLogCapture::CLine> &lines)
+{
+	std::vector<CLoggedSource> sources;
+	bool inSource = false;
+	for (size_t i = 0; i < lines.size(); ++i)
+	{
+		const std::string &text = lines[i].Text;
+		if (text.compare(0, 15, "GL3: source of ") == 0)
+		{
+			// "GL3: source of VP 'name', 12 lines:"
+			sources.push_back(CLoggedSource());
+			const size_t end = text.rfind("', ");
+			sources.back().Name = text.substr(15, end == std::string::npos ? std::string::npos : end + 1 - 15);
+			inSource = true;
+			continue;
+		}
+		// a line of the text: "GL3: 12: line"; the log leaves a space at the end of a line out
+		size_t colon = std::string::npos;
+		const bool sourceLine = inSource && text.compare(0, 5, "GL3: ") == 0 && (colon = text.find(':', 5)) != std::string::npos && colon > 5
+		    && text.find_first_not_of("0123456789", 5) == colon;
+		if (sourceLine)
+			sources.back().Lines.push_back(colon + 2 <= text.size() ? text.substr(colon + 2) : std::string());
+		else
+			inSource = false;
+	}
+	for (size_t i = 0; i < sources.size(); ++i)
+	{
+		while (!sources[i].Lines.empty() && sources[i].Lines.back().empty())
+			sources[i].Lines.pop_back();
+	}
+	return sources;
+}
+
+/// The lines of a shader text as one text, without its last line when asked
+std::string joinSource(const CLoggedSource &source, bool withoutLast)
+{
+	std::string text;
+	const size_t count = source.Lines.size() - (withoutLast && !source.Lines.empty() ? 1 : 0);
+	for (size_t i = 0; i < count; ++i)
+		text += source.Lines[i] + "\n";
+	return text;
+}
+
+/// Whether a line is the declaration of the option: a constant integer whose name is made of hexadecimal numbers
+bool isUniqueDeclaration(const std::string &line)
+{
+	const std::string start = "const int nlUniqueSource_";
+	const std::string end = " = 0;";
+	if (line.size() <= start.size() + end.size() || line.compare(0, start.size(), start) != 0
+	    || line.compare(line.size() - end.size(), end.size(), end) != 0)
+		return false;
+	const std::string name = line.substr(start.size(), line.size() - start.size() - end.size());
+	// (two underscores in a row are reserved in the shading languages)
+	return name.find_first_not_of("0123456789abcdef_") == std::string::npos && name.find("__") == std::string::npos;
+}
+
+/// The number that stands before a text in a line ("33 shader texts"), -1 when the line has no number there
+double numberBefore(const std::string &line, const char *text)
+{
+	const size_t at = line.find(text);
+	if (at == std::string::npos)
+		return -1.0;
+	size_t start = at;
+	while (start > 0 && ((line[start - 1] >= '0' && line[start - 1] <= '9') || line[start - 1] == '.'))
+		--start;
+	if (start == at)
+		return -1.0;
+	return atof(line.substr(start, at - start).c_str());
+}
+
+/// Opens a driver of a test for its shader texts; false when the test is to end (skipped or failed)
+bool openForSources(CTestDriver &own, TTestDriver d, uint32 diagnostics, std::string &skip)
+{
+	std::string error;
+	if (own.open(d, s_Size, s_Size, skip, error, -1, diagnostics))
+		return true;
+	if (skip.empty())
+		ADD_FAILURE() << error;
+	return false;
+}
+
+/// The test of IDriver::DiagnosticUniqueProgramSources runs only when this environment variable is 1. With the option the
+/// graphics driver is handed shader texts it has never seen, which it compiles and keeps: each run of the test grows the
+/// on-disk shader caches of the graphics drivers of the machine, which a run of the tests that nobody asked that of must
+/// not do. The test of the Material Editor that starts the editor with --unique-program-sources reads the same variable.
+const char *const s_UniqueProgramSourcesVariable = "NEL_TEST_UNIQUE_PROGRAM_SOURCES";
+
+template <TTestDriver D>
+void testUniqueProgramSources(CDriverIT<D> &)
+{
+	if (D != TestDriverOpenGl3 && D != TestDriverOpenGlEs3)
+		GTEST_SKIP() << "the " << testDriverName(D) << " driver gives no shader texts to a compiler";
+	const char *const asked = getenv(s_UniqueProgramSourcesVariable);
+	if (!asked || strcmp(asked, "1") != 0)
+		GTEST_SKIP() << s_UniqueProgramSourcesVariable << " is not 1: this test has the graphics driver compile shader texts it has never seen, "
+		             << "and each run of it grows the on-disk shader caches of the graphics drivers of this machine. Set "
+		             << s_UniqueProgramSourcesVariable << "=1 to run it";
+	const uint32 sourcesOnly = IDriver::DiagnosticDebugOutput | IDriver::DiagnosticProgramSources;
+	const uint32 unique = sourcesOnly | IDriver::DiagnosticUniqueProgramSources;
+	const char *const summary = "GL3: Programs until the first buffer swap of the display";
+	std::string skip;
+
+	// the texts of a display without the option, and of the displays of two drivers with it, one after the other
+	std::vector<CLoggedSource> plain, other;
+	{
+		CTestDriver own;
+		if (!openForSources(own, D, sourcesOnly, skip))
+		{
+			if (!skip.empty())
+				GTEST_SKIP() << skip;
+			return;
+		}
+		plain = loggedSources(own.startupLog());
+	}
+	{
+		CTestDriver own;
+		ASSERT_TRUE(openForSources(own, D, unique, skip)) << skip;
+		ASSERT_EQ(own.diagnostics() & unique, unique) << "the driver does not have the option";
+		other = loggedSources(own.startupLog());
+	}
+	CTestDriver own;
+	ASSERT_TRUE(openForSources(own, D, unique, skip)) << skip;
+	const std::vector<CLoggedSource> sources = loggedSources(own.startupLog());
+	ASSERT_GT(plain.size(), 0u) << "the driver logged no shader text";
+	ASSERT_EQ(sources.size(), plain.size());
+	ASSERT_EQ(other.size(), plain.size());
+	std::set<std::string> declarations;
+	for (size_t i = 0; i < plain.size(); ++i)
+	{
+		SCOPED_TRACE(plain[i].Name);
+		ASSERT_EQ(sources[i].Name, plain[i].Name);
+		ASSERT_EQ(other[i].Name, plain[i].Name);
+		ASSERT_FALSE(sources[i].Lines.empty());
+		ASSERT_FALSE(other[i].Lines.empty());
+		// the text without the option, and one line after it
+		EXPECT_EQ(joinSource(sources[i], true), joinSource(plain[i], false));
+		EXPECT_EQ(joinSource(other[i], true), joinSource(plain[i], false));
+		// which declares what no other text declares: the texts of the two drivers, equal without the option, differ
+		EXPECT_TRUE(isUniqueDeclaration(sources[i].Lines.back())) << sources[i].Lines.back();
+		EXPECT_TRUE(isUniqueDeclaration(other[i].Lines.back())) << other[i].Lines.back();
+		EXPECT_TRUE(declarations.insert(sources[i].Lines.back()).second) << "declared twice: " << sources[i].Lines.back();
+		EXPECT_TRUE(declarations.insert(other[i].Lines.back()).second) << "declared twice: " << other[i].Lines.back();
+		EXPECT_NE(joinSource(sources[i], false), joinSource(other[i], false));
+	}
+	std::cout << "  " << plain.size() << " shader texts, the declaration of the first: " << sources[0].Lines.back() << std::endl;
+
+	// the display draws the material cases as a display without the option does, and says nothing of them
+	EXPECT_EQ(countLines(own.startupLog(), CLog::LOG_INFO, summary), 0u) << "the line about the programs comes with the first buffer swap";
+	std::string reason;
+	const bool compared = casePictures(D, reason);
+	own.driver()->activate();
+	const size_t logStart = own.log().size();
+	// (the same programs on the same context: rounding at most)
+	CCaseBound same;
+	same.Mean = 0.25;
+	same.Difference = 2;
+	same.Share = 0.005;
+	std::stringstream report;
+	CBitmap floor;
+	renderMaterialCase(own.driver(), s_MaterialCases[0], floor, false, false);
+	for (uint c = 0; c < s_NumMaterialCases; ++c)
+	{
+		const CMaterialCase &mc = s_MaterialCases[c];
+		CBitmap picture;
+		renderMaterialCase(own.driver(), mc, picture);
+		EXPECT_GT(countDiffering(picture, floor, 8), 300u) << mc.Name << ": the sphere is not drawn";
+		checkKnownPixels(mc, picture, "with unique shader texts");
+		if (compared)
+			compareCase(D, mc, picture, s_CasePictures[D][mc.Name], "the display without the option", report, &same);
+	}
+	const std::vector<CLogCapture::CLine> drawn = own.log().lines(logStart);
+	const std::vector<std::string> problems = problemLines(drawn);
+	for (size_t i = 0; i < problems.size(); ++i)
+		report << "  log: " << problems[i] << "\n";
+	EXPECT_TRUE(problems.empty()) << problems.size() << " lines of the log say that something went wrong";
+	saveText(report.str(), toString("%s_unique_sources_cases.txt", testDriverName(D)));
+	if (!compared)
+		std::cout << "  not compared with a display without the option: " << reason << std::endl;
+
+	// one line about the programs of the display, at its first buffer swap of the many
+	ASSERT_EQ(countLines(drawn, CLog::LOG_INFO, summary), 1u) << formatLog(drawn);
+	std::string line;
+	for (size_t i = 0; i < drawn.size(); ++i)
+	{
+		if (drawn[i].Text.find(summary) != std::string::npos)
+			line = drawn[i].Text;
+	}
+	std::cout << "  " << line << std::endl;
+	// every shader text of the display is a compile, and so is the shader a desktop context compiles to learn what
+	// its OpenGL ES shaders have; the display links its combined programs or compiles them as separable ones
+	const double compiled = numberBefore(line, " shader texts compiled in ");
+	EXPECT_GE(compiled, (double)sources.size()) << line;
+	EXPECT_LE(compiled, (double)sources.size() + 1.0) << line;
+	const double stageLinks = numberBefore(line, " stages linked by themselves in ");
+	const double pairLinks = numberBefore(line, " pairs linked in ");
+	EXPECT_GE(stageLinks, 0.0) << line;
+	EXPECT_GE(pairLinks, 0.0) << line;
+	IDriver::CProgramStats stats;
+	ASSERT_TRUE(own.driver()->getProgramStats(stats));
+	if (stats.LinkedPrograms)
+		EXPECT_GT(pairLinks, 0.0) << line;
+	EXPECT_GT(numberBefore(line, " ms of the "), 0.0) << "the compiles and links took no time: " << line;
+	EXPECT_GE(numberBefore(line, " ms since the setup of the display began"), numberBefore(line, " ms of the ")) << line;
+	EXPECT_NE(line.find("the slowest was the "), std::string::npos) << line;
+	EXPECT_NE(line.find("IDriver::DiagnosticUniqueProgramSources"), std::string::npos) << "the line does not say that the texts were unique: " << line;
+}
+
+// ***************************************************************************
+// A multi LOD mesh in a scene: the level an instance draws and the passes it is drawn in
+
+/// A quad of a metre centred at (x, 0, 0), facing the camera on the -y axis, made of as many triangles as asked (the
+/// same two again and again): the levels of a test shape have the triangle counts a case needs, and side by side they
+/// tell in the picture which level is drawn
+CMeshGeom *lodQuadGeom(uint triangles, float x)
+{
+	CMesh::CMeshBuild build;
+	build.VertexFlags = CVertexBuffer::PositionFlag;
+	build.Vertices.push_back(CVector(x - 0.5f, 0.f, -0.5f));
+	build.Vertices.push_back(CVector(x + 0.5f, 0.f, -0.5f));
+	build.Vertices.push_back(CVector(x + 0.5f, 0.f, 0.5f));
+	build.Vertices.push_back(CVector(x - 0.5f, 0.f, 0.5f));
+	build.Faces.resize(triangles);
+	const sint32 corners[2][3] = { { 0, 1, 2 }, { 0, 2, 3 } };
+	for (uint f = 0; f < triangles; ++f)
+	{
+		build.Faces[f].MaterialId = 0;
+		for (uint k = 0; k < 3; ++k)
+			build.Faces[f].Corner[k].Vertex = corners[f % 2][k];
+	}
+	CMeshGeom *geom = new CMeshGeom();
+	geom->build(build, 1);
+	return geom;
+}
+
+/// A level of a test shape
+struct SLodLevel
+{
+	uint Triangles;
+	float DistMax;
+	float BlendLength;
+	uint8 Flags;
+	/// Where its quad is: the first level on the left of the picture and the second on the right, or both in the middle
+	float X;
+};
+
+const uint8 s_LodOpaque = CMeshMultiLod::CMeshMultiLodBuild::CBuildSlot::IsOpaque;
+const uint8 s_LodBlendIn = CMeshMultiLod::CMeshMultiLodBuild::CBuildSlot::BlendIn;
+const uint8 s_LodBlendOut = CMeshMultiLod::CMeshMultiLodBuild::CBuildSlot::BlendOut;
+
+/// A multi LOD mesh of these levels, with one unlit material seen from both sides
+CMeshMultiLod *lodShape(const SLodLevel *levels, uint count)
+{
+	CMeshMultiLod::CMeshMultiLodBuild build;
+	build.BaseMesh.Materials.resize(1);
+	build.BaseMesh.Materials[0].initUnlit();
+	build.BaseMesh.Materials[0].setColor(CRGBA(220, 120, 40));
+	build.BaseMesh.Materials[0].setDoubleSided(true);
+	build.LodMeshes.resize(count);
+	for (uint l = 0; l < count; ++l)
+	{
+		build.LodMeshes[l].MeshGeom = lodQuadGeom(levels[l].Triangles, levels[l].X);
+		build.LodMeshes[l].DistMax = levels[l].DistMax;
+		build.LodMeshes[l].BlendLength = levels[l].BlendLength;
+		build.LodMeshes[l].Flags = levels[l].Flags;
+	}
+	CMeshMultiLod *mesh = new CMeshMultiLod();
+	mesh->build(build);
+	return mesh;
+}
+
+/// A scene drawn by the driver of a test, with one instance of a multi LOD shape at the origin and the camera on the -y
+/// axis looking at it, balanced as the main scene of the client is (the default group of the instance has no budget).
+/// A failed assertion during its renders is a line of the log the test reads, not a report and the end of the program.
+class CLodScene
+{
+public:
+	CLodScene(IDriver *drv, CMeshMultiLod *shape)
+	    : Instance(nullptr)
+	    , m_Driver(drv)
+	{
+		CScene::registerBasics();
+		m_Scene = new CScene(false);
+		m_Scene->initDefaultRoots();
+		m_Scene->setDriver(drv);
+		m_Scene->setViewport(CViewport());
+		m_Scene->initQuadGridClipManager();
+		m_Scene->setShapeBank(&m_Bank);
+		m_Scene->setPolygonBalancingMode(CScene::PolygonBalancingClamp);
+		m_Camera = static_cast<CCamera *>(m_Scene->createModel(CameraId));
+		m_Camera->setPerspective(float(Pi / 3.0), 1.f, 0.1f, 1000.f);
+		m_Camera->setTransformMode(ITransformable::DirectMatrix);
+		m_Scene->setCam(m_Camera);
+		m_Bank.add("nl_3d_driver_it_lod.shape", shape);
+		Instance = dynamic_cast<CMeshMultiLodInstance *>(m_Scene->createInstance("nl_3d_driver_it_lod.shape"));
+		m_MsgBox = DefaultMsgBoxDisplayer;
+		if (m_MsgBox)
+			AssertLog->removeDisplayer(m_MsgBox);
+		m_NoAssert = INelContext::getInstance().getNoAssert();
+		INelContext::getInstance().setNoAssert(true);
+	}
+	~CLodScene()
+	{
+		INelContext::getInstance().setNoAssert(m_NoAssert);
+		if (m_MsgBox)
+			AssertLog->addDisplayer(m_MsgBox);
+		if (Instance)
+			m_Scene->deleteInstance(Instance);
+		m_Scene->release();
+		m_Scene->setDriver(nullptr);
+		m_Scene->setCam(nullptr);
+		delete m_Scene;
+	}
+
+	CScene &scene() { return *m_Scene; }
+
+	/// The vertical field of view of the camera, in radians (a third of pi by default)
+	void setFieldOfView(float radians) { m_Camera->setPerspective(radians, 1.f, 0.1f, 1000.f); }
+
+	/// A frame with the camera at this distance from the instance, its picture read back when asked, and the number of
+	/// triangles the render of the scene gave the driver when asked
+	void frame(float distance, CBitmap *picture = nullptr, uint *triangles = nullptr)
+	{
+		CMatrix camera;
+		camera.identity();
+		camera.setPos(CVector(0.f, -distance, 0.f));
+		m_Camera->setMatrix(camera);
+		beginFrame(m_Driver);
+		m_Scene->animate(m_Time);
+		m_Time += 0.1;
+		CPrimitiveProfile before, beforeOut;
+		m_Driver->profileRenderedPrimitives(before, beforeOut);
+		m_Scene->render();
+		if (triangles)
+		{
+			CPrimitiveProfile after, afterOut;
+			m_Driver->profileRenderedPrimitives(after, afterOut);
+			*triangles = after.NTriangles - before.NTriangles;
+		}
+		if (picture)
+			m_Driver->getBuffer(*picture);
+		m_Driver->swapBuffers();
+	}
+
+	CMeshMultiLodInstance *Instance;
+
+private:
+	CShapeBank m_Bank;
+	CScene *m_Scene;
+	CCamera *m_Camera;
+	IDriver *m_Driver;
+	CMsgBoxDisplayer *m_MsgBox;
+	bool m_NoAssert;
+	double m_Time = 1.0;
+};
+
+/// The failed assertions among the lines of the log from this one on
+uint assertionsSince(CLogCapture &log, size_t first)
+{
+	const std::vector<CLogCapture::CLine> lines = log.lines(first);
+	uint count = 0;
+	for (size_t i = 0; i < lines.size(); ++i)
+	{
+		if (lines[i].Type == CLog::LOG_ASSERT)
+			++count;
+	}
+	return count;
+}
+
+/// The pixels of a picture besides the background, in its left and its right half
+void countDrawn(const CBitmap &picture, uint &left, uint &right)
+{
+	left = right = 0;
+	for (uint y = 0; y < s_Size; ++y)
+	{
+		for (uint x = 0; x < s_Size; ++x)
+		{
+			if (!nearColor(pixelAt(picture, x, y), s_Background, 3))
+				(x < s_Size / 2 ? left : right) += 1;
+		}
+	}
+}
+
+/// An instance faded as makeInstanceTransparent of the client fades one with an opacity below 255: the transparent pass
+/// alone, kept with the bypass of the LOD flags, and every material blending at that opacity (the diffuse alpha of a
+/// lit material, the alpha of the color of an unlit one)
+void fadeAsTheClient(CMeshMultiLodInstance *instance, uint8 opacity)
+{
+	instance->setOpacity(false);
+	instance->setTransparency(true);
+	instance->setBypassLODOpacityFlag(true);
+	for (uint m = 0; m < instance->Materials.size(); ++m)
+	{
+		CMaterial &material = instance->Materials[m];
+		material.setBlend(true);
+		material.setBlendFunc(CMaterial::srcalpha, CMaterial::invsrcalpha);
+		if (material.isLighted())
+		{
+			material.setOpacity(opacity);
+		}
+		else
+		{
+			CRGBA color = material.getColor();
+			color.A = opacity;
+			material.setColor(color);
+		}
+	}
+}
+
+// An instance whose opacity and transparency the user keeps (the bypass of the LOD flags) keeps them in every blend
+// zone of a multi LOD mesh: faded as the client fades an instance, through the blend zone of a level that does not
+// blend out and then that of a level that does, it stays out of the opaque pass and is drawn in each zone
+template <TTestDriver D>
+void testMultiLodKeptPasses(CDriverIT<D> &)
+{
+	IDriver *drv = CDriverIT<D>::s_Driver->driver();
+	CLogCapture &log = CDriverIT<D>::s_Driver->log();
+	// the blend zone of the first level is 5 to 10 m, that of the second 15 to 20 m
+	const SLodLevel levels[2] = {
+		{ 4, 10.f, 5.f, (uint8)(s_LodBlendIn | s_LodOpaque), 0.f },
+		{ 2, 20.f, 5.f, (uint8)(s_LodBlendIn | s_LodBlendOut | s_LodOpaque), 0.f },
+	};
+	struct SRun
+	{
+		const char *Name;
+		float Distances[3];
+		uint Count;
+	};
+	const SRun runs[] = {
+		{ "the first level's blend zone, then the second's", { 8.f, 18.f }, 2 },
+		{ "the first level's blend zone, none, then the second's", { 8.f, 12.f, 18.f }, 3 },
+		{ "the second level's blend zone alone", { 18.f }, 1 },
+		{ "no blend zone, then the second's", { 2.f, 18.f }, 2 },
+	};
+	for (const SRun &run : runs)
+	{
+		CLodScene scene(drv, lodShape(levels, 2));
+		ASSERT_TRUE(scene.Instance != nullptr);
+		fadeAsTheClient(scene.Instance, 160);
+		for (uint i = 0; i < run.Count; ++i)
+		{
+			const float distance = run.Distances[i];
+			const size_t first = log.size();
+			CBitmap picture;
+			scene.frame(distance, &picture);
+			uint left, right;
+			countDrawn(picture, left, right);
+			std::cout << "  " << run.Name << ", camera at " << distance << " m: opaque " << (scene.Instance->isOpaque() ? 1 : 0) << ", transparent "
+			          << (scene.Instance->isTransparent() ? 1 : 0) << ", " << left + right << " pixels drawn" << std::endl;
+			EXPECT_FALSE(scene.Instance->isOpaque()) << run.Name << ", camera at " << distance << " m: a level put the instance in the opaque pass";
+			EXPECT_TRUE(scene.Instance->isTransparent()) << run.Name << ", camera at " << distance << " m";
+			EXPECT_EQ(assertionsSince(log, first), 0u) << run.Name << ", camera at " << distance << " m";
+			// (the quad of a metre covers about 36 pixels at 18 m)
+			EXPECT_GT(left + right, 20u) << run.Name << ", camera at " << distance << " m: the instance is not drawn";
+		}
+	}
+}
+
+/// A quad as lodQuadGeom, whose texture coordinates are on a white texel of the texture the coarse mesh manager has
+/// without the file of a build (so that its alpha test keeps the pixels): a level drawn as a coarse mesh
+CMeshGeom *lodCoarseQuadGeom(uint triangles, float x)
+{
+	CMesh::CMeshBuild build;
+	build.VertexFlags = CVertexBuffer::PositionFlag | CVertexBuffer::TexCoord0Flag;
+	build.Vertices.push_back(CVector(x - 0.5f, 0.f, -0.5f));
+	build.Vertices.push_back(CVector(x + 0.5f, 0.f, -0.5f));
+	build.Vertices.push_back(CVector(x + 0.5f, 0.f, 0.5f));
+	build.Vertices.push_back(CVector(x - 0.5f, 0.f, 0.5f));
+	build.Faces.resize(triangles);
+	const sint32 corners[2][3] = { { 0, 1, 2 }, { 0, 2, 3 } };
+	for (uint f = 0; f < triangles; ++f)
+	{
+		build.Faces[f].MaterialId = 0;
+		for (uint k = 0; k < 3; ++k)
+		{
+			build.Faces[f].Corner[k].Vertex = corners[f % 2][k];
+			build.Faces[f].Corner[k].Uvws[0] = CUVW(7.5f / 32.f, 3.5f / 32.f, 0.f);
+		}
+	}
+	CMeshGeom *geom = new CMeshGeom();
+	geom->build(build, 1);
+	return geom;
+}
+
+// A faded instance whose far level is a coarse mesh (the coarse mesh manager draws one in the opaque pass alone, with
+// its own material): the levels of a lamppost, a first level to 35 m that does not blend out, then a coarse level to
+// 300 m that blends in and out over 15 m. Faded, the instance shows the coarse level in its blend zones alone, at the
+// blend factor, and nothing of it between them, wherever the camera came from; not faded, it shows the coarse level
+// over its whole range
+template <TTestDriver D>
+void testMultiLodFadedCoarseLevel(CDriverIT<D> &)
+{
+	IDriver *drv = CDriverIT<D>::s_Driver->driver();
+	CLogCapture &log = CDriverIT<D>::s_Driver->log();
+	struct SStep
+	{
+		float Distance;
+		bool First;
+		bool CoarseFaded;
+		bool CoarseNotFaded;
+	};
+	// the cross-fade of the two levels is 20 to 35 m, the blend out of the coarse level 285 to 300 m
+	const SStep steps[] = {
+		{ 10.f, true, false, false },
+		{ 25.f, true, true, true },
+		{ 34.f, true, true, true },
+		{ 36.f, false, false, true },
+		{ 100.f, false, false, true },
+		{ 284.f, false, false, true },
+		{ 286.f, false, true, true },
+		{ 292.f, false, true, true },
+		{ 299.f, false, true, true },
+	};
+	for (uint faded = 0; faded < 2; ++faded)
+	{
+		CMeshMultiLod::CMeshMultiLodBuild build;
+		build.BaseMesh.Materials.resize(1);
+		build.BaseMesh.Materials[0].initUnlit();
+		build.BaseMesh.Materials[0].setColor(CRGBA(220, 120, 40));
+		build.BaseMesh.Materials[0].setDoubleSided(true);
+		build.LodMeshes.resize(2);
+		build.LodMeshes[0].MeshGeom = lodQuadGeom(4, -0.7f);
+		build.LodMeshes[0].DistMax = 35.f;
+		build.LodMeshes[0].BlendLength = 0.f;
+		build.LodMeshes[0].Flags = s_LodOpaque;
+		build.LodMeshes[1].MeshGeom = lodCoarseQuadGeom(2, 0.7f);
+		build.LodMeshes[1].DistMax = 300.f;
+		build.LodMeshes[1].BlendLength = 15.f;
+		build.LodMeshes[1].Flags = (uint8)(s_LodBlendIn | s_LodBlendOut | s_LodOpaque | CMeshMultiLod::CMeshMultiLodBuild::CBuildSlot::CoarseMesh);
+		CMeshMultiLod *mesh = new CMeshMultiLod();
+		mesh->build(build);
+		CLodScene scene(drv, mesh);
+		ASSERT_TRUE(scene.Instance != nullptr);
+		if (faded)
+			fadeAsTheClient(scene.Instance, 160);
+		const char *name = faded ? "faded" : "not faded";
+		// away from the instance and back again: what is drawn does not depend on where the camera came from
+		for (uint way = 0; way < 2; ++way)
+		{
+			for (uint s = 0; s < sizeof(steps) / sizeof(steps[0]); ++s)
+			{
+				const SStep &step = steps[way == 0 ? s : sizeof(steps) / sizeof(steps[0]) - 1 - s];
+				// the view is 6 m high at every distance
+				scene.setFieldOfView(2.f * atanf(3.f / step.Distance));
+				const size_t first = log.size();
+				CBitmap picture;
+				scene.frame(step.Distance);
+				scene.frame(step.Distance, &picture);
+				uint left, right;
+				countDrawn(picture, left, right);
+				std::cout << "  " << name << ", " << (way == 0 ? "away" : "back") << ", camera at " << step.Distance << " m: first level " << left
+				          << " pixels, coarse level " << right << " pixels" << std::endl;
+				EXPECT_EQ(assertionsSince(log, first), 0u) << name << ", camera at " << step.Distance << " m";
+				EXPECT_EQ(left > 20u, step.First) << name << ", camera at " << step.Distance << " m: the first level, " << left << " pixels";
+				const bool coarse = faded ? step.CoarseFaded : step.CoarseNotFaded;
+				EXPECT_EQ(right > 20u, coarse) << name << ", camera at " << step.Distance << " m: the coarse level, " << right << " pixels";
+			}
+		}
+	}
+}
+
+// A level that blends is drawn in the transparent pass alone. An instance kept in both passes (the bypass of the LOD
+// flags), in the blend zone of its first level, is drawn as the same instance whose passes the LOD code sets: the
+// opaque pass draws nothing of the blending level, also with the profile of the render. Kept in the opaque pass
+// alone, it shows nothing of the level while it blends; outside the blend zone the opaque pass draws the level.
+template <TTestDriver D>
+void testMultiLodBlendingLevelPass(CDriverIT<D> &)
+{
+	IDriver *drv = CDriverIT<D>::s_Driver->driver();
+	CLogCapture &log = CDriverIT<D>::s_Driver->log();
+	// the first level on the left, the second on the right; the blend zone of the first level is 5 to 10 m
+	const SLodLevel levels[2] = {
+		{ 4, 10.f, 5.f, (uint8)(s_LodBlendIn | s_LodBlendOut | s_LodOpaque), -0.7f },
+		{ 2, 20.f, 5.f, (uint8)(s_LodBlendIn | s_LodBlendOut | s_LodOpaque), 0.7f },
+	};
+	enum TPasses
+	{
+		ByTheLodCode,
+		KeptBoth,
+		KeptBothProfiled,
+		KeptOpaqueAlone
+	};
+	const char *names[] = { "passes set by the LOD code", "both passes kept", "both passes kept, the render profiled", "the opaque pass kept alone" };
+	const float distances[] = { 7.5f, 2.f };
+	for (float distance : distances)
+	{
+		CBitmap pictures[4];
+		for (uint p = ByTheLodCode; p <= KeptOpaqueAlone; ++p)
+		{
+			CLodScene scene(drv, lodShape(levels, 2));
+			ASSERT_TRUE(scene.Instance != nullptr);
+			if (p != ByTheLodCode)
+			{
+				scene.Instance->setBypassLODOpacityFlag(true);
+				scene.Instance->setOpacity(true);
+				scene.Instance->setTransparency(p != KeptOpaqueAlone);
+			}
+			// (a first frame counts the faces of the instance)
+			scene.frame(distance);
+			if (p == KeptBothProfiled)
+				scene.scene().profileNextRender();
+			const size_t first = log.size();
+			scene.frame(distance, &pictures[p]);
+			uint left, right;
+			countDrawn(pictures[p], left, right);
+			std::cout << "  camera at " << distance << " m, " << names[p] << ": first level " << left << " pixels, second level " << right << " pixels" << std::endl;
+			EXPECT_EQ(assertionsSince(log, first), 0u) << "camera at " << distance << " m, " << names[p];
+			if (distance > 5.f)
+			{
+				// in the blend zone: both levels blend, in the transparent pass
+				if (p == KeptOpaqueAlone)
+				{
+					EXPECT_EQ(left + right, 0u) << names[p] << ": something of a blending level is drawn in the opaque pass";
+				}
+				else
+				{
+					EXPECT_GT(left, 50u) << names[p] << ": the first level is not drawn";
+					EXPECT_GT(right, 50u) << names[p] << ": the second level is not drawn";
+				}
+			}
+			else
+			{
+				// the first level alone, which does not blend
+				EXPECT_GT(left, 50u) << names[p] << ": the first level is not drawn";
+				EXPECT_EQ(right, 0u) << names[p];
+			}
+		}
+		EXPECT_EQ(countDiffering(pictures[KeptBoth], pictures[ByTheLodCode], 2), 0u) << "camera at " << distance << " m";
+		EXPECT_EQ(countDiffering(pictures[KeptBothProfiled], pictures[ByTheLodCode], 2), 0u) << "camera at " << distance << " m";
+		savePicture(pictures[KeptBoth], toString("%s_multi_lod_kept_both_%g.tga", testDriverName(D), distance));
+	}
+}
+
+// A level whose triangle count does not fall with the distance (the next level has as many triangles or more) is
+// drawn alone, without a blend, when the polygon count the load balancing gives it is at least what it asks: an
+// instance scaled 2 as an instance group places one (it is given more faces), and an instance in a group whose budget
+// no model reaches. With the budget of the game at scale 1, equal levels are drawn as before: the first in its range
+// and its blend zone, the second beyond; and a first level with fewer triangles than the second is passed over: the
+// second level is drawn over its range, near the camera blending out on its own line.
+template <TTestDriver D>
+void testMultiLodFlatCount(CDriverIT<D> &)
+{
+	IDriver *drv = CDriverIT<D>::s_Driver->driver();
+	CLogCapture &log = CDriverIT<D>::s_Driver->log();
+	const uint8 blend = (uint8)(s_LodBlendIn | s_LodBlendOut | s_LodOpaque);
+	// the first level on the left, the second on the right; the blend zone of the first level is 5 to 10 m
+	const SLodLevel equal[2] = { { 2, 10.f, 5.f, blend, -0.7f }, { 2, 20.f, 5.f, blend, 0.7f } };
+	const SLodLevel rising[2] = { { 2, 10.f, 5.f, blend, -0.7f }, { 4, 20.f, 5.f, blend, 0.7f } };
+	struct SCase
+	{
+		const char *Name;
+		const SLodLevel *Levels;
+		float Scale;
+		bool Unbounded;
+		float Distance;
+		bool First;
+		bool Blends;
+	};
+	const SCase cases[] = {
+		{ "equal levels, scaled 2", equal, 2.f, false, 8.f, true, false },
+		{ "equal levels, scaled 2", equal, 2.f, false, 16.f, true, false },
+		{ "equal levels, a budget no model reaches", equal, 1.f, true, 4.f, true, false },
+		{ "equal levels, a budget no model reaches", equal, 1.f, true, 15.f, true, false },
+		{ "the second level with more triangles, a budget no model reaches", rising, 1.f, true, 4.f, true, false },
+		{ "equal levels, scale 1", equal, 1.f, false, 4.f, true, false },
+		{ "equal levels, scale 1", equal, 1.f, false, 8.f, true, false },
+		{ "equal levels, scale 1", equal, 1.f, false, 12.f, false, false },
+		{ "the second level with more triangles, scale 1", rising, 1.f, false, 4.f, false, true },
+		{ "the second level with more triangles, scale 1", rising, 1.f, false, 8.f, false, false },
+	};
+	for (const SCase &c : cases)
+	{
+		CLodScene scene(drv, lodShape(c.Levels, 2));
+		ASSERT_TRUE(scene.Instance != nullptr);
+		if (c.Scale != 1.f)
+			scene.Instance->setScale(CVector(c.Scale, c.Scale, c.Scale));
+		if (c.Unbounded)
+		{
+			scene.scene().setPolygonBalancingMode(CScene::PolygonBalancingOn);
+			scene.scene().setGroupLoadMaxPolygon("nl_3d_driver_it_lod_unbounded", 0x7fffffff);
+			scene.Instance->setLoadBalancingGroup("nl_3d_driver_it_lod_unbounded");
+		}
+		const size_t first = log.size();
+		CBitmap picture;
+		scene.frame(c.Distance);
+		scene.frame(c.Distance, &picture);
+		uint left, right;
+		countDrawn(picture, left, right);
+		std::cout << "  " << c.Name << ", camera at " << c.Distance << " m: first level " << left << " pixels, second level " << right << " pixels, opaque "
+		          << (scene.Instance->isOpaque() ? 1 : 0) << ", transparent " << (scene.Instance->isTransparent() ? 1 : 0) << std::endl;
+		EXPECT_EQ(assertionsSince(log, first), 0u) << c.Name << ", camera at " << c.Distance << " m";
+		if (c.First)
+		{
+			EXPECT_GT(left, 20u) << c.Name << ", camera at " << c.Distance << " m: the first level is not drawn";
+			EXPECT_EQ(right, 0u) << c.Name << ", camera at " << c.Distance << " m: the second level is drawn";
+		}
+		else
+		{
+			EXPECT_EQ(left, 0u) << c.Name << ", camera at " << c.Distance << " m: the first level is drawn";
+			EXPECT_GT(right, 20u) << c.Name << ", camera at " << c.Distance << " m: the second level is not drawn";
+		}
+		EXPECT_EQ(scene.Instance->isTransparent() != 0, c.Blends) << c.Name << ", camera at " << c.Distance << " m: a level blends, or none";
+	}
+}
+
+// The triangle count a multi LOD shape asks for is never below zero. Its last level's count falls on past the end of
+// its range and reaches zero further: an instance kept beyond that distance (no maximum distance of its own), alone in
+// a group of the load balancing whose budget no model reaches, asks for no faces, whatever the budget, and is at its
+// last level past the end of that level's blend zone, at a blend factor of 0. A last level that does not blend out is
+// drawn there, alone; one that blends out is in the transparent pass at an alpha of 0, and is not drawn: the driver is
+// given none of its triangles, and the profile of the render counts none. A count below zero made the group's total
+// and ratio negative, and the first level was drawn.
+template <TTestDriver D>
+void testMultiLodCountBeyondLastLevel(CDriverIT<D> &)
+{
+	IDriver *drv = CDriverIT<D>::s_Driver->driver();
+	CLogCapture &log = CDriverIT<D>::s_Driver->log();
+	// the first level on the left, the second on the right; the count of the second falls from 2 at 10 m to 1 at 20 m
+	// (CMeshMultiLod::build halves the count of a last level whose mesh has as many triangles at both ends), and would
+	// reach zero at 30 m
+	const SLodLevel stays[2] = {
+		{ 4, 10.f, 5.f, (uint8)(s_LodBlendIn | s_LodBlendOut | s_LodOpaque), -0.7f },
+		{ 2, 20.f, 5.f, (uint8)(s_LodBlendIn | s_LodOpaque), 0.7f },
+	};
+	const SLodLevel fades[2] = {
+		{ 4, 10.f, 5.f, (uint8)(s_LodBlendIn | s_LodBlendOut | s_LodOpaque), -0.7f },
+		{ 2, 20.f, 5.f, (uint8)(s_LodBlendIn | s_LodBlendOut | s_LodOpaque), 0.7f },
+	};
+	const float distances[] = { 40.f, 100.f };
+	for (float distance : distances)
+	{
+		CLodScene scene(drv, lodShape(stays, 2));
+		ASSERT_TRUE(scene.Instance != nullptr);
+		EXPECT_GE(scene.Instance->getNumTriangles(distance), 0.f) << "camera at " << distance << " m";
+		scene.setFieldOfView(0.1f);
+		scene.scene().setPolygonBalancingMode(CScene::PolygonBalancingOn);
+		scene.scene().setGroupLoadMaxPolygon("nl_3d_driver_it_lod_beyond", 0x7fffffff);
+		scene.Instance->setLoadBalancingGroup("nl_3d_driver_it_lod_beyond");
+		scene.Instance->setDistMax(-1.f);
+		const size_t first = log.size();
+		CBitmap picture;
+		scene.frame(distance);
+		scene.frame(distance, &picture);
+		uint left, right;
+		countDrawn(picture, left, right);
+		const float asked = scene.scene().getGroupNbFaceAsked("nl_3d_driver_it_lod_beyond");
+		std::cout << "  last level without blend out, camera at " << distance << " m: the group asks for " << asked << " faces; first level " << left
+		          << " pixels, second level " << right << " pixels" << std::endl;
+		EXPECT_EQ(asked, 0.f) << "camera at " << distance << " m";
+		EXPECT_EQ(assertionsSince(log, first), 0u) << "camera at " << distance << " m";
+		EXPECT_EQ(left, 0u) << "camera at " << distance << " m: the first level is drawn";
+		EXPECT_GT(right, 20u) << "camera at " << distance << " m: the last level is not drawn";
+		EXPECT_TRUE(scene.Instance->isOpaque()) << "camera at " << distance << " m";
+		EXPECT_FALSE(scene.Instance->isTransparent()) << "camera at " << distance << " m: the last level blends";
+	}
+	for (float distance : distances)
+	{
+		CLodScene scene(drv, lodShape(fades, 2));
+		ASSERT_TRUE(scene.Instance != nullptr);
+		scene.setFieldOfView(0.1f);
+		scene.scene().setPolygonBalancingMode(CScene::PolygonBalancingOn);
+		scene.scene().setGroupLoadMaxPolygon("nl_3d_driver_it_lod_beyond", 0x7fffffff);
+		scene.Instance->setLoadBalancingGroup("nl_3d_driver_it_lod_beyond");
+		scene.Instance->setDistMax(-1.f);
+		const size_t first = log.size();
+		CBitmap picture;
+		scene.frame(distance);
+		scene.scene().profileNextRender();
+		uint triangles = 0;
+		scene.frame(distance, &picture, &triangles);
+		uint left, right;
+		countDrawn(picture, left, right);
+		const float asked = scene.scene().getGroupNbFaceAsked("nl_3d_driver_it_lod_beyond");
+		const uint profiled = scene.scene().BenchRes.NumMeshTriRdrNormal + scene.scene().BenchRes.NumMeshTriRdrBlock
+		    + scene.scene().BenchRes.NumMeshTriRdrBlockWithVBHeap;
+		std::cout << "  last level blending out, camera at " << distance << " m: the group asks for " << asked << " faces; first level " << left
+		          << " pixels, second level " << right << " pixels; " << triangles << " triangles given to the driver, " << profiled << " in the profile"
+		          << std::endl;
+		EXPECT_EQ(asked, 0.f) << "camera at " << distance << " m";
+		EXPECT_EQ(assertionsSince(log, first), 0u) << "camera at " << distance << " m";
+		EXPECT_EQ(left, 0u) << "camera at " << distance << " m: the first level is drawn";
+		// the last level blends at a factor of 0, in the transparent pass alone, and is not drawn
+		EXPECT_FALSE(scene.Instance->isOpaque()) << "camera at " << distance << " m";
+		EXPECT_TRUE(scene.Instance->isTransparent()) << "camera at " << distance << " m";
+		EXPECT_EQ(right, 0u) << "camera at " << distance << " m: the last level shows at a blend factor of 0";
+		EXPECT_EQ(triangles, 0u) << "camera at " << distance << " m: the last level is drawn at a blend factor of 0";
+		EXPECT_EQ(profiled, 0u) << "camera at " << distance << " m: the profile counts the last level at a blend factor of 0";
+	}
+}
+
+/// A multi LOD mesh of these levels whose level `slot` has no mesh, as a file can hold one (CMeshMultiLod::build gives
+/// every level a mesh): the shape written, then read back with no mesh in place of the one of that level. In the file
+/// the mesh of a level is followed by the 21 bytes of its numbers, then by every later level whole: its version, its
+/// mesh and its numbers (CMeshSlot::serial). The bytes replaced are checked to be the mesh of the level, as written alone.
+CMeshMultiLod *lodShapeWithoutMesh(const SLodLevel *levels, uint count, uint slot, std::string &error)
+{
+	// (the classes a shape file names)
+	registerSerial3d();
+	CMeshMultiLod *built = lodShape(levels, count);
+	CMemStream shapeBytes(false);
+	{
+		CShapeStream stream(built);
+		stream.serial(shapeBytes);
+	}
+	// each mesh as a pointer of its own takes as many bytes as in the shape (every id is a uint64)
+	const uint32 numbers = 5 * sizeof(float) + sizeof(uint8);
+	std::vector<uint32> meshLength(count);
+	std::vector<uint8> meshBytes;
+	for (uint l = 0; l < count; ++l)
+	{
+		bool coarse;
+		IMeshGeom *geom = built->getSlotMesh(l, coarse);
+		CMemStream alone(false);
+		alone.serialPolyPtr(geom);
+		meshLength[l] = alone.length();
+		if (l == slot)
+			meshBytes.assign(alone.buffer(), alone.buffer() + alone.length());
+	}
+	delete built;
+	uint32 after = numbers;
+	for (uint l = slot + 1; l < count; ++l)
+		after += 1 + meshLength[l] + numbers;
+	const uint32 total = shapeBytes.length();
+	if (total < after + meshLength[slot] || meshLength[slot] <= sizeof(uint64))
+	{
+		error = "the shape is shorter than its levels";
+		return nullptr;
+	}
+	const uint32 at = total - after - meshLength[slot];
+	const uint8 *bytes = shapeBytes.buffer();
+	// past the id: the class name and the mesh itself
+	if (memcmp(bytes + at + sizeof(uint64), &meshBytes[sizeof(uint64)], meshLength[slot] - sizeof(uint64)) != 0)
+	{
+		error = "the bytes to replace are not the mesh of the level";
+		return nullptr;
+	}
+	IMeshGeom *none = nullptr;
+	CMemStream nothing(false);
+	nothing.serialPolyPtr(none);
+	std::vector<uint8> damaged(bytes, bytes + at);
+	damaged.insert(damaged.end(), nothing.buffer(), nothing.buffer() + nothing.length());
+	damaged.insert(damaged.end(), bytes + total - after, bytes + total);
+	CMemStream in(true);
+	in.fill(&damaged[0], (uint32)damaged.size());
+	CShapeStream read;
+	try
+	{
+		read.serial(in);
+	}
+	catch (const Exception &e)
+	{
+		error = std::string("the shape does not read back: ") + e.what();
+		return nullptr;
+	}
+	CMeshMultiLod *mesh = dynamic_cast<CMeshMultiLod *>(read.getShapePointer());
+	if (!mesh)
+	{
+		delete read.getShapePointer();
+		error = "the shape read back is no multi LOD mesh";
+	}
+	return mesh;
+}
+
+// A level without a mesh draws nothing. A file can hold a multi LOD mesh one of whose levels has none: an instance draws
+// nothing of that level when it is told to draw it with both passes kept (the bypass of the LOD flags), when it is
+// faded and the load balancing chooses that level for the distance, and when a short budget chooses that level in its
+// blend zone while the next level blends in, which is then drawn alone. The render of the first and the last case is
+// also profiled. In a process of its own.
+template <TTestDriver D>
+void testMultiLodSlotWithoutMesh(CDriverIT<D> &)
+{
+#ifdef NL_OS_WINDOWS
+	const TOwnProcess own = runInOwnProcess(testing::UnitTest::GetInstance()->current_test_info()->test_suite_name(), "multiLodSlotWithoutMesh");
+	if (own == SkippedElsewhere)
+		GTEST_SKIP() << "skipped in its own process";
+	if (own == RanElsewhere)
+		return;
+	// a fault ends this process, and fails the test, without a dialog
+	SetErrorMode(SEM_FAILCRITICALERRORS | SEM_NOGPFAULTERRORBOX);
+#endif
+	IDriver *drv = CDriverIT<D>::s_Driver->driver();
+	CLogCapture &log = CDriverIT<D>::s_Driver->log();
+	const uint8 blend = (uint8)(s_LodBlendIn | s_LodBlendOut | s_LodOpaque);
+	std::string error;
+	bool coarse;
+	CBitmap picture;
+	uint left, right;
+
+	// two levels, the second without a mesh; the first on the left
+	{
+		const SLodLevel levels[2] = { { 4, 10.f, 5.f, blend, -0.7f }, { 2, 20.f, 5.f, blend, 0.7f } };
+		CMeshMultiLod *mesh = lodShapeWithoutMesh(levels, 2, 1, error);
+		ASSERT_TRUE(mesh != nullptr) << error;
+		ASSERT_EQ(mesh->getNumSlotMesh(), 2u);
+		ASSERT_TRUE(mesh->getSlotMesh(0, coarse) != nullptr);
+		ASSERT_TRUE(mesh->getSlotMesh(1, coarse) == nullptr);
+		CLodScene scene(drv, mesh);
+		ASSERT_TRUE(scene.Instance != nullptr);
+		scene.Instance->setBypassLODOpacityFlag(true);
+		scene.Instance->setOpacity(true);
+		scene.Instance->setTransparency(true);
+
+		// told to draw the level without a mesh
+		scene.Instance->setForcedLod(1);
+		size_t first = log.size();
+		scene.frame(5.f);
+		scene.scene().profileNextRender();
+		scene.frame(5.f, &picture);
+		countDrawn(picture, left, right);
+		std::cout << "  told to draw the level without a mesh, the render profiled: " << left + right << " pixels" << std::endl;
+		EXPECT_EQ(scene.Instance->getLod0(), 0xffffffffu);
+		EXPECT_EQ(left + right, 0u) << "something is drawn of a level without a mesh";
+		EXPECT_EQ(assertionsSince(log, first), 0u);
+
+		// told to draw the first level
+		scene.Instance->setForcedLod(0);
+		scene.frame(5.f, &picture);
+		countDrawn(picture, left, right);
+		EXPECT_GT(left, 50u) << "the first level is not drawn";
+
+		// faded, at 15 m: the level without a mesh asks for no triangles, and the load balancing chooses it
+		scene.Instance->setForcedLod(-1);
+		fadeAsTheClient(scene.Instance, 160);
+		first = log.size();
+		scene.frame(15.f);
+		scene.frame(15.f, &picture);
+		countDrawn(picture, left, right);
+		std::cout << "  faded, the level without a mesh chosen at 15 m: " << left + right << " pixels" << std::endl;
+		EXPECT_EQ(scene.Instance->getLod0(), 0xffffffffu);
+		EXPECT_EQ(left + right, 0u) << "something is drawn of a level without a mesh";
+		EXPECT_EQ(assertionsSince(log, first), 0u);
+	}
+
+	// three levels, the second without a mesh; the first on the left, the third on the right. At 5 m the instance asks
+	// for 12 triangles (those of the first level there) and its group gives it 5: the second level, at 17.5 m in its
+	// range, in its blend zone with the third (15 to 20 m), which blends in at half
+	{
+		const SLodLevel levels[3] = { { 16, 10.f, 5.f, blend, -0.7f }, { 8, 20.f, 5.f, blend, 0.f }, { 4, 30.f, 5.f, blend, 0.7f } };
+		CMeshMultiLod *mesh = lodShapeWithoutMesh(levels, 3, 1, error);
+		ASSERT_TRUE(mesh != nullptr) << error;
+		ASSERT_TRUE(mesh->getSlotMesh(1, coarse) == nullptr);
+		CLodScene scene(drv, mesh);
+		ASSERT_TRUE(scene.Instance != nullptr);
+		scene.scene().setGroupLoadMaxPolygon("nl_3d_driver_it_lod_short", 5);
+		scene.Instance->setLoadBalancingGroup("nl_3d_driver_it_lod_short");
+		const size_t first = log.size();
+		scene.frame(5.f);
+		scene.scene().profileNextRender();
+		scene.frame(5.f, &picture);
+		countDrawn(picture, left, right);
+		std::cout << "  a short budget, the level without a mesh in its blend zone, the render profiled: first level " << left
+		          << " pixels, third level " << right << " pixels" << std::endl;
+		EXPECT_EQ(left, 0u) << "the first level is drawn in place of the level that blends in";
+		EXPECT_GT(right, 20u) << "the third level, which blends in, is not drawn";
+		EXPECT_EQ(assertionsSince(log, first), 0u);
+	}
+}
+
+/// A quad of a metre centred at (x, 0, 0) as lodQuadGeom, of 2 triangles, or of 4 around its centre: no pixel is drawn
+/// twice, so that a level that blends shows its alpha once. With normals towards the camera and texture coordinates,
+/// and at its corners a color when one is given: the vertices of a level drawn lit, textured or with the colors of its
+/// vertices
+CMeshGeom *lodQuadGeomFor(bool fourTriangles, float x, const CRGBA *vertexColor)
+{
+	CMesh::CMeshBuild build;
+	build.VertexFlags = CVertexBuffer::PositionFlag | CVertexBuffer::NormalFlag | CVertexBuffer::TexCoord0Flag;
+	if (vertexColor)
+		build.VertexFlags |= CVertexBuffer::PrimaryColorFlag;
+	build.Vertices.push_back(CVector(x - 0.5f, 0.f, -0.5f));
+	build.Vertices.push_back(CVector(x + 0.5f, 0.f, -0.5f));
+	build.Vertices.push_back(CVector(x + 0.5f, 0.f, 0.5f));
+	build.Vertices.push_back(CVector(x - 0.5f, 0.f, 0.5f));
+	build.Vertices.push_back(CVector(x, 0.f, 0.f));
+	const sint32 twoCorners[2][3] = { { 0, 1, 2 }, { 0, 2, 3 } };
+	const sint32 fourCorners[4][3] = { { 0, 1, 4 }, { 1, 2, 4 }, { 2, 3, 4 }, { 3, 0, 4 } };
+	const uint triangles = fourTriangles ? 4 : 2;
+	build.Faces.resize(triangles);
+	for (uint f = 0; f < triangles; ++f)
+	{
+		build.Faces[f].MaterialId = 0;
+		for (uint k = 0; k < 3; ++k)
+		{
+			CMesh::CCorner &corner = build.Faces[f].Corner[k];
+			corner.Vertex = fourTriangles ? fourCorners[f][k] : twoCorners[f][k];
+			corner.Normal = CVector(0.f, -1.f, 0.f);
+			corner.Uvws[0] = CUVW(0.5f, 0.5f, 0.f);
+			if (vertexColor)
+				corner.Color = *vertexColor;
+		}
+	}
+	CMeshGeom *geom = new CMeshGeom();
+	geom->build(build, 1);
+	return geom;
+}
+
+// A level that blends is drawn at its blend factor whatever its material: lit or unlit, its color from the material or
+// from its vertices, with a texture whose alpha the material does not blend with. At 7.5 m, in the blend zone of the
+// first level (5 to 10 m), the first level blends out and the second blends in, each at a half: each quad is halfway
+// between the background and the color of the material, as the quads of a lit material without a texture are. (A
+// driver without a constant alpha to blend with has the alpha of the level in the opacity of the material, the diffuse
+// alpha of a lit one: an unlit material is drawn opaque, and the alpha of a texture or of the vertices weighs in.)
+template <TTestDriver D>
+void testMultiLodBlendingMaterials(CDriverIT<D> &)
+{
+	IDriver *drv = CDriverIT<D>::s_Driver->driver();
+	CLogCapture &log = CDriverIT<D>::s_Driver->log();
+	const CRGBA color(220, 120, 40);
+	const CRGBA white(255, 255, 255);
+	// a texture white in its colors, with an alpha of a quarter
+	const CSmartPtr<ITexture> quarterAlpha = makeSolid(CRGBA(255, 255, 255, 64));
+	enum TKind
+	{
+		Lit,
+		Unlit,
+		UnlitVertexColor,
+		LitTextured,
+		UnlitTextured,
+		KindCount
+	};
+	const char *names[KindCount] = { "lit, its emissive color", "unlit, its color", "unlit, the color of its vertices",
+		"lit, a texture whose alpha it does not blend with", "unlit, a texture whose alpha it does not blend with" };
+	// every driver of the tests has it on a device of today
+	EXPECT_TRUE(drv->supportBlendConstantAlpha()) << "the driver has no constant alpha to blend a level with";
+	const float distance = 7.5f;
+	// the view is 3 m high: a point of each quad, inside one of its triangles (0.2 m right and 0.1 m up of its centre,
+	// 0.7 m from the middle), in the picture
+	const float metre = (float)s_Size / 3.f;
+	const uint leftX = (uint)(s_Size / 2 + (-0.7f + 0.2f) * metre);
+	const uint rightX = (uint)(s_Size / 2 + (0.7f + 0.2f) * metre);
+	const uint pointY = (uint)(s_Size / 2 + 0.1f * metre);
+	CRGBA drawn[KindCount][2];
+	for (uint k = 0; k < KindCount; ++k)
+	{
+		CMeshMultiLod::CMeshMultiLodBuild build;
+		build.BaseMesh.Materials.resize(1);
+		CMaterial &material = build.BaseMesh.Materials[0];
+		const bool lit = k == Lit || k == LitTextured;
+		if (lit)
+		{
+			material.initLighted();
+			material.setLighting(true, color, CRGBA::Black, CRGBA(0, 0, 0, 255), CRGBA::Black);
+		}
+		else
+		{
+			material.initUnlit();
+			material.setColor(k == UnlitVertexColor ? white : color);
+		}
+		if (k == LitTextured || k == UnlitTextured)
+			material.setTexture(0, quarterAlpha);
+		material.setDoubleSided(true);
+		const uint8 blend = (uint8)(s_LodBlendIn | s_LodBlendOut | s_LodOpaque);
+		// the first level of 4 triangles on the left, the second of 2 on the right
+		const float x[2] = { -0.7f, 0.7f };
+		const float distMax[2] = { 10.f, 20.f };
+		build.LodMeshes.resize(2);
+		for (uint l = 0; l < 2; ++l)
+		{
+			build.LodMeshes[l].MeshGeom = lodQuadGeomFor(l == 0, x[l], k == UnlitVertexColor ? &color : nullptr);
+			build.LodMeshes[l].DistMax = distMax[l];
+			build.LodMeshes[l].BlendLength = 5.f;
+			build.LodMeshes[l].Flags = blend;
+		}
+		CMeshMultiLod *mesh = new CMeshMultiLod();
+		mesh->build(build);
+		CLodScene scene(drv, mesh);
+		ASSERT_TRUE(scene.Instance != nullptr);
+		scene.setFieldOfView(2.f * atanf(1.5f / distance));
+		const size_t first = log.size();
+		CBitmap picture;
+		scene.frame(distance);
+		scene.frame(distance, &picture);
+		EXPECT_EQ(assertionsSince(log, first), 0u) << names[k];
+		EXPECT_TRUE(scene.Instance->isTransparent()) << names[k] << ": the levels do not blend";
+		drawn[k][0] = pixelAt(picture, leftX, pointY);
+		drawn[k][1] = pixelAt(picture, rightX, pointY);
+		savePicture(picture, toString("%s_multi_lod_blending_material_%u.tga", testDriverName(D), k));
+		for (uint side = 0; side < 2; ++side)
+		{
+			const CRGBA &p = drawn[k][side];
+			// the share of the color of the material in the pixel, in its red and in its green
+			const float red = ((float)p.R - s_Background.R) / ((float)color.R - s_Background.R);
+			const float green = ((float)p.G - s_Background.G) / ((float)color.G - s_Background.G);
+			std::cout << "  " << names[k] << ", the " << (side == 0 ? "first" : "second") << " level: " << (uint)p.R << " " << (uint)p.G << " "
+			          << (uint)p.B << ", the color of the material at " << red << " in red, " << green << " in green" << std::endl;
+			EXPECT_NEAR(red, 0.5f, 0.05f) << names[k] << ", the " << (side == 0 ? "first" : "second") << " level";
+			EXPECT_NEAR(green, 0.5f, 0.05f) << names[k] << ", the " << (side == 0 ? "first" : "second") << " level";
+			if (k != Lit)
+				EXPECT_TRUE(nearColor(p, drawn[Lit][side], 3)) << names[k] << ", the " << (side == 0 ? "first" : "second") << " level: " << (uint)p.R
+				                                               << " " << (uint)p.G << " " << (uint)p.B << ", the lit material without a texture "
+				                                               << (uint)drawn[Lit][side].R << " " << (uint)drawn[Lit][side].G << " "
+				                                               << (uint)drawn[Lit][side].B;
+		}
+	}
+}
+
+// ***************************************************************************
+// The GPU geomorph of the skins of MRM shapes (the skinning insert of the OpenGL 3 driver) against the CPU path
+
+/// A skeleton of a root and an arm, both at the origin
+CSkeletonShape *geomorphSkeleton()
+{
+	std::vector<CBoneBase> bones(2);
+	bones[0].Name = "root";
+	bones[0].FatherId = -1;
+	bones[1].Name = "arm";
+	bones[1].FatherId = 0;
+	CSkeletonShape *skeleton = new CSkeletonShape();
+	skeleton->build(bones);
+	return skeleton;
+}
+
+/// The MRM shape of these levels, of the class of skinned MRMs or of the general class, with one lit material of a
+/// checker texture seen from both sides
+IShape *geomorphShape(const NLUT3D::CMRMTestLevels &levels, bool skinnedClass)
+{
+	CMeshBase::CMeshBaseBuild base;
+	base.Materials.resize(1);
+	CMaterial &material = base.Materials[0];
+	material.initLighted();
+	material.setLighting(true, CRGBA::Black, CRGBA(255, 255, 255), CRGBA(220, 220, 220), CRGBA::Black);
+	material.setTexture(0, makeChecker(CRGBA(230, 200, 60), CRGBA(40, 90, 200), 8));
+	material.setDoubleSided(true);
+	if (skinnedClass)
+	{
+		CMeshMRMSkinnedGeom geom;
+		levels.read(geom);
+		CMeshMRMSkinned *shape = new CMeshMRMSkinned();
+		shape->build(base, geom);
+		return shape;
+	}
+	CMeshMRMGeom geom;
+	levels.read(geom);
+	CMeshMRM *shape = new CMeshMRM();
+	shape->build(base, geom);
+	return shape;
+}
+
+/// Whether the geometry of the shape of an instance has its GPU skinning buffers
+bool geomorphBuiltForTheGpu(UInstance instance)
+{
+	CTransformShape *model = dynamic_cast<CTransformShape *>(instance.getObjectPtr());
+	IShape *shape = model ? (IShape *)model->Shape : nullptr;
+	if (CMeshMRMSkinned *skinned = dynamic_cast<CMeshMRMSkinned *>(shape))
+		return skinned->getMeshGeom().supportGPUSkinning();
+	if (CMeshMRM *mrm = dynamic_cast<CMeshMRM *>(shape))
+		return mrm->getMeshGeom().supportGPUSkinning();
+	return false;
+}
+
+/// The largest difference of a channel in the square of the pixels at most radius away from (x, y)
+int windowDifference(const CBitmap &a, const CBitmap &b, int x, int y, int radius)
+{
+	int largest = 0;
+	for (int py = std::max(0, y - radius); py <= std::min((int)s_Size - 1, y + radius); ++py)
+	{
+		for (int px = std::max(0, x - radius); px <= std::min((int)s_Size - 1, x + radius); ++px)
+		{
+			const CRGBA pa = pixelAt(a, (uint)px, (uint)py), pb = pixelAt(b, (uint)px, (uint)py);
+			largest = std::max(largest, std::max(std::abs((int)pa.R - (int)pb.R), std::max(std::abs((int)pa.G - (int)pb.G), std::abs((int)pa.B - (int)pb.B))));
+		}
+	}
+	return largest;
+}
+
+// An MRM skin is drawn by the GPU skinning of the driver as the CPU draws it, at every stored level and halfway
+// through the geomorph of every level, and does not change at a level switch: the MRMs of gpuGeomorphLevels() with a
+// checker texture, the one of levels 0 and 1, whose level 1 has a Start with two Ends (the corners of M go to the two
+// wedges of A), the one whose level 2 has that Start again, below the wedge count of level 1, and the same with M on
+// the arm and the square on the root, so that the Start and the End of the geomorphs of M are skinned by different
+// bones. Of each class (the class of skinned MRMs, the general class), on a skeleton whose arm is turned (the skin is
+// on the arm, or M is) and drawn alone after it was bound (the geomorph without the skeleton).
+template <TTestDriver D>
+void testGPUGeomorph(CDriverIT<D> &)
+{
+#ifndef NL_OS_WINDOWS
+	GTEST_SKIP() << "the hidden window of the driver tests is made on Windows only";
+#else
+	// the skinning insert is a static program of the engine (see runInOwnProcess)
+	const TOwnProcess own = runInOwnProcess(testing::UnitTest::GetInstance()->current_test_info()->test_suite_name(), "gpuGeomorph");
+	if (own == SkippedElsewhere)
+		GTEST_SKIP() << "skipped in its own process";
+	if (own == RanElsewhere)
+		return;
+	CLogCapture log;
+	log.attach();
+	CHiddenWindow window((int)s_Size, (int)s_Size);
+	ASSERT_TRUE(window.isValid()) << window.error();
+	CUserDriverScope scope;
+	try
+	{
+		scope.Driver = UDriver::createDriver(0, userDriverType(D));
+	}
+	catch (const Exception &e)
+	{
+		GTEST_SKIP() << "the " << testDriverName(D) << " driver cannot be loaded: " << e.what();
+	}
+	if (!scope.Driver)
+		GTEST_SKIP() << "this build has no " << testDriverName(D) << " driver";
+	UDriver *drv = scope.Driver;
+	ASSERT_TRUE(drv->setDisplay(window.child(), UDriver::CMode((uint16)s_Size, (uint16)s_Size, 32, true), false, false))
+	    << "the " << testDriverName(D) << " driver has no display in the hidden window";
+	IDriver *idrv = static_cast<CDriverUser *>(drv)->getDriver();
+	{
+		typedef void (*TWindowProc)(IDriver *, HWND, UINT, WPARAM, LPARAM);
+		TWindowProc proc = (TWindowProc)idrv->getWindowProc();
+		if (proc)
+			proc(idrv, (HWND)window.child(), WM_SIZE, SIZE_RESTORED, MAKELPARAM(s_Size, s_Size));
+	}
+	if (!drv->supportGPUSkinning())
+		GTEST_SKIP() << "the " << testDriverName(D) << " driver has no GPU skinning";
+	const size_t logStart = log.size();
+	scope.Scene = drv->createScene(false);
+	UScene *scene = scope.Scene;
+	scene->enableLightingSystem(true);
+	scene->setAmbientGlobal(CRGBA::Black);
+	scene->setSunAmbient(CRGBA(70, 70, 70));
+	scene->setSunDiffuse(CRGBA(255, 255, 255));
+	scene->setSunDirection(CVector(-0.4f, 1.f, -0.6f).normed());
+	// the view is 3 m high at the skeleton, 5 m in front of it
+	const float distance = 5.f;
+	scene->getCam().setTransformMode(UTransformable::DirectMatrix);
+	scene->getCam().setPerspective(2.f * atanf(1.5f / distance), 1.f, 1.f, 20.f);
+	scene->getCam().lookAt(CVector(0.f, -distance, 0.f), CVector::Null);
+	CShapeBank *bank = static_cast<CSceneUser *>(scene)->getScene().getShapeBank();
+	// where a picture shows a point of the skin, x from the left, y from the top
+	const auto pixelOf = [&](const CVector &world, int &x, int &y) {
+		CMatrix view = scene->getCam().getMatrix();
+		view.invert();
+		const CVector p = scene->getCam().getFrustum().project(view * world);
+		x = (int)(p.x * (float)s_Size);
+		y = (int)((1.f - p.y) * (float)s_Size);
+	};
+	struct SMRM
+	{
+		const char *Name;
+		bool Flap;
+		bool TwoBones;
+	};
+	const SMRM mrms[] = {
+		{ "M with two Ends", false, false },
+		{ "M with two Ends and a Start of level 2", true, false },
+		{ "M on the arm, the square on the root", true, true },
+	};
+	struct SCase
+	{
+		const char *Name;
+		bool SkinnedClass;
+		bool Bound;
+	};
+	const SCase cases[] = {
+		{ "the class of skinned MRMs, on the skeleton", true, true },
+		{ "the class of skinned MRMs, alone", true, false },
+		{ "the general class, on the skeleton", false, true },
+		{ "the general class, alone", false, false },
+	};
+	for (uint k = 0; k < sizeof(mrms) / sizeof(mrms[0]); ++k)
+	{
+		const NLUT3D::CMRMTestLevels levels = NLUT3D::gpuGeomorphLevels(mrms[k].Flap, mrms[k].TwoBones);
+		// the bone of the skeleton that skins the square (M and the flap are on the arm, bone 1)
+		const uint squareBone = mrms[k].TwoBones ? 0 : 1;
+		const float n = (float)(levels.Levels.size() - 1);
+		for (uint c = 0; c < sizeof(cases) / sizeof(cases[0]); ++c)
+		{
+			const SCase &run = cases[c];
+			const std::string name = std::string(mrms[k].Name) + ", " + run.Name;
+			// (the bank lets a shape go with its last instance)
+			const std::string shapeName = toString("nl_3d_driver_it_gpu_geomorph_%u_%u.shape", k, c);
+			const std::string skeletonName = toString("nl_3d_driver_it_gpu_geomorph_%u_%u.skel", k, c);
+			bank->add(shapeName, geomorphShape(levels, run.SkinnedClass));
+			bank->add(skeletonName, geomorphSkeleton());
+			UInstance instance = scene->createInstance(shapeName);
+			ASSERT_FALSE(instance.empty()) << name;
+			USkeleton skeleton = scene->createSkeleton(skeletonName);
+			ASSERT_FALSE(skeleton.empty()) << name;
+			ASSERT_TRUE(skeleton.bindSkin(instance)) << name;
+			// the arm turned in the plane of the picture
+			skeleton.getBone(1).setRotQuat(CQuat(CAngleAxis(CVector::J, 0.4f)));
+			// the GPU skinning buffers are made by the first draw that uses them: none by the bind, nor by a frame
+			// without GPU skinning
+			double time = 0.0;
+			EXPECT_FALSE(geomorphBuiltForTheGpu(instance)) << name << ": the bind makes the GPU skinning buffers";
+			scene->enableGPUSkinning(false);
+			drv->clearBuffers(s_Background);
+			scene->animate(time);
+			scene->render();
+			drv->swapBuffers();
+			EXPECT_FALSE(geomorphBuiltForTheGpu(instance)) << name << ": a frame without GPU skinning makes the GPU skinning buffers";
+			scene->enableGPUSkinning(true);
+			time += 0.01;
+			drv->clearBuffers(s_Background);
+			scene->animate(time);
+			scene->render();
+			drv->swapBuffers();
+			EXPECT_TRUE(geomorphBuiltForTheGpu(instance)) << name << ": the geometry has no GPU skinning buffers";
+			if (!run.Bound)
+				skeleton.detachSkeletonSon(instance);
+			CSkeletonModel *skeletonModel = dynamic_cast<CSkeletonModel *>(skeleton.getObjectPtr());
+			// a point of the skin as drawn, from its place in the bind pose and its bone
+			const auto skinned = [&](const CVector &bind, uint bone) { return run.Bound ? skeletonModel->getActiveBoneSkinMatrix(bone) * bind : bind; };
+			// a frame at the level detail alpha (0 the coarsest level, 1 the finest), the GPU skinning on or off: the
+			// distance setup gives that level detail at the distance of the camera (the middle halfway, a linear one)
+			const auto draw = [&](float alpha, bool gpu, CBitmap &picture) {
+				const float finest = distance * alpha, coarsest = distance * (1.f + alpha);
+				if (run.Bound)
+					skeleton.changeMRMDistanceSetup(finest, 0.5f * (finest + coarsest), coarsest);
+				else
+					instance.changeMRMDistanceSetup(finest, 0.5f * (finest + coarsest), coarsest);
+				scene->enableGPUSkinning(gpu);
+				time += 0.01;
+				drv->clearBuffers(s_Background);
+				scene->animate(time);
+				scene->render();
+				drv->getBuffer(picture);
+				drv->swapBuffers();
+			};
+			// every stored level (its geomorph a hair from its end) and halfway through the geomorph of each level above
+			// 0, where the vertex that moves is at the place the CPU draws it: M halfway to A, or the corner of the flap
+			// at M halfway to E
+			struct SPicture
+			{
+				float Alpha;
+				const char *What;
+				CVector Start, End;
+				uint EndBone;
+			};
+			const CVector m(0.f, 0.f, 0.f), a(-1.f, 0.f, -1.f), e(0.7f, -0.3f, -0.5f);
+			std::vector<SPicture> pictures;
+			for (uint l = 0; l < levels.Levels.size(); ++l)
+			{
+				if (l == 1)
+					pictures.push_back({ 0.5f / n, "level 1 halfway", m, a, squareBone });
+				if (l == 2)
+					pictures.push_back({ 1.5f / n, "level 2 halfway", m, e, 1 });
+				pictures.push_back({ l ? ((float)l - 0.0005f) / n : 0.f, l == 0 ? "level 0" : (l == 1 ? "level 1" : "level 2"), m, m, 1 });
+			}
+			for (const SPicture &p : pictures)
+			{
+				CBitmap gpu, cpu;
+				draw(p.Alpha, true, gpu);
+				draw(p.Alpha, false, cpu);
+				const uint differing = countDiffering(gpu, cpu, 24);
+				const int over = differenceOverShare(gpu, cpu, 0.005);
+				int x, y;
+				pixelOf((skinned(p.Start, 1) + skinned(p.End, p.EndBone)) * 0.5f, x, y);
+				const int atMoving = windowDifference(gpu, cpu, x, y, 4);
+				std::cout << "  " << name << ", " << p.What << ": " << differing << " pixels differ by more than 24, the largest difference of 0.5 % of the pixels "
+				          << over << ", the largest around the vertex that moves (" << x << ", " << y << ") " << atMoving << std::endl;
+				EXPECT_LE(differing, 40u) << name << ", " << p.What << ": the GPU draws the skin otherwise than the CPU";
+				EXPECT_LE(over, 24) << name << ", " << p.What;
+				const std::string file = toString("%s_gpu_geomorph_%u_%u_%.4f", testDriverName(D), k, c, p.Alpha);
+				savePicture(gpu, file + "_gpu.tga");
+				savePicture(cpu, file + "_cpu.tga");
+			}
+			// at each level switch, the level above at the start of its geomorph and the level below at its end are the
+			// same skin: the GPU pictures of both sides (and the CPU ones)
+			for (uint s = 0; s + 1 < levels.Levels.size(); ++s)
+			{
+				const float above = ((float)s + 0.0005f) / n, below = s ? ((float)s - 0.0005f) / n : 0.f;
+				CBitmap gpuAbove, gpuBelow, cpuAbove, cpuBelow;
+				draw(above, true, gpuAbove);
+				draw(below, true, gpuBelow);
+				draw(above, false, cpuAbove);
+				draw(below, false, cpuBelow);
+				const uint gpuPop = countDiffering(gpuAbove, gpuBelow, 24), cpuPop = countDiffering(cpuAbove, cpuBelow, 24);
+				std::cout << "  " << name << ", from level " << s + 1 << " to " << s << ": " << gpuPop << " pixels change by more than 24 on the GPU, "
+				          << cpuPop << " on the CPU" << std::endl;
+				EXPECT_LE(gpuPop, 40u) << name << ", from level " << s + 1 << " to " << s << ": the GPU skin pops";
+				savePicture(gpuAbove, toString("%s_gpu_geomorph_%u_%u_switch%u_gpu_above.tga", testDriverName(D), k, c, s));
+				savePicture(gpuBelow, toString("%s_gpu_geomorph_%u_%u_switch%u_gpu_below.tga", testDriverName(D), k, c, s));
+			}
+			if (run.Bound)
+				skeleton.detachSkeletonSon(instance);
+			scene->deleteSkeleton(skeleton);
+			scene->deleteInstance(instance);
+		}
+	}
+	scene->enableGPUSkinning(true);
+	const std::vector<std::string> problems = problemLines(log.lines(logStart));
+	for (size_t i = 0; i < problems.size(); ++i)
+		std::cout << "  [" << testDriverName(D) << " GPU geomorph] " << problems[i] << std::endl;
+	EXPECT_TRUE(problems.empty());
+	log.detach();
+#endif
+}
+
+} // namespace
+
+// ***************************************************************************
+
+// One test for each driver: the tests of a driver run together, the legacy OpenGL driver first
+#define NL_DRIVER_TEST(name, function)                   \
+	TEST_F(CUTDriverOpenGl, name) { function(*this); }   \
+	TEST_F(CUTDriverOpenGl3, name) { function(*this); }  \
+	TEST_F(CUTDriverDirect3d, name) { function(*this); } \
+	TEST_F(CUTDriverOpenGlEs3, name) { function(*this); }
+
+NL_DRIVER_TEST(startup, testStartup)
+NL_DRIVER_TEST(driverReport, testDriverReport)
+NL_DRIVER_TEST(programVariants, testProgramVariants)
+NL_DRIVER_TEST(uniqueProgramSources, testUniqueProgramSources)
+NL_DRIVER_TEST(lesserContexts, testLesserContexts)
+NL_DRIVER_TEST(displayAgain, testDisplayAgain)
+NL_DRIVER_TEST(releaseKeepsContext, testReleaseKeepsContext)
+NL_DRIVER_TEST(unlinkablePair, testUnlinkablePair)
+NL_DRIVER_TEST(separableFallback, testSeparableFallback)
+NL_DRIVER_TEST(releaseWithLinkedPrograms, testReleaseWithLinkedPrograms)
+NL_DRIVER_TEST(linkedVersionLines, testLinkedVersionLines)
+NL_DRIVER_TEST(deviceLights, testDeviceLights)
+NL_DRIVER_TEST(noPixelShaders, testNoPixelShaders)
+NL_DRIVER_TEST(readBack, testReadBack)
+NL_DRIVER_TEST(clipPlane, testClipPlane)
+NL_DRIVER_TEST(materialCases, testMaterialCases)
+NL_DRIVER_TEST(perMaterialCases, testPerMaterialCases)
+NL_DRIVER_TEST(perMaterialClip, testPerMaterialClip)
+NL_DRIVER_TEST(perMaterialEngineVertexPrograms, testPerMaterialEngineVertexPrograms)
+NL_DRIVER_TEST(occlusionQuery, testOcclusionQuery)
+NL_DRIVER_TEST(renderTarget, testRenderTarget)
+NL_DRIVER_TEST(renderTargetsReleased, testRenderTargetsReleased)
+NL_DRIVER_TEST(compressedTextures, testCompressedTextures)
+NL_DRIVER_TEST(states, testStates)
+NL_DRIVER_TEST(streamedVertices, testStreamedVertices)
+NL_DRIVER_TEST(rawStart, testRawStart)
+NL_DRIVER_TEST(perMaterialRawStart, testPerMaterialRawStart)
+NL_DRIVER_TEST(antiAlias, testAntiAlias)
+NL_DRIVER_TEST(stateAfterLightmap, testStateAfterLightmap)
+NL_DRIVER_TEST(stateAfterLightTable, testStateAfterLightTable)
+NL_DRIVER_TEST(lightmapFactors, testLightmapFactors)
+NL_DRIVER_TEST(viewSetup, testViewSetup)
+NL_DRIVER_TEST(windTree, testWindTree)
+NL_DRIVER_TEST(flareFade, testFlareFade)
+NL_DRIVER_TEST(engineVertexPrograms, testEngineVertexPrograms)
+NL_DRIVER_TEST(drawCost, testDrawCost)
+NL_DRIVER_TEST(multiLodKeptPasses, testMultiLodKeptPasses)
+NL_DRIVER_TEST(multiLodFadedCoarseLevel, testMultiLodFadedCoarseLevel)
+NL_DRIVER_TEST(multiLodBlendingLevelPass, testMultiLodBlendingLevelPass)
+NL_DRIVER_TEST(multiLodFlatCount, testMultiLodFlatCount)
+NL_DRIVER_TEST(multiLodCountBeyondLastLevel, testMultiLodCountBeyondLastLevel)
+NL_DRIVER_TEST(multiLodSlotWithoutMesh, testMultiLodSlotWithoutMesh)
+NL_DRIVER_TEST(multiLodBlendingMaterials, testMultiLodBlendingMaterials)
+NL_DRIVER_TEST(gpuGeomorph, testGPUGeomorph)

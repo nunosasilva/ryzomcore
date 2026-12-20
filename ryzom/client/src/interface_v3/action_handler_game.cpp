@@ -1,5 +1,5 @@
 // Ryzom - MMORPG Framework <http://dev.ryzom.com/projects/ryzom/>
-// Copyright (C) 2010-2021  Winch Gate Property Limited
+// Copyright (C) 2010-2022  Winch Gate Property Limited
 //
 // This source file has been modified by the following contributors:
 // Copyright (C) 2013  Laszlo KIS-ADAM (dfighter) <dfighter1985@gmail.com>
@@ -76,6 +76,7 @@
 // Game Share
 #include "game_share/character_summary.h"
 #include "game_share/brick_types.h"
+#include "game_share/chat_group.h"
 #include "game_share/seeds.h"
 #include "game_share/entity_types.h"
 #include "game_share/inventories.h"
@@ -93,7 +94,10 @@
 // Game Config
 #include "nel/gui/dbgroup_combo_box.h"
 #include "nel/gui/ctrl_button.h"
+#include "nel/gui/ctrl_scroll.h"
 #include "../global.h"
+
+#include "nel/sound/u_audio_mixer.h"
 
 using namespace std;
 using namespace NL3D;
@@ -115,6 +119,7 @@ extern CClientChatManager ChatMngr;
 void beastOrder (const std::string &orderStr, const std::string &beastIndexStr, bool confirmFree = true);
 
 
+// The order of the language combo box of game_config.xml and of game:configInit
 string convertLanguageIntToLanguageCode(sint val)
 {
 	switch(val)
@@ -123,8 +128,15 @@ string convertLanguageIntToLanguageCode(sint val)
 	case 0: return "en"; break;
 	case 1: return "fr"; break;
 	case 2: return "de"; break;
+#ifdef RYZOM_FORGE
+	// The list of that game, whose data has no Japanese texts
 	case 3: return "ru"; break;
 	case 4: return "es"; break;
+#else
+	case 3: return "ja"; break;
+	case 4: return "ru"; break;
+	case 5: return "es"; break;
+#endif
 	}
 }
 
@@ -141,7 +153,7 @@ static	bool	playerKnowSkill( SKILLS::ESkills e)
 	CInterfaceManager *pIM = CInterfaceManager::getInstance();
 	string sPath = "SERVER:CHARACTER_INFO:SKILLS:" + toStringEnum( e ) + ":SKILL";
 	CCDBNodeLeaf *pNL = NLGUI::CDBManager::getInstance()->getDbProp(sPath,false);
-	if ((pNL != NULL) && (pNL->getValue64() > 0))
+	if ((pNL != nullptr) && (pNL->getValue64() > 0))
 		return true;
 	else
 		return false;
@@ -155,11 +167,11 @@ static	bool	playerKnowSkill( SKILLS::ESkills e)
 class CHandlerActiveGameContextMenu : public IActionHandler
 {
 public:
-	void execute (CCtrlBase *pCaller, const std::string &/* sParams */)
+	void execute (CCtrlBase *pCaller, const std::string &/* sParams */) NL_OVERRIDE
 	{
 		// Invalidate all lines
 		CGroupMenu *pGM = dynamic_cast<CGroupMenu*>(pCaller);
-		if (pGM == NULL) return;
+		if (pGM == nullptr) return;
 
 		// Id names of the lines in the game_context_menu.xml ...
 		static const char *sIdNames[] = { "talk", "use", "lift", "look", "attack", "invit", "exchange",
@@ -173,7 +185,7 @@ public:
 		for (i = 0; i < numOptions; ++i)
 		{
 			pVTM = dynamic_cast<CViewTextMenu*>(pGM->getElement(sMenuPath+":"+sIdNames[i]));
-			if (pVTM != NULL) pVTM->setGrayed(true);
+			if (pVTM != nullptr) pVTM->setGrayed(true);
 		}
 	}
 };
@@ -186,7 +198,7 @@ REGISTER_ACTION_HANDLER( CHandlerActiveGameContextMenu, "active_game_context_men
 class CHandlerContextTalk : public IActionHandler
 {
 public:
-	void execute (CCtrlBase *pCaller, const std::string &/* sParams */)
+	void execute (CCtrlBase *pCaller, const std::string &/* sParams */) NL_OVERRIDE
 	{
 		CInterfaceManager *im = CInterfaceManager::getInstance();
 		CEntityCL *selection = EntitiesMngr.entity(UserEntity->selection());
@@ -231,7 +243,7 @@ static void sendBotChatStart(const string &msgName)
 // ***************************************************************************
 class CHandlerContextRingSessions : public IActionHandler
 {
-	void execute (CCtrlBase * /* pCaller */, const std::string &/* sParams */)
+	void execute (CCtrlBase * /* pCaller */, const std::string &/* sParams */) NL_OVERRIDE
 	{
 		//	do not send start message to server here (not really a bot chage page, but should dissapear
 		// when player go away)
@@ -253,7 +265,7 @@ class CHandlerContextRingSessions : public IActionHandler
 				UserEntity->moveTo(UserEntity->selection(), 3.0, CUserEntity::WebPage);
 				if (pIE->getActive())
 				{
-					CBotChatManager::getInstance()->setCurrPage(NULL);
+					CBotChatManager::getInstance()->setCurrPage(nullptr);
 				}
 			}
 			else
@@ -266,7 +278,7 @@ class CHandlerContextRingSessions : public IActionHandler
 		}
 		else
 		{
-			if (pIE != NULL) pIE->setActive(false);
+			if (pIE != nullptr) pIE->setActive(false);
 		}
 	}
 };
@@ -279,7 +291,7 @@ REGISTER_ACTION_HANDLER( CHandlerContextRingSessions, "context_ring_sessions");
 class CHandlerContextTradeItem : public IActionHandler
 {
 public:
-	void execute (CCtrlBase * /* pCaller */, const std::string &/* sParams */)
+	void execute (CCtrlBase * /* pCaller */, const std::string &/* sParams */) NL_OVERRIDE
 	{
 		sendBotChatStart("START_TRADE_ITEM");
 		BotChatPageAll->Trade->setBuyOnly(false);
@@ -299,7 +311,7 @@ REGISTER_ACTION_HANDLER( CHandlerContextTradeItem, "context_trade_item");
 class CHandlerContextTradeTeleport : public IActionHandler
 {
 public:
-	void execute (CCtrlBase * /* pCaller */, const std::string &/* sParams */)
+	void execute (CCtrlBase * /* pCaller */, const std::string &/* sParams */) NL_OVERRIDE
 	{
 		sendBotChatStart("START_TRADE_TELEPORT");
 		BotChatPageAll->Trade->setBuyOnly(true);
@@ -318,7 +330,7 @@ REGISTER_ACTION_HANDLER( CHandlerContextTradeTeleport, "context_trade_teleport")
 class CHandlerContextTradeFaction : public IActionHandler
 {
 public:
-	void execute (CCtrlBase * /* pCaller */, const std::string &/* sParams */)
+	void execute (CCtrlBase * /* pCaller */, const std::string &/* sParams */) NL_OVERRIDE
 	{
 		sendBotChatStart("START_TRADE_FACTION");
 		BotChatPageAll->Trade->setBuyOnly(true);
@@ -337,7 +349,7 @@ REGISTER_ACTION_HANDLER( CHandlerContextTradeFaction, "context_trade_faction");
 class CHandlerContextTradeCosmetic : public IActionHandler
 {
 public:
-	void execute (CCtrlBase * /* pCaller */, const std::string &/* sParams */)
+	void execute (CCtrlBase * /* pCaller */, const std::string &/* sParams */) NL_OVERRIDE
 	{
 		sendBotChatStart("START_TRADE_ITEM");
 		BotChatPageAll->Trade->setBuyOnly(true);
@@ -356,7 +368,7 @@ REGISTER_ACTION_HANDLER( CHandlerContextTradeCosmetic, "context_trade_cosmetic")
 class CHandlerContextTradeGuildOptions : public IActionHandler
 {
 public:
-	void execute (CCtrlBase * /* pCaller */, const std::string &/* sParams */)
+	void execute (CCtrlBase * /* pCaller */, const std::string &/* sParams */) NL_OVERRIDE
 	{
 		sendBotChatStart("START_TRADE_GUILD_OPTIONS");
 		BotChatPageAll->Trade->setBuyOnly(true);
@@ -375,7 +387,7 @@ REGISTER_ACTION_HANDLER( CHandlerContextTradeGuildOptions, "context_trade_guild_
 class CHandlerContextTradeOutpostBuilding : public IActionHandler
 {
 public:
-	void execute (CCtrlBase * /* pCaller */, const std::string &/* sParams */)
+	void execute (CCtrlBase * /* pCaller */, const std::string &/* sParams */) NL_OVERRIDE
 	{
 		sendBotChatStart("START_TRADE_GUILD_OPTIONS");
 		BotChatPageAll->Trade->setBuyOnly(true);
@@ -394,7 +406,7 @@ REGISTER_ACTION_HANDLER( CHandlerContextTradeOutpostBuilding, "context_trade_out
 class CHandlerContextTradeGuildRoleMaster : public IActionHandler
 {
 public:
-	void execute (CCtrlBase * /* pCaller */, const std::string &/* sParams */)
+	void execute (CCtrlBase * /* pCaller */, const std::string &/* sParams */) NL_OVERRIDE
 	{
 		sendBotChatStart("START_GUILD_RESEARCH");
 		BotChatPageAll->Trade->setBuyOnly(true);
@@ -413,7 +425,7 @@ REGISTER_ACTION_HANDLER( CHandlerContextTradeGuildRoleMaster, "context_trade_gui
 class CHandlerContextTradeSkill  : public IActionHandler
 {
 public:
-	void execute (CCtrlBase * /* pCaller */, const std::string &/* sParams */)
+	void execute (CCtrlBase * /* pCaller */, const std::string &/* sParams */) NL_OVERRIDE
 	{
 		sendBotChatStart("START_TRADE_SKILL");
 		BotChatPageAll->Trade->setBuyOnly(true);
@@ -430,7 +442,7 @@ REGISTER_ACTION_HANDLER(CHandlerContextTradeSkill, "context_trade_skill");
 class CHandlerContextTradePact  : public IActionHandler
 {
 public:
-	void execute (CCtrlBase * /* pCaller */, const std::string &/* sParams */)
+	void execute (CCtrlBase * /* pCaller */, const std::string &/* sParams */) NL_OVERRIDE
 	{
 		sendBotChatStart("START_TRADE_PACT");
 		BotChatPageAll->Trade->setBuyOnly(true);
@@ -447,7 +459,7 @@ REGISTER_ACTION_HANDLER(CHandlerContextTradePact, "context_trade_pact");
 class CHandlerContextTradePhrase  : public IActionHandler
 {
 public:
-	void execute (CCtrlBase * /* pCaller */, const std::string &/* sParams */)
+	void execute (CCtrlBase * /* pCaller */, const std::string &/* sParams */) NL_OVERRIDE
 	{
 		sendBotChatStart("START_TRADE_ACTION");
 		BotChatPageAll->Trade->setBuyOnly(true);
@@ -464,7 +476,7 @@ REGISTER_ACTION_HANDLER(CHandlerContextTradePhrase, "context_trade_phrase");
 class CHandlerContextChooseMission : public IActionHandler
 {
 public:
-	void execute (CCtrlBase * /* pCaller */, const std::string &/* sParams */)
+	void execute (CCtrlBase * /* pCaller */, const std::string &/* sParams */) NL_OVERRIDE
 	{
 		sendBotChatStart("START_CHOOSE_MISSION");
 		BotChatPageAll->ChooseMission->setMissionClientType(MISSION_DESC::Mission);
@@ -479,7 +491,7 @@ REGISTER_ACTION_HANDLER(CHandlerContextChooseMission, "context_choose_mission");
 class CHandlerContextCreateGuild : public IActionHandler
 {
 public:
-	void execute (CCtrlBase * /* pCaller */, const std::string &/* sParams */)
+	void execute (CCtrlBase * /* pCaller */, const std::string &/* sParams */) NL_OVERRIDE
 	{
 		CBotChatManager::getInstance()->incrementSessionID();
 
@@ -500,7 +512,7 @@ REGISTER_ACTION_HANDLER(CHandlerContextCreateGuild, "context_create_guild");
 class CHandlerContextOpenMissionOption : public IActionHandler
 {
 public:
-	void execute (CCtrlBase * /* pCaller */, const std::string &sParams)
+	void execute (CCtrlBase * /* pCaller */, const std::string &sParams) NL_OVERRIDE
 	{
 		std::string id = getParam(sParams, "id");
 		sint intId;
@@ -633,7 +645,7 @@ REGISTER_ACTION_HANDLER(CHandlerContextFinishMissions, "context_finish_missions"
 class CHandlerContextAttack : public IActionHandler
 {
 public:
-	void execute (CCtrlBase * /* pCaller */, const std::string &/* sParams */)
+	void execute (CCtrlBase * /* pCaller */, const std::string &/* sParams */) NL_OVERRIDE
 	{
 
 		if( !UserEntity->canEngageCombat() )
@@ -653,7 +665,7 @@ REGISTER_ACTION_HANDLER( CHandlerContextAttack, "context_attack");
 class CHandlerContextDuel : public IActionHandler
 {
 public:
-	void execute (CCtrlBase * /* pCaller */, const std::string &/* sParams */)
+	void execute (CCtrlBase * /* pCaller */, const std::string &/* sParams */) NL_OVERRIDE
 	{
 		sendMsgToServer("DUEL:ASK");
 	}
@@ -667,7 +679,7 @@ REGISTER_ACTION_HANDLER( CHandlerContextDuel, "context_duel");
 class CHandlerContextUnDuel : public IActionHandler
 {
 public:
-	void execute (CCtrlBase * /* pCaller */, const std::string &/* sParams */)
+	void execute (CCtrlBase * /* pCaller */, const std::string &/* sParams */) NL_OVERRIDE
 	{
 		sendMsgToServer("DUEL:ABANDON");
 	}
@@ -681,7 +693,7 @@ REGISTER_ACTION_HANDLER( CHandlerContextUnDuel, "context_unduel");
 class CHandlerContextPVPChallenge : public IActionHandler
 {
 public:
-	void execute (CCtrlBase * /* pCaller */, const std::string &/* sParams */)
+	void execute (CCtrlBase * /* pCaller */, const std::string &/* sParams */) NL_OVERRIDE
 	{
 		sendMsgToServer("PVP_CHALLENGE:ASK");
 	}
@@ -695,7 +707,7 @@ REGISTER_ACTION_HANDLER( CHandlerContextPVPChallenge, "context_pvp_challenge");
 class CHandlerContextUnPVPChallenge : public IActionHandler
 {
 public:
-	void execute (CCtrlBase * /* pCaller */, const std::string &/* sParams */)
+	void execute (CCtrlBase * /* pCaller */, const std::string &/* sParams */) NL_OVERRIDE
 	{
 		sendMsgToServer("PVP_CHALLENGE:ABANDON");
 	}
@@ -709,7 +721,7 @@ REGISTER_ACTION_HANDLER( CHandlerContextUnPVPChallenge, "context_unpvp_challenge
 class CHandlerContextInvit : public IActionHandler
 {
 public:
-	void execute (CCtrlBase * /* pCaller */, const std::string &/* sParams */)
+	void execute (CCtrlBase * /* pCaller */, const std::string &/* sParams */) NL_OVERRIDE
 	{
 		// Game Specific Code
 		sendMsgToServer("TEAM:JOIN_PROPOSAL");
@@ -725,7 +737,7 @@ REGISTER_ACTION_HANDLER( CHandlerContextInvit, "context_invit");
 class CHandlerContextGuildInvit : public IActionHandler
 {
 public:
-	void execute (CCtrlBase * /* pCaller */, const std::string &/* sParams */)
+	void execute (CCtrlBase * /* pCaller */, const std::string &/* sParams */) NL_OVERRIDE
 	{
 		// Game Specific Code
 		sendMsgToServer("GUILD:INVITATION");
@@ -740,7 +752,7 @@ REGISTER_ACTION_HANDLER( CHandlerContextGuildInvit, "context_guild_invit");
 class CHandlerContextAddToFriendList : public IActionHandler
 {
 public:
-	void execute (CCtrlBase * /* pCaller */, const std::string &/* sParams */)
+	void execute (CCtrlBase * /* pCaller */, const std::string &/* sParams */) NL_OVERRIDE
 	{
 		CLFECOMMON::TCLEntityId trader = UserEntity->selection();
 		if (trader != CLFECOMMON::INVALID_SLOT)
@@ -836,7 +848,7 @@ static void chooseSheath (ITEMFAMILY::EItemFamily eIF, string sAllSkills)
 class CHandlerContextExchange : public IActionHandler
 {
 public:
-	void execute (CCtrlBase * /* pCaller */, const std::string &/* sParams */)
+	void execute (CCtrlBase * /* pCaller */, const std::string &/* sParams */) NL_OVERRIDE
 	{
 		// Game Specific Code
 		sendMsgToServer("EXCHANGE:PROPOSAL");
@@ -851,7 +863,7 @@ REGISTER_ACTION_HANDLER( CHandlerContextExchange, "context_exchange");
 class CHandlerContextFreeLook : public IActionHandler
 {
 public:
-	void execute(CCtrlBase * /* pCaller */, const std::string &/* sParams */)
+	void execute(CCtrlBase * /* pCaller */, const std::string &/* sParams */) NL_OVERRIDE
 	{
 		// Free Look Mode Activated.
 		UserControls.startFreeLook();
@@ -880,7 +892,7 @@ REGISTER_ACTION_HANDLER( CHandlerToggleFreeLook, "toggle_free_look");
 class CHandlerMove : public IActionHandler
 {
 public:
-	void execute(CCtrlBase * /* pCaller */, const std::string &/* sParams */)
+	void execute(CCtrlBase * /* pCaller */, const std::string &/* sParams */) NL_OVERRIDE
 	{
 		// Autowalk Mode Activated.
 		UserControls.autowalkState(true);
@@ -895,7 +907,7 @@ REGISTER_ACTION_HANDLER( CHandlerMove, "context_move");
 class CHandlerStop : public IActionHandler
 {
 public:
-	void execute(CCtrlBase * /* pCaller */, const std::string &/* sParams */)
+	void execute(CCtrlBase * /* pCaller */, const std::string &/* sParams */) NL_OVERRIDE
 	{
 		// Autowalk Mode Activated.
 		UserControls.autowalkState(false);
@@ -908,7 +920,7 @@ REGISTER_ACTION_HANDLER( CHandlerStop, "context_stop");
 class CHandlerExitFreeLook : public IActionHandler
 {
 public:
-	void execute(CCtrlBase * /* pCaller */, const std::string &/* sParams */)
+	void execute(CCtrlBase * /* pCaller */, const std::string &/* sParams */) NL_OVERRIDE
 	{
 		// Deactivate free look mode
 		UserControls.stopFreeLook();
@@ -923,7 +935,7 @@ REGISTER_ACTION_HANDLER( CHandlerExitFreeLook, "exit_free_look");
 class CHandlerContextLootAction : public IActionHandler
 {
 public:
-	void execute(CCtrlBase * /* pCaller */, const std::string &/* sParams */)
+	void execute(CCtrlBase * /* pCaller */, const std::string &/* sParams */) NL_OVERRIDE
 	{
 		NetMngr.pushPickup(UserEntity->selection(), LHSTATE::LOOTABLE);
 
@@ -940,7 +952,7 @@ REGISTER_ACTION_HANDLER( CHandlerContextLootAction, "context_loot");
 class CHandlerContextHarvestAction : public IActionHandler
 {
 public:
-	void execute(CCtrlBase * /* pCaller */, const std::string &/* sParams */)
+	void execute(CCtrlBase * /* pCaller */, const std::string &/* sParams */) NL_OVERRIDE
 	{
 		NetMngr.pushPickup(UserEntity->selection(), LHSTATE::HARVESTABLE);
 		// For quartering and forage open directly temporary inventory
@@ -956,12 +968,12 @@ REGISTER_ACTION_HANDLER( CHandlerContextHarvestAction, "context_quartering");
 class	CHandlerContextForageExtract : public IActionHandler
 {
 public:
-	void execute(CCtrlBase * /* pCaller */, const std::string &/* sParams */)
+	void execute(CCtrlBase * /* pCaller */, const std::string &/* sParams */) NL_OVERRIDE
 	{
 		if (UserEntity->selection())
 		{
 			CEntityCL *pSel = EntitiesMngr.entity(UserEntity->selection());
-			if (pSel != NULL)
+			if (pSel != nullptr)
 				if (pSel->isForageSource())
 					UserEntity->moveToExtractionPhrase(UserEntity->selection(), MaxExtractionDistance, std::numeric_limits<uint>::max(), std::numeric_limits<uint>::max(), true);
 		}
@@ -977,7 +989,7 @@ REGISTER_ACTION_HANDLER( CHandlerContextForageExtract, "context_extract_rm");
 class CHandlerContextQuitTeam : public IActionHandler
 {
 public:
-	void execute (CCtrlBase *pCaller, const std::string &sParams)
+	void execute (CCtrlBase *pCaller, const std::string &sParams) NL_OVERRIDE
 	{
 		// directly launch the quit_team AH.
 		CInterfaceManager	*pIM= CInterfaceManager::getInstance();
@@ -995,7 +1007,7 @@ REGISTER_ACTION_HANDLER( CHandlerContextQuitTeam, "context_quit_team");
 class CHandlerContextQuitGuild : public IActionHandler
 {
 public:
-	void execute (CCtrlBase * /* pCaller */, const std::string &/* sParams */)
+	void execute (CCtrlBase * /* pCaller */, const std::string &/* sParams */) NL_OVERRIDE
 	{
 		CInterfaceManager	*pIM= CInterfaceManager::getInstance();
 
@@ -1011,7 +1023,7 @@ REGISTER_ACTION_HANDLER( CHandlerContextQuitGuild, "context_quit_guild");
 class CHandlerDoQuitGuild : public IActionHandler
 {
 public:
-	void execute (CCtrlBase * /* pCaller */, const std::string &/* sParams */)
+	void execute (CCtrlBase * /* pCaller */, const std::string &/* sParams */) NL_OVERRIDE
 	{
 		// Create the message for the server to execute a phrase.
 		sendMsgToServer("GUILD:QUIT");
@@ -1031,7 +1043,7 @@ REGISTER_ACTION_HANDLER( CHandlerDoQuitGuild, "do_quit_guild");
 class CHandlerContextDisengage : public IActionHandler
 {
 public:
-	void execute (CCtrlBase * /* pCaller */, const std::string &/* sParams */)
+	void execute (CCtrlBase * /* pCaller */, const std::string &/* sParams */) NL_OVERRIDE
 	{
 		// Disengage
 		UserEntity->disengage();
@@ -1048,10 +1060,10 @@ REGISTER_ACTION_HANDLER( CHandlerContextDisengage, "context_disengage");
 class CHandlerContextMount : public IActionHandler
 {
 public:
-	virtual void execute (CCtrlBase * /* pCaller */, const string &/* Params */)
+	virtual void execute (CCtrlBase * /* pCaller */, const string &/* Params */) NL_OVERRIDE
 	{
 		CEntityCL *sel = EntitiesMngr.entity(UserEntity->selection());
-		if (sel == NULL) return;
+		if (sel == nullptr) return;
 
 		// Game Specific Code
 		CInterfaceManager *pIM = CInterfaceManager::getInstance();
@@ -1061,11 +1073,11 @@ public:
 		{
 			CCDBNodeLeaf *uidProp = NLGUI::CDBManager::getInstance()->getDbProp(toString("SERVER:PACK_ANIMAL:BEAST%d:UID", i), false);
 			CCDBNodeLeaf *typeProp = NLGUI::CDBManager::getInstance()->getDbProp(toString("SERVER:PACK_ANIMAL:BEAST%d:TYPE", i), false);
-			if ((uidProp != NULL) && (uidProp->getValue32() == (sint32)sel->dataSetId()) &&
-				(typeProp != NULL) && (typeProp->getValue32() == ANIMAL_TYPE::Mount))
+			if ((uidProp != nullptr) && (uidProp->getValue32() == (sint32)sel->dataSetId()) &&
+				(typeProp != nullptr) && (typeProp->getValue32() == ANIMAL_TYPE::Mount))
 			{
 				beastOrder("mount", toString(i+1)); // why +1 ? : dixit sendAnimalCommand in EGS : index 0 = all animals, 1 = animal 0 etc
-				CAHManager::getInstance()->runActionHandler("animal_target", NULL, toString(i+1));
+				CAHManager::getInstance()->runActionHandler("animal_target", nullptr, toString(i+1));
 				UserEntity->moveTo(UserEntity->selection(),2.0,CUserEntity::None);
 			}
 		}
@@ -1080,7 +1092,7 @@ REGISTER_ACTION_HANDLER( CHandlerContextMount, "context_mount");
 class CHandlerContextUnseat : public IActionHandler
 {
 public:
-	virtual void execute (CCtrlBase * /* pCaller */, const string &/* Params */)
+	virtual void execute (CCtrlBase * /* pCaller */, const string &/* Params */) NL_OVERRIDE
 	{
 		// Game Specific Code
 		beastOrder("unmount", "0");
@@ -1114,7 +1126,7 @@ REGISTER_ACTION_HANDLER( CHandlerContextUnseat, "context_unseat");
 class CHandlerContextWebPage : public IActionHandler
 {
 public:
-	void execute (CCtrlBase * /* pCaller */, const std::string &/* sParams */)
+	void execute (CCtrlBase * /* pCaller */, const std::string &/* sParams */) NL_OVERRIDE
 	{
 		CInterfaceManager	*pIM= CInterfaceManager::getInstance();
 
@@ -1147,7 +1159,7 @@ REGISTER_ACTION_HANDLER( CHandlerFullMap, "fullmap");
 class CHandlerContextMissionRing : public IActionHandler
 {
 public:
-	void execute (CCtrlBase * /* pCaller */, const std::string &sParams)
+	void execute (CCtrlBase * /* pCaller */, const std::string &sParams) NL_OVERRIDE
 	{
 		std::string id = getParam(sParams, "id");
 		sint idInDb;
@@ -1180,7 +1192,7 @@ REGISTER_ACTION_HANDLER(CHandlerContextMissionRing, "mission_ring");
 class CAHQuitGame : public IActionHandler
 {
 public:
-	void execute (CCtrlBase * /* pCaller */, const std::string &/* sParams */)
+	void execute (CCtrlBase * /* pCaller */, const std::string &/* sParams */) NL_OVERRIDE
 	{
 		/* todo game_exit
 		game_exit = true;
@@ -1195,7 +1207,7 @@ REGISTER_ACTION_HANDLER( CAHQuitGame, "quit_game");
 class CAHQuitRyzom : public IActionHandler
 {
 public:
-	void execute (CCtrlBase * /* pCaller */, const std::string &/* sParams */)
+	void execute (CCtrlBase * /* pCaller */, const std::string &/* sParams */) NL_OVERRIDE
 	{
 		// If we are not connected, quit now
 		if((!ConnectionReadySent) && (!FarTP.isLeavingEGS()))
@@ -1228,13 +1240,13 @@ REGISTER_ACTION_HANDLER( CAHQuitRyzom, "quit_ryzom");
 class CAHPayingAccount : public IActionHandler
 {
 public:
-	void execute (CCtrlBase * /* pCaller */, const std::string &/* sParams */)
+	void execute (CCtrlBase * /* pCaller */, const std::string &/* sParams */) NL_OVERRIDE
     {
 		paying_account_request = FreeTrial;
 		if(!FreeTrial)
 		{
 			 CInterfaceManager	*pIM= CInterfaceManager::getInstance();
-			 CAHManager::getInstance()->runActionHandler("quit_ryzom", NULL);
+			 CAHManager::getInstance()->runActionHandler("quit_ryzom", nullptr);
 		}
 	}
 };
@@ -1245,7 +1257,7 @@ REGISTER_ACTION_HANDLER( CAHPayingAccount, "paying_account");
 class CAHQuitRyzomNow : public IActionHandler
 {
 public:
-	void execute (CCtrlBase * /* pCaller */, const std::string &/* sParams */)
+	void execute (CCtrlBase * /* pCaller */, const std::string &/* sParams */) NL_OVERRIDE
 	{
 		if(!paying_account_already_request && FreeTrial)
 		{
@@ -1273,7 +1285,7 @@ REGISTER_ACTION_HANDLER( CAHQuitRyzomNow, "quit_ryzom_now");
 class CAHQuitRyzomAbort : public IActionHandler
 {
 public:
-	void execute (CCtrlBase * /* pCaller */, const std::string &/* sParams */)
+	void execute (CCtrlBase * /* pCaller */, const std::string &/* sParams */) NL_OVERRIDE
 	{
 		if(ClientCfg.Local)
 		{
@@ -1285,7 +1297,7 @@ public:
 		{
 			// send a message to server, thru cancel cast
 			CInterfaceManager	*pIM= CInterfaceManager::getInstance();
-			CAHManager::getInstance()->runActionHandler("phrase_cancel_cast", NULL);
+			CAHManager::getInstance()->runActionHandler("phrase_cancel_cast", nullptr);
 		}
 		paying_account_request = false;
 		paying_account_already_request = false;
@@ -1298,7 +1310,7 @@ REGISTER_ACTION_HANDLER( CAHQuitRyzomAbort, "quit_ryzom_abort");
 class CAHCloseFreeTrialQuitting : public IActionHandler
 {
 public:
-	void execute (CCtrlBase * /* pCaller */, const std::string &/* sParams */)
+	void execute (CCtrlBase * /* pCaller */, const std::string &/* sParams */) NL_OVERRIDE
 	{
 		CInterfaceManager	*pIM= CInterfaceManager::getInstance();
 
@@ -1313,10 +1325,10 @@ public:
 		else
 		{
 			paying_account_already_request = true;
-			CAHManager::getInstance()->runActionHandler("quit_ryzom", NULL);
+			CAHManager::getInstance()->runActionHandler("quit_ryzom", nullptr);
 		}
 
-		CAHManager::getInstance()->runActionHandler("leave_modal", NULL);
+		CAHManager::getInstance()->runActionHandler("leave_modal", nullptr);
 	}
 };
 REGISTER_ACTION_HANDLER( CAHCloseFreeTrialQuitting, "close_free_trial_game_quitting");
@@ -1327,8 +1339,10 @@ REGISTER_ACTION_HANDLER( CAHCloseFreeTrialQuitting, "close_free_trial_game_quitt
 class CAHReturnToMainland : public IActionHandler
 {
 public:
-	void execute (CCtrlBase * /* pCaller */, const std::string &/* sParams */)
+	void execute (CCtrlBase * /* pCaller */, const std::string &/* sParams */) NL_OVERRIDE
 	{
+		// a stop of the live session that got no answer has set the Far TP to the editor: the player chose the mainland
+		FarTP.unhookNextFarTPForEditor();
 		FarTP.requestReturnToPreviousSession();
 	}
 };
@@ -1336,11 +1350,26 @@ REGISTER_ACTION_HANDLER( CAHReturnToMainland, "return_to_mainland");
 
 // ***************************************************************************
 // quit the ring session and return to character selection
+// With limbo=1, the character selection is reached on the same connection, without the shard unifier (single shard).
+// A ring session is left by a Far TP whatever the parameter.
 class CAHReselectCharacter : public IActionHandler
 {
 public:
-	void execute (CCtrlBase * /* pCaller */, const std::string &/* sParams */)
+	void execute(CCtrlBase * /* pCaller */, const std::string &sParams) NL_OVERRIDE
 	{
+		// the Far TP of the reconnection goes to the character selection, not to the editor (see return_to_mainland)
+		FarTP.unhookNextFarTPForEditor();
+		if (getParam(sParams, "limbo") == "1")
+		{
+			if (!IsInRingSession)
+			{
+				nlinfo("User request to reselect character on the same connection");
+				FarTP.requestReselectThroughLimbo();
+				return;
+			}
+			nlinfo("User request to reselect character on the same connection, but a ring session is left by a Far TP");
+		}
+
 		nlinfo("User request to reselect character");
 		FarTP.requestReconnection();
 	}
@@ -1352,7 +1381,7 @@ REGISTER_ACTION_HANDLER( CAHReselectCharacter, "reselect_character");
   */
 class CSelectItemSheet : public IActionHandler
 {
-	virtual void execute (CCtrlBase *pCaller, const string &/* Params */)
+	virtual void execute (CCtrlBase *pCaller, const string &/* Params */) NL_OVERRIDE
 	{
 		CDBCtrlSheet *ctrlSheet = dynamic_cast<CDBCtrlSheet *>(pCaller);
 		if (!ctrlSheet) return;
@@ -1369,7 +1398,7 @@ class CSelectItemSheet : public IActionHandler
 			}
 			else
 			{
-				CDBCtrlSheet::setCurrSelection(NULL);
+				CDBCtrlSheet::setCurrSelection(nullptr);
 			}
 		}
 		bool canUse = true;
@@ -1452,7 +1481,7 @@ void CSelectItemSheet::showItemFlags(CInterfaceManager *im,bool canUse,bool canB
   */
 class CSetPriceInDB : public IActionHandler
 {
-	virtual void execute (CCtrlBase * /* pCaller */, const string &Params)
+	virtual void execute (CCtrlBase * /* pCaller */, const string &Params) NL_OVERRIDE
 	{
 		std::string ls = getParam(Params, "ls");
 		std::string ms = getParam(Params, "ms");
@@ -1552,7 +1581,7 @@ void beastOrder (const std::string &orderStr, const std::string &beastIndexStr, 
 class CHandlerBeastOrder : public IActionHandler
 {
 public:
-	virtual void execute (CCtrlBase * /* pCaller */, const string &Params)
+	virtual void execute (CCtrlBase * /* pCaller */, const string &Params) NL_OVERRIDE
 	{
 		string orderStr = getParam(Params,"order");
 		if( orderStr == "mount" )
@@ -1562,7 +1591,7 @@ public:
 			string beastIndex;
 			if( CInterfaceExpr::evalAsString(getParam(Params,"beast_index"), beastIndex) )
 			{
-				CAHManager::getInstance()->runActionHandler("animal_target", NULL, beastIndex);
+				CAHManager::getInstance()->runActionHandler("animal_target", nullptr, beastIndex);
 			}
 			// move to the beast
 			UserEntity->moveTo(UserEntity->selection(),3.0,CUserEntity::Mount);
@@ -1582,7 +1611,7 @@ REGISTER_ACTION_HANDLER( CHandlerBeastOrder, "beast_order")
 class CHandlerDoBeastFree : public IActionHandler
 {
 public:
-	virtual void execute (CCtrlBase * /* pCaller */, const string &Params)
+	virtual void execute (CCtrlBase * /* pCaller */, const string &Params) NL_OVERRIDE
 	{
 		// free with no confirm
 		if (!UserEntity->isBusy())
@@ -1597,7 +1626,7 @@ REGISTER_ACTION_HANDLER( CHandlerDoBeastFree, "do_beast_free")
 class CHandlerAnimalMenuOption : public IActionHandler
 {
 public:
-	virtual void execute (CCtrlBase *pCaller, const string &/* Params */)
+	virtual void execute (CCtrlBase *pCaller, const string &/* Params */) NL_OVERRIDE
 	{
 		CInterfaceManager *pIM = CInterfaceManager::getInstance();
 		CInterfaceGroup	  *pMenu= dynamic_cast<CInterfaceGroup*>(pCaller);
@@ -1626,7 +1655,7 @@ public:
 			for(uint i=0;i<MAX_INVENTORY_ANIMAL;i++)
 			{
 				// Get the entity if it is in vision
-				CEntityCL* selectedAnimalInVision = NULL;
+				CEntityCL* selectedAnimalInVision = nullptr;
 				CCDBNodeLeaf *uidProp = NLGUI::CDBManager::getInstance()->getDbProp(toString("SERVER:PACK_ANIMAL:BEAST%d:UID", i), false);
 				if ( uidProp )
 				{
@@ -1642,7 +1671,7 @@ public:
 		else if(selected>=1 && selected<=MAX_INVENTORY_ANIMAL)
 		{
 			// Get the entity if it is in vision
-			CEntityCL* selectedAnimalInVision = NULL;
+			CEntityCL* selectedAnimalInVision = nullptr;
 			CCDBNodeLeaf *uidProp = NLGUI::CDBManager::getInstance()->getDbProp(toString("SERVER:PACK_ANIMAL:BEAST%d:UID", selected-1), false);
 			if ( uidProp )
 			{
@@ -1663,7 +1692,7 @@ REGISTER_ACTION_HANDLER( CHandlerAnimalMenuOption, "animal_menu_option")
 // Target an animal
 class CHandlerAnimalTarget : public IActionHandler
 {
-	void execute (CCtrlBase * /* pCaller */, const std::string &sParams)
+	void execute (CCtrlBase * /* pCaller */, const std::string &sParams) NL_OVERRIDE
 	{
 		CInterfaceManager	*pIM= CInterfaceManager::getInstance();
 
@@ -1712,7 +1741,7 @@ REGISTER_ACTION_HANDLER( CHandlerAnimalTarget, "animal_target" );
 // Open an animal inventory
 class CHandlerAnimalOpenInventory : public IActionHandler
 {
-	void execute (CCtrlBase * /* pCaller */, const std::string &sParams)
+	void execute (CCtrlBase * /* pCaller */, const std::string &sParams) NL_OVERRIDE
 	{
 		CInterfaceManager	*pIM= CInterfaceManager::getInstance();
 
@@ -1749,7 +1778,7 @@ static void closeGroup(const string &groupName)
 {
 	CInterfaceManager *pIM = CInterfaceManager::getInstance();
 	CInterfaceGroup *pIG = dynamic_cast<CInterfaceGroup *>(CWidgetManager::getInstance()->getElementFromId(groupName));
-	if (pIG == NULL) return;
+	if (pIG == nullptr) return;
 	pIG->setActive(false);
 }
 
@@ -1760,7 +1789,7 @@ static void closeGroup(const string &groupName)
 class CHandlerAcceptTeamInvitation : public IActionHandler
 {
 public:
-	virtual void execute (CCtrlBase * /* pCaller */, const string &/* Params */)
+	virtual void execute (CCtrlBase * /* pCaller */, const string &/* Params */) NL_OVERRIDE
 	{
 		closeGroup("ui:interface:join_team_proposal");
 		sendMsgToServer("TEAM:JOIN");
@@ -1777,7 +1806,7 @@ REGISTER_ACTION_HANDLER( CHandlerAcceptTeamInvitation, "accept_team_invitation")
 class CHandlerRefuseTeamInvitation : public IActionHandler
 {
 public:
-	virtual void execute (CCtrlBase * /* pCaller */, const string &/* Params */)
+	virtual void execute (CCtrlBase * /* pCaller */, const string &/* Params */) NL_OVERRIDE
 	{
 		closeGroup("ui:interface:join_team_proposal");
 		sendMsgToServer("TEAM:JOIN_PROPOSAL_DECLINE");
@@ -1794,7 +1823,7 @@ REGISTER_ACTION_HANDLER( CHandlerRefuseTeamInvitation, "refuse_team_invitation")
 class CHandlerAcceptGuildInvitation : public IActionHandler
 {
 public:
-	virtual void execute (CCtrlBase * /* pCaller */, const string &/* Params */)
+	virtual void execute (CCtrlBase * /* pCaller */, const string &/* Params */) NL_OVERRIDE
 	{
 		sendMsgToServer("GUILD:ACCEPT_INVITATION");
 		CGuildManager::getInstance()->quitJoinProposal();
@@ -1810,7 +1839,7 @@ REGISTER_ACTION_HANDLER( CHandlerAcceptGuildInvitation, "accept_guild_invitation
 class CHandlerRefuseGuildInvitation : public IActionHandler
 {
 public:
-	virtual void execute (CCtrlBase * /* pCaller */, const string &/* Params */)
+	virtual void execute (CCtrlBase * /* pCaller */, const string &/* Params */) NL_OVERRIDE
 	{
 		sendMsgToServer("GUILD:REFUSE_INVITATION");
 		CGuildManager::getInstance()->quitJoinProposal();
@@ -1825,7 +1854,7 @@ REGISTER_ACTION_HANDLER( CHandlerRefuseGuildInvitation, "refuse_guild_invitation
 class CHandlerAcceptDuelInvitation : public IActionHandler
 {
 public:
-	virtual void execute (CCtrlBase * /* pCaller */, const string &/* Params */)
+	virtual void execute (CCtrlBase * /* pCaller */, const string &/* Params */) NL_OVERRIDE
 	{
 		closeGroup("ui:interface:join_duel_proposal");
 		sendMsgToServer("DUEL:ACCEPT");
@@ -1841,7 +1870,7 @@ REGISTER_ACTION_HANDLER( CHandlerAcceptDuelInvitation, "accept_duel_invitation")
 class CHandlerRefuseDuelInvitation : public IActionHandler
 {
 public:
-	virtual void execute (CCtrlBase * /* pCaller */, const string &/* Params */)
+	virtual void execute (CCtrlBase * /* pCaller */, const string &/* Params */) NL_OVERRIDE
 	{
 		closeGroup("ui:interface:join_duel_proposal");
 		sendMsgToServer("DUEL:REFUSE");
@@ -1856,7 +1885,7 @@ REGISTER_ACTION_HANDLER( CHandlerRefuseDuelInvitation, "refuse_duel_invitation")
 class CHandlerAcceptPVPChallengeInvitation : public IActionHandler
 {
 public:
-	virtual void execute (CCtrlBase * /* pCaller */, const string &/* Params */)
+	virtual void execute (CCtrlBase * /* pCaller */, const string &/* Params */) NL_OVERRIDE
 	{
 		closeGroup("ui:interface:join_pvp_challenge_proposal");
 		sendMsgToServer("PVP_CHALLENGE:ACCEPT");
@@ -1872,7 +1901,7 @@ REGISTER_ACTION_HANDLER( CHandlerAcceptPVPChallengeInvitation, "accept_pvp_chall
 class CHandlerRefusePVPChallengeInvitation : public IActionHandler
 {
 public:
-	virtual void execute (CCtrlBase * /* pCaller */, const string &/* Params */)
+	virtual void execute (CCtrlBase * /* pCaller */, const string &/* Params */) NL_OVERRIDE
 	{
 		closeGroup("ui:interface:join_pvp_challenge_proposal");
 		sendMsgToServer("PVP_CHALLENGE:REFUSE");
@@ -1912,12 +1941,12 @@ REGISTER_ACTION_HANDLER( CHandlerChoosePVPClan, "pvp_clan_join");
 class CAHLaunchBugReport : public IActionHandler
 {
 public:
-	virtual void execute (CCtrlBase * /* pCaller */, const string &/* Params */)
+	virtual void execute (CCtrlBase * /* pCaller */, const string &/* Params */) NL_OVERRIDE
 	{
 		if (ClientCfg.Light)
 		{
 			vector<string> v;
-			CWidgetManager::getInstance()->runProcedure ("proc_reset_interface", NULL, v);
+			CWidgetManager::getInstance()->runProcedure ("proc_reset_interface", nullptr, v);
 
 			//CInterfaceManager::getInstance()->launchContextMenuInGame("ui:interface:game_context_menu");
 		}
@@ -1934,7 +1963,7 @@ class CAHLaunchHelp : public IActionHandler
 {
 public:
 
-    virtual void execute (CCtrlBase * /* pCaller */, const string &Params)
+    virtual void execute (CCtrlBase * /* pCaller */, const string &Params) NL_OVERRIDE
     {
 		CInterfaceManager	*pIM = CInterfaceManager::getInstance();
 
@@ -1949,7 +1978,7 @@ public:
 			pIG->setActive(true);
 
 		// browse the url
-		CAHManager::getInstance()->runActionHandler("browse", NULL, "name="+helpContainer+":content:html|url="+url);
+		CAHManager::getInstance()->runActionHandler("browse", nullptr, "name="+helpContainer+":content:html|url="+url);
     }
 };
 REGISTER_ACTION_HANDLER( CAHLaunchHelp, "launch_help");
@@ -1959,7 +1988,7 @@ static bool findInterfacePath(string &sPath, CCtrlBase *pCaller)
 {
 	if (sPath.rfind(':') == string::npos)
 	{
-		if (pCaller == NULL) return false;
+		if (pCaller == nullptr) return false;
 		sPath = pCaller->getId() + ":" + sPath;
 	}
 	else
@@ -1967,11 +1996,11 @@ static bool findInterfacePath(string &sPath, CCtrlBase *pCaller)
 		CInterfaceManager *pIM = CInterfaceManager::getInstance();
 		string elt = sPath.substr(0,sPath.rfind(':'));
 		CInterfaceElement *pIE;
-		if (pCaller != NULL)
+		if (pCaller != nullptr)
 			pIE = CWidgetManager::getInstance()->getElementFromId(pCaller->getId(), elt);
 		else
 			pIE = CWidgetManager::getInstance()->getElementFromId(elt);
-		if (pIE == NULL) return false;
+		if (pIE == nullptr) return false;
 		sPath = pIE->getId() + ":" + sPath.substr(sPath.rfind(':')+1,sPath.size());
 	}
 	return true;
@@ -1991,9 +2020,9 @@ public:
 
 	sint32 Slot;
 
-	bool cbIDStringReceived(string &inout)
+	bool cbIDStringReceived(string &inout) NL_OVERRIDE
 	{
-		if (UserEntity != NULL)
+		if (UserEntity != nullptr)
 		{
 			if (UserEntity->selection() == Slot)
 			{
@@ -2004,7 +2033,7 @@ public:
 					CEntityCL *entity = EntitiesMngr.entity(Slot);
 					CCharacterCL *pChar = dynamic_cast<CCharacterCL*>(entity);
 					bool womanTitle = false;
-					if (pChar != NULL)
+					if (pChar != nullptr)
 						womanTitle = pChar->getGender() == GSGENDER::female;
 
 					copyInout = STRING_MANAGER::CStringManagerClient::getTitleLocalizedName(CEntityCL::getTitleFromName(copyInout), womanTitle);
@@ -2035,18 +2064,18 @@ public:
 
 	sint32 Slot;
 
-	bool cbIDStringReceived(string &inout)
+	bool cbIDStringReceived(string &inout) NL_OVERRIDE
 	{
-		if (UserEntity != NULL)
+		if (UserEntity != nullptr)
 		{
 			if (UserEntity->selection() == Slot)
 			{
 				CEntityCL *entity = EntitiesMngr.entity(Slot);
 				CCharacterCL *pChar = dynamic_cast<CCharacterCL*>(entity);
-				if (pChar != NULL)
+				if (pChar != nullptr)
 				{
 					const CCharacterSheet *pSheet = pChar->getSheet();
-					if (pSheet != NULL)
+					if (pSheet != nullptr)
 					{
 						string sFame = pSheet->getFame();
 						if (strnicmp(sFame.c_str(),"tribe_",6)==0)
@@ -2070,7 +2099,7 @@ public:
 // *** called when target change or target name change
 class CActionHandlerSetTargetName : public IActionHandler
 {
-	virtual void execute (CCtrlBase *pCaller, const string &Params)
+	virtual void execute (CCtrlBase *pCaller, const string &Params) NL_OVERRIDE
 	{
 		string sSlot = getParam(Params,"slot");
 		string sNameTarget = getParam(Params,"target");
@@ -2082,7 +2111,7 @@ class CActionHandlerSetTargetName : public IActionHandler
 		findInterfacePath(sTitleTarget, pCaller);
 
 		CInterfaceExprValue evValue;
-		if (CInterfaceExpr::eval(sSlot, evValue, NULL))
+		if (CInterfaceExpr::eval(sSlot, evValue, nullptr))
 		{
 			sint32 nSlot = (sint32)evValue.getInteger();
 
@@ -2095,7 +2124,7 @@ class CActionHandlerSetTargetName : public IActionHandler
 				CInterfaceManager *pIM = CInterfaceManager::getInstance();
 //				uint32 nDBid = NLGUI::CDBManager::getInstance()->getDbProp("SERVER:Entities:E"+toString(nSlot)+":P6")->getValue32();
 				uint32 nDBid = 0;
-				if (nSlot < sint32(EntitiesMngr.entities().size()) && EntitiesMngr.entities()[nSlot] != NULL)
+				if (nSlot < sint32(EntitiesMngr.entities().size()) && EntitiesMngr.entities()[nSlot] != nullptr)
 				{
 					nDBid = EntitiesMngr.entities()[nSlot]->getNameId();
 				}
@@ -2112,7 +2141,7 @@ class CActionHandlerSetTargetName : public IActionHandler
 				else
 				{
 					CEntityCL *pE = EntitiesMngr.entity(nSlot);
-					if (pE != NULL)
+					if (pE != nullptr)
 					{
 						TargetName = pE->getDisplayName();
 						TargetTitle = pE->getTitle();
@@ -2134,7 +2163,7 @@ REGISTER_ACTION_HANDLER (CActionHandlerSetTargetName, "set_target_name");
 // ***************************************************************************
 class CActionHandlerSetTargetForceRegionLevel: public IActionHandler
 {
-	virtual void execute (CCtrlBase * /* pCaller */, const string &Params)
+	virtual void execute (CCtrlBase * /* pCaller */, const string &Params) NL_OVERRIDE
 	{
 		string sSlot = getParam(Params,"slot");
 		string sTargetRegion = getParam(Params,"targetRegion");
@@ -2144,20 +2173,20 @@ class CActionHandlerSetTargetForceRegionLevel: public IActionHandler
 		if (sSlot.empty()) return;
 		CInterfaceManager *pIM = CInterfaceManager::getInstance();
 		CViewBitmap *pVBR = dynamic_cast<CViewBitmap*>(CWidgetManager::getInstance()->getElementFromId(sTargetRegion));
-		if (pVBR == NULL)
+		if (pVBR == nullptr)
 			return;
 		CViewBitmap *pVBL = dynamic_cast<CViewBitmap*>(CWidgetManager::getInstance()->getElementFromId(sTargetLevel));
-		if (pVBL == NULL)
+		if (pVBL == nullptr)
 			return;
 		CInterfaceExprValue evValue;
-		if (!CInterfaceExpr::eval(sSlot, evValue, NULL))
+		if (!CInterfaceExpr::eval(sSlot, evValue, nullptr))
 			return;
 		sint32 nSlot = (sint32)evValue.getInteger();
 		CCtrlBase *pTooltip = dynamic_cast<CCtrlBase*>(CWidgetManager::getInstance()->getElementFromId("ui:interface:target:header_opened:force"));
 
 		// Access target entity
-		CEntityCL *pE = NULL;
-		if ( (nSlot == -1) || ((pE = EntitiesMngr.entity(nSlot)) == NULL) )
+		CEntityCL *pE = nullptr;
+		if ( (nSlot == -1) || ((pE = EntitiesMngr.entity(nSlot)) == nullptr) )
 		{
 			// If untargetted, clear
 			pVBL->setTexture(string());
@@ -2211,7 +2240,7 @@ class CActionHandlerSetTargetForceRegionLevel: public IActionHandler
 		{
 			// Creature => RegionForce & ForceLevel are in its sheet
 			CCharacterSheet *pCS = dynamic_cast<CCharacterSheet*>(SheetMngr.get(pE->sheetId()));
-			if (pCS == NULL || pCS->RegionForce==-1)
+			if (pCS == nullptr || pCS->RegionForce==-1)
 			{
 				pVBL->setTexture(string());
 				pVBR->setColor(CRGBA(0,0,0,0));
@@ -2284,16 +2313,16 @@ REGISTER_ACTION_HANDLER (CActionHandlerSetTargetForceRegionLevel, "set_force_reg
 // ***************************************************************************
 class CAHUpdateCurrentMode : public IActionHandler
 {
-	virtual void execute (CCtrlBase * /* pCaller */, const string &Params)
+	virtual void execute (CCtrlBase * /* pCaller */, const string &Params) NL_OVERRIDE
 	{
 		string sValue = getParam(Params,"value");
 		string sDBLink = getParam(Params,"dblink");
 		CInterfaceManager *pIM = CInterfaceManager::getInstance();
 		CCDBNodeLeaf *pNL = NLGUI::CDBManager::getInstance()->getDbProp(sDBLink, false);
-		if (pNL == NULL) return;
+		if (pNL == nullptr) return;
 
 		CInterfaceExprValue eVal;
-		if (!CInterfaceExpr::eval(sValue, eVal, NULL)) return;
+		if (!CInterfaceExpr::eval(sValue, eVal, nullptr)) return;
 
 		sint32 nNewMode = (sint32)eVal.getInteger();
 
@@ -2340,7 +2369,7 @@ class CAHUpdateCurrentMode : public IActionHandler
 			while (!bFound)
 			{
 				CCDBNodeLeaf *pIntFlags = NLGUI::CDBManager::getInstance()->getDbProp("SERVER:INTERFACES:FLAGS", false);
-				if (pIntFlags == NULL) return;
+				if (pIntFlags == nullptr) return;
 				sint64 nIntFlags = pIntFlags->getValue64();
 
 				sint32 tmpMode;
@@ -2423,7 +2452,7 @@ REGISTER_ACTION_HANDLER (CAHUpdateCurrentMode, "update_current_mode");
 // ***************************************************************************
 class CAHToggleChat : public IActionHandler
 {
-	virtual void execute (CCtrlBase * /* pCaller */, const string &/* Params */)
+	virtual void execute (CCtrlBase * /* pCaller */, const string &/* Params */) NL_OVERRIDE
 	{
 		ShowInterface = !ShowInterface;
 	}
@@ -2433,7 +2462,7 @@ REGISTER_ACTION_HANDLER (CAHToggleChat, "toggle_chat");
 // ***************************************************************************
 class CAHToggleHelp : public IActionHandler
 {
-	virtual void execute (CCtrlBase * /* pCaller */, const string &/* Params */)
+	virtual void execute (CCtrlBase * /* pCaller */, const string &/* Params */) NL_OVERRIDE
 	{
 #if FINAL_VERSION
 		if( ClientCfg.Local || hasPrivilegeDEV() || hasPrivilegeSGM() || hasPrivilegeGM() )
@@ -2448,7 +2477,7 @@ REGISTER_ACTION_HANDLER (CAHToggleHelp, "toggle_help");
 // ***************************************************************************
 class CAHSelfTarget : public IActionHandler
 {
-	virtual void execute (CCtrlBase * /* pCaller */, const string &/* Params */)
+	virtual void execute (CCtrlBase * /* pCaller */, const string &/* Params */) NL_OVERRIDE
 	{
 		// Select the entity
 		UserEntity->selection(0);
@@ -2459,7 +2488,7 @@ REGISTER_ACTION_HANDLER (CAHSelfTarget, "self_target");
 // ***************************************************************************
 class CAHNoTarget : public IActionHandler
 {
-	virtual void execute (CCtrlBase * /* pCaller */, const string &/* Params */)
+	virtual void execute (CCtrlBase * /* pCaller */, const string &/* Params */) NL_OVERRIDE
 	{
 		// Select the entity
 		UserEntity->selection(CLFECOMMON::INVALID_SLOT);
@@ -2470,7 +2499,7 @@ REGISTER_ACTION_HANDLER (CAHNoTarget, "no_target");
 // ***************************************************************************
 class CAHTarget : public IActionHandler
 {
-	virtual void execute (CCtrlBase * /* pCaller */, const string &Params)
+	virtual void execute (CCtrlBase * /* pCaller */, const string &Params) NL_OVERRIDE
 	{
 		string entityName = getParam(Params, "entity");
 		if (entityName.empty()) return;
@@ -2500,25 +2529,25 @@ class CAHTarget : public IActionHandler
 		// late check because only possible if doing 'starts-with' search
 		bool preferCompleteMatch = (completeMatch != "0");
 
-		CEntityCL *entity = NULL;
+		CEntityCL *entity = nullptr;
 		if (preferCompleteMatch)
 		{
 			// Try to get the entity with complete match first
-			entity = EntitiesMngr.getEntityByName(entityName, false, true);
+			entity = EntitiesMngr.getEntityByName (entityName, false, true);
 		}
 
-		if (entity == NULL && !keywords.empty())
+		if (entity == nullptr && !keywords.empty())
 		{
 			entity = EntitiesMngr.getEntityByKeywords(keywords, true);
 		}
 
-		if (entity == NULL)
+		if (entity == nullptr)
 		{
 			// Get the entity with a partial match using 'starts with' search
 			entity = EntitiesMngr.getEntityByName(entityName, false, false);
 		}
 
-		if (entity == NULL)
+		if (entity == nullptr)
 		{
 			//Get the entity with a sheetName
 			entity = EntitiesMngr.getEntityBySheetName(entityName);
@@ -2553,7 +2582,7 @@ REGISTER_ACTION_HANDLER (CAHTarget, "target");
 // ***************************************************************************
 class CAHTargetLandmark : public IActionHandler
 {
-	virtual void execute (CCtrlBase * /* pCaller */, const string &Params)
+	virtual void execute (CCtrlBase * /* pCaller */, const string &Params) NL_OVERRIDE
 	{
 		string search = getParam(Params, "search");
 		if (search.empty()) return;
@@ -2581,7 +2610,7 @@ REGISTER_ACTION_HANDLER (CAHTargetLandmark, "target_landmark");
 
 class CAHAddShape : public IActionHandler
 {
-	virtual void execute (CCtrlBase * /* pCaller */, const string &Params)
+	virtual void execute (CCtrlBase * /* pCaller */, const string &Params) NL_OVERRIDE
 	{
 		string sShape = getParam(Params, "shape");
 
@@ -2750,7 +2779,7 @@ REGISTER_ACTION_HANDLER (CAHAddShape, "add_shape");
 
 class CAHRemoveShapes : public IActionHandler
 {
-	virtual void execute (CCtrlBase * /* pCaller */, const string &Params)
+	virtual void execute (CCtrlBase * /* pCaller */, const string &Params) NL_OVERRIDE
 	{
 		EntitiesMngr.removeInstances();
 	}
@@ -2761,7 +2790,7 @@ REGISTER_ACTION_HANDLER (CAHRemoveShapes, "remove_shapes");
 // See also CHandlerTeamTarget
 class CAHTargetTeammateShortcut : public IActionHandler
 {
-	virtual void execute (CCtrlBase * /* pCaller */, const string &Params)
+	virtual void execute (CCtrlBase * /* pCaller */, const string &Params) NL_OVERRIDE
 	{
 		// Get shortcut parameter
 		uint indexInTeam;
@@ -2802,7 +2831,7 @@ REGISTER_ACTION_HANDLER(CAHTargetTeammateShortcut, "target_teammate_shortcut");
 // ***************************************************************************
 class CAHAssist : public IActionHandler
 {
-	virtual void execute (CCtrlBase * /* pCaller */, const string &Params)
+	virtual void execute (CCtrlBase * /* pCaller */, const string &Params) NL_OVERRIDE
 	{
 		// Get the entity name to target
 		string entityName = getParam (Params, "entity");
@@ -2828,7 +2857,7 @@ REGISTER_ACTION_HANDLER (CAHAssist, "assist");
 // ***************************************************************************
 class CAHAssistTarget : public IActionHandler
 {
-	virtual void execute (CCtrlBase * /* pCaller */, const string &/* Params */)
+	virtual void execute (CCtrlBase * /* pCaller */, const string &/* Params */) NL_OVERRIDE
 	{
 		// Select the entity
 		UserEntity->assist();
@@ -2839,7 +2868,7 @@ REGISTER_ACTION_HANDLER (CAHAssistTarget, "assist_target");
 // ***************************************************************************
 class CAHToggleCombat : public IActionHandler
 {
-	virtual void execute (CCtrlBase * /* pCaller */, const string &/* Params */)
+	virtual void execute (CCtrlBase * /* pCaller */, const string &/* Params */) NL_OVERRIDE
 	{
 		// Toggle from Combat to Disengage
 		if(UserEntity->isFighting())
@@ -2866,17 +2895,17 @@ public:
 		_FirstTime = true;
 	}
 
-	virtual void execute (CCtrlBase * /* pCaller */, const string &Params)
+	virtual void execute (CCtrlBase * /* pCaller */, const string &Params) NL_OVERRIDE
 	{
 		CInterfaceManager *pIM = CInterfaceManager::getInstance();
 		CGroupContainer *pGC = dynamic_cast<CGroupContainer*>(CWidgetManager::getInstance()->getElementFromId("ui:interface:gestion_windows"));
-		if (pGC == NULL)
+		if (pGC == nullptr)
 		{
 			nlwarning("gestion_windows not found as a container");
 			return;
 		}
 		CInterfaceElement *pIE = CWidgetManager::getInstance()->getElementFromId("ui:interface:gestion_windows:close");
-		if (pIE != NULL) pIE->setActive(false);
+		if (pIE != nullptr) pIE->setActive(false);
 
 		bool switchDesktop = false;
 
@@ -2908,7 +2937,7 @@ public:
 			vector<string> vecStr;
 			vecStr.push_back("tb_setdesktop");
 			vecStr.push_back(Params);
-			CWidgetManager::getInstance()->runProcedure("tb_setdesktop", NULL, vecStr);
+			CWidgetManager::getInstance()->runProcedure("tb_setdesktop", nullptr, vecStr);
 		}
 	}
 private:
@@ -2921,7 +2950,7 @@ class CAHCopyToDesktop : public IActionHandler
 {
 public:
 
-	virtual void execute (CCtrlBase * /* pCaller */, const string &Params)
+	virtual void execute (CCtrlBase * /* pCaller */, const string &Params) NL_OVERRIDE
 	{
 		CInterfaceManager *pIM = CInterfaceManager::getInstance();
 		uint8 newMode;
@@ -2938,7 +2967,7 @@ REGISTER_ACTION_HANDLER (CAHCopyToDesktop, "copy_to_desktop");
 // ***************************************************************************
 class CHandlerCloseAllLabosBut : public IActionHandler
 {
-	virtual void execute (CCtrlBase * /* pCaller */, const string &Params)
+	virtual void execute (CCtrlBase * /* pCaller */, const string &Params) NL_OVERRIDE
 	{
 		CInterfaceManager	*pIM= CInterfaceManager::getInstance();
 
@@ -3035,8 +3064,62 @@ static vector<UDriver::CMode> VideoModes;
 #define GAME_CONFIG_ANISOTROPIC_COMBO	"ui:interface:game_config:content:fx:anisotropic_gr:anisotropic"
 #define GAME_CONFIG_ANISOTROPIC_DB		"UI:TEMP:ANISOTROPIC"
 
+// Monitor color properties (gamma, contrast, luminosity)
+#define GAME_CONFIG_CONTRAST_SCROLL		"ui:interface:game_config:content:general:con:c"
+#define GAME_CONFIG_LUMINOSITY_SCROLL	"ui:interface:game_config:content:general:lum:c"
+#define GAME_CONFIG_GAMMA_SCROLL		"ui:interface:game_config:content:general:gam:c"
+#define GAME_CONFIG_SCREEN_TITLE		"ui:interface:game_config:content:general:screen"
+#define GAME_CONFIG_SCALE_AUTO_GROUP	"ui:interface:game_config:content:general:scale_auto"
+
+// Sound driver
+#define GAME_CONFIG_SOUND_DRIVER_COMBO	"ui:interface:game_config:content:sound:driver_gr:driver"
+#define GAME_CONFIG_SOUND_DRIVER_DB		"UI:TEMP:SOUND_DRIVER"
+
+// The drivers and the devices in use, which the general and the sound page tell
+#define GAME_CONFIG_GRAPHICS_DRIVER_CURRENT	"ui:interface:game_config:content:general:driver_current"
+#define GAME_CONFIG_GRAPHICS_CARD_CURRENT	"ui:interface:game_config:content:general:card_current"
+#define GAME_CONFIG_SOUND_DRIVER_CURRENT	"ui:interface:game_config:content:sound:driver_current"
+#define GAME_CONFIG_SOUND_DEVICE_CURRENT	"ui:interface:game_config:content:sound:device_current"
+
+// Network connection
+#define GAME_CONFIG_CONNECTION_PREFERENCE_COMBO "ui:interface:game_config:content:network:preference"
+#define GAME_CONFIG_CONNECTION_PREFERENCE_DB "UI:TEMP:CONNECTION_PREFERENCE"
+#define GAME_CONFIG_CONNECTION_RATE_COMBO "ui:interface:game_config:content:network:rate"
+#define GAME_CONFIG_CONNECTION_RATE_DB "UI:TEMP:CONNECTION_RATE"
+
 // The 3 possible modes editable (NB: do not allow client.cfg HDEntityTexture==1 and DivideTextureSizeBy2=2
 enum	TTextureMode	{LowTextureMode= 0, NormalTextureMode= 1, HighTextureMode= 2};
+
+// The connections a player can prefer, in the order of the combo box (game_config.xml). They are QuicConnection and
+// QuicStreams in client.cfg. A client built without QUIC only has the first one in its combo box.
+enum TConnectionPreference
+{
+	UdpConnectionPreference = 0, // QuicConnection off
+	QuicDatagramsConnectionPreference = 1, // QuicConnection on, QuicStreams off
+	QuicStreamsConnectionPreference = 2 // both on
+};
+
+// The connection types a player can choose from: what ConnectionRate becomes in client.cfg (bits per second that
+// the connection carries downstream, 0 lets the server find out) and the text of the choice. This is the one list
+// of them, the combo box is filled from it.
+struct CConnectionType
+{
+	uint32 Rate;
+	const char *Text;
+};
+static const CConnectionType s_ConnectionTypes[] = {
+	{ 0, "uigcConnectionTypeAuto" },
+	{ 56000, "uigcConnectionType56K" },
+	{ 128000, "uigcConnectionTypeIsdn" },
+	{ 512000, "uigcConnectionType512K" },
+	{ 1000000, "uigcConnectionType1M" },
+	{ 2000000, "uigcConnectionType2M" },
+	{ 6000000, "uigcConnectionType6M" },
+	{ 16000000, "uigcConnectionType16M" },
+	{ 50000000, "uigcConnectionType50M" },
+	{ 100000000, "uigcConnectionType100M" },
+};
+static const sint s_NumConnectionTypes = (sint)(sizeof(s_ConnectionTypes) / sizeof(s_ConnectionTypes[0]));
 
 void cacheStereoDisplayDevices(); // from init.cpp
 
@@ -3083,15 +3166,242 @@ void updateVRDevicesComboUI(bool enable)
 }
 
 // ***************************************************************************
+// The name of a sound driver in the interface, NULL for one this client does not know
+static const char *getSoundDriverLabel(NLSOUND::UAudioMixer::TDriver driver)
+{
+	switch (driver)
+	{
+	case NLSOUND::UAudioMixer::DriverAuto:
+		return "Auto";
+	case NLSOUND::UAudioMixer::DriverFMod:
+		return "FMod";
+	case NLSOUND::UAudioMixer::DriverDSound:
+		return "DirectSound";
+	case NLSOUND::UAudioMixer::DriverOpenAl:
+		return "OpenAL";
+	case NLSOUND::UAudioMixer::DriverXAudio2:
+		return "XAudio2";
+	default:
+		return nullptr;
+	}
+}
+
+// ***************************************************************************
+// Set a text of the configuration window that is a value (the name of a device), not the key of a translation
+static void setGameConfigText(const char *id, const std::string &text)
+{
+	CViewText *view = dynamic_cast<CViewText *>(CWidgetManager::getInstance()->getElementFromId(id));
+	if (!view)
+	{
+		nlwarning("Game configuration UI element '%s' not found", id);
+		return;
+	}
+	view->setTextLocalized(text, false);
+}
+
+// ***************************************************************************
+// The general and the sound page tell which driver and which device draw the game and play its sound at the
+// moment: the driver that was asked for may be "Auto", and the device the default one. Called when the window
+// opens, and by updateFromClientCfg when the sound was started again or stopped.
+void updateDriversInUseConfigUI()
+{
+	// what the 3D driver says of itself, and of the card it draws on (the line of the log)
+	setGameConfigText(GAME_CONFIG_GRAPHICS_DRIVER_CURRENT, Driver->getDriverInformation());
+	setGameConfigText(GAME_CONFIG_GRAPHICS_CARD_CURRENT, Driver->getVideocardInformation());
+
+	NLSOUND::UAudioMixer *mixer = SoundMngr ? SoundMngr->getMixer() : nullptr;
+	NLSOUND::UAudioMixer::TDriver driver = mixer ? mixer->getCurrentDriver() : NLSOUND::UAudioMixer::NumDrivers;
+	const char *driverLabel = getSoundDriverLabel(driver);
+	if (!driverLabel)
+	{
+		// the sound is off, or it did not start
+		setGameConfigText(GAME_CONFIG_SOUND_DRIVER_CURRENT, CI18N::get("uigcSoundDriverCurrentNone"));
+		setGameConfigText(GAME_CONFIG_SOUND_DEVICE_CURRENT, CI18N::get("uigcSoundDeviceCurrentNone"));
+		return;
+	}
+	setGameConfigText(GAME_CONFIG_SOUND_DRIVER_CURRENT, driverLabel);
+	// a driver that does not name the device it opened only has its default device (the mixer refuses a name
+	// the driver does not list)
+	std::string device = mixer->getCurrentDeviceName();
+	setGameConfigText(GAME_CONFIG_SOUND_DEVICE_CURRENT, device.empty() ? CI18N::get("uigcSoundDeviceCurrentDefault") : device);
+}
+
+// ***************************************************************************
+void updateSoundDriverComboUI()
+{
+	CDBGroupComboBox *pCB = dynamic_cast<CDBGroupComboBox*>(CWidgetManager::getInstance()->getElementFromId(GAME_CONFIG_SOUND_DRIVER_COMBO));
+	if (!pCB)
+	{
+		nlwarning("Sound driver UI element '%s' not found", GAME_CONFIG_SOUND_DRIVER_COMBO);
+		return;
+	}
+
+	pCB->resetTexts();
+
+	uint32 selected = 0;
+
+	NLSOUND::UAudioMixer::TDriver cfgDriverId = NLSOUND::UAudioMixer::DriverAuto;
+	if(ClientCfg.DriverSound==CClientConfig::SoundDrvFMod)
+		cfgDriverId = NLSOUND::UAudioMixer::DriverFMod;
+	else if(ClientCfg.DriverSound==CClientConfig::SoundDrvOpenAL)
+		cfgDriverId = NLSOUND::UAudioMixer::DriverOpenAl;
+	else if(ClientCfg.DriverSound==CClientConfig::SoundDrvDirectSound)
+		cfgDriverId = NLSOUND::UAudioMixer::DriverDSound;
+	else if(ClientCfg.DriverSound==CClientConfig::SoundDrvXAudio2)
+		cfgDriverId = NLSOUND::UAudioMixer::DriverXAudio2;
+
+	std::vector<NLSOUND::UAudioMixer::TDriverInfo> drivers = NLSOUND::UAudioMixer::getDrivers();
+
+	// add AUTO for ingame selection, if one is not already in list
+	bool found = false;
+	for(uint i = 0; i < drivers.size(); ++i)
+	{
+		if (drivers[i].ID == NLSOUND::UAudioMixer::DriverAuto)
+		{
+			found = true;
+			break;
+		}
+	}
+	if (!found)
+		drivers.insert(drivers.begin(), 1, NLSOUND::UAudioMixer::TDriverInfo(NLSOUND::UAudioMixer::DriverAuto, "Auto"));
+
+	for(uint i = 0; i < drivers.size(); ++i)
+	{
+		const char *label = getSoundDriverLabel(drivers[i].ID);
+		pCB->addText(label ? label : drivers[i].Name);
+
+		if (cfgDriverId == drivers[i].ID)
+			selected = i;
+	}
+
+	NLGUI::CDBManager::getInstance()->getDbProp(GAME_CONFIG_SOUND_DRIVER_DB)->setValue32(-1);
+	NLGUI::CDBManager::getInstance()->getDbProp(GAME_CONFIG_SOUND_DRIVER_DB)->setValue32(selected);
+}
+
+// ***************************************************************************
+// The choice of the connection combo box that client.cfg has. The combo box has the choices of this client: one
+// built without QUIC has UDP only, which is what it connects over whatever client.cfg prefers.
+static sint getConnectionPreferenceChoice(const CDBGroupComboBox *pCB)
+{
+	sint choice = UdpConnectionPreference;
+	if (ClientCfg.QuicConnection)
+		choice = ClientCfg.QuicStreams ? QuicStreamsConnectionPreference : QuicDatagramsConnectionPreference;
+	return std::min(choice, (sint)pCB->getNumTexts() - 1);
+}
+
+// ***************************************************************************
+// The choice of the connection type combo box that client.cfg has. A rate that is none of the list (set by hand in
+// client.cfg) is the choice after them, which updateConnectionConfigUI adds for it.
+static sint getConnectionTypeChoice()
+{
+	for (sint i = 0; i < s_NumConnectionTypes; ++i)
+	{
+		if (s_ConnectionTypes[i].Rate == ClientCfg.ConnectionRate)
+			return i;
+	}
+	return s_NumConnectionTypes;
+}
+
+// ***************************************************************************
+// Set the combo boxes of the network page to what client.cfg has
+static void updateConnectionConfigUI()
+{
+	CDBGroupComboBox *pCB = dynamic_cast<CDBGroupComboBox *>(CWidgetManager::getInstance()->getElementFromId(GAME_CONFIG_CONNECTION_PREFERENCE_COMBO));
+	if (!pCB)
+	{
+		nlwarning("Connection UI element '%s' not found", GAME_CONFIG_CONNECTION_PREFERENCE_COMBO);
+		return;
+	}
+
+	// -1 is important to indicate we set this value in edit mode
+	NLGUI::CDBManager::getInstance()->getDbProp(GAME_CONFIG_CONNECTION_PREFERENCE_DB)->setValue32(-1);
+	NLGUI::CDBManager::getInstance()->getDbProp(GAME_CONFIG_CONNECTION_PREFERENCE_DB)->setValue32(getConnectionPreferenceChoice(pCB));
+
+	// The connection type comes with the QUIC choices: the interface of a client built without QUIC has neither
+	bool quicChoices = pCB->getNumTexts() > 1;
+	pCB = dynamic_cast<CDBGroupComboBox *>(CWidgetManager::getInstance()->getElementFromId(GAME_CONFIG_CONNECTION_RATE_COMBO));
+	if (!pCB)
+	{
+		if (quicChoices)
+			nlwarning("Connection UI element '%s' not found", GAME_CONFIG_CONNECTION_RATE_COMBO);
+		return;
+	}
+
+	pCB->resetTexts();
+	for (sint i = 0; i < s_NumConnectionTypes; ++i)
+		pCB->addText(CI18N::get(s_ConnectionTypes[i].Text));
+
+	sint choice = getConnectionTypeChoice();
+	if (choice == s_NumConnectionTypes)
+	{
+		// a rate set by hand is shown as it is, and stays for as long as this choice does
+		string text = CI18N::get("uigcConnectionTypeCustom");
+		strFindReplace(text, "%rate", toString(ClientCfg.ConnectionRate));
+		pCB->addText(text);
+	}
+
+	NLGUI::CDBManager::getInstance()->getDbProp(GAME_CONFIG_CONNECTION_RATE_DB)->setValue32(-1);
+	NLGUI::CDBManager::getInstance()->getDbProp(GAME_CONFIG_CONNECTION_RATE_DB)->setValue32(choice);
+}
+
+// ***************************************************************************
+// Write the connection choices of the player to client.cfg. Returns true when client.cfg changed: the new values
+// are for the next connection.
+static bool applyConnectionConfig()
+{
+	bool changed = false;
+
+	// Only a choice that is not what client.cfg has is written: a client built without QUIC shows UDP whatever
+	// client.cfg prefers, and leaves that preference to the clients that have QUIC
+	CDBGroupComboBox *pCB = dynamic_cast<CDBGroupComboBox *>(CWidgetManager::getInstance()->getElementFromId(GAME_CONFIG_CONNECTION_PREFERENCE_COMBO));
+	sint preference = NLGUI::CDBManager::getInstance()->getDbProp(GAME_CONFIG_CONNECTION_PREFERENCE_DB)->getValue32();
+	if (pCB && preference >= 0 && preference < (sint)pCB->getNumTexts() && preference != getConnectionPreferenceChoice(pCB))
+	{
+		bool quicConnection = preference != UdpConnectionPreference;
+		if (ClientCfg.QuicConnection != quicConnection)
+		{
+			ClientCfg.QuicConnection = quicConnection;
+			ClientCfg.writeBool("QuicConnection", quicConnection);
+		}
+
+		// with UDP preferred, QuicStreams stays as it is: UDP has no streams
+		bool quicStreams = preference == QuicStreamsConnectionPreference;
+		if (quicConnection && ClientCfg.QuicStreams != quicStreams)
+		{
+			ClientCfg.QuicStreams = quicStreams;
+			ClientCfg.writeBool("QuicStreams", quicStreams);
+		}
+
+		changed = true;
+	}
+
+	// The choice after the list is a rate set by hand in client.cfg, which stays (see updateConnectionConfigUI)
+	pCB = dynamic_cast<CDBGroupComboBox *>(CWidgetManager::getInstance()->getElementFromId(GAME_CONFIG_CONNECTION_RATE_COMBO));
+	sint choice = NLGUI::CDBManager::getInstance()->getDbProp(GAME_CONFIG_CONNECTION_RATE_DB)->getValue32();
+	if (pCB && choice >= 0 && choice < s_NumConnectionTypes && ClientCfg.ConnectionRate != s_ConnectionTypes[choice].Rate)
+	{
+		ClientCfg.ConnectionRate = s_ConnectionTypes[choice].Rate;
+		ClientCfg.writeInt("ConnectionRate", (sint32)ClientCfg.ConnectionRate);
+		changed = true;
+	}
+
+	// the choice of a rate set by hand goes with that rate
+	if (changed)
+		updateConnectionConfigUI();
+
+	return changed;
+}
+
+// ***************************************************************************
 class CHandlerGameConfigInit : public IActionHandler
 {
 public:
 	// Value used to restore the screen AR in case of a cancel
 	static float	BkupScreenAspectRatio;
 
-	virtual void execute (CCtrlBase * /* pCaller */, const string &/* Params */)
+	virtual void execute (CCtrlBase * /* pCaller */, const string &/* Params */) NL_OVERRIDE
 	{
-		if (Driver == NULL) return;
+		if (Driver == nullptr) return;
 
 		VideoModes.clear();
 		vector<string> stringModeList, stringFreqList;
@@ -3132,7 +3442,13 @@ public:
 		{
 			pBut->setPushed(!ClientCfg.Windowed);
 		}
-		CAHManager::getInstance()->runActionHandler("game_config_change_vid_fullscreen",NULL);
+		CAHManager::getInstance()->runActionHandler("game_config_change_vid_fullscreen", nullptr);
+
+		updateSoundDriverComboUI();
+
+		updateDriversInUseConfigUI();
+
+		updateConnectionConfigUI();
 
 		// **** Init Texture Size Modes
 		// init the combo box, according to Texture Installed or not
@@ -3185,6 +3501,34 @@ public:
 		}
 
 		updateVRDevicesComboUI(ClientCfg.VREnable);
+
+		// Contrast, luminosity and gamma are shown only when the driver can change the gamma ramp
+		// of the display and MonitorColorControls is set in client.cfg, they are hidden otherwise
+		{
+			bool monitorColors = ClientCfg.MonitorColorControls && Driver && Driver->supportMonitorColorProperties();
+			CWidgetManager *pWM = CWidgetManager::getInstance();
+			const char *scrolls[] = { GAME_CONFIG_CONTRAST_SCROLL, GAME_CONFIG_LUMINOSITY_SCROLL, GAME_CONFIG_GAMMA_SCROLL };
+			CInterfaceElement *lastGroup = nullptr;
+			for (const char *id : scrolls)
+			{
+				CCtrlScroll *pScroll = dynamic_cast<CCtrlScroll *>(pWM->getElementFromId(id));
+				if (!pScroll) continue;
+				pScroll->setFrozen(!monitorColors);
+				// the slider, its line and its label are in one group
+				lastGroup = pScroll->getParent();
+				if (lastGroup) lastGroup->setActive(monitorColors);
+			}
+			// the interface scale follows the sliders, or the screen title when they are hidden
+			CInterfaceElement *pScreenTitle = pWM->getElementFromId(GAME_CONFIG_SCREEN_TITLE);
+			CInterfaceElement *pScaleAuto = pWM->getElementFromId(GAME_CONFIG_SCALE_AUTO_GROUP);
+			if (pScaleAuto && pScreenTitle && lastGroup)
+			{
+				pScaleAuto->setParentPos(monitorColors ? lastGroup : pScreenTitle);
+				pScaleAuto->setX(monitorColors ? -20 : 0);
+				pScaleAuto->setY(monitorColors ? -28 : -2);
+				pScaleAuto->invalidateCoords();
+			}
+		}
 
 		// init the mode in DB
 		TTextureMode	texMode;
@@ -3254,7 +3598,7 @@ float	CHandlerGameConfigInit::BkupScreenAspectRatio= 1.3333f;
 // ***************************************************************************
 class CHandlerGameConfigMode : public IActionHandler
 {
-	virtual void execute (CCtrlBase * /* pCaller */, const string &/* Params */)
+	virtual void execute (CCtrlBase * /* pCaller */, const string &/* Params */) NL_OVERRIDE
 	{
 		CInterfaceManager *pIM = CInterfaceManager::getInstance();
 
@@ -3263,7 +3607,7 @@ class CHandlerGameConfigMode : public IActionHandler
 		if (nVideModeNb == -1 || oldVideoMode == -1) return;
 
 		CDBGroupComboBox *pCB= dynamic_cast<CDBGroupComboBox*>(CWidgetManager::getInstance()->getElementFromId( GAME_CONFIG_VIDEO_MODES_COMBO ));
-		if( pCB == NULL ) return;
+		if( pCB == nullptr) return;
 
 		// Get W, H
 		sint w,h;
@@ -3328,7 +3672,7 @@ REGISTER_ACTION_HANDLER (CHandlerGameConfigMode, "game_config_change_vid_mode");
 // ***************************************************************************
 class CHandlerGameConfigLanguage : public IActionHandler
 {
-	virtual void execute (CCtrlBase * /* pCaller */, const string &/* Params */)
+	virtual void execute (CCtrlBase * /* pCaller */, const string &/* Params */) NL_OVERRIDE
 	{
 		CInterfaceManager *pIM = CInterfaceManager::getInstance();
 
@@ -3339,7 +3683,8 @@ class CHandlerGameConfigLanguage : public IActionHandler
 			// Set the new language
 			//string newVal = (newOne==2)?"de":(newOne==1)?"fr":"en";
 			string newVal = convertLanguageIntToLanguageCode(newOne);
-			if (ClientCfg.LanguageCode != newVal)
+			// the language of client.cfg and not the one in use: see LanguageWithoutTexts
+			if (ClientCfg.readString("LanguageCode") != newVal)
 			{
 				CDDXManager *pDM = CDDXManager::getInstance();
 				CInterfaceDDX *pDDX = pDM->get(GAME_CONFIG_DDX);
@@ -3354,7 +3699,7 @@ REGISTER_ACTION_HANDLER (CHandlerGameConfigLanguage, "game_config_change_languag
 // ***************************************************************************
 class CHandlerGameConfigFreq : public IActionHandler
 {
-	virtual void execute (CCtrlBase * /* pCaller */, const string &/* Params */)
+	virtual void execute (CCtrlBase * /* pCaller */, const string &/* Params */) NL_OVERRIDE
 	{
 		CInterfaceManager	*pIM= CInterfaceManager::getInstance();
 		sint	oldFreq= NLGUI::CDBManager::getInstance()->getDbProp( GAME_CONFIG_VIDEO_FREQ_DB )->getOldValue32();
@@ -3377,7 +3722,7 @@ REGISTER_ACTION_HANDLER (CHandlerGameConfigFreq, "game_config_change_vid_freq");
 class CHandlerGameConfigTextureMode : public IActionHandler
 {
 public:
-	virtual void execute(CCtrlBase * /* pCalller */, const string &/* Params */)
+	virtual void execute(CCtrlBase * /* pCalller */, const string &/* Params */) NL_OVERRIDE
 	{
 		CInterfaceManager	*pIM= CInterfaceManager::getInstance();
 		sint	oldTMode= NLGUI::CDBManager::getInstance()->getDbProp( GAME_CONFIG_TEXTURE_MODE_DB )->getOldValue32();
@@ -3421,7 +3766,7 @@ REGISTER_ACTION_HANDLER (CHandlerGameConfigEmojiMode, "game_config_change_emoji_
 // ***************************************************************************
 class CHandlerGameConfigFullscreen : public IActionHandler
 {
-	virtual void execute (CCtrlBase *pCaller, const string &/* Params */)
+	virtual void execute (CCtrlBase *pCaller, const string &/* Params */) NL_OVERRIDE
 	{
 		CInterfaceManager *pIM = CInterfaceManager::getInstance();
 		bool bFullscreen = false;
@@ -3467,7 +3812,7 @@ REGISTER_ACTION_HANDLER (CHandlerGameConfigFullscreen, "game_config_change_vid_f
 // ***************************************************************************
 class CHandlerGameConfigVREnable : public IActionHandler
 {
-	virtual void execute (CCtrlBase *pCaller, const string &/* Params */)
+	virtual void execute (CCtrlBase *pCaller, const string &/* Params */) NL_OVERRIDE
 	{
 		// VR_CONFIG
 
@@ -3492,7 +3837,7 @@ REGISTER_ACTION_HANDLER (CHandlerGameConfigVREnable, "game_config_change_vr_enab
 // ***************************************************************************
 class CHandlerGameConfigVRDevice : public IActionHandler
 {
-	virtual void execute (CCtrlBase *pCaller, const string &/* Params */)
+	virtual void execute (CCtrlBase *pCaller, const string &/* Params */) NL_OVERRIDE
 	{
 		// VR_CONFIG
 
@@ -3513,26 +3858,93 @@ class CHandlerGameConfigVRDevice : public IActionHandler
 REGISTER_ACTION_HANDLER (CHandlerGameConfigVRDevice, "game_config_change_vr_device");
 
 // ***************************************************************************
+class CHandlerGameConfigSoundDriver : public IActionHandler
+{
+	virtual void execute (CCtrlBase * pCaller, const string &/* Params */) NL_OVERRIDE
+	{
+		sint oldDriver = NLGUI::CDBManager::getInstance()->getDbProp(GAME_CONFIG_SOUND_DRIVER_DB)->getOldValue32();
+		sint newDriver = NLGUI::CDBManager::getInstance()->getDbProp(GAME_CONFIG_SOUND_DRIVER_DB)->getValue32();
+
+		if (oldDriver != -1 && newDriver != oldDriver)
+		{
+			CDBGroupComboBox *pCB = dynamic_cast<CDBGroupComboBox*>(CWidgetManager::getInstance()->getElementFromId(GAME_CONFIG_SOUND_DRIVER_COMBO));
+			if (!pCB)
+			{
+				nlwarning("Unable to change sound driver. UI '%s' not found.", GAME_CONFIG_SOUND_DRIVER_COMBO);
+				return;
+			}
+
+			CDDXManager *pDM = CDDXManager::getInstance();
+			CInterfaceDDX *pDDX = pDM->get(GAME_CONFIG_DDX);
+			if(pDDX)
+				pDDX->validateApplyButton();
+		}
+	}
+};
+REGISTER_ACTION_HANDLER (CHandlerGameConfigSoundDriver, "game_config_change_sound_driver");
+
+// ***************************************************************************
+// A choice of a combo box of the network page changed
+class CHandlerGameConfigChangeConnection : public IActionHandler
+{
+	static bool choiceChanged(const char *dbEntry)
+	{
+		CCDBNodeLeaf *node = NLGUI::CDBManager::getInstance()->getDbProp(dbEntry);
+		sint oldChoice = node->getOldValue32();
+		sint newChoice = node->getValue32();
+		// not at init, which sets -1 first
+		return oldChoice != newChoice && oldChoice != -1 && newChoice != -1;
+	}
+
+	virtual void execute(CCtrlBase * /* pCaller */, const string & /* Params */) NL_OVERRIDE
+	{
+		// the values of an earlier change would count as one
+		if (CInterfaceLink::isUpdatingAllLinks()) return;
+
+		// dirt the apply button of the DDX
+		if (choiceChanged(GAME_CONFIG_CONNECTION_PREFERENCE_DB) || choiceChanged(GAME_CONFIG_CONNECTION_RATE_DB))
+		{
+			CDDXManager *pDM = CDDXManager::getInstance();
+			CInterfaceDDX *pDDX = pDM->get(GAME_CONFIG_DDX);
+			if (pDDX)
+				pDDX->validateApplyButton();
+		}
+	}
+};
+REGISTER_ACTION_HANDLER(CHandlerGameConfigChangeConnection, "game_config_change_connection");
+
+// ***************************************************************************
 class CHandlerGameConfigApply : public IActionHandler
 {
-	virtual void execute (CCtrlBase * /* pCaller */, const string &/* Params */)
+	virtual void execute (CCtrlBase * /* pCaller */, const string &/* Params */) NL_OVERRIDE
 	{
 		CInterfaceManager *pIM = CInterfaceManager::getInstance();
 
 		// **** Apply the video mode
+		// Get Fullscreen
+		bool bFullscreen = false;
+		{
+			CCtrlBaseButton *pBut = dynamic_cast<CCtrlBaseButton*>(CWidgetManager::getInstance()->getElementFromId( GAME_CONFIG_VIDEO_FULLSCREEN_BUTTON ));
+			if (pBut != nullptr)
+				bFullscreen = pBut->getPushed();
+		}
+
+		// A window needs no mode of the list. Without a mode picked in the list (none of them is the configured
+		// or the current one), a fullscreen mode stays as it is
 		sint nVideModeNb = NLGUI::CDBManager::getInstance()->getDbProp( GAME_CONFIG_VIDEO_MODE_DB )->getValue32();
-		if (nVideModeNb != -1)
+		if (nVideModeNb != -1 || !bFullscreen)
 		{
 			sint nVideoFreqNb = NLGUI::CDBManager::getInstance()->getDbProp( GAME_CONFIG_VIDEO_FREQ_DB )->getValue32();
-			if (nVideoFreqNb != -1)
+			if (nVideoFreqNb != -1 || !bFullscreen)
 			{
 				// Get W, H
 				sint w = 1024, h = 768;
-				string name;
+				string name = ClientCfg.MonitorName;
 				{
 					CDBGroupComboBox *pCB = dynamic_cast<CDBGroupComboBox*>(CWidgetManager::getInstance()->getElementFromId( GAME_CONFIG_VIDEO_MODES_COMBO ));
-					if( pCB != NULL )
+					if (pCB != nullptr && nVideModeNb != -1)
 					{
+						name.clear();
 						string vidModeStr = pCB->getText(nVideModeNb);
 						string tmp = vidModeStr.substr(0,vidModeStr.find('x')-1);
 						fromString(tmp, w);
@@ -3550,19 +3962,11 @@ class CHandlerGameConfigApply : public IActionHandler
 				sint freq = 60;
 				{
 					CDBGroupComboBox *pCB = dynamic_cast<CDBGroupComboBox*>(CWidgetManager::getInstance()->getElementFromId( GAME_CONFIG_VIDEO_FREQS_COMBO ));
-					if( pCB != NULL )
+					if (pCB != nullptr && nVideoFreqNb != -1)
 					{
 						string vidFreqStr = pCB->getText(nVideoFreqNb);
 						fromString(vidFreqStr, freq);
 					}
-				}
-
-				// Get Fullscreen
-				bool bFullscreen = false;
-				{
-					CCtrlBaseButton *pBut = dynamic_cast<CCtrlBaseButton*>(CWidgetManager::getInstance()->getElementFromId( GAME_CONFIG_VIDEO_FULLSCREEN_BUTTON ));
-					if (pBut != NULL)
-						bFullscreen = pBut->getPushed();
 				}
 
 				ClientCfg.Windowed = !bFullscreen;
@@ -3575,10 +3979,19 @@ class CHandlerGameConfigApply : public IActionHandler
 					ClientCfg.Depth = screenMode.Depth;
 					ClientCfg.Frequency = freq;
 				}
-				else
+				else if (screenMode.Windowed)
 				{
+					// the window stays as the player has it (it may span several screens)
 					uint32 width, height;
 					Driver->getWindowSize(width, height);
+					w = width;
+					h = height;
+				}
+				else
+				{
+					// leaving fullscreen: the size of the screen is no size for a window
+					uint16 width, height;
+					getWindowSizeLeavingFullscreen(width, height);
 					w = width;
 					h = height;
 				}
@@ -3627,6 +4040,17 @@ class CHandlerGameConfigApply : public IActionHandler
 			ClientCfg.writeString("VRDisplayDeviceId", VRDeviceCache[deviceIdx].second);
 		}
 
+		sint sndDriver = NLGUI::CDBManager::getInstance()->getDbProp(GAME_CONFIG_SOUND_DRIVER_DB)->getValue32();
+		if (sndDriver != -1)
+		{
+			CDBGroupComboBox *pCB = dynamic_cast<CDBGroupComboBox*>(CWidgetManager::getInstance()->getElementFromId(GAME_CONFIG_SOUND_DRIVER_COMBO));
+			if (pCB)
+			{
+				std::string drv = pCB->getText(sndDriver);
+				ClientCfg.writeString("DriverSound", drv);
+			}
+		}
+
 		bool requestReboot = false;
 
 		// **** Apply the texture mode
@@ -3671,6 +4095,10 @@ class CHandlerGameConfigApply : public IActionHandler
 			}
 		}
 
+		// **** Apply the connection preference and the connection type
+		if (applyConnectionConfig())
+			requestReboot = true;
+
 		// *** Apply the Screen AR
 		// since already set in the config file, need only to bkup the current version
 		CHandlerGameConfigInit::BkupScreenAspectRatio= ClientCfg.ScreenAspectRatio;
@@ -3682,7 +4110,8 @@ class CHandlerGameConfigApply : public IActionHandler
 			sint newOne = NLGUI::CDBManager::getInstance()->getDbProp( GAME_CONFIG_LANGUAGE )->getValue32();
 			//string newVal = (newOne==2)?"de":(newOne==1)?"fr":"en";
 			string newVal = convertLanguageIntToLanguageCode(newOne);
-			if (ClientCfg.LanguageCode != newVal)
+			// the language of client.cfg and not the one in use: see LanguageWithoutTexts
+			if (ClientCfg.readString("LanguageCode") != newVal)
 			{
 				ClientCfg.LanguageCode = newVal;
 				ClientCfg.writeString("LanguageCode", ClientCfg.LanguageCode);
@@ -3699,7 +4128,7 @@ class CHandlerGameConfigApply : public IActionHandler
 
 		// **** Save the config
 		if (ClientCfg.SaveConfig)
-			ClientCfg.ConfigFile.save ();
+			ClientCfg.saveConfigFile ();
 		ClientCfg.IsInvalidated = true;
 	}
 };
@@ -3709,7 +4138,7 @@ REGISTER_ACTION_HANDLER (CHandlerGameConfigApply, "game_config_apply");
 // ***************************************************************************
 class CHandlerGameConfigCancel: public IActionHandler
 {
-	virtual void execute (CCtrlBase * /* pCaller */, const string &/* Params */)
+	virtual void execute (CCtrlBase * /* pCaller */, const string &/* Params */) NL_OVERRIDE
 	{
 		// Has something special to do only with screen aspect ratio:
 		//	- Video Modes changes are only really validated at apply times so cancel => noop
@@ -3727,7 +4156,7 @@ REGISTER_ACTION_HANDLER(CHandlerGameConfigCancel, "game_config_cancel");
 // ***************************************************************************
 class CHandlerGameConfigChangeScreenRatioMode : public IActionHandler
 {
-	virtual void execute (CCtrlBase * /* pCaller */, const string &/* Params */)
+	virtual void execute (CCtrlBase * /* pCaller */, const string &/* Params */) NL_OVERRIDE
 	{
 		if (CInterfaceLink::isUpdatingAllLinks()) return; // don't want to trash the value in client.cfg at init, due to 'updateAllLinks' being called
 
@@ -3790,7 +4219,7 @@ REGISTER_ACTION_HANDLER (CHandlerGameConfigChangeScreenRatioMode, "game_config_c
 // ***************************************************************************
 class CHandlerGameConfigChangeAnisotropic : public IActionHandler
 {
-	virtual void execute (CCtrlBase * /* pCaller */, const string &/* Params */)
+	virtual void execute (CCtrlBase * /* pCaller */, const string &/* Params */) NL_OVERRIDE
 	{
 		if (CInterfaceLink::isUpdatingAllLinks()) return; // don't want to trash the value in client.cfg at init, due to 'updateAllLinks' being called
 
@@ -3817,7 +4246,7 @@ REGISTER_ACTION_HANDLER (CHandlerGameConfigChangeAnisotropic, "game_config_chang
 // ***************************************************************************
 class CHandlerGameConfigChangeScreenRatioCustom : public IActionHandler
 {
-	virtual void execute (CCtrlBase * /* pCaller */, const string &/* Params */)
+	virtual void execute (CCtrlBase * /* pCaller */, const string &/* Params */) NL_OVERRIDE
 	{
 		CInterfaceManager	*pIM= CInterfaceManager::getInstance();
 		sint	mode= NLGUI::CDBManager::getInstance()->getDbProp("UI:TEMP:SCREEN_RATIO_MODE")->getValue32();
@@ -3854,7 +4283,7 @@ REGISTER_ACTION_HANDLER (CHandlerGameConfigChangeScreenRatioCustom, "game_config
 // ***************************************************************************
 class CHandlerSetInterfaceScale : public IActionHandler
 {
-	virtual void execute (CCtrlBase *pCaller, const string &Params)
+	virtual void execute (CCtrlBase *pCaller, const string &Params) NL_OVERRIDE
 	{
 		std::string s;
 		s = getParam(Params, "scale");
@@ -3898,11 +4327,12 @@ REGISTER_ACTION_HANDLER (CHandlerSetInterfaceScale, "set_ui_scale");
 // ***************************************************************************
 class CHandlerSetMouseScale : public IActionHandler
 {
-	virtual void execute (CCtrlBase *pCaller, const string &Params)
+	virtual void execute(CCtrlBase *pCaller, const string &Params)
 	{
 		std::string s;
 		s = getParam(Params, "scale");
-		if (!s.empty()) {
+		if (!s.empty())
+		{
 			bool valid = false;
 			if (nlstricmp(s, "auto") == 0 || s == "0")
 			{
@@ -3935,41 +4365,93 @@ class CHandlerSetMouseScale : public IActionHandler
 		CInterfaceManager::getInstance()->displaySystemInfo(help);
 	}
 };
-REGISTER_ACTION_HANDLER (CHandlerSetMouseScale, "set_mouse_scale");
+REGISTER_ACTION_HANDLER(CHandlerSetMouseScale, "set_mouse_scale");
 
+// ***************************************************************************
+// The Abandon button of the journal. An unfinished mission is abandoned only after a confirmation; on a finished one
+// the same button (then labelled "Finished") takes the mission off the journal, which loses nothing.
+// Params is the index of the mission in dbMissions; ahConfirmed gets "mission=<index>|title=<title text id>".
+static void askMissionAbandon(const string &Params, const string &dbMissions, const string &ahConfirmed)
+{
+	uint8 nMissionNb;
+	fromString(Params, nMissionNb);
+
+	string dbMission = dbMissions + ":" + toString((uint)nMissionNb);
+	CCDBNodeLeaf *pFinished = NLGUI::CDBManager::getInstance()->getDbProp(dbMission + ":FINISHED", false);
+	CCDBNodeLeaf *pTitle = NLGUI::CDBManager::getInstance()->getDbProp(dbMission + ":TITLE", false);
+	if (pFinished == NULL || pTitle == NULL)
+	{
+		nlwarning("%s: no mission '%s' in the database (params '%s')", ahConfirmed.c_str(), dbMission.c_str(), Params.c_str());
+		return;
+	}
+
+	string confirmedParams = "mission=" + toString((uint)nMissionNb) + "|title=" + toString(pTitle->getValue32());
+	if (pFinished->getValue32() != 0)
+		CAHManager::getInstance()->runActionHandler(ahConfirmed, NULL, confirmedParams);
+	else
+		CInterfaceManager::getInstance()->validMessageBox(CInterfaceManager::QuestionIconMsg, CI18N::get("uiQConfirmMissionAbandon"), ahConfirmed, confirmedParams);
+}
+
+// The request itself. The mission that was asked about must still be the one in the slot: a mission that ended while
+// the question was open may have left its place to another one.
+static void sendMissionAbandon(const string &Params, const string &dbMissions, const char *msgName)
+{
+	uint8 nMissionNb;
+	fromString(IActionHandler::getParam(Params, "mission"), nMissionNb);
+	sint32 title;
+	fromString(IActionHandler::getParam(Params, "title"), title);
+
+	CCDBNodeLeaf *pTitle = NLGUI::CDBManager::getInstance()->getDbProp(dbMissions + ":" + toString((uint)nMissionNb) + ":TITLE", false);
+	if (pTitle == NULL || pTitle->getValue32() != title)
+	{
+		nlinfo("%s: the mission of slot %u changed since the question, nothing is abandoned", msgName, (uint)nMissionNb);
+		return;
+	}
+
+	CCDBNodeLeaf *pNL = NLGUI::CDBManager::getInstance()->getDbProp("UI:TEMP:MISSION_ABANDON_BUTTON", false);
+	if (pNL != NULL) pNL->setValue64(0);
+
+	sendMsgToServer(msgName, nMissionNb);
+}
 
 // ***************************************************************************
 class CHandlerGameMissionAbandon : public IActionHandler
 {
-	virtual void execute (CCtrlBase * /* pCaller */, const string &Params)
+	virtual void execute (CCtrlBase * /* pCaller */, const string &Params) NL_OVERRIDE
 	{
-		uint8 nMissionNb;
-		fromString(Params, nMissionNb);
-
-		CCDBNodeLeaf *pNL = NLGUI::CDBManager::getInstance()->getDbProp("UI:TEMP:MISSION_ABANDON_BUTTON",false);
-		if (pNL != NULL) pNL->setValue64(0);
-
-		sendMsgToServer("JOURNAL:MISSION_ABANDON", nMissionNb);
+		askMissionAbandon(Params, "SERVER:MISSIONS", "mission_abandon_confirmed");
 	}
 };
 REGISTER_ACTION_HANDLER (CHandlerGameMissionAbandon, "mission_abandon");
+
+class CHandlerGameMissionAbandonConfirmed : public IActionHandler
+{
+	virtual void execute(CCtrlBase * /* pCaller */, const string &Params) NL_OVERRIDE
+	{
+		sendMissionAbandon(Params, "SERVER:MISSIONS", "JOURNAL:MISSION_ABANDON");
+	}
+};
+REGISTER_ACTION_HANDLER(CHandlerGameMissionAbandonConfirmed, "mission_abandon_confirmed");
 
 
 // ***************************************************************************
 class CHandlerGameGroupMissionAbandon : public IActionHandler
 {
-	virtual void execute (CCtrlBase * /* pCaller */, const string &Params)
+	virtual void execute (CCtrlBase * /* pCaller */, const string &Params) NL_OVERRIDE
 	{
-		uint8 nMissionNb;
-		fromString(Params, nMissionNb);
-
-		CCDBNodeLeaf *pNL = NLGUI::CDBManager::getInstance()->getDbProp("UI:TEMP:MISSION_ABANDON_BUTTON",false);
-		if (pNL != NULL) pNL->setValue64(0);
-
-		sendMsgToServer("JOURNAL:GROUP_MISSION_ABANDON", nMissionNb);
+		askMissionAbandon(Params, "SERVER:GROUP:MISSIONS", "group_mission_abandon_confirmed");
 	}
 };
 REGISTER_ACTION_HANDLER (CHandlerGameGroupMissionAbandon, "group_mission_abandon");
+
+class CHandlerGameGroupMissionAbandonConfirmed : public IActionHandler
+{
+	virtual void execute(CCtrlBase * /* pCaller */, const string &Params) NL_OVERRIDE
+	{
+		sendMissionAbandon(Params, "SERVER:GROUP:MISSIONS", "JOURNAL:GROUP_MISSION_ABANDON");
+	}
+};
+REGISTER_ACTION_HANDLER(CHandlerGameGroupMissionAbandonConfirmed, "group_mission_abandon_confirmed");
 
 
 // ***************************************************************************
@@ -3985,7 +4467,7 @@ REGISTER_ACTION_HANDLER (CHandlerGameGroupMissionAbandon, "group_mission_abandon
 class CHandlerContextChooseZoneCharge : public IActionHandler
 {
 public:
-	void execute (CCtrlBase * /* pCaller */, const std::string &/* sParams */)
+	void execute (CCtrlBase * /* pCaller */, const std::string &/* sParams */) NL_OVERRIDE
 	{
 		sendBotChatStart("START_CHOOSE_DUTY");
 		BotChatPageAll->ChooseMission->setMissionClientType(MISSION_DESC::ZCCharge);
@@ -4001,7 +4483,7 @@ REGISTER_ACTION_HANDLER(CHandlerContextChooseZoneCharge, "context_choose_zc_char
 class CHandlerContextChooseBuilding : public IActionHandler
 {
 public:
-	void execute (CCtrlBase * /* pCaller */, const std::string &/* sParams */)
+	void execute (CCtrlBase * /* pCaller */, const std::string &/* sParams */) NL_OVERRIDE
 	{
 		// Choose a building is like choose a mission
 		sendBotChatStart("START_CHOOSE_MISSION");
@@ -4017,7 +4499,7 @@ REGISTER_ACTION_HANDLER(CHandlerContextChooseBuilding, "context_choose_building"
 class CHandlerContextBuyRM : public IActionHandler
 {
 public:
-	void execute (CCtrlBase * /* pCaller */, const std::string &/* sParams */)
+	void execute (CCtrlBase * /* pCaller */, const std::string &/* sParams */) NL_OVERRIDE
 	{
 		// Buy RM is like choose a mission
 		sendBotChatStart("START_CHOOSE_MISSION");
@@ -4033,7 +4515,7 @@ REGISTER_ACTION_HANDLER(CHandlerContextBuyRM, "context_buy_rm");
 class CHandlerContextUpgradeRM : public IActionHandler
 {
 public:
-	void execute (CCtrlBase * /* pCaller */, const std::string &/* sParams */)
+	void execute (CCtrlBase * /* pCaller */, const std::string &/* sParams */) NL_OVERRIDE
 	{
 		// Upgrde RM is like choose a mission
 		sendBotChatStart("START_CHOOSE_MISSION");
@@ -4050,7 +4532,7 @@ REGISTER_ACTION_HANDLER(CHandlerContextUpgradeRM, "context_upgrade_rm");
 class CHandlerContextCancelZoneCharge : public IActionHandler
 {
 public:
-	void execute (CCtrlBase * /* pCaller */, const std::string &/* sParams */)
+	void execute (CCtrlBase * /* pCaller */, const std::string &/* sParams */) NL_OVERRIDE
 	{
 		CInterfaceManager	*pIM= CInterfaceManager::getInstance();
 
@@ -4065,7 +4547,7 @@ REGISTER_ACTION_HANDLER(CHandlerContextCancelZoneCharge, "context_cancel_zc_char
 class CHandlerDoCancelZoneCharge : public IActionHandler
 {
 public:
-	void execute (CCtrlBase * /* pCaller */, const std::string &/* sParams */)
+	void execute (CCtrlBase * /* pCaller */, const std::string &/* sParams */) NL_OVERRIDE
 	{
 		sendMsgToServer("BOTCHAT:DUTY_CANCEL_APPLY");
 	}
@@ -4079,7 +4561,7 @@ REGISTER_ACTION_HANDLER(CHandlerDoCancelZoneCharge, "do_cancel_zc_charge");
 class CHandlerContextDestroyBuilding : public IActionHandler
 {
 public:
-	void execute (CCtrlBase * /* pCaller */, const std::string &/* sParams */)
+	void execute (CCtrlBase * /* pCaller */, const std::string &/* sParams */) NL_OVERRIDE
 	{
 		CInterfaceManager	*pIM= CInterfaceManager::getInstance();
 
@@ -4094,7 +4576,7 @@ REGISTER_ACTION_HANDLER(CHandlerContextDestroyBuilding, "context_destroy_buildin
 class CHandlerDoDestroyBuilding : public IActionHandler
 {
 public:
-	void execute (CCtrlBase * /* pCaller */, const std::string &/* sParams */)
+	void execute (CCtrlBase * /* pCaller */, const std::string &/* sParams */) NL_OVERRIDE
 	{
 		sendMsgToServer("BOTCHAT:DESTROY_BUILDING");
 	}
@@ -4109,7 +4591,7 @@ REGISTER_ACTION_HANDLER(CHandlerDoDestroyBuilding, "do_destroy_building");
 class CHandlerSelectParry : public IActionHandler
 {
 public:
-	void execute (CCtrlBase * /* pCaller */, const std::string &/* sParams */)
+	void execute (CCtrlBase * /* pCaller */, const std::string &/* sParams */) NL_OVERRIDE
 	{
 		sendMsgToServer("COMBAT:PARRY");
 
@@ -4126,7 +4608,7 @@ REGISTER_ACTION_HANDLER(CHandlerSelectParry, "parry");
 class CHandlerSelectDodge : public IActionHandler
 {
 public:
-	void execute (CCtrlBase * /* pCaller */, const std::string &/* sParams */)
+	void execute (CCtrlBase * /* pCaller */, const std::string &/* sParams */) NL_OVERRIDE
 	{
 		sendMsgToServer("COMBAT:DODGE");
 
@@ -4143,7 +4625,7 @@ REGISTER_ACTION_HANDLER(CHandlerSelectDodge, "dodge");
 class CHandlerSelectProtectedSlot : public IActionHandler
 {
 public:
-	void execute (CCtrlBase * /* pCaller */, const std::string &sParams)
+	void execute (CCtrlBase * /* pCaller */, const std::string &sParams) NL_OVERRIDE
 	{
 		uint8 slot = (uint8)SLOT_EQUIPMENT::stringToSlotEquipment(sParams);
 		sendMsgToServer("COMBAT:PROTECTED_SLOT", slot);
@@ -4185,7 +4667,7 @@ static	void	fillPlayerBarText(std::string &str, const string &dbScore, SCORES::T
 class CHandlerPlayerTTLife : public IActionHandler
 {
 public:
-	void execute (CCtrlBase * /* pCaller */, const std::string &/* sParams */)
+	void execute (CCtrlBase * /* pCaller */, const std::string &/* sParams */) NL_OVERRIDE
 	{
 		CInterfaceManager	*pIM= CInterfaceManager::getInstance();
 
@@ -4202,7 +4684,7 @@ REGISTER_ACTION_HANDLER(CHandlerPlayerTTLife, "player_tt_life");
 class CHandlerPlayerTTStamina : public IActionHandler
 {
 public:
-	void execute (CCtrlBase * /* pCaller */, const std::string &/* sParams */)
+	void execute (CCtrlBase * /* pCaller */, const std::string &/* sParams */) NL_OVERRIDE
 	{
 		CInterfaceManager	*pIM= CInterfaceManager::getInstance();
 
@@ -4219,7 +4701,7 @@ REGISTER_ACTION_HANDLER(CHandlerPlayerTTStamina, "player_tt_stamina");
 class CHandlerPlayerTTSap : public IActionHandler
 {
 public:
-	void execute (CCtrlBase * /* pCaller */, const std::string &/* sParams */)
+	void execute (CCtrlBase * /* pCaller */, const std::string &/* sParams */) NL_OVERRIDE
 	{
 		CInterfaceManager	*pIM= CInterfaceManager::getInstance();
 
@@ -4236,7 +4718,7 @@ REGISTER_ACTION_HANDLER(CHandlerPlayerTTSap, "player_tt_sap");
 class CHandlerPlayerTTFocus : public IActionHandler
 {
 public:
-	void execute (CCtrlBase * /* pCaller */, const std::string &/* sParams */)
+	void execute (CCtrlBase * /* pCaller */, const std::string &/* sParams */) NL_OVERRIDE
 	{
 		CInterfaceManager	*pIM= CInterfaceManager::getInstance();
 
@@ -4253,7 +4735,7 @@ REGISTER_ACTION_HANDLER(CHandlerPlayerTTFocus, "player_tt_focus");
 class CHandlerGetTTBulk : public IActionHandler
 {
 public:
-	void execute (CCtrlBase * /* pCaller */, const std::string &sParams)
+	void execute (CCtrlBase * /* pCaller */, const std::string &sParams) NL_OVERRIDE
 	{
 		CInterfaceManager	*pIM= CInterfaceManager::getInstance();
 		string	dbBranch= getParam(sParams, "dbbranch");
@@ -4289,7 +4771,7 @@ public:
 
 		// Replace in the formated text
 		string	str= CI18N::get("uittBulkFormat");
-		strFindReplace(str, "%v", toString("%.2f", val));
+		strFindReplace(str, "%v", toString("%.2f", val) );
 		strFindReplace(str, "%m", toString(max) );
 		CWidgetManager::getInstance()->setContextHelpText(str);
 	}
@@ -4345,7 +4827,7 @@ void runMissionProc(sint32 nSelected)
 class CHandlerMissionChooseNextValid : public IActionHandler
 {
 public:
-	void execute(CCtrlBase * /* pCaller */, const std::string &/* sParams */)
+	void execute(CCtrlBase * /* pCaller */, const std::string &/* sParams */) NL_OVERRIDE
 	{
 		CInterfaceManager *pIM = CInterfaceManager::getInstance();
 		sint32 nSelected = NLGUI::CDBManager::getInstance()->getDbProp("UI:SAVE:MISSION_SELECTED")->getValue32();
@@ -4401,7 +4883,7 @@ REGISTER_ACTION_HANDLER(CHandlerMissionChooseNextValid, "mission_choose_next_val
 class CHandlerEntityFlyingText : public IActionHandler
 {
 public:
-	void execute (CCtrlBase * /* pCaller */, const std::string &sParams)
+	void execute (CCtrlBase * /* pCaller */, const std::string &sParams) NL_OVERRIDE
 	{
 		string	text = getParam(sParams, "text");
 
@@ -4421,7 +4903,7 @@ REGISTER_ACTION_HANDLER(CHandlerEntityFlyingText, "entity_flying_text");
 class CHandlerPlayEventMusic : public IActionHandler
 {
 public:
-	void execute (CCtrlBase * /* pCaller */, const std::string &sParams)
+	void execute (CCtrlBase * /* pCaller */, const std::string &sParams) NL_OVERRIDE
 	{
 		bool loop = getParam(sParams, "loop")=="1";
 
@@ -4445,7 +4927,7 @@ REGISTER_ACTION_HANDLER(CHandlerPlayEventMusic, "play_event_music");
 class CHandlerStopEventMusic : public IActionHandler
 {
 public:
-	void execute (CCtrlBase * /* pCaller */, const std::string &sParams)
+	void execute (CCtrlBase * /* pCaller */, const std::string &sParams) NL_OVERRIDE
 	{
 		uint xFade;
 		fromString(getParam(sParams, "xfade"), xFade);
@@ -4466,7 +4948,7 @@ REGISTER_ACTION_HANDLER(CHandlerStopEventMusic, "stop_event_music");
 class CEnterCRZone: public IActionHandler
 {
 public:
-	void execute (CCtrlBase * /* pCaller */, const std::string &sParams)
+	void execute (CCtrlBase * /* pCaller */, const std::string &sParams) NL_OVERRIDE
 	{
 		// hide interface
 		CInterfaceManager* pIM = CInterfaceManager::getInstance();
@@ -4497,13 +4979,13 @@ REGISTER_ACTION_HANDLER(CEnterCRZone, "enter_crzone");
 class CWakeForMission : public IActionHandler
 {
 public:
-	void execute (CCtrlBase * /* pCaller */, const std::string &sParams)
+	void execute (CCtrlBase * /* pCaller */, const std::string &sParams) NL_OVERRIDE
 	{
 		uint8 nMissionNb;
 		fromString(sParams, nMissionNb);
 
 		CCDBNodeLeaf *pNL = NLGUI::CDBManager::getInstance()->getDbProp("UI:TEMP:MISSION_WAKE_BUTTON",false);
-		if (pNL != NULL) pNL->setValue64(0);
+		if (pNL != nullptr) pNL->setValue64(0);
 
 		sendMsgToServer("MISSION:WAKE", nMissionNb);
 	}
@@ -4515,13 +4997,13 @@ REGISTER_ACTION_HANDLER(CWakeForMission, "mission_wake");
 class CWakeForGroupMission : public IActionHandler
 {
 public:
-	void execute (CCtrlBase * /* pCaller */, const std::string &sParams)
+	void execute (CCtrlBase * /* pCaller */, const std::string &sParams) NL_OVERRIDE
 	{
 		uint8 nMissionNb;
 		fromString(sParams, nMissionNb);
 
 		CCDBNodeLeaf *pNL = NLGUI::CDBManager::getInstance()->getDbProp("UI:TEMP:MISSION_WAKE_BUTTON",false);
-		if (pNL != NULL) pNL->setValue64(0);
+		if (pNL != nullptr) pNL->setValue64(0);
 
 		sendMsgToServer("MISSION:GROUP_WAKE", nMissionNb);
 	}
@@ -4540,12 +5022,12 @@ REGISTER_ACTION_HANDLER(CWakeForGroupMission, "group_mission_wake");
 class CBuildTotem : public IActionHandler
 {
 public:
-	void execute (CCtrlBase * /* pCaller */, const std::string &/* sParams */)
+	void execute (CCtrlBase * /* pCaller */, const std::string &/* sParams */) NL_OVERRIDE
 	{
 		if (UserEntity->selection())
 		{
 			CEntityCL *pSel = EntitiesMngr.entity(UserEntity->selection());
-			if (pSel != NULL)
+			if (pSel != nullptr)
 				UserEntity->moveToTotemBuildingPhrase( UserEntity->selection(), 2.0f, std::numeric_limits<uint>::max(), std::numeric_limits<uint>::max(), true);
 		}
 	}
@@ -4557,7 +5039,7 @@ REGISTER_ACTION_HANDLER(CBuildTotem, "build_totem");
 class CHandlerFameSetNeutral : public IActionHandler
 {
 public:
-	void execute (CCtrlBase * /* pCaller */, const std::string &sParams)
+	void execute (CCtrlBase * /* pCaller */, const std::string &sParams) NL_OVERRIDE
 	{
 		if( IngameDbMngr.initInProgress() ) return;
 
@@ -4607,7 +5089,7 @@ REGISTER_ACTION_HANDLER(CHandlerFameSetNeutral, "fame_set_neutral");
 class CHandlerConfigureQuitDialogBox : public IActionHandler
 {
 public:
-	void execute (CCtrlBase * /* pCaller */, const std::string &/* sParams */)
+	void execute (CCtrlBase * /* pCaller */, const std::string &/* sParams */) NL_OVERRIDE
 	{
 		CInterfaceManager::getInstance()->configureQuitDialogBox();
 	}
@@ -4617,7 +5099,7 @@ REGISTER_ACTION_HANDLER(CHandlerConfigureQuitDialogBox, "configure_quit_dialog_b
 // ----------------------------------------------------------------------------
 static bool isSwimming()
 {
-	if (UserEntity != NULL)
+	if (UserEntity != nullptr)
 		return (UserEntity->mode() == MBEHAV::SWIM || UserEntity->mode() == MBEHAV::MOUNT_SWIM);
 	else
 		return false;
@@ -4625,7 +5107,7 @@ static bool isSwimming()
 
 static bool isStunned()
 {
-	if (UserEntity != NULL)
+	if (UserEntity != nullptr)
 		return (UserEntity->behaviour() == MBEHAV::STUNNED);
 	else
 		return false;
@@ -4633,7 +5115,7 @@ static bool isStunned()
 
 static bool isDead()
 {
-	if (UserEntity != NULL)
+	if (UserEntity != nullptr)
 		return (UserEntity->mode() == MBEHAV::DEATH);
 	else
 		return false;
@@ -4644,7 +5126,7 @@ static bool isDead()
 class CHandlerEmote : public IActionHandler
 {
 public:
-	void execute (CCtrlBase * /* pCaller */, const std::string &sParams)
+	void execute (CCtrlBase * /* pCaller */, const std::string &sParams) NL_OVERRIDE
 	{
 		// An emote is 2 things : a phrase and an animation
 		// Phrase is the phrase that server returns in chat system
@@ -4722,6 +5204,7 @@ public:
 				{
 					ucstr = ucstring("&EMT&") + UserEntity->getDisplayName() + ucstring(" ") + ucstr; // FIXME: UTF-8 (serial)
 				}
+				ucstr = NLMISC::truncateUtf16(ucstr, CChatGroup::MaxClientTextLength); // what the server accepts
 
 				out.serialEnum(behavToSend);
 				out.serial(ucstr); // FIXME: UTF-8 (serial)
@@ -4739,7 +5222,7 @@ REGISTER_ACTION_HANDLER( CHandlerEmote, "emote");
 class CHandlerSortTribeFame : public IActionHandler
 {
 public:
-	void execute (CCtrlBase * /* pCaller */, const std::string &/* sParams */)
+	void execute (CCtrlBase * /* pCaller */, const std::string &/* sParams */) NL_OVERRIDE
 	{
 		CGroupList * list = dynamic_cast<CGroupList*>(CWidgetManager::getInstance()->getElementFromId("ui:interface:fame:content:tribes:list"));
 		if (list && list->getNumChildren() > 1)

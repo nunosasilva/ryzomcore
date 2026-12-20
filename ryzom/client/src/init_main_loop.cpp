@@ -3,7 +3,7 @@
 //
 // This source file has been modified by the following contributors:
 // Copyright (C) 2013  Laszlo KIS-ADAM (dfighter) <dfighter1985@gmail.com>
-// Copyright (C) 2014-2020  Jan BOON (Kaetemi) <jan.boon@kaetemi.be>
+// Copyright (C) 2014-2021  Jan BOON (Kaetemi) <jan.boon@kaetemi.be>
 //
 // This program is free software: you can redistribute it and/or modify
 // it under the terms of the GNU Affero General Public License as
@@ -73,6 +73,7 @@
 #include "view.h"
 #include "time_client.h"
 #include "connection.h"
+#include "far_tp.h"
 #include "sheet_manager.h"
 #include "world_database_manager.h"
 #include "continent_manager.h"
@@ -111,6 +112,7 @@
 #include "landscape_poly_drawer.h"
 #include "session_browser_impl.h"
 #include "nel/gui/lua_manager.h"
+#include "client_ctrl.h"
 
 
 // ProgressBar steps in init main loop
@@ -134,10 +136,10 @@ namespace R2
 extern bool SetMousePosFirstTime;
 
 extern EGSPD::CSeason::TSeason	ManualSeasonValue;
-UTextureFile			*LoadingBitmap = NULL;
-UTextureFile			*LoadingBitmapFull = NULL;
+UTextureFile			*LoadingBitmap = nullptr;
+UTextureFile			*LoadingBitmapFull = nullptr;
 UMaterial				LoadingMaterial;
-UMaterial				LoadingMaterialFull = NULL;
+UMaterial				LoadingMaterialFull = nullptr;
 std::string				LoadingBitmapFilename;
 uint64					StartInitTime = 0;
 uint64					StartPlayTime = 0;
@@ -288,7 +290,7 @@ struct CStatThread : public NLMISC::IRunnable
 		get("http://ryzom.com.woopra-ns.com/ping/"+params);
 	}
 
-	void run()
+	void run() NL_OVERRIDE
 	{
 		//nlinfo("run CStatThread");
 		bool connected = false;
@@ -338,6 +340,12 @@ inline void	waitForNetworkMessage(bool &var)
 		NetMngr.update();
 		IngameDbMngr.flushObserverCalls();
 		NLGUI::CDBManager::getInstance()->flushObserverCalls();
+		// a Far TP that failed while waiting (the connection was closed) leaves nothing to go back to
+		FarTP.exitIfFailedOrDisconnected();
+		// At the first login, the message will not come once the connection is closed: the main loop's disconnection
+		// handling takes over, as after the "Ready" wait
+		if (!FarTP.isJoiningShard() && (NetMngr.getConnectionState() == CNetworkConnection::Disconnect))
+			break;
 		// Send dummy info
 		NetMngr.send();
 		// Do not take all the CPU.
@@ -442,9 +450,11 @@ static void initWeather()
 //---------------------------------------------------
 void initMainLoop()
 {
+	ClientCtrl::setPhase("entering_game");
 	StartInitTime = NLMISC::CTime::getLocalTime();
 
 	Driver->clearBuffers(CRGBA::Black);
+	ClientCtrl::beforeSwap();
 	Driver->swapBuffers();
 	CNiceInputAuto niceInputs;
 	bool WantStartupProfiling = false;
@@ -466,6 +476,10 @@ void initMainLoop()
 	NLMISC::TTime initStart = ryzomGetLocalTime();
 	NLMISC::TTime initLast = initStart;
 	NLMISC::TTime initCurrent = initLast;
+
+	// The loading began before the character selection (connection, reconnection): the keys that were pushed there are
+	// not keys of the loading that goes on here (see beginLoading)
+	Driver->AsyncListener.reset();
 
 	// Progress bar for init_main_loop()
 	ProgressBar.reset (BAR_STEP_INIT_MAIN_LOOP);
@@ -571,7 +585,7 @@ void initMainLoop()
 		H_AUTO(InitRZSound)
 
 		// Initialize Sound System
-		if(NLSOUND::CSoundAnimManager::instance() == 0)
+		if(NLSOUND::CSoundAnimManager::instance() == nullptr)
 			nlwarning("initMainLoop : Sound System not Initialized.");
 
 		// During load of the game, fade completely out SFX, and leave outgame music
@@ -601,7 +615,7 @@ void initMainLoop()
 		nmsg = "Creating Scene ...";
 		ProgressBar.newMessage ( ClientCfg.buildLoadingString(nmsg) );
 		Scene = Driver->createScene(false);
-		if(Scene == 0)
+		if(Scene == nullptr)
 			nlerror("initMainLoop : Cannot create a Scene.");
 
 		// create effects
@@ -621,18 +635,27 @@ void initMainLoop()
 		if(MainCam.empty())
 			nlerror("initMainLoop: Cannot Create the main camera.");
 
-		// Realtime planar water reflections: each admitted plane costs a
-		// scene render, but planes tile into shared reflection textures.
-		// The force flag is a dev option (ClientCfg.ForceWaterReflections).
+		// realtime water reflection budget (each admitted plane costs a
+		// scene render per eye, but planes tile into the shared reflection
+		// textures); force flag is a dev configuration; the shape list names
+		// the water of assets exported before the reflection flag, the
+		// user switch turns all water back to its original look. The envmap
+		// fallback, the sky on reflecting water left without a pass, is applied
+		// every frame, with the continent (updateWaterEnvMap)
 		Scene->setMaxRealtimeWaterReflections(ClientCfg.MaxWaterReflections);
 		Scene->setWaterReflectionMaxTextures(ClientCfg.MaxWaterReflectionTextures);
 		Scene->setForceRealtimeWaterReflections(ClientCfg.ForceWaterReflections);
+		Scene->setRealtimeWaterReflectionShapes(ClientCfg.WaterReflectionShapes);
+		Scene->setRealtimeWaterReflectionsEnabled(ClientCfg.WaterReflections);
 
 		// setup load balancing
 		Scene->setPolygonBalancingMode(UScene::PolygonBalancingClamp);
 		Scene->setGroupLoadMaxPolygon("Skin", ClientCfg.SkinNbMaxPoly);
 		Scene->setGroupLoadMaxPolygon("Fx", ClientCfg.FxNbMaxPoly);
 		Scene->setMaxSkeletonsInNotCLodForm(ClientCfg.NbMaxSkeletonNotCLod);
+		// (with a driver that has no GPU skinning the scene does without it, whatever the configuration says:
+		// the configuration is left as it is, for a driver that has it)
+		Scene->enableGPUSkinning(ClientCfg.GPUSkinning && Driver->supportGPUSkinning());
 		// separate group for mouse/target selection reticle
 		Scene->setGroupLoadMaxPolygon("SelectionFx", 10000);
 		// enable Scene Lighting
@@ -642,9 +665,10 @@ void initMainLoop()
 		// Setup the global Wind from cfg.
 		Scene->setGlobalWindPower(ClientCfg.GlobalWindPower);
 		Scene->setGlobalWindDirection(ClientCfg.GlobalWindDirection);
+		Scene->setForceWaterEnvMap(ClientCfg.ForceWaterEnvMap);
 
 		// init the clustered sound system
-		if (SoundMngr != NULL)
+		if (SoundMngr != nullptr)
 			SoundMngr->getMixer()->initClusteredSound(Scene, 0.01f, 100.0f, 1.0f);
 
 		// Create the background scene
@@ -689,7 +713,7 @@ void initMainLoop()
 
 		// Create the collision manager (Continent has to do some init with it..)
 		CollisionManager = Scene->createVisualCollisionManager();
-		if(CollisionManager == 0)
+		if(CollisionManager == nullptr)
 			nlwarning("initMainLoop: createVisualCollisionManager had returned 0.");
 		// Set this collision manager the one the scene must use for Shadow Reception on Buildings
 		Scene->setVisualCollisionManagerForShadow(CollisionManager);
@@ -785,8 +809,11 @@ void initMainLoop()
 			nmsg = "Creating Landscape ...";
 			ProgressBar.newMessage ( ClientCfg.buildLoadingString(nmsg) );
 			Landscape = Scene->createLandscape();
-			if(Landscape == NULL)
+			if(Landscape == nullptr)
 				nlerror("initMainLoop : Cannot create a Landscape.");
+
+			// the new landscape has not seen the light of the light cycle yet
+			LightCycleManager.touch();
 
 			if (!ClientCfg.Light)
 			{
@@ -1341,6 +1368,12 @@ void initMainLoop()
 			LastGameCycle = NetMngr.getCurrentServerTick();
 			while(LastGameCycle == NetMngr.getCurrentServerTick())
 			{
+				// Do not spin forever when the connection died while
+				// loading (e.g. a transport-level shutdown): the server
+				// tick will never advance. The main loop's disconnection
+				// handling takes over from here.
+				if (NetMngr.getConnectionState() == CNetworkConnection::Disconnect)
+					break;
 				// Event server get events
 				CInputHandlerManager::getInstance()->pumpEventsNoIM();
 				// Update Network.
@@ -1348,13 +1381,19 @@ void initMainLoop()
 				IngameDbMngr.flushObserverCalls();
 				NLGUI::CDBManager::getInstance()->flushObserverCalls();
 			}
+			// on a character reselect, a closed connection ends the Far TP as a failure, which leaves nothing to go back to
+			FarTP.exitIfFailedOrDisconnected();
 
 			// Set the LastGameCycle
 			LastGameCycle = NetMngr.getCurrentServerTick();
 
 			// Create the message for the server to create the character.
 			CBitMemStream out;
-			if(GenericMsgHeaderMngr.pushNameToStream("CONNECTION:READY", out))
+			// A closed connection gets no new server tick, which NetMngr.send waits for: the main loop shows the
+			// disconnection instead
+			if (NetMngr.getConnectionState() == CNetworkConnection::Disconnect)
+				nldebug("initMainLoop : the connection is closed, CONNECTION:READY is not sent");
+			else if (GenericMsgHeaderMngr.pushNameToStream("CONNECTION:READY", out))
 			{
 				// transmit language to IOS
 				out.serial(ClientCfg.LanguageCode);
@@ -1381,6 +1420,7 @@ void initMainLoop()
 
 	// Re-initialise the mouse (will be now in hardware mode, if required)
 	SetMousePosFirstTime = true;
+	ResetMouseCaptureState();
 	InitMouseWithCursor (ClientCfg.HardwareCursor && !StereoDisplayAttached); // the return value of enableLowLevelMouse() has already been tested at startup
 
 	// Re-initialise the keyboard, now in low-level mode, if required
@@ -1392,8 +1432,6 @@ void initMainLoop()
 	}*/
 
 	SetMouseCursor ();
-	SetMouseSpeed (ClientCfg.CursorSpeed);
-	SetMouseAcceleration (ClientCfg.CursorAcceleration);
 
 	FPU_CHECKER_ONCE
 
@@ -1414,8 +1452,8 @@ void initMainLoop()
 			eb->setDefaultInputString(CI18N::get("uiDefaultChatInput"));
 	}
 	else
-		CWidgetManager::getInstance()->setCaptureKeyboard(NULL);
-	CWidgetManager::getInstance()->setCaptureKeyboard(NULL); // previous set editbox becomes '_OldCaptureKeyboard'
+		CWidgetManager::getInstance()->setCaptureKeyboard(nullptr);
+	CWidgetManager::getInstance()->setCaptureKeyboard(nullptr); // previous set editbox becomes '_OldCaptureKeyboard'
 
 	// Some init after connection ready sent
 	if(BotChatPageAll && (!ClientCfg.R2EDEnabled))
@@ -1457,11 +1495,19 @@ void initMainLoop()
 	// enable/disable bloom config interface
 	initBloomConfigUI();
 
+	// enable/disable GPU skinning config interface
+	initGPUSkinningConfigUI();
+
 	// popup to offer hardware cursor activation
 	initHardwareCursor();
 
 	// disable woopra stats
 	//startStatThread();
+
+	// Escape quits the client during the loading that ends here only. In game the progress bar is also asked without a
+	// loading that sets this (the landscape zones of a larger view distance, a teleport of the Ring editor that runs
+	// without a shard), and there an Escape that was pushed in game is not a wish to quit
+	UseEscapeDuringLoading = false;
 
 }// initMainLoop //
 
@@ -1474,16 +1520,16 @@ void destroyLoadingBitmap ()
 	{
 		// Destroy the Loading Background.
 		Driver->deleteTextureFile(LoadingBitmap);
-		LoadingBitmap = NULL;
+		LoadingBitmap = nullptr;
 		LoadingBitmapFilename.clear();
-		LoadingMaterial.setTexture (0, NULL);
+		LoadingMaterial.setTexture (0, nullptr);
 	}
 	if (LoadingBitmapFull && Driver)
 	{
 		// Destroy the Loading Background.
 		Driver->deleteTextureFile(LoadingBitmapFull);
-		LoadingBitmapFull = NULL;
-		LoadingMaterialFull.setTexture (0, NULL);
+		LoadingBitmapFull = nullptr;
+		LoadingMaterialFull.setTexture (0, nullptr);
 
 	}
 }
@@ -1547,18 +1593,18 @@ void loadBackgroundBitmap (TBackground background)
 	{
 		LoadingMaterialFull = Driver->createMaterial();
 		LoadingMaterialFull.initUnlit();
-		LoadingMaterialFull.setAlphaTest(true);
+		LoadingMaterialFull.setAlphaTest (true);
 	}
 
 	// Bitmap is not the same ?
 	if ((filename != LoadingBitmapFilename) && Driver)
 	{
-		destroyLoadingBitmap();
+		destroyLoadingBitmap ();
 		LoadingBitmapFilename = filename;
 
 		// Build a background filename
-		name = CFile::getFilenameWithoutExtension(filename);
-		ext = CFile::getExtension(filename);
+		name = CFile::getFilenameWithoutExtension (filename);
+		ext = CFile::getExtension (filename);
 
 		std::string lang = ClientCfg.LanguageCode;
 
@@ -1592,8 +1638,8 @@ void loadBackgroundBitmap (TBackground background)
 			LoadingBitmapFull = Driver->createTextureFile(filename);
 		}
 
-		LoadingMaterial.setTexture(0, LoadingBitmap);
-		LoadingMaterialFull.setTexture(0, LoadingBitmapFull);
+		LoadingMaterial.setTexture (0, LoadingBitmap);
+		LoadingMaterialFull.setTexture (0, LoadingBitmapFull);
 		nlassert(LoadingBitmap);
 		nlassert(LoadingBitmapFull);
 		LoadingBitmap->setAllowDegradation(false);
@@ -1614,7 +1660,12 @@ void loadBackgroundBitmap (TBackground background)
 
 void beginLoading (TBackground background)
 {
-	LoadingContinent = NULL;
+	// A key that was pushed stays pushed for the async listener until its state is asked, and in game nothing asks for
+	// Escape or Shift: without this, an Escape of long before quits the client (CProgress::internalProgress, where
+	// UseEscapeDuringLoading allows it), and a Shift and an Escape of long before cancel a teleport that can be cancelled
+	Driver->AsyncListener.reset();
+
+	LoadingContinent = nullptr;
 	if (!LoadingBackgroundBG.empty())
 	{
 		loadBackgroundBitmap(CustomBackground);
@@ -1680,7 +1731,7 @@ void initHardwareCursor(bool secondCall)
 			if(ClientCfg.SaveConfig)
 			{
 				ClientCfg.writeBool("HardwareCursor", true);
-				ClientCfg.ConfigFile.save ();
+				ClientCfg.saveConfigFile ();
 				ClientCfg.IsInvalidated = true;
 			}
 			// else, only the first time after this patch, open popup to propose hardare cursor mode
@@ -1756,4 +1807,18 @@ void initBloomConfigUI()
 		if(group)
 			group->setDefaultContextHelp(std::string());
 	}
+}
+
+// ***************************************************************************
+void initGPUSkinningConfigUI()
+{
+	bool supported = Driver->supportGPUSkinning();
+
+	CCtrlBaseButton *button = dynamic_cast<CCtrlBaseButton *>(
+		CWidgetManager::getInstance()->getElementFromId(
+			"ui:interface:game_config:content:char:gpu_skinning:c"));
+	// A driver that has no GPU skinning freezes the checkbox. The value of the setting is left as it is in the
+	// configuration, for a driver that has it; the scene is given the setting together with the driver's answer.
+	if (button)
+		button->setFrozen(!supported);
 }

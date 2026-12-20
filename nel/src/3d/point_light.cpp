@@ -36,11 +36,7 @@ namespace NL3D
 
 
 // ***************************************************************************
-//NLMISC::CBlockMemory<CTransform*, false>		CPointLight::_LightedModelListMemory(NL3D_LIGHTED_MODEL_ALLOC_BLOCKSIZE);
-
-
-// ***************************************************************************
-CPointLight::CPointLight() : _LightedModels(/*&_LightedModelListMemory*/)
+CPointLight::CPointLight() : _LightedModels()
 {
 	_Position= CVector::Null;
 	_Ambient= CRGBA::Black;
@@ -90,9 +86,14 @@ CPointLight::CPointLight() : _LightedModels(/*&_LightedModelListMemory*/)
 
 
 // ***************************************************************************
-CPointLight::CPointLight(const CPointLight &o) : _LightedModels(/*&_LightedModelListMemory*/)
+CPointLight::CPointLight(const CPointLight &o) : _LightedModels()
 {
-	// copy (no need to init)
+	// A new light is in no light table, whatever the light it copies (operator= leaves the index of a
+	// light as it is). The render traversal takes a light with an index for one it put in its table,
+	// and lights the models with the entry of that index.
+	_TableIndex = -1;
+
+	// copy the rest
 	operator=(o);
 }
 
@@ -359,8 +360,8 @@ void			CPointLight::setupDriverLight(CLight &light, uint8 factor)
 	// expand 0..255 to 0..256, to avoid loss of precision.
 	uint	ufactor= factor + (factor>>7);	// add 0 or 1.
 
-	// modulate with factor
-	CRGBA	ambient, diffuse, specular;
+	// modulate with factor (the alpha, which modulateFromuiRGBOnly leaves, is opaque)
+	CRGBA ambient(0, 0, 0, 255), diffuse(0, 0, 0, 255), specular(0, 0, 0, 255);
 	ambient.modulateFromuiRGBOnly(_Ambient, ufactor);
 	diffuse.modulateFromuiRGBOnly(_Diffuse, ufactor);
 	specular.modulateFromuiRGBOnly(_Specular, ufactor);
@@ -387,8 +388,8 @@ void			CPointLight::setupDriverLightUserAttenuation(CLight &light, uint8 factor)
 	// expand 0..255 to 0..256, to avoid loss of precision.
 	uint	ufactor= factor + (factor>>7);	// add 0 or 1.
 
-	// modulate with factor
-	CRGBA	ambient, diffuse, specular;
+	// modulate with factor (the alpha, which modulateFromuiRGBOnly leaves, is opaque)
+	CRGBA ambient(0, 0, 0, 255), diffuse(0, 0, 0, 255), specular(0, 0, 0, 255);
 	ambient.modulateFromuiRGBOnly(_Ambient, ufactor);
 	diffuse.modulateFromuiRGBOnly(_Diffuse, ufactor);
 	specular.modulateFromuiRGBOnly(_Specular, ufactor);
@@ -453,7 +454,6 @@ void			CPointLight::removeLightedModel(ItTransformList it)
 // ***************************************************************************
 void			CPointLight::purge ()
 {
-	//_LightedModelListMemory.purge();
 }
 
 // ***************************************************************************

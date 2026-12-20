@@ -99,6 +99,9 @@ public:
 	  */
 	virtual	void	setupStaticLight (const CRGBA &diffuse, const CRGBA &ambiant, float multiply) NL_OVERRIDE;
 
+	virtual void setLightScale(float scale) NL_OVERRIDE;
+	virtual float getLightScale() const NL_OVERRIDE;
+
 	virtual	void	setPointLightDiffuseMaterial(CRGBA diffuse) NL_OVERRIDE;
 	virtual	CRGBA	getPointLightDiffuseMaterial () const NL_OVERRIDE;
 
@@ -106,6 +109,8 @@ public:
 	virtual	void	setUpdateLightingFrequency(float freq) NL_OVERRIDE;
 
 	virtual	void	updateLightingAll() NL_OVERRIDE;
+	virtual	bool	isUpdateLightingComplete() const NL_OVERRIDE;
+	virtual	void	updateLighting() NL_OVERRIDE;
 
 	// @}
 
@@ -163,7 +168,6 @@ public:
 	/// Micro-Vegetation.
 	// @{
 	virtual	void		enableVegetable(bool enable) NL_OVERRIDE;
-	virtual	void		setVegetableExtra(bool enable) NL_OVERRIDE;
 	virtual	void		loadVegetableTexture(const std::string &textureFileName) NL_OVERRIDE;
 	virtual	void		setupVegetableLighting(const CRGBA &ambient, const CRGBA &diffuse, const CVector &directionalLight) NL_OVERRIDE;
 	virtual	void		setVegetableWind(const CVector &windDir, float windFreq, float windPower, float windBendMin) NL_OVERRIDE;

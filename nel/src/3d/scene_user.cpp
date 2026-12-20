@@ -23,10 +23,8 @@
 #include "nel/3d/u_instance.h"
 #include "nel/3d/u_camera.h"
 #include "nel/3d/u_skeleton.h"
-#include "nel/3d/u_decal.h"
 #include "nel/3d/scene_user.h"
 #include "nel/3d/skeleton_model.h"
-#include "nel/3d/decal.h"
 #include "nel/3d/coarse_mesh_manager.h"
 #include "nel/3d/point_light_model.h"
 #include "nel/3d/lod_character_manager.h"
@@ -51,7 +49,6 @@ H_AUTO_DECL( NL3D_UI_Scene )
 H_AUTO_DECL( NL3D_Misc_Scene_CreateDel_Element )
 H_AUTO_DECL( NL3D_CreateOrLoad_Instance )
 H_AUTO_DECL( NL3D_CreateOrLoad_Skeleton )
-H_AUTO_DECL( NL3D_CreateOrLoad_Decal )
 H_AUTO_DECL( NL3D_Load_CLodOrCoarseMesh )
 H_AUTO_DECL( NL3D_Load_AsyncIG )
 
@@ -59,7 +56,6 @@ H_AUTO_DECL( NL3D_Load_AsyncIG )
 #define	NL3D_HAUTO_ELT_SCENE					H_AUTO_USE( NL3D_Misc_Scene_CreateDel_Element )
 #define	NL3D_HAUTO_CREATE_INSTANCE				H_AUTO_USE( NL3D_CreateOrLoad_Instance )
 #define	NL3D_HAUTO_CREATE_SKELETON				H_AUTO_USE( NL3D_CreateOrLoad_Skeleton )
-#define	NL3D_HAUTO_CREATE_DECAL					H_AUTO_USE( NL3D_CreateOrLoad_Decal )
 #define	NL3D_HAUTO_LOAD_LOD						H_AUTO_USE( NL3D_Load_CLodOrCoarseMesh )
 #define	NL3D_HAUTO_ASYNC_IG						H_AUTO_USE( NL3D_Load_AsyncIG )
 
@@ -336,35 +332,6 @@ void			CSceneUser::deletePointLight(UPointLight &light)
 	light.detach ();
 }
 
-// ***************************************************************************
-
-UDecal		CSceneUser::createDecal()
-{
-	NL3D_HAUTO_CREATE_DECAL;
-
-	CTransform *t = _Scene.createModel(DecalId);
-	if (t)
-	{
-		CDecal	*decal= safe_cast<CDecal*> (t);
-		return UDecal(decal);
-	}
-	else
-	{
-		return UDecal();
-	}
-}
-
-// ***************************************************************************
-
-void			CSceneUser::deleteDecal(UDecal &decal)
-{
-	NL3D_HAUTO_ELT_SCENE;
-
-	// The component is auto added/deleted to _Scene in ctor/dtor.
-	_Scene.deleteModel(decal.getObjectPtr());
-	decal.detach ();
-}
-
 
 // ***************************************************************************
 void			CSceneUser::setGlobalWindPower(float gwp)
@@ -635,6 +602,13 @@ void			CSceneUser::animate(TGlobalAnimationTime time)
 	NL3D_HAUTO_RENDER_SCENE_ANIMATE;
 
 	_Scene.animate(time);
+}
+
+void CSceneUser::animate(TGlobalAnimationTime time, uint32 flags)
+{
+	NL3D_HAUTO_RENDER_SCENE_ANIMATE;
+
+	_Scene.animate(time, flags);
 }
 
 // ***************************************************************************
@@ -984,9 +958,7 @@ CSceneUser::CSceneUser(CDriverUser *drv, bool bSmallScene) : _Scene(bSmallScene)
 
 CSceneUser::~CSceneUser()
 {
-	for (uint i = 0; i < _WaterReflectionTextures.size(); ++i)
-		delete _WaterReflectionTextures[i];
-	_WaterReflectionTextures.clear();
+	releaseWaterReflectionTextures();
 	_VisualCollisionManagers.clear();
 	_Landscapes.clear();
 	_CloudScapes.clear();
@@ -1194,7 +1166,8 @@ void CSceneUser::setWaterEnvMap(UWaterEnvMap *waterEnvMap)
 			return;
 		}
 	}
-	_Scene.setWaterEnvMap(&((CWaterEnvMapUser *) waterEnvMap)->EnvMap);
+	// no envmap: the address of the member of a null envmap is not null
+	_Scene.setWaterEnvMap(waterEnvMap ? &((CWaterEnvMapUser *)waterEnvMap)->EnvMap : nullptr);
 	_WaterEnvMap = waterEnvMap;
 }
 
@@ -1203,6 +1176,23 @@ void CSceneUser::setWaterEnvMap(UWaterEnvMap *waterEnvMap)
 void CSceneUser::updateWaterEnvMaps(TGlobalAnimationTime time)
 {
 	_Scene.updateWaterEnvMaps(time);
+}
+
+// ***************************************************************************
+void CSceneUser::releaseWaterReflectionTextures()
+{
+	for (uint i = 0; i < _WaterReflectionTextures.size(); ++i)
+		delete _WaterReflectionTextures[i];
+	_WaterReflectionTextures.clear();
+}
+
+// ***************************************************************************
+void CSceneUser::setRealtimeWaterReflectionsEnabled(bool enabled)
+{
+	_Scene.getWaterReflectionManager().setEnabled(enabled);
+	// The wrappers would keep the render targets the manager has let go of
+	if (!enabled)
+		releaseWaterReflectionTextures();
 }
 
 // ***************************************************************************

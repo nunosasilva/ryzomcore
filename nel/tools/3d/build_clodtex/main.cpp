@@ -66,7 +66,7 @@ bool	computeOneShape(const char *lodFile, const char *shapeIn, const char *shape
 		CMesh		*mesh= dynamic_cast<CMesh*>((IShape*)theShape);
 		CMeshMRM	*meshMRM= dynamic_cast<CMeshMRM*>((IShape*)theShape);
 		CMeshMRMSkinned	*meshMRMSkinned= dynamic_cast<CMeshMRMSkinned*>((IShape*)theShape);
-		CMeshBase	*base = NULL;
+		CMeshBase	*base = nullptr;
 		if(mesh)
 		{
 			base = mesh;
@@ -185,7 +185,7 @@ int main(int argc, char *argv[])
 		catch(const Exception &e)
 		{
 			// It is not an error to have a bad config file: files will be copied
-			nlwarning(e.what());
+			nlwarning("%s", e.what());
 		}
 
 		// List all files.

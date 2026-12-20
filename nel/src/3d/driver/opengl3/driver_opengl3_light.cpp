@@ -61,6 +61,28 @@ CLight	CDriverGL3::getLight (uint8 num)
 
 
 // ***************************************************************************
+// The mode that the programs light a light with: a spot whose cutoff is a half turn or more has no cone, as a cutoff
+// of 180 degrees in legacy OpenGL and in Direct3D (CDriverD3D::setLightInternal), and is lit as a point light, whose
+// exponent does not matter
+static CLight::TLightMode programLightMode(const CLight &light)
+{
+	const CLight::TLightMode mode = light.getMode();
+	if (mode == CLight::SpotLight && light.getCutoff() >= (float)NLMISC::Pi)
+		return CLight::PointLight;
+	return mode;
+}
+
+// ***************************************************************************
+float spotCutoffCos(const CLight &light)
+{
+	// The cutoff of a spot is the angle between its axis and the edge of its cone (CLight::setCutoff). One between a
+	// quarter and a half turn is a half space: legacy OpenGL takes no such cutoff (GL_SPOT_CUTOFF is [0, 90] or 180
+	// degrees, CDriverGL::setLightInternal clamps it to 90), and the widest cone of Direct3D is a half space
+	// (CDriverD3D::setLightInternal). A half turn or more is no cone (programLightMode).
+	return cosf(std::min(light.getCutoff(), (float)(NLMISC::Pi / 2)));
+}
+
+// ***************************************************************************
 void	CDriverGL3::setLightInternal(uint8 num, const CLight& light)
 {
 	H_AUTO_OGL(CDriverGL3_setLightInternal)
@@ -74,7 +96,7 @@ void	CDriverGL3::setLightInternal(uint8 num, const CLight& light)
 		GLenum lightNum = (GLenum)(GL_LIGHT0+num);
 
 		// Get light mode
-		CLight::TLightMode mode = light.getMode ();
+		CLight::TLightMode mode = programLightMode(light);
 
 		// Copy the mode
 		_LightMode[num] = mode;
@@ -162,6 +184,14 @@ uint	CDriverGL3::getMaxLightTableSize() const
 void	CDriverGL3::enableLightTableMode(bool enable)
 {
 	H_AUTO_OGL(CDriverGL3_enableLightTableMode)
+	if (_LightTableMode != enable)
+	{
+		// Each mode has a light block of its own, which keeps its lights while the other
+		// mode draws. The table mode sets user lights and their enable states for every
+		// object (setLights): the block of the user lights is compared with them when
+		// the mode without a table draws again.
+		_UserLightUBODirty = true;
+	}
 	_LightTableMode = enable;
 }
 
@@ -185,14 +215,23 @@ void	CDriverGL3::setLightTableEntry(uint index, const CLight &light)
 }
 
 // ***************************************************************************
-void	CDriverGL3::setLights(
-	const sint16 *tableIndices,
-	const uint8 *factors,
-	uint numLights,
-	uint numPerPixelLights,
-	NLMISC::CRGBA ambient)
+void CDriverGL3::setLights(
+    const sint16 *tableIndices,
+    const uint8 *factors,
+    uint numLights,
+    uint numPerPixelLights,
+    NLMISC::CRGBA ambient,
+    bool attenuationInFactors)
 {
 	H_AUTO_OGL(CDriverGL3_setLights)
+
+	// The user lights and their enable states are set below. In the table mode, which
+	// this call belongs to, nothing reads the mark; a caller in the other mode gets the
+	// block of the user lights brought up to date for it.
+	_UserLightUBODirty = true;
+
+	// The programs that read the table entries are told with the indices and factors
+	m_LightTableAttenuationInFactors = attenuationInFactors;
 
 	// Clear all lights
 	for (uint i = 0; i < MaxLight; ++i)
@@ -223,25 +262,37 @@ void	CDriverGL3::setLights(
 		uint ufactor = factors[i];
 		ufactor += ufactor >> 7; // expand 0..255 to 0..256
 
-		CRGBA slotAmbient;
-		CRGBA diffuse, specular;
+		// the colours are opaque, as the ones of CPointLight::setupDriverLight
+		CRGBA slotAmbient(0, 0, 0, 255);
+		CRGBA diffuse(0, 0, 0, 255), specular(0, 0, 0, 255);
 
+		// the ambient of slot 0 is the one of the object, the other lights add their own: the combined
+		// programs attenuate the ambient of a point or spot light with the light (uploadObjectUBO)
 		if (i == 0)
 			slotAmbient = ambient;
 		else
-			slotAmbient = CRGBA::Black;
+			slotAmbient.modulateFromuiRGBOnly(rawLight.getAmbiant(), ufactor);
 
 		diffuse.modulateFromuiRGBOnly(rawLight.getDiffuse(), ufactor);
 		specular.modulateFromuiRGBOnly(rawLight.getSpecular(), ufactor);
 
-		// Build modulated CLight
-		CLight::TLightMode mode = rawLight.getMode();
+		// Build modulated CLight. With the attenuation in the factor, a point or spot light is
+		// a point light without attenuation, which also selects that mode in the programs
+		// generated for each material
+		CLight::TLightMode mode = programLightMode(rawLight);
+		if (attenuationInFactors && mode != CLight::DirectionalLight)
+			mode = CLight::PointLight;
 		_LightMode[i] = mode;
 
 		if (mode == CLight::DirectionalLight)
 		{
 			_UserLight[i].setupDirectional(slotAmbient, diffuse, specular, rawLight.getDirection());
 			_WorldLightDirection[i] = rawLight.getDirection();
+		}
+		else if (attenuationInFactors)
+		{
+			_UserLight[i].setupPointLight(slotAmbient, diffuse, specular, rawLight.getPosition(), CVector::Null, 1, 0, 0);
+			_WorldLightPos[i] = rawLight.getPosition();
 		}
 		else if (mode == CLight::SpotLight)
 		{
@@ -294,7 +345,7 @@ void	CDriverGL3::setAmbientColor (CRGBA color)
 
 static void packLightToEntry(CLightTableUBOEntry &e, const CLight &light)
 {
-	CLight::TLightMode lmode = light.getMode();
+	CLight::TLightMode lmode = programLightMode(light);
 	e.mode = (sint32)lmode;
 
 	if (lmode == CLight::DirectionalLight)
@@ -333,7 +384,7 @@ static void packLightToEntry(CLightTableUBOEntry &e, const CLight &light)
 	e.spotDir[0] = spotDir.x;
 	e.spotDir[1] = spotDir.y;
 	e.spotDir[2] = spotDir.z;
-	e.spotCutoff = cosf(light.getCutoff());
+	e.spotCutoff = spotCutoffCos(light);
 
 	NLMISC::CRGBAF amb(light.getAmbiant());
 	e.ambient[0] = amb.R;
@@ -381,19 +432,11 @@ void			CDriverGL3::setupLightMapDynamicLighting(bool enable)
 		// Stage the dynamic light into the dedicated 1-light UBO.
 		// During lightmap passes, uploadLightTableUBO() will bind this
 		// instead of the main light table, avoiding pollution of _LightTable.
-		// The per-object UBO references index 0 in this 1-entry table.
-		for (uint i = 0; i < MaxLight; ++i)
-		{
-			_LightTableObjIndices[i] = -1;
-			_LightTableObjFactors[i] = 0.0f;
-		}
-
+		// The per-object UBO references index 0 in this 1-entry table (getDrawLight),
+		// and the lights of the object stay as setLights() gave them, for the
+		// materials of the object drawn after the lightmap
 		if (_LightMapDynamicLightEnabled)
-		{
 			packLightToEntry(_LightMapDynUBOEntry, _LightMapDynamicLight);
-			_LightTableObjIndices[0] = 0; // Index 0 in the 1-entry table
-			_LightTableObjFactors[0] = 1.0f;
-		}
 
 		_LightMapDynUBODirty = true;
 		_UseLightMapDynUBO = true;
@@ -419,83 +462,229 @@ void			CDriverGL3::setupLightMapDynamicLighting(bool enable)
 	}
 }
 
-static void uploadLightUBOData(CDriverGLStates3 &glStates, const CLightTableUBOEntry *entries, sint count, GLuint uboId, sint &uboCapacity)
+// ***************************************************************************
+void CDriverGL3::getDrawLight(uint slot, sint32 &index, float &factor) const
 {
-	GLsizeiptr dataSize = count * sizeof(CLightTableUBOEntry);
-	glStates.forceBindUniformBuffer(uboId);
-
-	if (count > uboCapacity)
+	if (_UseLightMapDynUBO)
 	{
-		// Grow buffer
-		nglBufferData(GL_UNIFORM_BUFFER, dataSize, entries, GL_STREAM_DRAW);
-		uboCapacity = count;
+		// The passes of a lightmap: the lightmap light alone, the one entry of its block
+		index = (slot == 0 && _LightMapDynamicLightEnabled) ? 0 : -1;
+		factor = index < 0 ? 0.0f : 1.0f;
+	}
+	else if (_LightTableMode)
+	{
+		// The table mode: the lights of the object, as setLights() gave them
+		index = (sint32)_LightTableObjIndices[slot];
+		factor = _LightTableObjFactors[slot];
 	}
 	else
 	{
-		// Orphan + rewrite (avoids GPU sync)
-		nglBufferData(GL_UNIFORM_BUFFER, uboCapacity * sizeof(CLightTableUBOEntry), nullptr, GL_STREAM_DRAW);
-		nglBufferSubData(GL_UNIFORM_BUFFER, 0, dataSize, entries);
+		// The user lights are the entries of their own block, with their colours as they were set up
+		index = _LightEnable[slot] ? (sint32)slot : -1;
+		factor = 1.0f;
 	}
+}
 
-	glStates.forceBindUniformBuffer(0);
+// ***************************************************************************
+bool CDriverGL3::vpLightAmbient(uint slot) const
+{
+	// The passes of a lightmap have a self illumination of their own, and add no ambient of the lights. The first
+	// slot is the ambient of the object with the light table, which the self illumination has, as the object
+	// block of the combined programs does (uploadObjectUBO)
+	return !_LightMapUBOOverride.Active && slot > 0 && slot < NL_OPENGL3_MAX_LIGHT && _LightEnable[slot]
+	    && slot >= m_VPBuiltinCurrent.NumPerPixelLights && _LightMode[slot] != CLight::DirectionalLight;
+}
+
+// ***************************************************************************
+void CDriverGL3::getLightColors(uint slot, NLMISC::CRGBAF &ambient, NLMISC::CRGBAF &diffuse, NLMISC::CRGBAF &specular) const
+{
+	// A light of the table is lit with its colours times its factor in floating point, as the programs that read
+	// the light block do (getDrawLight); the user light that setLights made of it has them in 8 bits, a step away
+	// where the factor is not a whole one. The ambient of the first slot is the one of the object.
+	sint32 index;
+	float factor;
+	getDrawLight(slot, index, factor);
+	if (_LightTableMode && !_UseLightMapDynUBO && index >= 0 && (uint)index < _LightTable.size())
+	{
+		const CLight &light = _LightTable[index];
+		diffuse = NLMISC::CRGBAF(light.getDiffuse()) * factor;
+		specular = NLMISC::CRGBAF(light.getSpecular()) * factor;
+		ambient = slot == 0 ? NLMISC::CRGBAF(_UserLight[slot].getAmbiant()) : NLMISC::CRGBAF(light.getAmbiant()) * factor;
+	}
+	else
+	{
+		diffuse = NLMISC::CRGBAF(_UserLight[slot].getDiffuse());
+		specular = NLMISC::CRGBAF(_UserLight[slot].getSpecular());
+		ambient = NLMISC::CRGBAF(_UserLight[slot].getAmbiant());
+	}
+}
+
+// ***************************************************************************
+uint CDriverGL3::drawNumPerPixelLights() const
+{
+	// The lights that setLights gives to be lit per pixel are lights of the table mode: the user lights, which
+	// setLight and enableLight set up once the mode is left, are lit per vertex, as before the mode
+	return _LightTableMode ? _NumPerPixelLights : 0;
+}
+
+// ***************************************************************************
+bool CDriverGL3::drawLightAttenuationInFactors() const
+{
+	// The lightmap light and the user lights are entries with the attenuation they are lit with
+	return _LightTableMode && !_UseLightMapDynUBO && m_LightTableAttenuationInFactors;
 }
 
 void CDriverGL3::uploadLightTableUBO()
 {
 	H_AUTO_OGL(CDriverGL3_uploadLightTableUBO)
 
-	// During lightmap passes, bind the dedicated 1-light UBO instead of the main table.
+	// The shader declares the light table with _MaxLightTableSize entries, so a range
+	// of that size is reserved and bound whatever the number of entries that are
+	// written. The entries behind the written ones hold undefined bytes; the shaders
+	// read the table through the light indices of the object, which name written entries.
+	const uint32 blockSize = (uint32)(_MaxLightTableSize * sizeof(CLightTableUBOEntry));
+
+	// During lightmap passes, bind the dedicated 1-light block instead of the main table.
 	if (_UseLightMapDynUBO)
 	{
-		if (_LightMapDynUBODirty)
+		// The light is staged again for every lightmapped draw, and seldom differs
+		// from the one before: only a light that changed is written
+		bool changed = _LightMapDynUBODirty
+		    && memcmp(&_LightMapDynUBOEntry, &_LightMapDynUBOWritten, sizeof(CLightTableUBOEntry)) != 0;
+		if (useUniformBlock(NL_BUILTIN_LIGHT_TABLE_BINDING, _LightMapDynUBOBlock,
+		        &_LightMapDynUBOEntry, sizeof(CLightTableUBOEntry), blockSize, changed))
 		{
-			_DriverGLStates.forceBindUniformBuffer(_LightMapDynUBOId);
-			nglBufferData(GL_UNIFORM_BUFFER, sizeof(CLightTableUBOEntry),
-			    &_LightMapDynUBOEntry, GL_STREAM_DRAW);
-			_DriverGLStates.forceBindUniformBuffer(0);
-			_LightMapDynUBODirty = false;
+			_LightMapDynUBOWritten = _LightMapDynUBOEntry;
+			++m_NbSetupLightCall;
 		}
-		_DriverGLStates.bindUniformBufferBase(NL_BUILTIN_LIGHT_TABLE_BINDING, _LightMapDynUBOId);
+		_LightMapDynUBODirty = false;
 		return;
 	}
 
-	if (!_LightTableUBOId)
-		return;
-
+	// The block of the mode of the draw is bound: the binding point has the block of the
+	// other mode, or the one of the lightmap light, when one of those drew last. A block
+	// that the driver no longer has is written again from the lights as they are now.
 	if (_LightTableMode)
 	{
 		// Light table mode: upload from _LightTable[]
-		if (_LightTableDirty)
-		{
-			sint count = (sint)_LightTable.size();
-			const sint maxLights = _MaxLightTableSize;
-			if (count > maxLights)
-				count = maxLights;
+		sint count = (sint)_LightTable.size();
+		const sint maxLights = _MaxLightTableSize;
+		if (count > maxLights)
+			count = maxLights;
 
-			if (count > 0)
-			{
-				for (sint i = 0; i < count; ++i)
-					packLightToEntry(_LightTableUBOStaging[i], _LightTable[i]);
-				uploadLightUBOData(_DriverGLStates, _LightTableUBOStaging, count, _LightTableUBOId, _LightTableUBOCapacity);
-			}
-			_LightTableDirty = false;
+		if (_LightTableDirty || isUniformBlockStale(_LightTableUBOBlock))
+		{
+			for (sint i = 0; i < count; ++i)
+				packLightToEntry(_LightTableUBOStaging[i], _LightTable[i]);
+			useLightTableBlock(_LightTableUBOBlock, _LightTableUBOWritten, _LightTableUBOWrittenCount,
+			    _LightTableUBOStaging, (uint)count, blockSize);
 		}
+		else
+		{
+			useUniformBlock(NL_BUILTIN_LIGHT_TABLE_BINDING, _LightTableUBOBlock, nullptr, 0, blockSize, false);
+		}
+		_LightTableDirty = false;
 	}
 	else
 	{
-		// Non-table mode: upload _UserLight[0..MaxLight-1] as a small 8-entry UBO
-		if (_UserLightUBODirty)
+		// Non-table mode: the user lights as the first MaxLight entries of their block
+		if (_UserLightUBODirty || isUniformBlockStale(_UserLightUBOBlock))
 		{
+			// The object block of a draw names the lights that are enabled, and the shaders
+			// read no other entry. The entry of a light that is not enabled is zero, whatever
+			// the light was set to last (setLights of the table mode sets user lights for
+			// every object it draws): the block is not written again for a light that no
+			// draw reads.
 			CLightTableUBOEntry entries[MaxLight];
 			for (uint i = 0; i < MaxLight; ++i)
-				packLightToEntry(entries[i], _UserLight[i]);
-			uploadLightUBOData(_DriverGLStates, entries, MaxLight, _LightTableUBOId, _LightTableUBOCapacity);
-			_UserLightUBODirty = false;
+			{
+				if (_LightEnable[i])
+					packLightToEntry(entries[i], _UserLight[i]);
+				else
+					memset(&entries[i], 0, sizeof(CLightTableUBOEntry));
+			}
+			useLightTableBlock(_UserLightUBOBlock, _UserLightUBOWritten, _UserLightUBOWrittenCount,
+			    entries, MaxLight, blockSize);
+		}
+		else
+		{
+			useUniformBlock(NL_BUILTIN_LIGHT_TABLE_BINDING, _UserLightUBOBlock, nullptr, 0, blockSize, false);
+		}
+		_UserLightUBODirty = false;
+	}
+}
+
+// ***************************************************************************
+void CDriverGL3::useLightTableBlock(CUniformBlockGL3 &block, CLightTableUBOEntry *written, uint &writtenCount,
+    const CLightTableUBOEntry *entries, uint count, uint32 blockSize)
+{
+	H_AUTO_OGL(CDriverGL3_useLightTableBlock)
+
+	const uint32 entrySize = (uint32)sizeof(CLightTableUBOEntry);
+
+	// The block has writtenCount entries, with the bytes of written, unless the driver
+	// no longer has it. Three cases:
+	// - An entry that the block has is to change: the whole table is written, to a new
+	//   range of the uniform stream. The draws that were issued read the entries as
+	//   they were.
+	// - The entries that the block has stay and there are more now, which is what the
+	//   render traversal does when it meets a light it has not met yet: the new entries
+	//   are written behind the others, where the block is. The block was reserved with
+	//   room for the whole table, so this takes no new range and changes no binding.
+	//   It is a write to a range that issued draws are bound to, and it is right because
+	//   none of them reads the bytes that are written: a draw reads the table through the
+	//   light indices of its object block, those were below the number of entries the
+	//   table had when the draw was issued (setLights refuses others; the lightmap light
+	//   and the mode without a table have blocks of their own), and that number is never
+	//   above the number of entries the block has had since it got this range.
+	// - The table has the entries of the block, or the first of them: nothing is written.
+	//   An entry that is in the block and no longer in the table costs nothing; when the
+	//   table grows again with other lights than the block has there, that is the first
+	//   case.
+	// An empty table writes nothing either, the block keeps the lights it has.
+	// The block of the user lights always has the same number of entries: it is the
+	// first case or the third.
+	bool write = isUniformBlockStale(block);
+	if (!write)
+	{
+		const uint common = std::min(count, writtenCount);
+		if (common && memcmp(entries, written, common * entrySize) != 0)
+		{
+			write = true;
+		}
+		else if (count > writtenCount)
+		{
+#if NL3D_GL3_LIGHT_TABLE_IN_PLACE
+			if (_StreamMode)
+			{
+				const uint first = writtenCount;
+				_UniformStream.writePart(block.Handle, first * entrySize, entries + first, (count - first) * entrySize);
+				memcpy(written + first, entries + first, (count - first) * entrySize);
+				writtenCount = count;
+				m_NbSetupLightCall += count - first;
+#if NL3D_GL3_STREAM_STATS
+				++_StreamStats.LightTableAppends;
+				_StreamStats.LightTableAppendBytes += (count - first) * entrySize;
+#endif
+			}
+			else
+#endif
+			{
+				// Per-buffer mode: a write gives the buffer of the block new storage with the
+				// whole table, so that nothing waits for the draws that read the old one
+				write = true;
+			}
 		}
 	}
 
-	// Always ensure correct binding (may have been stolen by lightmap UBO)
-	_DriverGLStates.bindUniformBufferBase(NL_BUILTIN_LIGHT_TABLE_BINDING, _LightTableUBOId);
+	// A block that the driver does not have is reserved also for an empty table, to have something to bind
+	if (useUniformBlock(NL_BUILTIN_LIGHT_TABLE_BINDING, block, entries, count * entrySize, blockSize, write))
+	{
+		if (count)
+			memcpy(written, entries, count * entrySize);
+		writtenCount = count;
+		m_NbSetupLightCall += count;
+	}
 }
 
 } // NLDRIVERGL3

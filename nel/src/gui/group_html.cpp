@@ -3,7 +3,7 @@
 //
 // This source file has been modified by the following contributors:
 // Copyright (C) 2013  Laszlo KIS-ADAM (dfighter) <dfighter1985@gmail.com>
-// Copyright (C) 2019-2020  Jan BOON (Kaetemi) <jan.boon@kaetemi.be>
+// Copyright (C) 2019-2021  Jan BOON (Kaetemi) <jan.boon@kaetemi.be>
 //
 // This program is free software: you can redistribute it and/or modify
 // it under the terms of the GNU Affero General Public License as
@@ -87,10 +87,10 @@ namespace NLGUI
 
 	CGroupHTML::SWebOptions CGroupHTML::options;
 
-	// Return URL with https is host is in HSTS list
-	static std::string upgradeInsecureUrl(const std::string &url)
+	// Return URL with https if host is in HSTS list
+	static std::string upgradeHstsUrl(const std::string &url)
 	{
-		if (toLowerAscii(url.substr(0, 7)) != "http://") {
+		if (!startsWithCaseInsensitiveAscii(url, "http://")) {
 			return url;
 		}
 
@@ -110,7 +110,7 @@ namespace NLGUI
 	{
 		public:
 			CCurlWWWData(CURL *curl, const std::string &url)
-				: Request(curl), Url(url), Content(""), HeadersSent(NULL)
+				: Request(curl), Url(url), Content(""), HeadersSent(nullptr)
 			{
 			}
 			~CCurlWWWData()
@@ -158,7 +158,7 @@ namespace NLGUI
 			{
 				time_t ret = 0;
 				if (HeadersRecv.count("expires") > 0)
-					ret = curl_getdate(HeadersRecv["expires"].c_str(), NULL);
+					ret = curl_getdate(HeadersRecv["expires"].c_str(), nullptr);
 
 				return ret > -1 ? ret : 0;
 			}
@@ -186,7 +186,7 @@ namespace NLGUI
 			bool hasHSTSHeader()
 			{
 				// ignore header if not secure connection
-				if (toLowerAscii(Url.substr(0, 8)) != "https://")
+				if (!startsWithCaseInsensitiveAscii(Url, "https://"))
 				{
 					return false;
 				}
@@ -238,7 +238,17 @@ namespace NLGUI
 	{
 		CCurlWWWData * me = static_cast<CCurlWWWData *>(pCCurlWWWData);
 		if (me)
+		{
+			// a page larger than the limit cancels the transfer (curl fails it with a write error)
+			uint32 maxBytes = CGroupHTML::options.pageMaxBytes;
+			if (maxBytes && (uint64)me->Content.size() + size * nmemb > maxBytes)
+			{
+				// without the query: the one of a trusted page carries the user's web authentication key (addHTTPGetParams)
+				nlwarning("The page '%s' is larger than %u bytes, its download is cancelled", me->Url.substr(0, me->Url.find('?')).c_str(), maxBytes);
+				return 0;
+			}
 			me->Content.append(buffer, size * nmemb);
+		}
 
 		return size * nmemb;
 	}
@@ -264,55 +274,21 @@ namespace NLGUI
 	CGroupHTML::CDataDownload::~CDataDownload()
 	{
 		delete data;
-		data = NULL;
+		data = nullptr;
 	}
 
-	// A server answers a missing image with an error page, and curl writes that
-	// body into the temp file just like it would a real image. Check the file
-	// before it is allowed to become the cache entry.
-	static bool isValidImage(const std::string &filename, const std::string &url)
+	size_t CGroupHTML::CDataDownload::writeData(char *buffer, size_t size, size_t nmemb, void *download)
 	{
-		try
+		CDataDownload *me = static_cast<CDataDownload *>(download);
+		size_t length = size * nmemb;
+		if (me->maxBytes && (uint64)me->receivedBytes + length > me->maxBytes)
 		{
-			uint32 w = 0, h = 0;
-			CBitmap::loadSize(filename, w, h);
-			if (w != 0 && h != 0)
-				return true;
-
-			nlwarning("Invalid image (%s) from url (%s): zero size", filename.c_str(), url.c_str());
+			// curl fails the transfer with a write error, and dataDownloadFinished deletes the partial file
+			nlwarning("The download of '%s' is larger than %u bytes, it is cancelled", me->url.c_str(), me->maxBytes);
+			return 0;
 		}
-		catch(const NLMISC::Exception &e)
-		{
-			// exception message has .tmp file name, so keep it for further analysis
-			nlwarning("Invalid image (%s) from url (%s): %s", filename.c_str(), url.c_str(), e.what());
-		}
-
-		return false;
-	}
-
-	// A cache entry that cannot be decoded is worse than no entry at all: it is
-	// handed to the renderer on every page load, and it is not refreshed while
-	// the entry still counts as fresh. Drop it and let the normal download path
-	// fetch it again.
-	static void dropBrokenCacheFile(const std::string &dest, const std::string &url)
-	{
-		if (!CFile::fileExists(dest))
-			return;
-
-		if (CFile::getFileSize(dest) > 0 && isValidImage(dest, url))
-			return;
-
-		CFile::deleteFile(dest);
-	}
-
-	// A cache file that has not been downloaded yet is not a texture. The
-	// download callback sets the real one once it lands, and addImageDownload
-	// has already put a placeholder in place meanwhile. Handing the name to the
-	// renderer now only logs a lookup miss for every image on the page.
-	static void clearPendingCacheTexture(std::string &name)
-	{
-		if (!name.empty() && startsWith(name, "cache/") && !CFile::fileExists(name))
-			name.clear();
+		me->receivedBytes += (uint32)length;
+		return fwrite(buffer, 1, length, me->fp);
 	}
 
 	void CGroupHTML::StylesheetDownloadCB::finish()
@@ -350,17 +326,85 @@ namespace NLGUI
 		// clear back-references so CViewBitmap does not keep a dangling pointer to this download once it is deleted
 		for(std::vector<SImageInfo>::iterator it = Images.begin(); it != Images.end(); ++it)
 		{
-			// CRefPtr is NULL when the view was already destroyed: removeContent() deletes the
-			// child views before clearContext() -> releaseDataDownloads() drops the downloads
+			// the reference is NULL when the view was already deleted: removeContent() deletes the views of the page
+			// before clearContext() -> releaseDataDownloads() drops the downloads
 			CViewBase *view = it->Image;
 			if (!view)
 				continue;
 
-			CViewBitmap *bitmap = dynamic_cast<CViewBitmap*>(view);
+			CViewBitmap *bitmap = dynamic_cast<CViewBitmap *>(view);
 			if (bitmap)
 				bitmap->resetHtmlDownload();
 		}
 		Images.clear();
+	}
+
+	/** The check of a downloaded image or texture before it replaces the cached file. An empty or broken one, or one
+	 *  larger than the browser accepts, is refused, and its cache entry, stored for the refused body, is cleared so that
+	 *  the next request downloads it again (with the Etag of an empty answer, the next request gets 304 and keeps the old
+	 *  file).
+	 */
+	static bool checkDownloadedImage(const std::string &tmpdest, const std::string &dest, const std::string &url)
+	{
+		uint32 w = 0, h = 0;
+		if (CFile::getFileSize(tmpdest) == 0)
+		{
+			nlwarning("The image (%s) from url (%s) is empty", tmpdest.c_str(), url.c_str());
+			CHttpCache::getInstance()->store(dest, CHttpCacheObject());
+			return false;
+		}
+
+		try
+		{
+			CBitmap::loadSize(tmpdest, w, h);
+		}
+		catch (const NLMISC::Exception &e)
+		{
+			// exception message has .tmp file name, so keep it for further analysis
+			nlwarning("Invalid image (%s) from url (%s): %s", tmpdest.c_str(), url.c_str(), e.what());
+			w = h = 0;
+		}
+
+		uint32 maxSize = CGroupHTML::options.getImageMaxSize();
+		if (w != 0 && h != 0 && w <= maxSize && h <= maxSize)
+			return true;
+
+		if (w != 0 && h != 0)
+			nlwarning("The image (%s) of %ux%u from url (%s) is larger than %u pixels a side", tmpdest.c_str(), w, h,
+			    url.c_str(), maxSize);
+		else
+			nlwarning("Invalid image (%s) from url (%s)", tmpdest.c_str(), url.c_str());
+		CHttpCache::getInstance()->store(dest, CHttpCacheObject());
+		return false;
+	}
+
+	/** A cached image that cannot be read is shown again at every load of the page, and it is never replaced while its
+	 *  cache entry is fresh or the server answers 304 to the Etag of the entry. It is deleted with its cache entry, so the
+	 *  download that follows fetches it again in full (as dropBrokenCacheFile of b9034f84bd did before Core4).
+	 */
+	static void dropBrokenCachedImage(const std::string &dest, const std::string &url)
+	{
+		if (!CFile::fileExists(dest))
+			return;
+
+		uint32 w = 0, h = 0;
+		if (CFile::getFileSize(dest) > 0)
+		{
+			try
+			{
+				CBitmap::loadSize(dest, w, h);
+			}
+			catch (const NLMISC::Exception &)
+			{
+				w = h = 0;
+			}
+		}
+		if (w != 0 && h != 0)
+			return;
+
+		nlwarning("The cached image (%s) of url (%s) cannot be read, it is downloaded again", dest.c_str(), url.c_str());
+		CFile::deleteFile(dest);
+		CHttpCache::getInstance()->store(dest, CHttpCacheObject());
 	}
 
 	void CGroupHTML::ImageDownloadCB::finish()
@@ -371,9 +415,10 @@ namespace NLGUI
 		vec.swap(Images);
 
 		// tmpdest file does not exist if download skipped (ie cache was used)
-		if (CFile::fileExists(tmpdest) && CFile::getFileSize(tmpdest) > 0)
+		// verify that image is not corrupted, a corrupted one is not used and does not replace the cached one
+		if (CFile::fileExists(tmpdest))
 		{
-			if (isValidImage(tmpdest, url))
+			if (checkDownloadedImage(tmpdest, dest, url))
 			{
 				if (CFile::fileExists(dest))
 					CFile::deleteFile(dest);
@@ -382,10 +427,10 @@ namespace NLGUI
 				// to temp file temporarily. that forces driver to reload texture from disk
 				// ITexture::touch() seem not to do this.
 				// cache was updated, first set texture as temp file
-				for(std::vector<SImageInfo>::iterator it = vec.begin(); it != vec.end(); ++it)
+				for (std::vector<SImageInfo>::iterator it = vec.begin(); it != vec.end(); ++it)
 				{
 					SImageInfo &img = *it;
-					// view destroyed while the download was in flight
+					// the view was deleted while the download was in flight
 					if (!img.Image)
 						continue;
 					Parent->setImage(img.Image, tmpdest, img.Type);
@@ -396,7 +441,6 @@ namespace NLGUI
 			}
 			else
 			{
-				// keep whatever is in the cache, a broken download is not an update
 				CFile::deleteFile(tmpdest);
 			}
 		}
@@ -411,7 +455,7 @@ namespace NLGUI
 		for(std::vector<SImageInfo>::iterator it = vec.begin(); it != vec.end(); ++it)
 		{
 			SImageInfo &img = *it;
-			// view destroyed while the download was in flight
+			// the view was deleted while the download was in flight
 			if (!img.Image)
 				continue;
 			Parent->setImage(img.Image, dest, img.Type);
@@ -422,9 +466,10 @@ namespace NLGUI
 	void CGroupHTML::TextureDownloadCB::finish()
 	{
 		// tmpdest file does not exist if download skipped (ie cache was used)
-		if (CFile::fileExists(tmpdest) && CFile::getFileSize(tmpdest) > 0)
+		// the same check as for images: an invalid texture does not replace the cached one
+		if (CFile::fileExists(tmpdest))
 		{
-			if (isValidImage(tmpdest, url))
+			if (checkDownloadedImage(tmpdest, dest, url))
 			{
 				if (CFile::fileExists(dest))
 					CFile::deleteFile(dest);
@@ -433,35 +478,33 @@ namespace NLGUI
 			}
 			else
 			{
-				// keep whatever is in the cache, a broken download is not an update
 				CFile::deleteFile(tmpdest);
 			}
-		}
-
-		std::string texture = dest;
-		if (!CFile::fileExists(texture) || CFile::getFileSize(texture) == 0)
-		{
-			// placeholder if cached texture failed
-			texture = "web_del.tga";
 		}
 
 		CViewRenderer &rVR = *CViewRenderer::getInstance();
 		for(uint i = 0; i < TextureIds.size(); i++)
 		{
-			rVR.reloadTexture(TextureIds[i].first, texture, false);
-			// view destroyed while the download was in flight
+			rVR.reloadTexture(TextureIds[i].first, dest, false);
+			// the view was deleted while the download was in flight
 			if (TextureIds[i].second)
 				TextureIds[i].second->invalidateCoords();
 		}
 	}
 
+#if RYZOM_WEB_BNP_DOWNLOAD
 	void CGroupHTML::BnpDownloadCB::finish()
 	{
 		bool verified = false;
+		// getMD5 gives lowercase hexadecimal
+		std::string md5 = toLowerAscii(m_md5sum);
 		// no tmpfile if file was already in cache
+		// the file is verified when it has the md5 given, if any (the comparison was inverted, a file with another md5
+		// was installed and the right one deleted)
 		if (CFile::fileExists(tmpdest))
 		{
-			verified = m_md5sum.empty() || (m_md5sum != getMD5(tmpdest).toString());
+			std::string got = getMD5(tmpdest).toString();
+			verified = md5.empty() || (md5 == got);
 			if (verified)
 			{
 				if (CFile::fileExists(dest))
@@ -472,12 +515,14 @@ namespace NLGUI
 			}
 			else
 			{
+				nlwarning("The bnp download of '%s' has the md5 %s instead of %s, it is not installed", url.c_str(), got.c_str(),
+				    md5.c_str());
 				CFile::deleteFile(tmpdest);
 			}
 		}
 		else if (CFile::fileExists(dest))
 		{
-			verified = m_md5sum.empty() || (m_md5sum != getMD5(dest).toString());
+			verified = md5.empty() || (md5 == getMD5(dest).toString());
 		}
 
 		if (!m_lua.empty())
@@ -488,13 +533,51 @@ namespace NLGUI
 			CLuaManager::getInstance().executeLuaScript(script, true );
 		}
 	}
+#endif
 
 	// Check if domain is on TrustedDomain
 	bool CGroupHTML::isTrustedDomain(const string &domain)
 	{
+		// an empty host (an empty or relative url) is never trusted, in particular it must not match an
+		// empty web server domain when the shard has not sent one
+		if (domain.empty())
+			return false;
+		if (domain == options.webServerDomain)
+			return true;
+
 		vector<string>::iterator it;
-		it = find ( options.trustedDomains.begin(), options.trustedDomains.end(), domain);
+		it = find(options.trustedDomains.begin(), options.trustedDomains.end(), domain);
 		return it != options.trustedDomains.end();
+	}
+
+	// A trusted page runs its Lua in the client and gets the player's web auth key, so the trust
+	// check is on the host name and, unless the client turned it off, on the page having come over
+	// https; over plain http anyone on the network path can answer for the trusted host.
+	bool CGroupHTML::isTrustedUrl(const string &scheme, const string &domain)
+	{
+		if (!isTrustedDomain(domain))
+			return false;
+		return !options.trustedHttpsOnly || toLowerAscii(scheme) == "https";
+	}
+
+	// An http url to a host that sent Strict-Transport-Security is upgraded to https. When trusted domains are
+	// only trusted over https, an http url to a trusted domain is upgraded too, so a plain http link or
+	// redirect handed out by the web side keeps the page trusted instead of losing its Lua and auth key.
+	// The web side should not hand out such links, so the upgrade is logged.
+	string CGroupHTML::upgradeInsecureUrl(const string &url)
+	{
+		string result = upgradeHstsUrl(url);
+		if (options.trustedHttpsOnly && startsWithCaseInsensitiveAscii(result, "http://"))
+		{
+			CUrlParser uri(result);
+			if (isTrustedDomain(uri.host))
+			{
+				uri.scheme = "https";
+				result = uri.toString();
+				nlinfo("(%s) WEB: '%s' is a trusted domain, '%s' upgraded to https", _Id.c_str(), uri.host.c_str(), url.c_str());
+			}
+		}
+		return result;
 	}
 
 	// Update view after download has finished
@@ -689,13 +772,36 @@ namespace NLGUI
 		}
 	}
 
+	// the directory of the download cache, whose files come from the web
+	static const char *s_CacheDirectory = "cache/";
+
 	// Get an url and return the local filename with the path where the url image should be
 	string CGroupHTML::localImageName(const string &url)
 	{
-		string dest = "cache/";
+		string dest = s_CacheDirectory;
 		dest += getMD5((uint8 *)url.c_str(), (uint32)url.size()).toString();
 		dest += ".cache";
 		return dest;
+	}
+
+	bool CGroupHTML::isCacheFile(const std::string &path)
+	{
+		return startsWith(path, s_CacheDirectory);
+	}
+
+	/** A cache file that is not downloaded yet is not a texture: addImageDownload has set the placeholder, and the
+	 *  download callback sets the file once it is there. Given to the renderer now, the name only replaces the placeholder
+	 *  by a lookup miss, logged for every such image of the page.
+	 */
+	static void clearPendingCacheTexture(std::string &name)
+	{
+		if (CGroupHTML::isCacheFile(name) && !CFile::fileExists(name))
+			name.clear();
+	}
+
+	uint32 CGroupHTML::SWebOptions::getImageMaxSize() const
+	{
+		return imageMaxSize == 0 ? NLMISC::MAX_BITMAP_SIZE : std::min(imageMaxSize, NLMISC::MAX_BITMAP_SIZE);
 	}
 
 	void CGroupHTML::pumpCurlQueue()
@@ -705,15 +811,19 @@ namespace NLGUI
 			std::list<CDataDownload*>::iterator it=Curls.begin();
 			while(it != Curls.end() && RunningCurls < options.curlMaxConnections)
 			{
-				if ((*it)->data == NULL)
+				if ((*it)->data == nullptr)
 				{
-					LOG_DL("(%s) starting new download '%s'", _Id.c_str(), it->url.c_str());
+					LOG_DL("(%s) starting new download '%s'", _Id.c_str(), (*it)->url.c_str());
 					if (!startCurlDownload(*it))
 					{
-						LOG_DL("(%s) failed to start '%s)'", _Id.c_str(), it->url.c_str());
-						finishCurlDownload(*it);
+						LOG_DL("(%s) failed to start '%s)'", _Id.c_str(), (*it)->url.c_str());
+						// out of the queue before its callback runs, as in checkDownloads; the callback can release the
+						// downloads of the page, so the queue is walked again from the start
+						CDataDownload *download = *it;
+						Curls.erase(it);
+						finishCurlDownload(download);
 
-						it = Curls.erase(it);
+						it = Curls.begin();
 						continue;
 					}
 				}
@@ -758,7 +868,7 @@ namespace NLGUI
 		}
 
 		FILE *fp = nlfopen (download->tmpdest, "wb");
-		if (fp == NULL)
+		if (fp == nullptr)
 		{
 			nlwarning("Can't open file '%s' for writing: code=%d '%s'", download->tmpdest.c_str (), errno, strerror(errno));
 			return false;
@@ -776,7 +886,7 @@ namespace NLGUI
 		LOG_DL("curl easy handle %p created for '%s'", curl, download->url.c_str());
 
 		// https://
-		if (toLowerAscii(download->url.substr(0, 8)) == "https://")
+		if (startsWithCaseInsensitiveAscii(download->url, "https://"))
 		{
 			// if supported, use custom SSL context function to load certificates
 			NLWEB::CCurlCertificates::useCertificates(curl);
@@ -784,6 +894,7 @@ namespace NLGUI
 
 		download->data = new CCurlWWWData(curl, download->url);
 		download->fp = fp;
+		download->receivedBytes = 0;
 
 		// initial connection timeout, curl default is 300sec
 		curl_easy_setopt(curl, CURLOPT_CONNECTTIMEOUT, download->ConnectionTimeout);
@@ -812,17 +923,25 @@ namespace NLGUI
 		std::string userAgent = options.appName + "/" + options.appVersion;
 		curl_easy_setopt(curl, CURLOPT_USERAGENT, userAgent.c_str());
 
+		// the downloads are the ones of the page loaded (a load releases the ones before): a page that is not trusted
+		// does not have the client send the cookies of a trusted domain to a trusted url of its choice either
 		CUrlParser uri(download->url);
 		if (!uri.host.empty())
-			sendCookies(curl, uri.host, isTrustedDomain(uri.host));
+			sendCookies(curl, uri.host, _TrustedDomain && isTrustedUrl(uri.scheme, uri.host), isTrustedDomain(uri.host));
 
-		curl_easy_setopt(curl, CURLOPT_WRITEDATA, fp);
-		curl_easy_setopt(curl, CURLOPT_WRITEFUNCTION, fwrite);
+		curl_easy_setopt(curl, CURLOPT_WRITEDATA, download);
+		curl_easy_setopt(curl, CURLOPT_WRITEFUNCTION, CDataDownload::writeData);
 
 		CURLMcode ret = curl_multi_add_handle(MultiCurl, curl);
 		if (ret != CURLM_OK)
 		{
 			nlwarning("cURL multi handle %p error %d on '%s'", curl, ret, download->url.c_str());
+			// nothing was downloaded: the callback finds no file, as for the failures above, and the handle is freed
+			fclose(fp);
+			download->fp = nullptr;
+			CFile::deleteFile(download->tmpdest);
+			delete download->data;
+			download->data = nullptr;
 			return false;
 		}
 
@@ -852,7 +971,7 @@ namespace NLGUI
 		if (startsWith(url, "data:image/"))
 		{
 			texId = rVR.createTextureFromDataURL(url, false);
-			return NULL;
+			return nullptr;
 		}
 
 		std::string finalUrl;
@@ -860,7 +979,7 @@ namespace NLGUI
 		if (lookupLocalFile(finalUrl, std::string(CFile::getPath(url) + CFile::getFilenameWithoutExtension(url) + ".tga").c_str(), false))
 		{
 			texId = rVR.createTexture(finalUrl, 0, 0, -1, -1, false);
-			return NULL;
+			return nullptr;
 		}
 
 		finalUrl = upgradeInsecureUrl(getAbsoluteUrl(url));
@@ -869,7 +988,7 @@ namespace NLGUI
 		string dest = localImageName(url);
 		LOG_DL("add to download '%s' dest '%s'", finalUrl.c_str(), dest.c_str());
 
-		dropBrokenCacheFile(dest, finalUrl);
+		dropBrokenCachedImage(dest, finalUrl);
 
 		if (CFile::fileExists(dest) && CFile::getFileSize(dest) > 0)
 			texId = rVR.createTexture(dest, 0, 0, -1, -1, false);
@@ -881,7 +1000,7 @@ namespace NLGUI
 		{
 			if((*it)->url == finalUrl)
 			{
-				LOG_DL("already downloading '%s' img %p", finalUrl.c_str(), img);
+				LOG_DL("already downloading '%s' img %p", finalUrl.c_str(), view);
 				TextureDownloadCB *cb = dynamic_cast<TextureDownloadCB*>(*it);
 				if (cb)
 				{
@@ -913,16 +1032,20 @@ namespace NLGUI
 		{
 			setImage(img, decodeURIComponent(url), type);
 			setImageSize(img, style);
-			return NULL;
+			return nullptr;
 		}
 
 		// load the image from local files/bnp
 		std::string image = CFile::getPath(url) + CFile::getFilenameWithoutExtension(url) + ".tga";
 		if (lookupLocalFile(finalUrl, image.c_str(), false))
 		{
+			// The name found, unless the page's is a texture the renderer has (an interface icon): the renderer would
+			// look a path whose file name it reads differently up as given
+			if (CViewRenderer::getInstance()->getTextureIdFromName(image) < 0)
+				image = finalUrl;
 			setImage(img, image, type);
 			setImageSize(img, style);
-			return NULL;
+			return nullptr;
 		}
 
 		finalUrl = upgradeInsecureUrl(getAbsoluteUrl(url));
@@ -931,7 +1054,7 @@ namespace NLGUI
 		string dest = localImageName(url);
 		LOG_DL("add to download '%s' dest '%s' img %p", finalUrl.c_str(), dest.c_str(), img);
 
-		dropBrokenCacheFile(dest, finalUrl);
+		dropBrokenCachedImage(dest, finalUrl);
 
 		// Display cached image while downloading new
 		if (type != OverImage)
@@ -990,13 +1113,19 @@ namespace NLGUI
 		if ( ! CFile::isExists( pathName ) )
 			CFile::createDirectory( pathName );
 	}
+#if RYZOM_WEB_BNP_DOWNLOAD
 
 
 	// Get an url and return the local filename with the path where the bnp should be
 	string CGroupHTML::localBnpName(const string &url)
 	{
 		size_t lastIndex = url.find_last_of("/");
-		string dest = "user/"+url.substr(lastIndex+1);
+		string name = url.substr(lastIndex + 1);
+		// the name comes from the url, and the file is mounted from user/: it must be a plain file name there (on
+		// Windows, a "..\" in the last segment of the url left user/; a query made a name that cannot be created)
+		if (!CFile::isSafeFilename(name, false))
+			return string();
+		string dest = "user/" + name;
 		return dest;
 	}
 
@@ -1016,6 +1145,11 @@ namespace NLGUI
 		}
 
 		string dest = localBnpName(url);
+		if (dest.empty())
+		{
+			nlwarning("The bnp download '%s' does not end with a plain file name, it is refused", url.c_str());
+			return false;
+		}
 		LOG_DL("add to download '%s' dest '%s'", url.c_str(), dest.c_str());
 
 		// create/delete the local file
@@ -1052,6 +1186,7 @@ namespace NLGUI
 		if ( ! CFile::isExists( pathName ) )
 			CFile::createDirectory( pathName );
 	}
+#endif
 
 	void CGroupHTML::addStylesheetDownload(const std::vector<CHtmlParser::StyleLink> links)
 	{
@@ -1072,7 +1207,7 @@ namespace NLGUI
 	{
 		//nlassert(_CrtCheckMemory());
 
-		if(Curls.empty() && _CurlWWW == NULL)
+		if(Curls.empty() && _CurlWWW == nullptr)
 		{
 			return;
 		}
@@ -1117,9 +1252,12 @@ namespace NLGUI
 								error = curl_easy_strerror(msg->data.result);
 							}
 							LOG_DL("data download finished with curl code %d (%s)", (sint)msg->msg, error.c_str());
-							dataDownloadFinished(success, error, *it);
 
+							// Out of the queue before its callback runs: the Lua of a bnp download can render the page,
+							// which releases every download in the queue. A redirect puts it back in front.
+							CDataDownload *download = *it;
 							Curls.erase(it);
+							dataDownloadFinished(success, error, download);
 							break;
 						}
 					}
@@ -1143,7 +1281,7 @@ namespace NLGUI
 				curl_multi_remove_handle(MultiCurl, _CurlWWW->Request);
 
 			delete _CurlWWW;
-			_CurlWWW = NULL;
+			_CurlWWW = nullptr;
 		}
 
 		releaseDataDownloads();
@@ -1195,7 +1333,7 @@ namespace NLGUI
 		{}
 
 	private:
-		void updateCoords()
+		void updateCoords() NL_OVERRIDE
 		{
 			if (_Parent)
 			{
@@ -1641,7 +1779,7 @@ namespace NLGUI
 	:	CGroupScrollText(param),
 		_TimeoutValue(DEFAULT_RYZOM_CONNECTION_TIMEOUT),
 		_RedirectsRemaining(DEFAULT_RYZOM_REDIRECT_LIMIT),
-		_CurrentHTMLElement(NULL)
+		_CurrentHTMLElement(nullptr)
 	{
 		// add it to map of group html created
 		_GroupHtmlUID= ++_GroupHtmlUIDPool; // valid assigned Id begin to 1!
@@ -1649,6 +1787,11 @@ namespace NLGUI
 
 		// init
 		_TrustedDomain = false;
+		m_PageTrusted = false;
+		m_LoadFromUntrustedPage = false;
+		m_BrowseFromUntrustedPage = false;
+		m_PostFromUntrustedPage = false;
+		m_AskedUrlFromUntrustedPage = false;
 		_ParsingLua = false;
 		_LuaHrefHack = false;
 		_IgnoreText = false;
@@ -1656,12 +1799,14 @@ namespace NLGUI
 		_BrowseNextTime = false;
 		_PostNextTime = false;
 		_Browsing = false;
-		_CurrentViewLink = NULL;
-		_CurrentViewImage = NULL;
+		_CurrentViewLink = nullptr;
+		_CurrentViewImage = nullptr;
 		_Indent.clear();
 		_LI = false;
 		_SelectOption = false;
-		_GroupListAdaptor = NULL;
+		m_OptionForm = -1;
+		m_OptionEntry = -1;
+		_GroupListAdaptor = nullptr;
 		_UrlFragment.clear();
 		_RefreshUrl.clear();
 		_NextRefreshTime = 0.0;
@@ -1709,10 +1854,12 @@ namespace NLGUI
 		}
 #endif
 		RunningCurls = 0;
-		_CurlWWW = NULL;
+		_CurlWWW = nullptr;
 
 		initImageDownload();
+#if RYZOM_WEB_BNP_DOWNLOAD
 		initBnpDownload();
+#endif
 
 		// setup default browser style
 		setProperty("browser_css_file", "browser.css");
@@ -2136,8 +2283,8 @@ namespace NLGUI
 	xmlNodePtr CGroupHTML::serialize( xmlNodePtr parentNode, const char *type ) const
 	{
 		xmlNodePtr node = CGroupScrollText::serialize( parentNode, type );
-		if( node == NULL )
-			return NULL;
+		if( node == nullptr)
+			return nullptr;
 
 		xmlSetProp( node, BAD_CAST "type", BAD_CAST "html" );
 		xmlSetProp( node, BAD_CAST "url", BAD_CAST _URL.c_str() );
@@ -2358,7 +2505,7 @@ namespace NLGUI
 
 	void CGroupHTML::endParagraph()
 	{
-		_Paragraph = NULL;
+		_Paragraph = nullptr;
 
 		paragraphChange ();
 	}
@@ -2396,22 +2543,46 @@ namespace NLGUI
 
 	void CGroupHTML::browse(const char *url)
 	{
+		// the user's navigation, unless browseFromPage calls it
+		bool fromUntrustedPage = m_BrowseFromUntrustedPage;
+
 		// modify undo/redo
-		pushUrlUndoRedo(url);
+		pushUrlUndoRedo(url, fromUntrustedPage);
 
 		// do the browse, with no undo/redo
-		doBrowse(url);
+		doBrowse(url, fromUntrustedPage);
+	}
+
+	// ***************************************************************************
+	void CGroupHTML::browseFromPage(const char *url, bool pageTrusted)
+	{
+		// browse() is virtual (CGroupQuickHelp completes the url) and reads it
+		m_BrowseFromUntrustedPage = !pageTrusted;
+		browse(url);
+		m_BrowseFromUntrustedPage = false;
 	}
 
 	// ***************************************************************************
 	void CGroupHTML::refresh()
 	{
+		// the url is loaded as the last load was: not trusted again when a page that is not trusted started it
 		if (!_URL.empty())
-			doBrowse(_URL.c_str(), true);
+			doBrowse(_URL.c_str(), m_LoadFromUntrustedPage, true);
 	}
 
 	// ***************************************************************************
-	void CGroupHTML::doBrowse(const char *url, bool force)
+	bool CGroupHTML::isTrustedLoad(bool trustedUrl, const std::string &url)
+	{
+		if (trustedUrl && m_LoadFromUntrustedPage)
+		{
+			nlwarning("(%s) WEB: '%s' is in a trusted domain, but a page that is not trusted opens it: it is not trusted", _Id.c_str(), url.c_str());
+			return false;
+		}
+		return trustedUrl;
+	}
+
+	// ***************************************************************************
+	void CGroupHTML::doBrowse(const char *url, bool fromUntrustedPage, bool force)
 	{
 		LOG_DL("(%s) Browsing URL : '%s'", _Id.c_str(), url);
 
@@ -2439,6 +2610,13 @@ namespace NLGUI
 		_URL = uri.toString();
 		_BrowseNextTime = true;
 		_WaitingForStylesheet = false;
+
+		// The load is the last one asked: a form post asked before it is dropped, else it would be sent with the trust
+		// of this one. A new navigation has the whole count of redirects, a redirect sets the count of its navigation
+		// after this.
+		_PostNextTime = false;
+		m_LoadFromUntrustedPage = fromUntrustedPage;
+		_RedirectsRemaining = DEFAULT_RYZOM_REDIRECT_LIMIT;
 
 		// if a BrowseTree is bound to us, try to select the node that opens this URL (auto-locate)
 		if(!_BrowseTree.empty())
@@ -2470,8 +2648,11 @@ namespace NLGUI
 		viewText->setModulateGlobalColor(ErrorColorGlobalColor);
 		viewText->setMultiLine (true);
 		getParagraph()->addChild (viewText);
-		if(!_TitlePrefix.empty())
-			setTitle (_TitlePrefix);
+		// The error has taken the place of the page: the window has its prefix alone (setTitle would put
+		// the prefix before the prefix), as after a page that gives no title (endBuild). Without a prefix
+		// that is no title, and not the wait text of the request that failed.
+		_TitleString = _TitlePrefix;
+		setContainerTitle (_TitleString);
 
 		updateRefreshButton();
 		invalidateCoords();
@@ -2553,7 +2734,7 @@ namespace NLGUI
 
 		// char is between table elements
 		// TODO: only whitespace is handled, text is added to either TD, or after TABLE (should be before)
-		bool tableWhitespace = getTable() && (_Cells.empty() || _Cells.back() == NULL);
+		bool tableWhitespace = getTable() && (_Cells.empty() || _Cells.back() == nullptr);
 
 		switch (input)
 		{
@@ -2659,8 +2840,8 @@ namespace NLGUI
 	// ***************************************************************************
 	void CGroupHTML::newTextButton(const std::string &text, const std::string &tpl)
 	{
-		_CurrentViewLink = NULL;
-		_CurrentViewImage = NULL;
+		_CurrentViewLink = nullptr;
+		_CurrentViewImage = nullptr;
 
 		// Action handler parameters : "name=group_html_id|form=id_of_the_form|submit_button=button_name"
 		string param = "name=" + this->_Id + "|url=" + getLink();
@@ -2735,7 +2916,7 @@ namespace NLGUI
 			getParagraph()->addChild(newLink);
 
 		_CurrentViewLink = newLink;
-		_CurrentViewImage = NULL;
+		_CurrentViewImage = nullptr;
 	}
 
 	// ***************************************************************************
@@ -2779,6 +2960,7 @@ namespace NLGUI
 		// In title ?
 		if (_Object)
 		{
+			// the text inside an object is not shown
 			_ObjectScript += tmpStr;
 		}
 		else if (_SelectOption)
@@ -2840,7 +3022,7 @@ namespace NLGUI
 		}
 
 		// No more text in this text view
-		_CurrentViewLink = NULL;
+		_CurrentViewLink = nullptr;
 
 		// Not added ?
 		CViewBitmap *newImage = new CViewBitmap (TCtorParam());
@@ -2867,7 +3049,7 @@ namespace NLGUI
 		}
 
 		// No more text in this text view
-		_CurrentViewLink = NULL;
+		_CurrentViewLink = nullptr;
 
 		CStyleParams &style = _Style.Current;
 		{
@@ -2904,7 +3086,7 @@ namespace NLGUI
 			}
 
 			CInterfaceGroup *textArea = CWidgetManager::getInstance()->getParser()->createGroupInstance (templateName.c_str(),
-				getParagraph()->getId(), templateParams.empty()?NULL:&(templateParams[0]), (uint)templateParams.size());
+				getParagraph()->getId(), templateParams.empty() ? nullptr : &(templateParams[0]), (uint)templateParams.size());
 
 			// Group created ?
 			if (textArea)
@@ -2934,7 +3116,7 @@ namespace NLGUI
 		}
 
 		// Not group created
-		return NULL;
+		return nullptr;
 	}
 
 	// ***************************************************************************
@@ -2953,7 +3135,7 @@ namespace NLGUI
 			std::vector<std::pair<std::string,std::string> > templateParams;
 			templateParams.push_back (std::pair<std::string,std::string> ("id", name));
 			CInterfaceGroup *group = CWidgetManager::getInstance()->getParser()->createGroupInstance (templateName.c_str(),
-				getParagraph()->getId(), templateParams.empty()?NULL:&(templateParams[0]), (uint)templateParams.size());
+				getParagraph()->getId(), templateParams.empty() ? nullptr : &(templateParams[0]), (uint)templateParams.size());
 
 			// Group created ?
 			if (group)
@@ -2964,7 +3146,7 @@ namespace NLGUI
 				{
 					nlwarning("'%s' template has bad type, combo box expected", templateName.c_str());
 					delete cb;
-					return NULL;
+					return nullptr;
 				}
 				else
 				{
@@ -2976,7 +3158,7 @@ namespace NLGUI
 		}
 
 		// Not group created
-		return NULL;
+		return nullptr;
 	}
 
 	// ***************************************************************************
@@ -3004,7 +3186,7 @@ namespace NLGUI
 			{
 				nlwarning("'%s' template has bad type, CGroupMenu expected", templateName.c_str());
 				delete sb;
-				return NULL;
+				return nullptr;
 			}
 			else
 			{
@@ -3015,7 +3197,7 @@ namespace NLGUI
 		}
 
 		// No group created
-		return NULL;
+		return nullptr;
 	}
 
 	// ***************************************************************************
@@ -3099,6 +3281,11 @@ namespace NLGUI
 					over = localImageName(overBitmap);
 					addImageDownload(overBitmap, ctrlButton, style, OverImage);
 				}
+				else
+				{
+					// the name the normal bitmap resolved to: the page's path would be looked up as given by the renderer
+					over = normal;
+				}
 			}
 		}
 
@@ -3149,14 +3336,14 @@ namespace NLGUI
 
 	void CGroupHTML::flushString()
 	{
-		_CurrentViewLink = NULL;
+		_CurrentViewLink = nullptr;
 	}
 
 	// ***************************************************************************
 
 	void CGroupHTML::clearContext()
 	{
-		_Paragraph = NULL;
+		_Paragraph = nullptr;
 		_PRE.clear();
 		_Indent.clear();
 		_LI = false;
@@ -3181,8 +3368,11 @@ namespace NLGUI
 		_ReadingHeadTag = false;
 		_IgnoreHeadTag = false;
 		_IgnoreBaseUrlTag = false;
+		m_BaseUrl.clear();
 		_AutoIdSeq = 0;
 		m_TableRowBackgroundColor.clear();
+		// a form post asked on the page cleared does not outlive it (an image button is not frozen while a page loads)
+		_PostNextTime = false;
 
 		paragraphChange ();
 
@@ -3206,8 +3396,8 @@ namespace NLGUI
 
 	void CGroupHTML::paragraphChange ()
 	{
-		_CurrentViewLink = NULL;
-		_CurrentViewImage = NULL;
+		_CurrentViewLink = nullptr;
+		_CurrentViewImage = nullptr;
 		CGroupParagraph *paragraph = getParagraph();
 		if (paragraph)
 		{
@@ -3323,10 +3513,12 @@ namespace NLGUI
 	{
 		result = url;
 		string tmp;
+		bool fileUrl = false;
 
 		if (toLowerAscii(result).find("file:") == 0 && result.size() > 5)
 		{
 			result = result.substr(5, result.size()-5);
+			fileUrl = true;
 		}
 		else if (result.find("://") != string::npos || result.find("//") == 0)
 		{
@@ -3334,12 +3526,17 @@ namespace NLGUI
 			return false;
 		}
 
-		tmp = CPath::lookup (CFile::getFilename(result), false, false, false);
-		if (tmp.empty())
-		{
-			// try to find in local directory
-			tmp = CPath::lookup (result, false, false, true);
-		}
+		// A page names a local file by its file name, and only the files of the search paths are local: the game data,
+		// the patches, the user directory and the bnp files mounted from it. A local page is rendered with trusted
+		// rights, and the directories around the search paths hold files a page can steer: the download cache (such as
+		// a stylesheet a page makes the client download), the chat logs and the log files. A path is never opened as
+		// given: Windows opens a network path (credentials sent to its host) or a device name.
+		// The file name of a path that mixes separators can itself be a network path ("x/\\host\share\a@b.png"), which
+		// CPath::lookup returns as it is because of its '@'
+		string fileName = CFile::getFilename(result);
+		if (CFile::isNetworkOrDevicePath(fileName))
+			fileName = CFile::getFilenameAfterAnySeparator(fileName);
+		tmp = CPath::lookup (fileName, false, false, false);
 
 		if (!tmp.empty())
 		{
@@ -3353,13 +3550,16 @@ namespace NLGUI
 		}
 		else
 		{
-			// Is it a texture in the big texture ?
-			if (CViewRenderer::getInstance()->getTextureIdFromName (result) >= 0)
+			// Is it a texture in the big texture ? (an image only: a page is opened as a file)
+			if (!isUrl && CViewRenderer::getInstance()->getTextureIdFromName (result) >= 0)
 			{
 				return true;
 			}
 			else
 			{
+				if (fileUrl)
+					nlwarning("A page asks for the local file '%s', which is not in the search paths", result.c_str());
+
 				// This is not a file in the CPath, let libwww open this URL
 				result = url;
 				return false;
@@ -3380,6 +3580,9 @@ namespace NLGUI
 			if (_Forms[formId].id == _FormSubmit[button].form)
 			{
 				_PostNextTime = true;
+				// the form is one of the page shown: the post has the trust that page was rendered with (a load in
+				// flight keeps its own until the post starts)
+				m_PostFromUntrustedPage = !m_PageTrusted;
 				_PostFormId = formId;
 				_PostFormAction = _FormSubmit[button].formAction;
 				_PostFormSubmitType = _FormSubmit[button].type;
@@ -3443,7 +3646,7 @@ namespace NLGUI
 
 	struct CButtonFreezer : public CInterfaceElementVisitor
 	{
-		virtual void visitCtrl(CCtrlBase *ctrl)
+		virtual void visitCtrl(CCtrlBase *ctrl) NL_OVERRIDE
 		{
 			CCtrlBaseButton		*textButt = dynamic_cast<CCtrlTextButton *>(ctrl);
 			if (textButt)
@@ -3471,7 +3674,9 @@ namespace NLGUI
 			if (_NextRefreshTime - _LastRefreshTime >= 1.0)
 			{
 				_LastRefreshTime = _NextRefreshTime;
-				doBrowse(_RefreshUrl.c_str());
+				// the <meta> refresh of the page shown (renderHtmlString clears the one of the page before), with the
+				// trust that page was rendered with
+				doBrowse(_RefreshUrl.c_str(), !m_PageTrusted);
 			}
 			else
 				nlwarning("Ignore second 0sec http-equiv refresh in a row (url '%s')", _URL.c_str());
@@ -3501,6 +3706,28 @@ namespace NLGUI
 		else
 		if (_BrowseNextTime || _PostNextTime)
 		{
+			// A post whose form is no longer on the page is dropped: it is not sent to the url of the page instead
+			if (_PostNextTime && _PostFormId >= _Forms.size())
+			{
+				nlwarning("(%s) WEB: the form %u of the post asked is no longer on the page, the post is dropped", _Id.c_str(), _PostFormId);
+				_PostNextTime = false;
+				if (!_BrowseNextTime)
+					return;
+			}
+
+			if (_PostNextTime)
+			{
+				// The url of a post is the action of its form or of its button. The post has the trust of the page whose
+				// form it is (submitForm), and the whole count of redirects.
+				const CForm &form = _Forms[_PostFormId];
+				_URL = _PostFormAction.empty() ? form.Action : _PostFormAction;
+				m_LoadFromUntrustedPage = m_PostFromUntrustedPage;
+				_RedirectsRemaining = DEFAULT_RYZOM_REDIRECT_LIMIT;
+			}
+
+			// a new load: the <base href> of the page shown does not resolve its urls (the location of a redirect)
+			m_BaseUrl.clear();
+
 			// Set timeout
 			_ConnectingTimeout = ( times.thisFrameMs / 1000.0f ) + _TimeoutValue;
 
@@ -3515,10 +3742,27 @@ namespace NLGUI
 			string finalUrl;
 			bool isLocal = lookupLocalFile (finalUrl, _URL.c_str(), true);
 
+			if (!isLocal && _URL.c_str()[0] == '/')
+			{
+				if (options.webServer.empty())
+				{
+					// Try again later
+					return;
+				}
+				finalUrl = options.webServer + finalUrl;
+			}
+
+			if (!isLocal)
+				finalUrl = upgradeInsecureUrl(finalUrl);
 			_URL = finalUrl;
 
 			CUrlParser uri (_URL);
-			_TrustedDomain = isTrustedDomain(uri.host);
+			_TrustedDomain = isLocal ? isTrustedDomain(uri.host) : isTrustedUrl(uri.scheme, uri.host);
+			if (!_TrustedDomain && !isLocal && isTrustedDomain(uri.host))
+				nlwarning("(%s) WEB: '%s' is a trusted domain but '%s' is not https, the page is not trusted", _Id.c_str(), uri.host.c_str(), _URL.c_str());
+			// every load: a link, form, refresh or redirect of a page that is not trusted is not trusted (a local file
+			// sets its own trust the same way)
+			_TrustedDomain = isTrustedLoad(_TrustedDomain, _URL);
 			_DocumentDomain = uri.host;
 
 			// file is probably from bnp (ingame help)
@@ -3532,8 +3776,6 @@ namespace NLGUI
 				if (_PostNextTime)
 				{
 					buildHTTPPostParams(formfields);
-					// _URL is set from form.Action
-					finalUrl = _URL;
 				}
 				else
 				{
@@ -3555,6 +3797,8 @@ namespace NLGUI
 		// Add text area text
 		uint i;
 
+		// handle() drops a post whose form is gone, and has made the action of the form (or of the button: we only do
+		// POST) the url, with its trust
 		if (_PostFormId >= _Forms.size())
 		{
 			nlwarning("(%s) invalid form index %d, _Forms %d", _Id.c_str(), _PostFormId, _Forms.size());
@@ -3562,13 +3806,6 @@ namespace NLGUI
 		}
 		// Ref the form
 		CForm &form = _Forms[_PostFormId];
-
-		// button can override form action url (and methor, but we only do POST)
-		_URL = _PostFormAction.empty() ? form.Action : _PostFormAction;
-
-		CUrlParser uri(_URL);
-		_TrustedDomain = isTrustedDomain(uri.host);
-		_DocumentDomain = uri.host;
 
 		for (i=0; i<form.Entries.size(); i++)
 		{
@@ -3601,14 +3838,13 @@ namespace NLGUI
 			}
 			else if (form.Entries[i].ComboBox)
 			{
+				// a select with no option, or nothing selected, submits no value (as a browser does)
 				CDBGroupComboBox *cb = form.Entries[i].ComboBox;
-				if (cb)
+				sint32 sel = cb->getSelection();
+				if (sel >= 0 && sel < (sint32)form.Entries[i].SelectValues.size())
 				{
-					if (form.Entries[i].SelectValues.size() > 0)
-					{
-						entryData = form.Entries[i].SelectValues[cb->getSelection()];
-						addEntry = true;
-					}
+					entryData = form.Entries[i].SelectValues[sel];
+					addEntry = true;
 				}
 			}
 			else if (form.Entries[i].SelectBox)
@@ -3623,7 +3859,7 @@ namespace NLGUI
 						if (ig)
 						{
 							CCtrlBaseButton *cb = dynamic_cast<CCtrlBaseButton *>(ig->getCtrl("b"));
-							if (cb && cb->getPushed())
+							if (cb && cb->getPushed() && j < form.Entries[i].SelectValues.size())
 								formfields.add(form.Entries[i].Name, form.Entries[i].SelectValues[j]);
 						}
 					}
@@ -3682,7 +3918,8 @@ namespace NLGUI
 
 		LOG_DL("browse local file '%s'", filename.c_str());
 
-		_TrustedDomain = true;
+		// a file of the game data, not trusted when a page that is not trusted opens it
+		_TrustedDomain = isTrustedLoad(true, filename);
 		_DocumentDomain = "localhost";
 
 		CIFile in;
@@ -3715,11 +3952,13 @@ namespace NLGUI
 		releaseDownloads();
 		updateRefreshButton();
 
-		// Reset the title
+		// The title bar says that the page is on its way. That text is not the title of a page and is not
+		// kept as one (_TitleString): a page that gives no title would leave it in the title bar for good,
+		// and an answer that is not a page puts the title of the page that stays back.
 		if(_TitlePrefix.empty())
-			setTitle (CI18N::get("uiPleaseWait"));
+			setContainerTitle (CI18N::get("uiPleaseWait"));
 		else
-			setTitle (_TitlePrefix + " - " + CI18N::get("uiPleaseWait"));
+			setContainerTitle (_TitlePrefix + " - " + CI18N::get("uiPleaseWait"));
 
 		url = upgradeInsecureUrl(url);
 
@@ -3741,7 +3980,7 @@ namespace NLGUI
 		}
 
 		// https://
-		if (toLowerAscii(url.substr(0, 8)) == "https://")
+		if (startsWithCaseInsensitiveAscii(url, "https://"))
 		{
 			// if supported, use custom SSL context function to load certificates
 			NLWEB::CCurlCertificates::useCertificates(curl);
@@ -3768,7 +4007,7 @@ namespace NLGUI
 		curl_easy_setopt(curl, CURLOPT_USERAGENT, userAgent.c_str());
 
 		// Cookies
-		sendCookies(curl, _DocumentDomain, _TrustedDomain);
+		sendCookies(curl, _DocumentDomain, _TrustedDomain, isTrustedDomain(_DocumentDomain));
 
 		// Referer
 		if (!referer.empty())
@@ -3837,8 +4076,6 @@ namespace NLGUI
 		int NewRunningCurls = 0;
 		curl_multi_perform(MultiCurl, &NewRunningCurls);
 		RunningCurls++;
-
-		_RedirectsRemaining = DEFAULT_RYZOM_REDIRECT_LIMIT;
 	}
 
 	// ***************************************************************************
@@ -3846,27 +4083,30 @@ namespace NLGUI
 	{
 		if (!success)
 		{
-			CUrlParser uri(_CurlWWW->Url);
-
-			// potentially unwanted chars
-			std::string url = _CurlWWW->Url;
-			url = strFindReplaceAll(url, string("<"), string("%3C"));
-			url = strFindReplaceAll(url, string(">"), string("%3E"));
-			url = strFindReplaceAll(url, string("\""), string("%22"));
-			url = strFindReplaceAll(url, string("'"), string("%27"));
+			// The page is rendered with the rights of the url's domain, so everything in it is escaped. It is made from the
+			// page's url, without the parameters that addHTTPGetParams adds to the request, which include the user's web
+			// authentication key: the reload link would put it in the history and in later error pages.
+			CUrlParser uri(_URL);
+			std::string url = CHtmlElement::htmlEscape(_URL);
 
 			std::string err;
 			err = "<html><head><title>cURL error</title></head><body>";
 			err += "<h1>Connection failed with cURL error</h1>";
-			err += error;
-			err += "<hr>(" + uri.scheme + "://" + uri.host + ") <a href=\"" + url + "\">reload</a>";
+			err += CHtmlElement::htmlEscape(error);
+			err += "<hr>(" + CHtmlElement::htmlEscape(uri.scheme + "://" + uri.host) + ") <a href=\"" + url + "\">reload</a>";
 			err += "</body></html>";
 			browseErrorHtml(err);
 			return;
 		}
 
-		// received content from remote
-		std::string content = trim(_CurlWWW->Content);
+		// received content from remote; an image (saved to the cache below) is kept as it came: trim() cuts every byte
+		// >= 0x80 at both ends (char is signed), the 0x89 of a PNG or the 0xFF of a JPEG, and the cached image was broken
+		std::string content = _CurlWWW->Content;
+		{
+			char *type = NULL;
+			if (curl_easy_getinfo(_CurlWWW->Request, CURLINFO_CONTENT_TYPE, &type) != CURLE_OK || type == NULL || std::string(type).find("image/") != 0)
+				content = trim(content);
+		}
 
 		// save HSTS header from all requests regardless of HTTP code
 		if (_CurlWWW->hasHSTSHeader())
@@ -3875,7 +4115,7 @@ namespace NLGUI
 			CStrictTransportSecurity::getInstance()->setFromHeader(uri.host, _CurlWWW->getHSTSHeader());
 		}
 
-		receiveCookies(_CurlWWW->Request, _DocumentDomain, _TrustedDomain);
+		receiveCookies(_CurlWWW->Request, _DocumentDomain, _TrustedDomain, isTrustedDomain(_DocumentDomain));
 
 		long code;
 		curl_easy_getinfo(_CurlWWW->Request, CURLINFO_RESPONSE_CODE, &code);
@@ -3883,7 +4123,8 @@ namespace NLGUI
 
 		if ((code >= 301 && code <= 303) || code == 307 || code == 308)
 		{
-			if (_RedirectsRemaining < 0)
+			// DEFAULT_RYZOM_REDIRECT_LIMIT redirects are followed, the next one is refused
+			if (_RedirectsRemaining <= 0)
 			{
 				browseError(string("Redirect limit reached : " + _URL).c_str());
 				return;
@@ -3901,10 +4142,12 @@ namespace NLGUI
 			LOG_DL("(%s) request (%d) redirected to (len %d) '%s'", _Id.c_str(), _RedirectsRemaining, location.size(), location.c_str());
 			location = getAbsoluteUrl(location);
 
-			_PostNextTime = false;
-			_RedirectsRemaining--;
-
-			doBrowse(location.c_str());
+			// The location has the trust of the request redirected: a server that is not trusted cannot have the client
+			// open a trusted url with the player's credentials. It continues the count of redirects of its navigation,
+			// which doBrowse starts again.
+			sint redirectsRemaining = _RedirectsRemaining - 1;
+			doBrowse(location.c_str(), !_TrustedDomain);
+			_RedirectsRemaining = redirectsRemaining;
 		}
 		else if ( (code < 200 || code >= 300) )
 		{
@@ -3912,28 +4155,38 @@ namespace NLGUI
 			// if server did not send any error back
 			if (content.empty())
 			{
-				content = string("<html><head><title>ERROR</title></head><body><h1>Connection failed</h1><p>HTTP code '" + toString((sint32)code) + "'</p><p>URL '" + _CurlWWW->Url + "'</p></body></html>");
+				// The page is rendered with the rights of the url's domain: the url is escaped, or a query of a link to a
+				// trusted domain that answers an error without a body could add a <lua> element. It is the page's url,
+				// without the parameters that addHTTPGetParams adds, which include the user's web authentication key.
+				content = string("<html><head><title>ERROR</title></head><body><h1>Connection failed</h1><p>HTTP code '" + toString((sint32)code) + "'</p><p>URL '" + CHtmlElement::htmlEscape(_URL) + "'</p></body></html>");
 			}
 		}
 
 		char *ch;
 		std::string contentType;
 		CURLcode res = curl_easy_getinfo(_CurlWWW->Request, CURLINFO_CONTENT_TYPE, &ch);
-		if (res == CURLE_OK && ch != NULL)
+		if (res == CURLE_OK && ch != nullptr)
 		{
 			contentType = ch;
 		}
 
+		// The page can release this download itself while it is rendered: its Lua calling renderHtml() runs
+		// releaseDownloads(), which deletes _CurlWWW. Only the transfer that finished here is cleared below.
+		CCurlWWWData *finished = _CurlWWW;
+
 		htmlDownloadFinished(content, contentType, code);
 
 		// clear curl handler
-		if (MultiCurl)
+		if (_CurlWWW && _CurlWWW == finished)
 		{
-			curl_multi_remove_handle(MultiCurl, _CurlWWW->Request);
-		}
+			if (MultiCurl)
+			{
+				curl_multi_remove_handle(MultiCurl, _CurlWWW->Request);
+			}
 
-		delete _CurlWWW;
-		_CurlWWW = NULL;
+			delete _CurlWWW;
+			_CurlWWW = nullptr;
+		}
 
 		// refresh button uses _CurlWWW. refresh button may stay disabled if
 		// there is no css files to download and page is rendered before _CurlWWW is freed
@@ -3943,15 +4196,20 @@ namespace NLGUI
 	void CGroupHTML::dataDownloadFinished(bool success, const std::string &error, CDataDownload *data)
 	{
 		fclose(data->fp);
+		data->fp = nullptr;
 
 		CUrlParser uri(data->url);
 		if (!uri.host.empty())
 		{
-			receiveCookies(data->data->Request, uri.host, isTrustedDomain(uri.host));
+			// with the trust its request was sent with (startCurlDownload)
+			receiveCookies(data->data->Request, uri.host, _TrustedDomain && isTrustedUrl(uri.scheme, uri.host), isTrustedDomain(uri.host));
 		}
 
 		long code = -1;
 		curl_easy_getinfo(data->data->Request, CURLINFO_RESPONSE_CODE, &code);
+
+		// the callbacks move a downloaded file over the cached one: only a complete download may get there
+		bool downloaded = false;
 
 		LOG_DL("(%s) transfer '%p' completed with http code %d, url (len %d) '%s'", _Id.c_str(), data->data->Request, code, data->url.size(), data->url.c_str());
 		curl_multi_remove_handle(MultiCurl, data->data->Request);
@@ -3977,6 +4235,7 @@ namespace NLGUI
 				{
 					CFile::deleteFile(data->tmpdest);
 				}
+				downloaded = true;
 			}
 			else if ((code >= 301 && code <= 303) || code == 307 || code == 308)
 			{
@@ -3991,11 +4250,13 @@ namespace NLGUI
 							uri.inherit(data->url);
 							location = uri.toString();
 						}
+						// as the url of the download was, and as the location of a page is
+						location = upgradeInsecureUrl(location);
 
 						// clear old request state, and curl easy handle
 						delete data->data;
-						data->data = NULL;
-						data->fp = NULL;
+						data->data = nullptr;
+						data->fp = nullptr;
 						data->url = location;
 						data->redirects++;
 
@@ -4027,17 +4288,17 @@ namespace NLGUI
 				{
 					CFile::deleteFile(data->dest);
 				}
-				// the error page body was written to the temp file, drop it so
-				// finish() does not move it into the cache as if it were an image
-				if (CFile::fileExists(data->tmpdest))
-				{
-					CFile::deleteFile(data->tmpdest);
-				}
 			}
 		}
 		else
 		{
 			nlwarning("DATA download failed '%s', error '%s'", data->url.c_str(), error.c_str());
+		}
+
+		// a transfer that failed (the file is partial) or an error page (404, a redirect that was not followed)
+		if (!downloaded && CFile::fileExists(data->tmpdest))
+		{
+			CFile::deleteFile(data->tmpdest);
 		}
 
 		finishCurlDownload(data);
@@ -4061,12 +4322,15 @@ namespace NLGUI
 			}
 			catch(...) { }
 
-			// create html code with image url inside and do the request again
-			renderHtmlString("<html><head><title>"+_URL+"</title></head><body><img src=\"" + _URL + "\"></body></html>");
+			// create html code with image url inside and do the request again. The url is escaped: a query of the url
+			// could close the attribute and add elements, a <lua> one run with the rights of a trusted domain
+			std::string url = CHtmlElement::htmlEscape(_URL);
+			renderHtmlString("<html><head><title>" + url + "</title></head><body><img src=\"" + url + "\"></body></html>");
 		}
 		else if (_TrustedDomain && type.find("text/lua") == 0)
 		{
-			setTitle(_TitleString);
+			// the page stays, and its title comes back in place of the wait text
+			setContainerTitle(_TitleString);
 
 			_LuaScript = "\nlocal __CURRENT_WINDOW__=\""+this->_Id+"\" \n"+content;
 			CLuaManager::getInstance().executeLuaScript(_LuaScript, true);
@@ -4122,6 +4386,9 @@ namespace NLGUI
 
 		//TGameTime renderStart = CTime::getLocalTime();
 
+		// the page shown from now on, and the trust of its links, forms and refresh
+		m_PageTrusted = _TrustedDomain;
+
 		// clear previous state and page
 		beginBuild();
 		removeContent();
@@ -4173,6 +4440,7 @@ namespace NLGUI
 		if (trim(html).empty())
 		{
 			// clear the page
+			m_PageTrusted = _TrustedDomain;
 			beginBuild();
 
 			// clear previous page and state
@@ -4189,7 +4457,7 @@ namespace NLGUI
 
 			// start new rendering
 			_HtmlDOM = CHtmlElement(CHtmlElement::NONE, "<root>");
-			_CurrentHTMLElement = NULL;
+			_CurrentHTMLElement = nullptr;
 			success = parseHtml(html);
 			if (success)
 			{
@@ -4258,6 +4526,9 @@ namespace NLGUI
 	void CGroupHTML::beginBuild ()
 	{
 		_Browsing = true;
+
+		// a new page: it has no title until it gives one (htmlTITLE)
+		_TitleString.clear();
 	}
 
 	void CGroupHTML::endBuild ()
@@ -4266,11 +4537,12 @@ namespace NLGUI
 		_Browsing = false;
 		updateRefreshButton();
 
-		// check that the title is set, or reset it (in the case the page
-		// does not provide a title)
+		// The page gave no title: the window has its prefix alone, in place of the title of the page
+		// before or of the wait text (setTitle would put the prefix before the prefix).
 		if (_TitleString.empty())
 		{
-			setTitle(_TitlePrefix);
+			_TitleString = _TitlePrefix;
+			setContainerTitle(_TitleString);
 		}
 
 		invalidateCoords();
@@ -4407,17 +4679,21 @@ namespace NLGUI
 	}
 
 	// ***************************************************************************
-	void	CGroupHTML::pushUrlUndoRedo(const std::string &url)
+	void	CGroupHTML::pushUrlUndoRedo(const std::string &url, bool fromUntrustedPage)
 	{
-		// if same url, no op
+		// if same url, no op, but for the way it is opened now
 		if(url==_AskedUrl)
+		{
+			m_AskedUrlFromUntrustedPage = fromUntrustedPage;
 			return;
+		}
 
 		// erase any redo, push undo, set current
 		_BrowseRedo.clear();
 		if(!_AskedUrl.empty())
-			_BrowseUndo.push_back(_AskedUrl);
+			_BrowseUndo.push_back(SHistoryUrl(_AskedUrl, m_AskedUrlFromUntrustedPage));
 		_AskedUrl= url;
+		m_AskedUrlFromUntrustedPage = fromUntrustedPage;
 
 		// limit undo
 		while(_BrowseUndo.size()>MaxUrlUndoRedo)
@@ -4435,16 +4711,17 @@ namespace NLGUI
 
 		// push to redo, pop undo, and set current
 		if (!_AskedUrl.empty())
-			_BrowseRedo.push_front(_AskedUrl);
+			_BrowseRedo.push_front(SHistoryUrl(_AskedUrl, m_AskedUrlFromUntrustedPage));
 
-		_AskedUrl= _BrowseUndo.back();
+		_AskedUrl = _BrowseUndo.back().Url;
+		m_AskedUrlFromUntrustedPage = _BrowseUndo.back().FromUntrustedPage;
 		_BrowseUndo.pop_back();
 
 		// update buttons validation
 		updateUndoRedoButtons();
 
-		// and then browse the undoed url, with no undo/redo
-		doBrowse(_AskedUrl.c_str());
+		// and then browse the undoed url, with no undo/redo, opened as it was the first time
+		doBrowse(_AskedUrl.c_str(), m_AskedUrlFromUntrustedPage);
 	}
 
 	// ***************************************************************************
@@ -4454,15 +4731,16 @@ namespace NLGUI
 			return;
 
 		// push to undo, pop redo, and set current
-		_BrowseUndo.push_back(_AskedUrl);
-		_AskedUrl= _BrowseRedo.front();
+		_BrowseUndo.push_back(SHistoryUrl(_AskedUrl, m_AskedUrlFromUntrustedPage));
+		_AskedUrl = _BrowseRedo.front().Url;
+		m_AskedUrlFromUntrustedPage = _BrowseRedo.front().FromUntrustedPage;
 		_BrowseRedo.pop_front();
 
 		// update buttons validation
 		updateUndoRedoButtons();
 
-		// and then browse the redoed url, with no undo/redo
-		doBrowse(_AskedUrl.c_str());
+		// and then browse the redoed url, with no undo/redo, opened as it was the first time
+		doBrowse(_AskedUrl.c_str(), m_AskedUrlFromUntrustedPage);
 	}
 
 	// ***************************************************************************
@@ -4503,8 +4781,8 @@ namespace NLGUI
 	xmlNodePtr CGroupHTMLInputOffset::serialize( xmlNodePtr parentNode, const char *type ) const
 	{
 		xmlNodePtr node = CInterfaceGroup::serialize( parentNode, type );
-		if( node == NULL )
-			return NULL;
+		if( node == nullptr)
+			return nullptr;
 
 		xmlSetProp( node, BAD_CAST "type", BAD_CAST "html_input_offset" );
 		xmlSetProp( node, BAD_CAST "y_offset", BAD_CAST toString( Offset ).c_str() );
@@ -4592,7 +4870,11 @@ namespace NLGUI
 		CLuaIHM::checkArgType(ls, funcName, 1, LUA_TSTRING);
 		std::string html = ls.toString(1);
 
-		// Always trust domain if rendered from lua
+		// Always trust domain if rendered from lua. The html takes the place of a page still loading, which is stopped:
+		// its answer would come with this trust (the ryzomId cookie taken, its text/lua run), and a form post asked on
+		// the page replaced is dropped.
+		releaseDownloads();
+		_PostNextTime = false;
 		_TrustedDomain = true;
 		renderHtmlString(html);
 
@@ -4767,7 +5049,7 @@ namespace NLGUI
 	bool CGroupHTML::parseHtml(const std::string &htmlString)
 	{
 		CHtmlElement *parsedDOM;
-		if (_CurrentHTMLElement == NULL)
+		if (_CurrentHTMLElement == nullptr)
 		{
 			// parse under <root> element (clean dom)
 			parsedDOM = &_HtmlDOM;
@@ -4784,11 +5066,11 @@ namespace NLGUI
 		parser.getDOM(htmlString, *parsedDOM, _HtmlStyles, links);
 
 		// <link> elements inserted from lua::parseHtml are ignored
-		if (_CurrentHTMLElement == NULL && !links.empty())
+		if (_CurrentHTMLElement == nullptr && !links.empty())
 		{
 			addStylesheetDownload(links);
 		}
-		else if (_CurrentHTMLElement != NULL)
+		else if (_CurrentHTMLElement != nullptr)
 		{
 			// Called from active element (lua)
 			// <style> order is not preserved as document is already being rendered
@@ -4828,7 +5110,7 @@ namespace NLGUI
 				else
 				{
 					// remove link to <root> (html->parent == '<root>') or css selector matching will break
-					it->parent = NULL;
+					it->parent = nullptr;
 					++it;
 				}
 				continue;
@@ -4860,7 +5142,7 @@ namespace NLGUI
 
 		// where fragment should be moved
 		std::list<CHtmlElement>::iterator insertBefore;
-		if (_CurrentHTMLNextSibling == NULL)
+		if (_CurrentHTMLNextSibling == nullptr)
 		{
 			insertBefore = _CurrentHTMLElement->parent->Children.end();
 		} else {
@@ -4871,13 +5153,13 @@ namespace NLGUI
 		_CurrentHTMLElement->parent->Children.splice(insertBefore, src->Children);
 
 		// reindex moved elements
-		CHtmlElement *prev = NULL;
+		CHtmlElement *prev = nullptr;
 		uint childIndex = _CurrentHTMLElement->childIndex;
 		while(currentElement != _CurrentHTMLElement->parent->Children.end())
 		{
 			if (currentElement->Type == CHtmlElement::ELEMENT_NODE)
 			{
-				if (prev != NULL)
+				if (prev != nullptr)
 				{
 					currentElement->parent = _CurrentHTMLElement->parent;
 					currentElement->childIndex = childIndex;
@@ -4986,7 +5268,8 @@ namespace NLGUI
 		if (uri.isAbsolute())
 			return url;
 
-		uri.inherit(_URL);
+		// against the <base href> of the page when it gives one
+		uri.inherit(m_BaseUrl.empty() ? _URL : m_BaseUrl);
 
 		return uri.toString();
 	}
@@ -5424,7 +5707,8 @@ namespace NLGUI
 			string suri = elm.getAttribute("href");
 			if(suri.find("ah:") == 0)
 			{
-				if (_TrustedDomain || suri.find("ah:script:") == 0)
+				// an action handler runs with the client's rights, the script one included: trusted pages only
+				if (_TrustedDomain)
 					_Link.back() = suri;
 			}
 			else
@@ -5455,10 +5739,12 @@ namespace NLGUI
 
 		if (elm.hasNonEmptyAttribute("href"))
 		{
+			// The base resolves the relative urls of the page (getAbsoluteUrl), it does not become the url of the page:
+			// the refresh would load it, with the trust of the url of the page
 			CUrlParser uri(elm.getAttribute("href"));
 			if (uri.isAbsolute())
 			{
-				_URL = uri.toString();
+				m_BaseUrl = uri.toString();
 				_IgnoreBaseUrlTag = true;
 			}
 		}
@@ -5632,7 +5918,7 @@ namespace NLGUI
 			if (!templateName.empty())
 			{
 				string parentId;
-				bool haveParentDiv = getDiv() != NULL;
+				bool haveParentDiv = getDiv() != nullptr;
 				if (haveParentDiv)
 					parentId = getDiv()->getId();
 				else
@@ -5770,9 +6056,13 @@ namespace NLGUI
 
 		if (elm.hasNonEmptyAttribute("size"))
 		{
-			uint fontsize;
-			fromString(elm.getAttribute("size"), fontsize);
-			_Style.Current.FontSize = fontsize;
+			// a size in pixels, within the sizes the font manager renders (an unreadable one leaves the size)
+			std::string size = elm.getAttribute("size");
+			float fontSize;
+			if (fromString(size, fontSize))
+				_Style.Current.FontSize = CCssStyle::clampFontSize(fontSize, size);
+			else
+				nlwarning("(%s) <font size=\"%s\"> is not a number, ignored", _Id.c_str(), size.c_str());
 		}
 	}
 
@@ -5838,7 +6128,7 @@ namespace NLGUI
 	// ***************************************************************************
 	void CGroupHTML::htmlHR(const CHtmlElement &elm)
 	{
-		CInterfaceGroup *sep = CWidgetManager::getInstance()->getParser()->createGroupInstance("html_hr", "", NULL, 0);
+		CInterfaceGroup *sep = CWidgetManager::getInstance()->getParser()->createGroupInstance("html_hr", "", nullptr, 0);
 		if (sep)
 		{
 			CViewBitmap *bitmap = dynamic_cast<CViewBitmap*>(sep->getView("hr"));
@@ -5961,11 +6251,18 @@ namespace NLGUI
 		// read general property
 		string id = elm.getAttribute("id");
 
-		// Widget template name (old)
-		string templateName = elm.getAttribute("z_btn_tmpl");
-		// Input name is the new
-		if (elm.hasNonEmptyAttribute("z_input_tmpl"))
-			templateName = elm.getAttribute("z_input_tmpl");
+		// The page names the template of the widget, as a div of the class ryzom-ui-grouptemplate does: only a
+		// page of a trusted domain may. A template is interface XML with actions of its own, and the name of
+		// the input goes into it as a parameter. Another page gets the default widget of this browser.
+		string templateName;
+		if (_TrustedDomain)
+		{
+			// Widget template name (old)
+			templateName = elm.getAttribute("z_btn_tmpl");
+			// Input name is the new
+			if (elm.hasNonEmptyAttribute("z_input_tmpl"))
+				templateName = elm.getAttribute("z_input_tmpl");
+		}
 
 		// Widget minimal width
 		uint32 minWidth = 0;
@@ -5998,6 +6295,10 @@ namespace NLGUI
 				formId = _Forms.back().id;
 			}
 
+			// as the action of a form (htmlFORM) and of a <button> (htmlBUTTON)
+			if (!formAction.empty())
+				formAction = getAbsoluteUrl(formAction);
+
 			insertFormImageButton(name, tooltip, src, over, formId, formAction, minWidth, templateName);
 		}
 		else if (type == "button" || type == "submit")
@@ -6010,6 +6311,10 @@ namespace NLGUI
 			if (formId.empty() && _FormOpen) {
 				formId = _Forms.back().id;
 			}
+
+			// as the action of a form (htmlFORM) and of a <button> (htmlBUTTON)
+			if (!formAction.empty())
+				formAction = getAbsoluteUrl(formAction);
 
 			insertFormTextButton(name, tooltip, value, formId, formAction, minWidth, templateName);
 		}
@@ -6088,7 +6393,7 @@ namespace NLGUI
 					bool notfound = true;
 					for (uint i=0; i<form.Entries.size(); i++)
 					{
-						if (form.Entries[i].Name == name && form.Entries[i].Checkbox != NULL && form.Entries[i].Checkbox->getType() == CCtrlButton::RadioButton)
+						if (form.Entries[i].Name == name && form.Entries[i].Checkbox != nullptr && form.Entries[i].Checkbox->getType() == CCtrlButton::RadioButton)
 						{
 							checkbox->initRBRefFromRadioButton(form.Entries[i].Checkbox);
 							notfound = false;
@@ -6281,45 +6586,48 @@ namespace NLGUI
 	void CGroupHTML::htmlOBJECT(const CHtmlElement &elm)
 	{
 		_ObjectType = elm.getAttribute("type");
+#if RYZOM_WEB_BNP_DOWNLOAD
 		_ObjectData = elm.getAttribute("data");
 		_ObjectMD5Sum = elm.getAttribute("id");
 		_ObjectAction = elm.getAttribute("standby");
+#else
+		if (_ObjectType == "application/ryzom-data")
+			nlwarning("The page '%s' asks for the bnp download '%s' (<object type=\"application/ryzom-data\">), which is no "
+			    "longer supported: this client is built without RYZOM_WEB_BNP_DOWNLOAD", _URL.c_str(), elm.getAttribute("data").c_str());
+#endif
+		_ObjectScript.clear();
 		_Object = true;
 	}
 
 	void CGroupHTML::htmlOBJECTend(const CHtmlElement &elm)
 	{
+		// The text after the object is shown, whatever the page's trust. The end of an object on an untrusted page left
+		// this set until the next page, and the text that followed went into the script of the next trusted page's
+		// object, run with trusted rights.
+		_Object = false;
 
-
-		if (_ObjectType=="application/ryzom-data")
+		if (_ObjectType=="application/ryzom-tutorial" || _ObjectType=="application/ryzom-script")
 		{
-			if (!_TrustedDomain)
-				return;
-
+			// The text is a script for the game's Lua: only a trusted page may run one, and it goes as a string
+			// argument rather than as source text, so nothing in it needs escaping.
+			if (_TrustedDomain)
+				CLuaManager::getInstance().callMethod("game", _ObjectType=="application/ryzom-tutorial" ? "executeTutorial" : "executeRyzomScript", _ObjectScript);
+			else
+				nlwarning("The page '%s' has an <object type=\"%s\">, which only a trusted page may run", _URL.c_str(), _ObjectType.c_str());
+		}
+#if RYZOM_WEB_BNP_DOWNLOAD
+		else if (_TrustedDomain && _ObjectType=="application/ryzom-data")
+		{
 			if (!_ObjectData.empty())
 			{
 				if (addBnpDownload(_ObjectData, _ObjectAction, _ObjectScript, _ObjectMD5Sum))
 				{
 					CLuaManager::getInstance().executeLuaScript("\nlocal __ALLREADYDL__=true\n"+_ObjectScript, true);
 				}
-				_ObjectScript.clear();
 			}
 		}
-		else if (_ObjectType=="application/ryzom-tutorial")
-		{
-			while(strFindReplace(_ObjectScript, "[", "〈"));
-			while(strFindReplace(_ObjectScript, "]", "〉"));
-			CLuaManager::getInstance().executeLuaScript("\ngame:executeTutorial([["+_ObjectScript+"]])\n", true);
-			_ObjectScript.clear();
-		}
-		else if (_ObjectType=="application/ryzom-script")
-		{
-			while(strFindReplace(_ObjectScript, "[", "〈"));
-			while(strFindReplace(_ObjectScript, "]", "〉"));
-			CLuaManager::getInstance().executeLuaScript("\ngame:executeRyzomScript([["+_ObjectScript+"]])\n", true);
-			_ObjectScript.clear();
-		}
-		_Object = false;
+#endif
+		_ObjectScript.clear();
 	}
 
 	// ***************************************************************************
@@ -6351,64 +6659,85 @@ namespace NLGUI
 	{
 		_SelectOption = true;
 		_SelectOptionStr.clear();
+		m_OptionForm = -1;
+		m_OptionEntry = -1;
 
 		// Got one form ?
 		if (_Forms.empty() || _Forms.back().Entries.empty())
 			return;
 
-		_Forms.back().Entries.back().SelectValues.push_back(elm.getAttribute("value"));
+		// The option belongs to the select the form has last, and only to a select (the options of a <datalist> have no
+		// control to go in): </option> acts on that entry, as a control inside the option adds an entry of its own
+		CForm::CEntry &entry = _Forms.back().Entries.back();
+		if (!entry.ComboBox && !entry.SelectBox)
+			return;
+		m_OptionForm = (sint32)_Forms.size() - 1;
+		m_OptionEntry = (sint32)_Forms.back().Entries.size() - 1;
+
+		entry.SelectValues.push_back(elm.getAttribute("value"));
 
 		if (elm.hasAttribute("selected"))
-			_Forms.back().Entries.back().InitialSelection = (sint)_Forms.back().Entries.back().SelectValues.size() - 1;
+			entry.InitialSelection = (sint)entry.SelectValues.size() - 1;
 
 		if (elm.hasAttribute("disabled"))
-			_Forms.back().Entries.back().sbOptionDisabled = (sint)_Forms.back().Entries.back().SelectValues.size() - 1;
+			entry.sbOptionDisabled = (sint)entry.SelectValues.size() - 1;
 	}
 
 	void CGroupHTML::htmlOPTIONend(const CHtmlElement &elm)
 	{
-		if (_Forms.empty() || _Forms.back().Entries.empty())
+		_SelectOption = false;
+
+		// the entry of the select that <option> gave a value to (htmlOPTION)
+		sint32 formIndex = m_OptionForm;
+		sint32 entryIndex = m_OptionEntry;
+		m_OptionForm = -1;
+		m_OptionEntry = -1;
+		if (formIndex < 0 || formIndex >= (sint32)_Forms.size() || entryIndex < 0 || entryIndex >= (sint32)_Forms[formIndex].Entries.size())
+			return;
+
+		CForm::CEntry &entry = _Forms[formIndex].Entries[entryIndex];
+		if (entry.SelectValues.empty())
 			return;
 
 		// use option text as value
 		if (!elm.hasAttribute("value"))
 		{
-			_Forms.back().Entries.back().SelectValues.back() = _SelectOptionStr;
+			entry.SelectValues.back() = _SelectOptionStr;
 		}
 
 		// insert the parsed text into the select control
-		CDBGroupComboBox *cb = _Forms.back().Entries.back().ComboBox;
+		CDBGroupComboBox *cb = entry.ComboBox;
 		if (cb)
 		{
 			uint lineIndex = cb->getNumTexts();
 			cb->addText(_SelectOptionStr);
-			if (_Forms.back().Entries.back().sbOptionDisabled == lineIndex)
+			if (entry.sbOptionDisabled == (sint)lineIndex)
 			{
 				cb->setGrayed(lineIndex, true);
 			}
 		}
 		else
 		{
-			CGroupMenu *sb = _Forms.back().Entries.back().SelectBox;
+			CGroupMenu *sb = entry.SelectBox;
 			if (sb)
 			{
 				uint lineIndex = sb->getNumLine();
 				sb->addLine(_SelectOptionStr, "", "");
 
-				if (_Forms.back().Entries.back().sbOptionDisabled == lineIndex)
+				if (entry.sbOptionDisabled == (sint)lineIndex)
 				{
 					sb->setGrayedLine(lineIndex, true);
 				}
 				else
 				{
 					// create option line checkbox, CGroupMenu is taking ownership of the checbox
-					CInterfaceGroup *ig = CWidgetManager::getInstance()->getParser()->createGroupInstance("menu_checkbox", "", NULL, 0);
+					CInterfaceGroup *ig = CWidgetManager::getInstance()->getParser()->createGroupInstance("menu_checkbox", "", nullptr, 0);
 					if (ig)
 					{
 						CCtrlButton *cb = dynamic_cast<CCtrlButton *>(ig->getCtrl("b"));
 						if (cb)
 						{
-							if (_Forms.back().Entries.back().sbMultiple)
+							if (entry.sbMultiple)
 							{
 								cb->setType(CCtrlButton::ToggleButton);
 								cb->setTexture(DefaultCheckBoxBitmapNormal);
@@ -6422,13 +6751,13 @@ namespace NLGUI
 								cb->setTexturePushed(DefaultRadioButtonBitmapPushed);
 								cb->setTextureOver(DefaultRadioButtonBitmapOver);
 
-								if (_Forms.back().Entries.back().sbRBRef == NULL)
-									_Forms.back().Entries.back().sbRBRef = cb;
+								if (entry.sbRBRef == nullptr)
+									entry.sbRBRef = cb;
 
-								cb->initRBRefFromRadioButton(_Forms.back().Entries.back().sbRBRef);
+								cb->initRBRefFromRadioButton(entry.sbRBRef);
 							}
 
-							cb->setPushed(_Forms.back().Entries.back().InitialSelection == lineIndex);
+							cb->setPushed(entry.InitialSelection == (sint)lineIndex);
 							sb->setUserGroupLeft(lineIndex, ig);
 						}
 						else
@@ -6716,7 +7045,7 @@ namespace NLGUI
 		_Tables.push_back(table);
 
 		// Add a cell pointer
-		_Cells.push_back(NULL);
+		_Cells.push_back(nullptr);
 		_TR.push_back(false);
 		_Indent.push_back(0);
 	}
@@ -6783,8 +7112,8 @@ namespace NLGUI
 		_Cells.back()->VAlign = _CellParams.back().VAlign;
 		_Cells.back()->LeftMargin = _CellParams.back().LeftMargin;
 		_Cells.back()->NoWrap = _CellParams.back().NoWrap;
-		_Cells.back()->ColSpan = std::max(1, _Cells.back()->ColSpan);
-		_Cells.back()->RowSpan = std::max(1, _Cells.back()->RowSpan);
+		_Cells.back()->ColSpan = CGroupCell::limitSpan(_Cells.back()->ColSpan, CGroupCell::MaxColSpan, "colspan");
+		_Cells.back()->RowSpan = CGroupCell::limitSpan(_Cells.back()->RowSpan, CGroupCell::MaxRowSpan, "rowspan");
 		_Cells.back()->Height = _CellParams.back().Height;
 
 		float temp;
@@ -6808,11 +7137,24 @@ namespace NLGUI
 
 		_Cells.back()->NewLine = getTR();
 
+		// The grid of <table border> is drawn in the border colours of the table (its bordercolor attribute or
+		// the default grey, or its own CSS border colour), side by side. Without that grid a border the cell
+		// sets through CSS takes the text colour unless the CSS gives one.
 		CSSRect<CSSBorder> border;
-		border.Top.set(   table->CellBorder ? 1 : 0, CSS_LINE_STYLE_INSET, _Style.Current.TextColor);
-		border.Right.set( table->CellBorder ? 1 : 0, CSS_LINE_STYLE_INSET, _Style.Current.TextColor);
-		border.Bottom.set(table->CellBorder ? 1 : 0, CSS_LINE_STYLE_INSET, _Style.Current.TextColor);
-		border.Left.set(  table->CellBorder ? 1 : 0, CSS_LINE_STYLE_INSET, _Style.Current.TextColor);
+		if (table->CellBorder)
+		{
+			border.Top.set(1, CSS_LINE_STYLE_INSET, table->Border->getTopColor());
+			border.Right.set(1, CSS_LINE_STYLE_INSET, table->Border->getRightColor());
+			border.Bottom.set(1, CSS_LINE_STYLE_INSET, table->Border->getBottomColor());
+			border.Left.set(1, CSS_LINE_STYLE_INSET, table->Border->getLeftColor());
+		}
+		else
+		{
+			border.Top.set(0, CSS_LINE_STYLE_INSET, _Style.Current.TextColor);
+			border.Right.set(0, CSS_LINE_STYLE_INSET, _Style.Current.TextColor);
+			border.Bottom.set(0, CSS_LINE_STYLE_INSET, _Style.Current.TextColor);
+			border.Left.set(0, CSS_LINE_STYLE_INSET, _Style.Current.TextColor);
+		}
 
 		if (_Style.hasStyle("border-top-width"))	border.Top.Width = _Style.Current.Border.Top.Width;
 		if (_Style.hasStyle("border-right-width"))	border.Right.Width = _Style.Current.Border.Right.Width;
@@ -6869,7 +7211,7 @@ namespace NLGUI
 
 		popIfNotEmpty(_CellParams);
 		if (!_Cells.empty())
-			_Cells.back() = NULL;
+			_Cells.back() = nullptr;
 	}
 
 	// ***************************************************************************
@@ -6884,8 +7226,8 @@ namespace NLGUI
 		// read general property
 		string templateName;
 
-		// Widget template name
-		if (elm.hasNonEmptyAttribute("z_input_tmpl"))
+		// Widget template name: only from a page of a trusted domain (see htmlINPUT)
+		if (_TrustedDomain && elm.hasNonEmptyAttribute("z_input_tmpl"))
 			templateName = elm.getAttribute("z_input_tmpl");
 
 		// Get the string name

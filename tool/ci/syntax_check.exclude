@@ -1,0 +1,21 @@
+# Files skipped by tool/ci/syntax_check.py: one shell glob per line, relative to the repository
+# root, * also matches /. Keep every entry justified; the goal is a short list.
+
+# Deliberately not XML: the first line is "#error deprecated" so nothing can include them.
+ryzom/server/src/patchman_service/re_module_itf.xml
+ryzom/server/src/patchman_service/rr_module_itf.xml
+
+# Primitive class fragments meant to be pasted into world_editor_classes.xml; no root element.
+ryzom/tools/leveldesign/world_editor/world_editor_plugin/world_editor_scriptPLAYER.xml
+ryzom/tools/leveldesign/world_editor/world_editor_shard_monitor_plugin/world_editor_shard_monitor_plugin.xml
+
+# Parser test fixtures with intentionally unusual markup.
+nel/tools/htmlcss_test/tests/*
+
+# The generator templates of the build_gamedata pipeline hold %PreGen...% placeholders, they are not Python
+# until a generator fills them in.
+nel/tools/build_gamedata/generators/*_template/*
+nel/tools/build_gamedata/generators/max_exporter_scripts/*
+
+# Atys trees carried on the merge branches: the CakePHP 1.x translation tool is PHP 5 only.
+web/public_php/webtt/*

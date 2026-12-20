@@ -3,7 +3,7 @@
 //
 // This source file has been modified by the following contributors:
 // Copyright (C) 2013  Laszlo KIS-ADAM (dfighter) <dfighter1985@gmail.com>
-// Copyright (C) 2019-2020  Jan BOON (Kaetemi) <jan.boon@kaetemi.be>
+// Copyright (C) 2019-2021  Jan BOON (Kaetemi) <jan.boon@kaetemi.be>
 //
 // This program is free software: you can redistribute it and/or modify
 // it under the terms of the GNU Affero General Public License as
@@ -31,6 +31,13 @@
 #include "nel/gui/html_parser.h"
 #include "nel/gui/css_style.h"
 #include "nel/gui/css_background_renderer.h"
+
+// The bnp download of trusted web pages (<object type="application/ryzom-data">, installed in user/) is unmaintained
+// and no longer supported, and no web app uses it. The Lua addSearchPathUser stays (the Scene Editor uses it).
+// Set it to 1 here, or define it for nel and the client alike, to build it: it changes the layout of CGroupHTML.
+#ifndef RYZOM_WEB_BNP_DOWNLOAD
+#define RYZOM_WEB_BNP_DOWNLOAD 0
+#endif
 
 // forward declaration
 typedef void CURLM;
@@ -85,13 +92,33 @@ namespace NLGUI
 			/// Language code of the browser( e.g.: en, hu )
 			std::string languageCode;
 			/// List of domains the widget can consider secure.
-			std::vector< std::string > trustedDomains;
+			std::vector<std::string> trustedDomains;
+			/// A trusted domain is only trusted when the page came over https (a trusted page runs Lua and
+			/// receives the player's web auth key, so a plain http page must not be trusted)
+			bool trustedHttpsOnly;
+			/// Web server
+			std::string webServer;
+			std::string webServerDomain;
 			/// Maximum concurrent MultiCurl connections per CGroupHTML instance
 			sint32 curlMaxConnections;
+			/// Largest width or height of a downloaded image or a data: URL image, in pixels (0 or a larger value than
+			/// NLMISC::MAX_BITMAP_SIZE for that size): a larger one, or one that cannot be read, is not shown
+			uint32 imageMaxSize;
+			/// Largest data: URL, in bytes (0 for no limit)
+			uint32 dataUrlMaxBytes;
+			/// Largest download of an image or a texture, of a page, and of a stylesheet, in bytes (0 for no limit): the
+			/// transfer of a larger one is cancelled
+			uint32 imageMaxBytes;
+			uint32 pageMaxBytes;
+			uint32 stylesheetMaxBytes;
 
-			SWebOptions(): curlMaxConnections(5)
+			SWebOptions(): trustedHttpsOnly(true), curlMaxConnections(5), imageMaxSize(4096), dataUrlMaxBytes(4 * 1024 * 1024),
+				imageMaxBytes(16 * 1024 * 1024), pageMaxBytes(8 * 1024 * 1024), stylesheetMaxBytes(1024 * 1024)
 			{
 			}
+
+			/// imageMaxSize within 1..NLMISC::MAX_BITMAP_SIZE
+			uint32 getImageMaxSize() const;
 		};
 
 		static SWebOptions options;
@@ -102,21 +129,28 @@ namespace NLGUI
 
 		// Constructor
 		CGroupHTML(const TCtorParam &param);
-		~CGroupHTML();
+		~CGroupHTML() NL_OVERRIDE;
 
-		std::string getProperty( const std::string &name ) const;
-		void setProperty( const std::string &name, const std::string &value );
-		xmlNodePtr serialize( xmlNodePtr parentNode, const char *type ) const;
+		std::string getProperty( const std::string &name ) const NL_OVERRIDE;
+		void setProperty( const std::string &name, const std::string &value ) NL_OVERRIDE;
+		xmlNodePtr serialize( xmlNodePtr parentNode, const char *type ) const NL_OVERRIDE;
 
 		// CInterfaceGroup Interface
-		virtual bool parse (xmlNodePtr cur, CInterfaceGroup *parentGroup);
-		virtual void draw ();
+		virtual bool parse (xmlNodePtr cur, CInterfaceGroup *parentGroup) NL_OVERRIDE;
+		virtual void draw () NL_OVERRIDE;
 
 		// Events
-		virtual bool handleEvent (const NLGUI::CEventDescriptor& eventDesc);
+		virtual bool handleEvent (const NLGUI::CEventDescriptor& eventDesc) NL_OVERRIDE;
 
 		// Browse
 		virtual void browse (const char *url);
+
+		// Browse a link of the page a CGroupHTML shows (its <a>, an image or a text button): the load takes the trust
+		// that page was rendered with (isPageTrusted), see m_LoadFromUntrustedPage
+		void browseFromPage(const char *url, bool pageTrusted);
+
+		// The page shown was rendered trusted: its Lua ran, and its links, forms and refresh are trusted navigations
+		bool isPageTrusted() const { return m_PageTrusted; }
 
 		// load css from local file and insert into active stylesheet collection
 		void parseStylesheetFile(const std::string &fname);
@@ -139,7 +173,7 @@ namespace NLGUI
 		bool isBrowsing();
 
 		// Update coords
-		void updateCoords();
+		void updateCoords() NL_OVERRIDE;
 
 		// New paragraph
 		void newParagraph(uint beginSpace);
@@ -152,6 +186,8 @@ namespace NLGUI
 		ICurlDownloadCB *addTextureDownload(const std::string &url, sint32 &texId, CViewBase *view);
 		void removeImageDownload(ICurlDownloadCB *handle, CViewBase *img);
 		std::string localImageName(const std::string &url);
+		/// A file of the download cache (images, textures, stylesheets): it is not trusted, see SWebOptions::imageMaxSize
+		static bool isCacheFile(const std::string &path);
 
 		// Timeout
 		void	setTimeout(float tm) {_TimeoutValue= std::max(0.f, tm);}
@@ -362,7 +398,7 @@ namespace NLGUI
 		std::string getTitle() const;
 		void setContainerTitle (const std::string &title);
 
-		// Lookup a url in local file system
+		// Look a page's url or image name up by its file name in the search paths, whose files are the only local ones
 		bool lookupLocalFile (std::string &result, const char *url, bool isUrl);
 
 		// Delete page content and prepare next page
@@ -407,6 +443,25 @@ namespace NLGUI
 
 		// Current DOMAIN
 		bool			_TrustedDomain;
+
+		// The trust the page shown was rendered with (_TrustedDomain then): a load started after it changes
+		// _TrustedDomain while the page and its links stay
+		bool			m_PageTrusted;
+
+		// A page that is not trusted started the last load asked (doBrowse, submitForm): its link, its form, its
+		// refresh, or a redirect answered to a request that was not trusted. That load is not trusted even when its
+		// url is in a trusted domain: such a page cannot have the client send the player's credentials (the parameters
+		// of addHTTPGetParams and addHTTPPostParams, the ryzomId cookie) to a trusted url of its choice, nor run the
+		// Lua of the answer. The refresh button, back and forward load the url so again.
+		bool			m_LoadFromUntrustedPage;
+		// browse() is called by browseFromPage for a page that is not trusted (browse is virtual)
+		bool			m_BrowseFromUntrustedPage;
+		// the form post asked (_PostNextTime) is one of a page that is not trusted: m_LoadFromUntrustedPage once the
+		// post starts
+		bool			m_PostFromUntrustedPage;
+		// the <base href> of the page: the relative urls of the page resolve against it, but it is not the url of the
+		// page (_URL), which the refresh loads
+		std::string		m_BaseUrl;
 
 		// Title prefix
 		std::string		_TitlePrefix;
@@ -612,7 +667,7 @@ namespace NLGUI
 		inline CInterfaceGroup *getDiv() const
 		{
 			if (_Divs.empty())
-				return NULL;
+				return nullptr;
 			return _Divs.back();
 		}
 
@@ -621,7 +676,7 @@ namespace NLGUI
 		inline CGroupTable *getTable() const
 		{
 			if (_Tables.empty())
-				return NULL;
+				return nullptr;
 			return _Tables.back();
 		}
 
@@ -647,11 +702,11 @@ namespace NLGUI
 			public:
 				CEntry ()
 				{
-					TextArea = NULL;
-					Checkbox = NULL;
-					ComboBox = NULL;
-					SelectBox = NULL;
-					sbRBRef = NULL;
+					TextArea = nullptr;
+					Checkbox = nullptr;
+					ComboBox = nullptr;
+					SelectBox = nullptr;
+					sbRBRef = nullptr;
 					sbMultiple = false;
 					sbOptionDisabled = -1;
 					InitialSelection = 0;
@@ -771,12 +826,17 @@ namespace NLGUI
 		// current mode is in select option
 		bool			_SelectOption;
 		std::string		_SelectOptionStr;
+		// the form (_Forms index) and its entry, a select, that the <option> being parsed gave a value to; -1 when none
+		sint32			m_OptionForm;
+		sint32			m_OptionEntry;
 
 		// Current node is a object
 		std::string		_ObjectType;
+#if RYZOM_WEB_BNP_DOWNLOAD
 		std::string		_ObjectData;
 		std::string		_ObjectMD5Sum;
 		std::string		_ObjectAction;
+#endif
 		std::string		_TextAreaScript;
 
 		// Get last char
@@ -808,10 +868,26 @@ namespace NLGUI
 		std::string		_BrowseRefreshButton;
 		// _BrowseUrl is different from _URL, in that _URL may change in handle()
 		std::string		_AskedUrl;
-		std::deque<std::string>		_BrowseUndo;
-		std::deque<std::string>		_BrowseRedo;
-		void	pushUrlUndoRedo(const std::string &url);
-		void	doBrowse(const char *url, bool force = false);
+		bool			m_AskedUrlFromUntrustedPage;
+		// a url of the history, and whether a page that is not trusted opened it (m_LoadFromUntrustedPage): back and
+		// forward open it so again
+		struct SHistoryUrl
+		{
+			SHistoryUrl(const std::string &url, bool fromUntrustedPage)
+				: Url(url)
+				, FromUntrustedPage(fromUntrustedPage)
+			{
+			}
+			std::string Url;
+			bool FromUntrustedPage;
+		};
+		std::deque<SHistoryUrl>		_BrowseUndo;
+		std::deque<SHistoryUrl>		_BrowseRedo;
+		void	pushUrlUndoRedo(const std::string &url, bool fromUntrustedPage);
+		// fromUntrustedPage: a page that is not trusted starts the load (m_LoadFromUntrustedPage)
+		void	doBrowse(const char *url, bool fromUntrustedPage, bool force = false);
+		// _TrustedDomain of a load whose url is trusted (trustedUrl): not when a page that is not trusted started it
+		bool	isTrustedLoad(bool trustedUrl, const std::string &url);
 		void	doBrowseAnchor(const std::string &anchor);
 		void	updateUndoRedoButtons();
 		void	updateRefreshButton();
@@ -846,13 +922,18 @@ namespace NLGUI
 		class CDataDownload : public ICurlDownloadCB
 		{
 		public:
-			CDataDownload(const std::string &u, const std::string &d)
-				: ICurlDownloadCB(u), data(NULL), fp(NULL), dest(d), redirects(0), ConnectionTimeout(60)
+			CDataDownload(const std::string &u, const std::string &d, uint32 byteLimit = 0)
+				: ICurlDownloadCB(u), data(nullptr)
+		        , fp(nullptr)
+		        , dest(d), redirects(0), ConnectionTimeout(60), maxBytes(byteLimit), receivedBytes(0)
 			{}
-			virtual ~CDataDownload();
+			virtual ~CDataDownload() NL_OVERRIDE;
 
 			/// called when the download is dropped without calling finish(), so back-references can be cleared
 			virtual void abortDownload() {}
+
+			/// the curl write function of the downloads: it writes to fp, and cancels a transfer larger than maxBytes
+			static size_t writeData(char *buffer, size_t size, size_t nmemb, void *download);
 
 		public:
 			CCurlWWWData *data;
@@ -861,13 +942,16 @@ namespace NLGUI
 			uint32 redirects;
 			FILE *fp;
 			uint32 ConnectionTimeout;
+			/// the largest file accepted, 0 for no limit (see SWebOptions), and the bytes written so far
+			uint32 maxBytes;
+			uint32 receivedBytes;
 		};
 
 		class StylesheetDownloadCB : public CDataDownload
 		{
 		public:
 			StylesheetDownloadCB(const std::string &url, const std::string &dest, CGroupHTML *parent)
-				: CDataDownload(url, dest), Parent(parent)
+				: CDataDownload(url, dest, options.stylesheetMaxBytes), Parent(parent)
 			{}
 
 			virtual void finish() NL_OVERRIDE;
@@ -885,14 +969,14 @@ namespace NLGUI
 				: Image(img), Style(style), Type(type)
 				{}
 
-				// weak reference: the view can be destroyed (page re-render) while the download is still pending
+				/// a weak reference: the view can be deleted (the page is rendered again) while the download is pending
 				NLMISC::CRefPtr<CViewBase> Image;
 				CStyleParams Style;
 				TImageType Type;
 			};
 
 			ImageDownloadCB(const std::string &url, const std::string &dest, CViewBase *img, const CStyleParams &style, TImageType type, CGroupHTML *parent)
-			: CDataDownload(url, dest), Parent(parent)
+			: CDataDownload(url, dest, options.imageMaxBytes), Parent(parent)
 			{
 				addImage(img, style, type);
 			}
@@ -914,7 +998,7 @@ namespace NLGUI
 		{
 		public:
 			TextureDownloadCB(const std::string &url, const std::string &dest, sint32 texId, CViewBase *view)
-			: CDataDownload(url, dest)
+			: CDataDownload(url, dest, options.imageMaxBytes)
 			{
 				addTexture(texId, view);
 			}
@@ -926,10 +1010,11 @@ namespace NLGUI
 			}
 
 		private:
-			// weak references: views can be destroyed while the download is still pending
+			/// weak references: the views can be deleted while the download is pending
 			std::vector<std::pair<sint32, NLMISC::CRefPtr<CViewBase> > > TextureIds;
 		};
 
+#if RYZOM_WEB_BNP_DOWNLOAD
 		class BnpDownloadCB : public CDataDownload
 		{
 		public:
@@ -944,6 +1029,7 @@ namespace NLGUI
 			std::string m_md5sum;
 			std::string m_lua;
 		};
+#endif
 
 		std::list<CDataDownload*> Curls;
 		CURLM *MultiCurl;
@@ -958,17 +1044,24 @@ namespace NLGUI
 		std::string getAbsoluteUrl(const std::string &url);
 
 		bool isTrustedDomain(const std::string &domain);
+		// trusted domain and, when trustedHttpsOnly is set, an https url
+		bool isTrustedUrl(const std::string &scheme, const std::string &domain);
+		// url with https where the client knows it must be: an HSTS host, or a trusted domain when trustedHttpsOnly is set
+		std::string upgradeInsecureUrl(const std::string &url);
 		void setImage(CViewBase *view, const std::string &file, const TImageType type);
 		void setImageSize(CViewBase *view, const CStyleParams &style = CStyleParams());
 
 		void setTextButtonStyle(CCtrlTextButton *ctrlButton, const CStyleParams &style);
 		void setTextStyle(CViewText *pVT, const CStyleParams &style);
 
+#if RYZOM_WEB_BNP_DOWNLOAD
 		// BnpDownload system
 		void initBnpDownload();
 		void checkBnpDownload();
 		bool addBnpDownload(std::string url, const std::string &action, const std::string &script, const std::string &md5sum);
+		/// user/ and the file name the url ends with, empty when that is not a plain file name
 		std::string localBnpName(const std::string &url);
+#endif
 
 		// add css file from <link href=".." rel="stylesheet"> to download queue
 		void addStylesheetDownload(std::vector<CHtmlParser::StyleLink> links);
@@ -1095,8 +1188,8 @@ namespace NLGUI
 
 		sint32 Offset;
 		CGroupHTMLInputOffset(const TCtorParam &param);
-		xmlNodePtr serialize( xmlNodePtr parentNode, const char *type ) const;
-		virtual bool parse (xmlNodePtr cur, CInterfaceGroup *parentGroup);
+		xmlNodePtr serialize( xmlNodePtr parentNode, const char *type ) const NL_OVERRIDE;
+		virtual bool parse (xmlNodePtr cur, CInterfaceGroup *parentGroup) NL_OVERRIDE;
 	};
 }
 

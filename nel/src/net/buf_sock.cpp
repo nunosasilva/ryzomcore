@@ -2,7 +2,7 @@
 // Copyright (C) 2010  Winch Gate Property Limited
 //
 // This source file has been modified by the following contributors:
-// Copyright (C) 2014  Jan BOON (Kaetemi) <jan.boon@kaetemi.be>
+// Copyright (C) 2014-2023  Jan BOON (Kaetemi) <jan.boon@kaetemi.be>
 //
 // This program is free software: you can redistribute it and/or modify
 // it under the terms of the GNU Affero General Public License as
@@ -63,7 +63,7 @@ CBufSock::CBufSock( CTcpSock *sock ) :
 {
 	nlnettrace( "CBufSock::CBufSock" ); // don't define a global object
 
-	if ( Sock == NULL )
+	if ( Sock == nullptr)
 	  {
 		Sock = new CTcpSock();
 	  }
@@ -88,7 +88,7 @@ CBufSock::~CBufSock()
 
 	// destroy the structur to be sure that other people will not access to this anymore
 	AuthorizedCallback.clear();
-	Sock = NULL;
+	Sock = nullptr;
 	_KnowConnected = false;
 	_LastFlushTime = 0;
 	_TriggerTime = 0;
@@ -152,7 +152,7 @@ bool CBufSock::flush( uint *nbBytesRemaining )
 	do
 	{
 		// Process each element in the send queue
-		uint8 *tmpbuffer = NULL;
+		uint8 *tmpbuffer = nullptr;
 		uint32 size = 0;
 		if (! SendFifo.empty())
 		{
@@ -319,16 +319,17 @@ bool CBufSock::update()
 }
 
 
+
 /*
  * Connects to the specified addr; set connectedstate to true if no connection advertising is needed
  * Precond: not connected
  */
-void CBufSock::connect( const CInetAddress& addr, bool nodelay, bool connectedstate )
+void CBufSock::connect( const CInetHost& addrs, bool nodelay, bool connectedstate )
 {
 	nlassert (this != InvalidSockId);	// invalid bufsock
 	nlassert( ! Sock->connected() );
 
-	Sock->connect( addr );
+	Sock->connect( addrs );
 	_ConnectedState = connectedstate;
 	_KnowConnected = connectedstate;
 	if ( nodelay )
@@ -368,7 +369,7 @@ string CBufSock::asString() const
 		str += typeStr();
 		str += NLMISC::toStringPtr(this) + " (socket ";
 
-		if (Sock == NULL)
+		if (Sock == nullptr)
 			str += "<null>";
 		else
 			str += NLMISC::toString(Sock->descriptor());
@@ -399,7 +400,7 @@ CNonBlockingBufSock::CNonBlockingBufSock( CTcpSock *sock, uint32 maxExpectedBloc
 CServerBufSock::CServerBufSock( CTcpSock *sock ) :
 	CNonBlockingBufSock( sock ),
 	_Advertised( false ),
-	_OwnerTask( NULL )
+	_OwnerTask(nullptr)
 {
 	nlassert (this != InvalidSockId);	// invalid bufsock
 	nlnettrace( "CServerBufSock::CServerBufSock" );

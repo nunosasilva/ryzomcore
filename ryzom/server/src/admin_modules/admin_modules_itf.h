@@ -50,7 +50,7 @@ namespace ADMIN
 	// This is the interface used by PHP to call methods
 	// on the Admin service module
 
-	class CAdminServiceWebItf
+	class CAdminServiceWebItf 
 	{
 	protected:
 
@@ -97,9 +97,9 @@ namespace ADMIN
 		 *	become owner of the adaptor (and it will be released with the
 		 *	interface).
 		 */
-		CAdminServiceWebItf(ICallbackServerAdaptor *replacementAdaptor = NULL)
+		CAdminServiceWebItf(ICallbackServerAdaptor *replacementAdaptor = nullptr)
 		{
-			if (replacementAdaptor == NULL)
+			if (replacementAdaptor == nullptr)
 			{
 				// use default callback server
 				_CallbackServer = CUniquePtr<ICallbackServerAdaptor>(new CNelCallbackServerAdaptor(this));
@@ -173,7 +173,7 @@ namespace ADMIN
 
 			CAdminServiceWebItf *callback = (CAdminServiceWebItf *)adaptor->getContainerClass();
 
-			if (callback  == NULL)
+			if (callback  == nullptr)
 				return;
 			std::string	command;
 			nlRead(message, serial, command);
@@ -198,7 +198,7 @@ namespace ADMIN
 
 			CAdminServiceWebItf *callback = (CAdminServiceWebItf *)adaptor->getContainerClass();
 
-			if (callback  == NULL)
+			if (callback  == nullptr)
 				return;
 			std::string	serviceAlias;
 			std::string	command;
@@ -225,7 +225,7 @@ namespace ADMIN
 
 			CAdminServiceWebItf *callback = (CAdminServiceWebItf *)adaptor->getContainerClass();
 
-			if (callback  == NULL)
+			if (callback  == nullptr)
 				return;
 			std::string	serviceAlias;
 			std::string	command;
@@ -252,7 +252,7 @@ namespace ADMIN
 
 			CAdminServiceWebItf *callback = (CAdminServiceWebItf *)adaptor->getContainerClass();
 
-			if (callback  == NULL)
+			if (callback  == nullptr)
 				return;
 
 
@@ -283,7 +283,7 @@ namespace ADMIN
 
 			CAdminServiceWebItf *callback = (CAdminServiceWebItf *)adaptor->getContainerClass();
 
-			if (callback  == NULL)
+			if (callback  == nullptr)
 				return;
 
 
@@ -314,7 +314,7 @@ namespace ADMIN
 
 			CAdminServiceWebItf *callback = (CAdminServiceWebItf *)adaptor->getContainerClass();
 
-			if (callback  == NULL)
+			if (callback  == nullptr)
 				return;
 			std::string	varAddr;
 			nlRead(message, serial, varAddr);
@@ -347,7 +347,7 @@ namespace ADMIN
 
 			CAdminServiceWebItf *callback = (CAdminServiceWebItf *)adaptor->getContainerClass();
 
-			if (callback  == NULL)
+			if (callback  == nullptr)
 				return;
 			std::string	varAddr;
 			uint32	startDate;
@@ -389,7 +389,7 @@ namespace ADMIN
 		// serviceCmdResult.
 		virtual void on_globalCmd(NLNET::TSockId from, const std::string &command) =0;
 
-		// Send a service related command to the executor
+		// Send a service related command to the executor 
 		// (not to the controled service)
 		// The result is returned by the return message
 		// controlCmdResult.
@@ -434,12 +434,12 @@ namespace ADMIN
 	 *	Derive from this class to invoke method on the callback server
 	 */
 
-	class CAdminServiceWebClientItf
+	class CAdminServiceWebClientItf 
 	{
 	protected:
 
 		/// the callback client adaptor
-		CUniquePtr < ICallbackClientAdaptor >	_CallbackClient;
+		CUniquePtr<ICallbackClientAdaptor>	_CallbackClient;
 
 
 		void getCallbakArray(NLNET::TCallbackItem *&arrayPtr, uint32 &arraySize)
@@ -488,22 +488,22 @@ namespace ADMIN
 
 		}
 
-		CAdminServiceWebClientItf(ICallbackClientAdaptor *adaptorReplacement = NULL)
+		CAdminServiceWebClientItf(ICallbackClientAdaptor *adaptorReplacement = nullptr)
 		{
-			if (adaptorReplacement == NULL)
+			if (adaptorReplacement == nullptr)
 			{
 				// use the default Nel adaptor
-				_CallbackClient = CUniquePtr < ICallbackClientAdaptor >(new CNelCallbackClientAdaptor(this));
+				_CallbackClient = CUniquePtr<ICallbackClientAdaptor>(new CNelCallbackClientAdaptor(this));
 			}
 			else
 			{
 				// use the replacement one
-				_CallbackClient = CUniquePtr < ICallbackClientAdaptor >(adaptorReplacement);
+				_CallbackClient = CUniquePtr<ICallbackClientAdaptor>(adaptorReplacement);
 			}
 		}
 
 		/// Connect the interface client to the callback server at the specified address and port
-		virtual void connectItf(NLNET::CInetAddress address)
+		virtual void connectItf(const NLNET::CInetHost &address)
 		{
 			NLNET::TCallbackItem *arrayPtr;
 			uint32 arraySize;
@@ -553,7 +553,7 @@ namespace ADMIN
 
 			_CallbackClient->send(message);
 		}
-		// Send a service related command to the executor
+		// Send a service related command to the executor 
 		// (not to the controled service)
 		// The result is returned by the return message
 		// controlCmdResult.
@@ -656,7 +656,7 @@ namespace ADMIN
 
 			CAdminServiceWebClientItf *callback = (CAdminServiceWebClientItf *)adaptor->getContainerClass();
 
-			if (callback  == NULL)
+			if (callback  == nullptr)
 				return;
 			std::string	serviceAlias;
 			std::string	result;
@@ -705,16 +705,11 @@ namespace ADMIN
 			return _ServiceAlias;
 		}
 
-
 		void setServiceAlias(const std::string &value)
 		{
-
-
 				_ServiceAlias = value;
-
-
 		}
-			//
+		//
 		const std::string &getVarName() const
 		{
 			return _VarName;
@@ -725,16 +720,11 @@ namespace ADMIN
 			return _VarName;
 		}
 
-
 		void setVarName(const std::string &value)
 		{
-
-
 				_VarName = value;
-
-
 		}
-			//
+		//
 		uint32 getSamplePeriod() const
 		{
 			return _SamplePeriod;
@@ -742,11 +732,9 @@ namespace ADMIN
 
 		void setSamplePeriod(uint32 value)
 		{
-
 				_SamplePeriod = value;
-
 		}
-			//
+		//
 		double getValue() const
 		{
 			return _Value;
@@ -754,9 +742,7 @@ namespace ADMIN
 
 		void setValue(double value)
 		{
-
 				_Value = value;
-
 		}
 
 		bool operator == (const TGraphData &other) const
@@ -771,7 +757,6 @@ namespace ADMIN
 		// constructor
 		TGraphData()
 		{
-
 		}
 
 		void serial(NLMISC::IStream &s)
@@ -780,7 +765,6 @@ namespace ADMIN
 			s.serial(_VarName);
 			s.serial(_SamplePeriod);
 			s.serial(_Value);
-
 		}
 
 
@@ -790,7 +774,7 @@ namespace ADMIN
 	};
 
 
-		/////////////////////////////////////////////////////////////////
+	/////////////////////////////////////////////////////////////////
 	// WARNING : this is a generated file, don't change it !
 	/////////////////////////////////////////////////////////////////
 	class TGraphDatas
@@ -809,11 +793,9 @@ namespace ADMIN
 
 		void setCurrentTime(uint32 value)
 		{
-
 				_CurrentTime = value;
-
 		}
-			//
+		//
 		const std::vector < TGraphData > &getDatas() const
 		{
 			return _Datas;
@@ -824,14 +806,9 @@ namespace ADMIN
 			return _Datas;
 		}
 
-
 		void setDatas(const std::vector < TGraphData > &value)
 		{
-
-
 				_Datas = value;
-
-
 		}
 
 		bool operator == (const TGraphDatas &other) const
@@ -844,14 +821,12 @@ namespace ADMIN
 		// constructor
 		TGraphDatas()
 		{
-
 		}
 
 		void serial(NLMISC::IStream &s)
 		{
 			s.serial(_CurrentTime);
 			s.serialCont(_Datas);
-
 		}
 
 
@@ -861,7 +836,7 @@ namespace ADMIN
 	};
 
 
-		/////////////////////////////////////////////////////////////////
+	/////////////////////////////////////////////////////////////////
 	// WARNING : this is a generated file, don't change it !
 	/////////////////////////////////////////////////////////////////
 	class THighRezData
@@ -880,11 +855,9 @@ namespace ADMIN
 
 		void setSampleTick(NLMISC::TTime value)
 		{
-
 				_SampleTick = value;
-
 		}
-			//
+		//
 		double getValue() const
 		{
 			return _Value;
@@ -892,9 +865,7 @@ namespace ADMIN
 
 		void setValue(double value)
 		{
-
 				_Value = value;
-
 		}
 
 		bool operator == (const THighRezData &other) const
@@ -907,14 +878,12 @@ namespace ADMIN
 		// constructor
 		THighRezData()
 		{
-
 		}
 
 		void serial(NLMISC::IStream &s)
 		{
 			s.serial(_SampleTick);
 			s.serial(_Value);
-
 		}
 
 
@@ -924,7 +893,7 @@ namespace ADMIN
 	};
 
 
-		/////////////////////////////////////////////////////////////////
+	/////////////////////////////////////////////////////////////////
 	// WARNING : this is a generated file, don't change it !
 	/////////////////////////////////////////////////////////////////
 	class THighRezDatas
@@ -950,16 +919,11 @@ namespace ADMIN
 			return _ServiceAlias;
 		}
 
-
 		void setServiceAlias(const std::string &value)
 		{
-
-
 				_ServiceAlias = value;
-
-
 		}
-			//
+		//
 		const std::string &getVarName() const
 		{
 			return _VarName;
@@ -970,16 +934,11 @@ namespace ADMIN
 			return _VarName;
 		}
 
-
 		void setVarName(const std::string &value)
 		{
-
-
 				_VarName = value;
-
-
 		}
-			//
+		//
 		uint32 getCurrentTime() const
 		{
 			return _CurrentTime;
@@ -987,11 +946,9 @@ namespace ADMIN
 
 		void setCurrentTime(uint32 value)
 		{
-
 				_CurrentTime = value;
-
 		}
-			//
+		//
 		const std::vector < THighRezData > &getDatas() const
 		{
 			return _Datas;
@@ -1002,14 +959,9 @@ namespace ADMIN
 			return _Datas;
 		}
 
-
 		void setDatas(const std::vector < THighRezData > &value)
 		{
-
-
 				_Datas = value;
-
-
 		}
 
 		bool operator == (const THighRezDatas &other) const
@@ -1024,7 +976,6 @@ namespace ADMIN
 		// constructor
 		THighRezDatas()
 		{
-
 		}
 
 		void serial(NLMISC::IStream &s)
@@ -1033,7 +984,6 @@ namespace ADMIN
 			s.serial(_VarName);
 			s.serial(_CurrentTime);
 			s.serialCont(_Datas);
-
 		}
 
 
@@ -1596,7 +1546,7 @@ namespace ADMIN
 		}
 
 	};
-		/////////////////////////////////////////////////////////////////
+	/////////////////////////////////////////////////////////////////
 	// WARNING : this is a generated file, don't change it !
 	/////////////////////////////////////////////////////////////////
 	class TServiceStatus
@@ -1630,16 +1580,11 @@ namespace ADMIN
 			return _ShardName;
 		}
 
-
 		void setShardName(const std::string &value)
 		{
-
-
 				_ShardName = value;
-
-
 		}
-			//
+		//
 		const std::string &getServiceLongName() const
 		{
 			return _ServiceLongName;
@@ -1650,16 +1595,11 @@ namespace ADMIN
 			return _ServiceLongName;
 		}
 
-
 		void setServiceLongName(const std::string &value)
 		{
-
-
 				_ServiceLongName = value;
-
-
 		}
-			//
+		//
 		const std::string &getServiceShortName() const
 		{
 			return _ServiceShortName;
@@ -1670,16 +1610,11 @@ namespace ADMIN
 			return _ServiceShortName;
 		}
 
-
 		void setServiceShortName(const std::string &value)
 		{
-
-
 				_ServiceShortName = value;
-
-
 		}
-			//
+		//
 		const std::string &getServiceAliasName() const
 		{
 			return _ServiceAliasName;
@@ -1690,16 +1625,11 @@ namespace ADMIN
 			return _ServiceAliasName;
 		}
 
-
 		void setServiceAliasName(const std::string &value)
 		{
-
-
 				_ServiceAliasName = value;
-
-
 		}
-			//
+		//
 		TRunningState getRunningState() const
 		{
 			return _RunningState;
@@ -1707,11 +1637,9 @@ namespace ADMIN
 
 		void setRunningState(TRunningState value)
 		{
-
 				_RunningState = value;
-
 		}
-			//
+		//
 		TRunningOrders getRunningOrders() const
 		{
 			return _RunningOrders;
@@ -1719,11 +1647,9 @@ namespace ADMIN
 
 		void setRunningOrders(TRunningOrders value)
 		{
-
 				_RunningOrders = value;
-
 		}
-			//
+		//
 		const std::set < TRunningTag > &getRunningTags() const
 		{
 			return _RunningTags;
@@ -1734,16 +1660,11 @@ namespace ADMIN
 			return _RunningTags;
 		}
 
-
 		void setRunningTags(const std::set < TRunningTag > &value)
 		{
-
-
 				_RunningTags = value;
-
-
 		}
-			//
+		//
 		const std::string &getStatus() const
 		{
 			return _Status;
@@ -1754,14 +1675,9 @@ namespace ADMIN
 			return _Status;
 		}
 
-
 		void setStatus(const std::string &value)
 		{
-
-
 				_Status = value;
-
-
 		}
 
 		bool operator == (const TServiceStatus &other) const
@@ -1780,7 +1696,6 @@ namespace ADMIN
 		// constructor
 		TServiceStatus()
 		{
-
 		}
 
 		void serial(NLMISC::IStream &s)
@@ -1793,7 +1708,6 @@ namespace ADMIN
 			s.serial(_RunningOrders);
 			s.serialCont(_RunningTags);
 			s.serial(_Status);
-
 		}
 
 
@@ -1829,9 +1743,9 @@ namespace ADMIN
 
 		// unused interceptors
 		std::string			fwdBuildModuleManifest() const	{ return std::string(); }
-		void				fwdOnModuleUp(NLNET::IModuleProxy *moduleProxy)  {}
-		void				fwdOnModuleDown(NLNET::IModuleProxy *moduleProxy) {}
-		void				fwdOnModuleSecurityChange(NLNET::IModuleProxy *moduleProxy) {}
+		void				fwdOnModuleUp(NLNET::IModuleProxy * /* moduleProxy */)  {}
+		void				fwdOnModuleDown(NLNET::IModuleProxy * /* moduleProxy */) {}
+		void				fwdOnModuleSecurityChange(NLNET::IModuleProxy * /* moduleProxy */) {}
 
 		// process module message interceptor
 		bool fwdOnProcessModuleMessage(NLNET::IModuleProxy *sender, const NLNET::CMessage &message);
@@ -1898,7 +1812,7 @@ namespace ADMIN
 			{
 				_LocalModule = proxy->getLocalModule();
 				nlassert(_LocalModule != NULL);
-				CAdminServiceSkel::TInterceptor *interceptor = NULL;
+				CAdminServiceSkel::TInterceptor *interceptor = nullptr;
 				interceptor = static_cast < NLNET::CModuleBase* >(_LocalModule.getPtr())->getInterceptor(interceptor);
 				nlassert(interceptor != NULL);
 
@@ -1906,7 +1820,7 @@ namespace ADMIN
 				nlassert(_LocalModuleSkel != NULL);
 			}
 			else
-				_LocalModuleSkel = 0;
+				_LocalModuleSkel = nullptr;
 
 		}
 		virtual ~CAdminServiceProxy()
@@ -1969,9 +1883,9 @@ namespace ADMIN
 
 		// unused interceptors
 		std::string			fwdBuildModuleManifest() const	{ return std::string(); }
-		void				fwdOnModuleUp(NLNET::IModuleProxy *moduleProxy)  {}
-		void				fwdOnModuleDown(NLNET::IModuleProxy *moduleProxy) {}
-		void				fwdOnModuleSecurityChange(NLNET::IModuleProxy *moduleProxy) {}
+		void				fwdOnModuleUp(NLNET::IModuleProxy * /* moduleProxy */)  {}
+		void				fwdOnModuleDown(NLNET::IModuleProxy * /* moduleProxy */) {}
+		void				fwdOnModuleSecurityChange(NLNET::IModuleProxy * /* moduleProxy */) {}
 
 		// process module message interceptor
 		bool fwdOnProcessModuleMessage(NLNET::IModuleProxy *sender, const NLNET::CMessage &message);
@@ -2054,7 +1968,7 @@ namespace ADMIN
 			{
 				_LocalModule = proxy->getLocalModule();
 				nlassert(_LocalModule != NULL);
-				CAdminExecutorServiceSkel::TInterceptor *interceptor = NULL;
+				CAdminExecutorServiceSkel::TInterceptor *interceptor = nullptr;
 				interceptor = static_cast < NLNET::CModuleBase* >(_LocalModule.getPtr())->getInterceptor(interceptor);
 				nlassert(interceptor != NULL);
 
@@ -2062,7 +1976,7 @@ namespace ADMIN
 				nlassert(_LocalModuleSkel != NULL);
 			}
 			else
-				_LocalModuleSkel = 0;
+				_LocalModuleSkel = nullptr;
 
 		}
 		virtual ~CAdminExecutorServiceProxy()
@@ -2103,9 +2017,7 @@ namespace ADMIN
 
 			for (; first != last; ++first)
 			{
-				NLNET::IModuleProxy *proxy = *first;
-
-				proxy->sendModuleMessage(sender, message);
+				(*first)->sendModuleMessage(sender, message);
 			}
 
 		}
@@ -2122,9 +2034,7 @@ namespace ADMIN
 
 			for (; first != last; ++first)
 			{
-				NLNET::IModuleProxy *proxy = *first;
-
-				proxy->sendModuleMessage(sender, message);
+				(*first)->sendModuleMessage(sender, message);
 			}
 
 		}
@@ -2141,9 +2051,7 @@ namespace ADMIN
 
 			for (; first != last; ++first)
 			{
-				NLNET::IModuleProxy *proxy = *first;
-
-				proxy->sendModuleMessage(sender, message);
+				(*first)->sendModuleMessage(sender, message);
 			}
 
 		}
@@ -2202,9 +2110,9 @@ namespace ADMIN
 
 		// unused interceptors
 		std::string			fwdBuildModuleManifest() const	{ return std::string(); }
-		void				fwdOnModuleUp(NLNET::IModuleProxy *moduleProxy)  {}
-		void				fwdOnModuleDown(NLNET::IModuleProxy *moduleProxy) {}
-		void				fwdOnModuleSecurityChange(NLNET::IModuleProxy *moduleProxy) {}
+		void				fwdOnModuleUp(NLNET::IModuleProxy * /* moduleProxy */)  {}
+		void				fwdOnModuleDown(NLNET::IModuleProxy * /* moduleProxy */) {}
+		void				fwdOnModuleSecurityChange(NLNET::IModuleProxy * /* moduleProxy */) {}
 
 		// process module message interceptor
 		bool fwdOnProcessModuleMessage(NLNET::IModuleProxy *sender, const NLNET::CMessage &message);
@@ -2263,7 +2171,7 @@ namespace ADMIN
 			{
 				_LocalModule = proxy->getLocalModule();
 				nlassert(_LocalModule != NULL);
-				CAdminExecutorServiceClientSkel::TInterceptor *interceptor = NULL;
+				CAdminExecutorServiceClientSkel::TInterceptor *interceptor = nullptr;
 				interceptor = static_cast < NLNET::CModuleBase* >(_LocalModule.getPtr())->getInterceptor(interceptor);
 				nlassert(interceptor != NULL);
 
@@ -2271,7 +2179,7 @@ namespace ADMIN
 				nlassert(_LocalModuleSkel != NULL);
 			}
 			else
-				_LocalModuleSkel = 0;
+				_LocalModuleSkel = nullptr;
 
 		}
 		virtual ~CAdminExecutorServiceClientProxy()

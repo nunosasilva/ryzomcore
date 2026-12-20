@@ -238,7 +238,7 @@ void CGroupInSceneBubbleManager::init ()
 		templateParams.push_back (std::pair<std::string,std::string>("id", id));
 
 		CInterfaceGroup *group = CWidgetManager::getInstance()->getParser()->createGroupInstance ("3dbulle_L",
-			"ui:interface", templateParams.empty()?NULL:&(templateParams[0]), (uint)templateParams.size());
+			"ui:interface", templateParams.empty() ? nullptr : &(templateParams[0]), (uint)templateParams.size());
 		if (group)
 		{
 			// Link to the interface
@@ -435,11 +435,11 @@ void CGroupInSceneBubbleManager::update ()
 			{
 				//nlinfo ("dynchat bubble erase BotUID:%d",_DynBubbles[j].BotUID);
 
-				// Unlink from character
+				// Unlink from character, unless it shows its other bubble (dyn chat and web page) by now
 				CEntityCL *pEntity = EntitiesMngr.getEntityByCompressedIndex(_DynBubbles[j].BotUID);
 				CCharacterCL *pChar = dynamic_cast<CCharacterCL*>(pEntity);
-				if (pChar != NULL)
-					pChar->setBubble(NULL);
+				if (pChar != nullptr && pChar->getBubble() == _DynBubbles[j].Bubble)
+					pChar->setBubble(nullptr);
 
 				CWidgetManager::getInstance()->unMakeWindow(_DynBubbles[j].Bubble);
 				if (_DynBubbles[j].Bubble->getParent())
@@ -465,8 +465,10 @@ void CGroupInSceneBubbleManager::update ()
 			{
 				//nlinfo ("dynchat bubble setText BotUID:%d",_DynBubbles[i].BotUID);
 
+				// A text of "{break}" only has no page, the bubble then opens with the text it had
+				if (!_DynBubbles[i].Bubble->setText(res) && !res.empty())
+					nlwarning("Bot chat text %u of bot %u has no page to show: '%s'", _DynBubbles[i].DescWaiting, _DynBubbles[i].BotUID, res.c_str());
 				_DynBubbles[i].DescWaiting = 0;
-				_DynBubbles[i].Bubble->setText(res);
 				_DynBubbles[i].Bubble->setActive(true);
 
 				if (_DynBubbles[i].Bubble->isOnLastPage())
@@ -499,18 +501,20 @@ CGroupInSceneBubble *CGroupInSceneBubbleManager::newBubble (const string &text)
 		CGroupInSceneBubble *bubble = _Bubbles[_CurrentBubble];
 		if (bubble)
 		{
+			// Reset the bubble. A text with nothing to show takes no bubble from the pool,
+			// the bubble may still be in use with its previous text.
+			if (!bubble->setText(text))
+				return nullptr;
+			bubble->setAlpha(255);
+
 			// Next bubble
 			_CurrentBubble++;
 			_CurrentBubble %= _Bubbles.size();
 
-			// Reset the bubble
-			bubble->setText (text);
-			bubble->setAlpha(255);
-
 			return bubble;
 		}
 	}
-	return NULL;
+	return nullptr;
 }
 
 // ***************************************************************************
@@ -530,12 +534,12 @@ void CGroupInSceneBubbleManager::addSkillPopup (uint skillId, sint delta, uint t
 	templateParams.push_back (std::pair<std::string,std::string>("delta", toString(delta)));
 
 	CInterfaceGroup *group = CWidgetManager::getInstance()->getParser()->createGroupInstance ("skill_popup",
-		"ui:interface", templateParams.empty()?NULL:&(templateParams[0]), (uint)templateParams.size());
+		"ui:interface", templateParams.empty() ? nullptr : &(templateParams[0]), (uint)templateParams.size());
 	if (group)
 	{
 		// Skill name
 		CViewText *pViewSkillName = dynamic_cast<CViewText*>(group->getView("name"));
-		if (pViewSkillName != NULL)
+		if (pViewSkillName != nullptr)
 			pViewSkillName->setText (STRING_MANAGER::CStringManagerClient::getSkillLocalizedName((SKILLS::ESkills)skillId));
 
 		// Skill value
@@ -543,18 +547,18 @@ void CGroupInSceneBubbleManager::addSkillPopup (uint skillId, sint delta, uint t
 		if (skillLeaf)
 		{
 			pViewSkillName = dynamic_cast<CViewText*>(group->getView("lvl"));
-			if (pViewSkillName != NULL)
+			if (pViewSkillName != nullptr)
 				pViewSkillName->setText (toString(skillLeaf->getValue32()));
 		}
 
 		// Delta
 		pViewSkillName = dynamic_cast<CViewText*>(group->getView("delta"));
-		if (pViewSkillName != NULL)
+		if (pViewSkillName != nullptr)
 			pViewSkillName->setText (toString("%+d",delta));
 
 		// MaxValue
 		CViewText *pViewSkillMax = dynamic_cast<CViewText*>(group->getView("max"));
-		if (pViewSkillMax != NULL)
+		if (pViewSkillMax != nullptr)
 			pViewSkillMax->setText (toString(pSM->getMaxSkillValue((SKILLS::ESkills)skillId)));
 
 		// Link to the interface
@@ -595,12 +599,12 @@ void CGroupInSceneBubbleManager::addMessagePopup (const string &message, CRGBA c
 	templateParams.push_back (std::pair<std::string,std::string>("id", id));
 
 	CInterfaceGroup *group = CWidgetManager::getInstance()->getParser()->createGroupInstance ("message_popup",
-		"ui:interface", templateParams.empty()?NULL:&(templateParams[0]), (uint)templateParams.size());
+		"ui:interface", templateParams.empty() ? nullptr : &(templateParams[0]), (uint)templateParams.size());
 	if (group)
 	{
 		// Skill name
 		CViewText *pViewName = dynamic_cast<CViewText*>(group->getView("name"));
-		if (pViewName != NULL)
+		if (pViewName != nullptr)
 		{
 			pViewName->setText (message);
 			pViewName->setColor (color);
@@ -644,7 +648,7 @@ void CGroupInSceneBubbleManager::addMessagePopupCenter (const string &message, C
 	templateParams.push_back (std::pair<std::string,std::string>("id", id));
 
 	CInterfaceGroup *group = CWidgetManager::getInstance()->getParser()->createGroupInstance ("message_popup_center",
-		"ui:interface", templateParams.empty()?NULL:&(templateParams[0]), (uint)templateParams.size());
+		"ui:interface", templateParams.empty() ? nullptr : &(templateParams[0]), (uint)templateParams.size());
 	if (group)
 	{
 		string finalMessage = message;
@@ -674,7 +678,7 @@ void CGroupInSceneBubbleManager::addMessagePopupCenter (const string &message, C
 
 		// Skill name
 		CViewText *pViewName = dynamic_cast<CViewText*>(group->getView("name"));
-		if (pViewName != NULL)
+		if (pViewName != nullptr)
 		{
 			pViewName->setTextFormatTaged(finalMessage);
 			pViewName->setColor (color);
@@ -741,7 +745,7 @@ CGroupInSceneBubbleManager::CPopupContext *CGroupInSceneBubbleManager::buildCont
 	templateParams.push_back (std::pair<std::string,std::string>("id", id));
 
 	CInterfaceGroup *group = CWidgetManager::getInstance()->getParser()->createGroupInstance (templateName+v+h,
-		"ui:interface", templateParams.empty()?NULL:&(templateParams[0]), (uint)templateParams.size());
+		"ui:interface", templateParams.empty() ? nullptr : &(templateParams[0]), (uint)templateParams.size());
 	if (group)
 	{
 		// Target available ?
@@ -781,7 +785,7 @@ CGroupInSceneBubbleManager::CPopupContext *CGroupInSceneBubbleManager::buildCont
 		_BubblePopup.push_back(popup);
 		return &_BubblePopup.back();
 	}
-	return NULL;
+	return nullptr;
 }
 
 // ***************************************************************************
@@ -835,7 +839,7 @@ void CGroupInSceneBubbleManager::addContextHelpHTML (const string &url, const st
 		if (context)
 		{
 			CInterfaceManager *pIM = CInterfaceManager::getInstance();
-			CAHManager::getInstance()->runActionHandler("browse", NULL, "name="+context->Group->getId()+":header_opened:window:html|url="+url);
+			CAHManager::getInstance()->runActionHandler("browse", nullptr, "name="+context->Group->getId()+":header_opened:window:html|url="+url);
 
 			// Add the URL
 			context->Url = url;
@@ -869,7 +873,7 @@ void CGroupInSceneBubbleManager::chatOpen (uint32 nUID, const std::string &ucsTe
 	CInterfaceManager *pIM = CInterfaceManager::getInstance();
 
 	CCharacterCL *pChar = dynamic_cast<CCharacterCL*>(EntitiesMngr.getEntityByCompressedIndex(nUID));
-	if (pChar == NULL || nUID==CLFECOMMON::INVALID_CLIENT_DATASET_INDEX) return;
+	if (pChar == nullptr || nUID==CLFECOMMON::INVALID_CLIENT_DATASET_INDEX) return;
 	if (bubbleTimer == 0) bubbleTimer = CWidgetManager::getInstance()->getSystemOption(CWidgetManager::OptionTimeoutBubbles).getValSInt32();
 
 
@@ -913,7 +917,7 @@ void CGroupInSceneBubbleManager::chatOpen (uint32 nUID, const std::string &ucsTe
 	{
 		// Check that we can create the new bubble (if a dynamic bubble is already present do not replace it !
 		CGroupInSceneBubble *pCharBubble = pChar->getBubble();
-		if (pCharBubble != NULL)
+		if (pCharBubble != nullptr)
 			if (strnicmp(pCharBubble->getId().c_str(), "ui:interface:in_scene_dyn_bubble", 32) == 0)
 				return;
 
@@ -946,7 +950,7 @@ void CGroupInSceneBubbleManager::dynChatOpen (uint32 nBotUID, uint32 nBotName, c
 	CEntityCL *pEntity = EntitiesMngr.getEntityByCompressedIndex(nBotUID);
 	if (ClientCfg.Local) pEntity = EntitiesMngr.entity(1);
 	CCharacterCL *pChar = dynamic_cast<CCharacterCL*>(pEntity);
-	if (pChar == NULL)
+	if (pChar == nullptr)
 	{
 		nlwarning("character probably too far");
 		return;
@@ -957,24 +961,25 @@ void CGroupInSceneBubbleManager::dynChatOpen (uint32 nBotUID, uint32 nBotName, c
 	uint32 pos, j;
 	for (pos = 0; pos < _DynBubbles.size(); ++pos)
 	{
-		if (_DynBubbles[pos].BotUID == nBotUID && _DynBubbles[pos].BotName != 0)
+		// a web page's bubble on the same bot has its own options, they do not answer the dyn chat
+		if (_DynBubbles[pos].BotUID == nBotUID && !_DynBubbles[pos].WebIg)
 			break;
 	}
 
 	// If the bubble doesn't exist -> create
-	CGroupInSceneBubble *bubble = NULL;
+	CGroupInSceneBubble *bubble = nullptr;
 	string id;
 	if (pos == _DynBubbles.size())
 	{
 		uint32 i = 0;
-		while (getDynBubble(i) != NULL) i++;
+		while (getDynBubble(i) != nullptr) i++;
 		id = "in_scene_dyn_bubble_" + toString(i);
 		// Create the instance
 		std::vector<std::pair<std::string,std::string> > templateParams;
 		templateParams.push_back (std::pair<std::string,std::string>("id", id));
 
 		CInterfaceGroup *group = CWidgetManager::getInstance()->getParser()->createGroupInstance ("dyn_3dbulle_L", "ui:interface", templateParams);
-		if (group == NULL)
+		if (group == nullptr)
 		{
 			nlwarning("cannot create dyn_3dbulle_L");
 			return;
@@ -988,7 +993,7 @@ void CGroupInSceneBubbleManager::dynChatOpen (uint32 nBotUID, uint32 nBotName, c
 		group->setActive(false);
 
 		bubble = dynamic_cast<CGroupInSceneBubble*>(group);
-		if (bubble == NULL)
+		if (bubble == nullptr)
 		{
 			nlwarning("cannot cast to CGroupInSceneBubble");
 			return;
@@ -1022,24 +1027,24 @@ void CGroupInSceneBubbleManager::dynChatOpen (uint32 nBotUID, uint32 nBotName, c
 	for (j = 0; j < 8; ++j)
 	{
 		pVT = dynamic_cast<CViewTextID*>(bubble->getElement(id+"opt"+toString(j)));
-		if (pVT != NULL)
+		if (pVT != nullptr)
 		{
 			pVT->setActive(false);
 			pVT->setTextId(0);
 		}
 		pCL = dynamic_cast<CCtrlLink*>(bubble->getElement(id+"optb"+toString(j)));
-		if (pCL != NULL) pCL->setActive(false);
+		if (pCL != nullptr) pCL->setActive(false);
 	}
 
 	for (j = 0; j < (DynStrs.size() -1); ++j)
 	{
 		pVT = dynamic_cast<CViewTextID*>(bubble->getElement(id+"opt"+toString(j)));
-		if (pVT != NULL)
+		if (pVT != nullptr)
 		{
 			pVT->setActive(true);
 			pVT->setTextId(DynStrs[j+1]);
 			pCL = dynamic_cast<CCtrlLink*>(bubble->getElement(id+"optb"+toString(j)));
-			if (pCL != NULL) pCL->setActive(true);
+			if (pCL != nullptr) pCL->setActive(true);
 		}
 	}
 	_DynBubbles[pos].displayOptions(false);
@@ -1060,9 +1065,18 @@ void CGroupInSceneBubbleManager::webIgChatOpen (uint32 nBotUID, string text, con
 
 	CEntityCL *pEntity = EntitiesMngr.getEntityByCompressedIndex(nBotUID);
 	CCharacterCL *pChar = dynamic_cast<CCharacterCL*>(pEntity);
-	if (pChar == NULL)
+	if (pChar == nullptr)
 	{
 		nlwarning("character probably too far");
+		return;
+	}
+
+	// A text made of "{break}" only has no page to show: no bubble is created or changed for it
+	vector<string> textParts;
+	CGroupInSceneBubble::splitText(text, textParts);
+	if (textParts.empty() && !text.empty())
+	{
+		nlwarning("webIgChatOpen: the text for bot %u has no page to show, no bubble is opened: '%s'", nBotUID, text.c_str());
 		return;
 	}
 
@@ -1070,24 +1084,23 @@ void CGroupInSceneBubbleManager::webIgChatOpen (uint32 nBotUID, string text, con
 	uint32 pos, j;
 	for (pos = 0; pos < _DynBubbles.size(); ++pos)
 	{
-		if (_DynBubbles[pos].BotUID == nBotUID && _DynBubbles[pos].BotName == 0)
+		// never a server dyn chat's bubble: its options would be turned into links
+		if (_DynBubbles[pos].BotUID == nBotUID && _DynBubbles[pos].WebIg)
 			break;
 	}
 
 	// If the bubble doesn't exist -> create
-	CGroupInSceneBubble *bubble = NULL;
+	CGroupInSceneBubble *bubble = nullptr;
 	string id;
 	if (pos == _DynBubbles.size())
 	{
-		uint32 i = 0;
-		while (getDynBubble(i) != NULL) i++;
 		id = "in_scene_webig_bubble_" + toString(nBotUID);
 		// Create the instance
 		std::vector<std::pair<std::string,std::string> > templateParams;
 		templateParams.push_back (std::pair<std::string,std::string>("id", id));
 
 		CInterfaceGroup *group = CWidgetManager::getInstance()->getParser()->createGroupInstance ("webig_3dbulle_L", "ui:interface", templateParams);
-		if (group == NULL)
+		if (group == nullptr)
 		{
 			nlwarning("cannot create webig_3dbulle_L");
 			return;
@@ -1101,7 +1114,7 @@ void CGroupInSceneBubbleManager::webIgChatOpen (uint32 nBotUID, string text, con
 		group->setActive(false);
 
 		bubble = dynamic_cast<CGroupInSceneBubble*>(group);
-		if (bubble == NULL)
+		if (bubble == nullptr)
 		{
 			nlwarning("cannot cast to CGroupInSceneBubble");
 			return;
@@ -1110,6 +1123,7 @@ void CGroupInSceneBubbleManager::webIgChatOpen (uint32 nBotUID, string text, con
 		dynBubble.BotName = 0;
 		dynBubble.BotUID = nBotUID;
 		dynBubble.Bubble = bubble;
+		dynBubble.WebIg = true;
 		_DynBubbles.push_back(dynBubble);
 	}
 	else
@@ -1124,7 +1138,7 @@ void CGroupInSceneBubbleManager::webIgChatOpen (uint32 nBotUID, string text, con
 		}
 	}
 
-	// Update the bubble's texts
+	// Update the bubble's texts. An empty text leaves the text of the bubble as it is.
 
 	bubble->setText(text);
 	id = bubble->getId() + ":header_opened:window:";
@@ -1136,25 +1150,25 @@ void CGroupInSceneBubbleManager::webIgChatOpen (uint32 nBotUID, string text, con
 	for (j = 0; j < 8; ++j)
 	{
 		pVT = dynamic_cast<CViewText*>(bubble->getElement(id+"opt"+toString(j)));
-		if (pVT != NULL)
+		if (pVT != nullptr)
 		{
 			pVT->setActive(false);
 			pVT->setText(std::string());
 		}
 		pCL = dynamic_cast<CCtrlLink*>(bubble->getElement(id+"optb"+toString(j)));
-		if (pCL != NULL) pCL->setActive(false);
+		if (pCL != nullptr) pCL->setActive(false);
 	}
 
 	for (j = 0; j < strs.size(); ++j)
 	{
 		pVT = dynamic_cast<CViewText*>(bubble->getElement(id+"opt"+toString(j)));
-		if (pVT != NULL)
+		if (pVT != nullptr)
 		{
 			pVT->setActive(true);
 			string optionText = strs[j];
 			pVT->setText(optionText);
 			pCL = dynamic_cast<CCtrlLink*>(bubble->getElement(id+"optb"+toString(j)));
-			if (pCL != NULL)
+			if (pCL != nullptr)
 			{
 				pCL->setActionOnLeftClick("browse");
 				pCL->setParamsOnLeftClick("name=ui:interface:web_transactions:content:html|show=0|url="+links[j]);
@@ -1223,7 +1237,7 @@ void CGroupInSceneBubbleManager::dynChatClose (uint32 nBotUID)
 	uint32 pos;
 	for (pos = 0; pos < _DynBubbles.size(); ++pos)
 	{
-		if (_DynBubbles[pos].BotUID == nBotUID)
+		if (_DynBubbles[pos].BotUID == nBotUID && !_DynBubbles[pos].WebIg)
 			break;
 	}
 	if (pos != _DynBubbles.size())
@@ -1243,15 +1257,15 @@ CGroupInSceneBubbleManager::CDynBubble *CGroupInSceneBubbleManager::getDynBubble
 {
 	uint32 value;
 	for (uint32 i = 0; i < _DynBubbles.size(); ++i)
-		if (_DynBubbles[i].Bubble != NULL)
+		if (_DynBubbles[i].Bubble != nullptr && !_DynBubbles[i].WebIg) // only dyn bubbles are numbered
 		{
+			// the number follows "ui:interface:in_scene_dyn_bubble_"
 			string id = _DynBubbles[i].Bubble->getId();
 			id = id.substr(33, id.size());
-			fromString(id, value);
-			if (value == nDynBubbleNb)
+			if (fromString(id, value) && value == nDynBubbleNb)
 				return &_DynBubbles[i];
 		}
-	return NULL;
+	return nullptr;
 }
 
 // ***************************************************************************
@@ -1259,7 +1273,7 @@ CGroupInSceneBubbleManager::CDynBubble *CGroupInSceneBubbleManager::getDynBubble
 void CGroupInSceneBubbleManager::dynChatNext (uint32 nBubbleNb)
 {
 	CDynBubble *pDB = getDynBubble(nBubbleNb);
-	if (pDB != NULL)
+	if (pDB != nullptr)
 		pDB->next();
 	else
 		nlwarning("cannot get dyn bubble %d", nBubbleNb);
@@ -1270,7 +1284,7 @@ void CGroupInSceneBubbleManager::dynChatNext (uint32 nBubbleNb)
 void CGroupInSceneBubbleManager::dynChatSkip (uint32 nBubbleNb)
 {
 	CDynBubble *pDB = getDynBubble(nBubbleNb);
-	if (pDB != NULL)
+	if (pDB != nullptr)
 		pDB->skip();
 	else
 		nlwarning("cannot get dyn bubble %d", nBubbleNb);
@@ -1280,7 +1294,7 @@ void CGroupInSceneBubbleManager::dynChatSkip (uint32 nBubbleNb)
 uint32 CGroupInSceneBubbleManager::dynChatGetBotUID (uint32 nBubbleNb)
 {
 	CDynBubble *pDB = getDynBubble(nBubbleNb);
-	if (pDB != NULL)
+	if (pDB != nullptr)
 		return pDB->BotUID;
 
 	nlwarning("cannot get dyn bubble %d", nBubbleNb);
@@ -1291,7 +1305,7 @@ uint32 CGroupInSceneBubbleManager::dynChatGetBotUID (uint32 nBubbleNb)
 uint32 CGroupInSceneBubbleManager::dynChatGetOptionStringId(uint32 nBubbleNb, uint option)
 {
 	CDynBubble *pDB = getDynBubble(nBubbleNb);
-	if (pDB == NULL) return 0;
+	if (pDB == nullptr) return 0;
 	return pDB->getOptionStringId(option);
 }
 
@@ -1307,13 +1321,13 @@ void CGroupInSceneBubbleManager::CDynBubble::displayOptions (bool bShow)
 	for (uint32 j = 0; j < 8; ++j)
 	{
 		pVT = dynamic_cast<CViewTextID*>(Bubble->getElement(id+"opt"+toString(j)));
-		if (pVT != NULL)
+		if (pVT != nullptr)
 		{
 			if (pVT->getTextId() != 0)
 			{
 				pVT->setActive(bShow);
 				pCL = dynamic_cast<CCtrlLink*>(Bubble->getElement(id+"optb"+toString(j)));
-				if (pCL != NULL) pCL->setActive(bShow);
+				if (pCL != nullptr) pCL->setActive(bShow);
 			}
 		}
 	}
@@ -1342,7 +1356,7 @@ void CGroupInSceneBubbleManager::CDynBubble::skip()
 	for (uint32 j = 0; j < 8; ++j)
 	{
 		pVT = dynamic_cast<CViewTextID*>(Bubble->getElement(id+"opt"+toString(j)));
-		if ((pVT != NULL) && (pVT->getTextId() != 0))
+		if ((pVT != nullptr) && (pVT->getTextId() != 0))
 			nNbOptions++;
 	}
 	// If only one option validate it
@@ -1357,9 +1371,9 @@ void CGroupInSceneBubbleManager::CDynBubble::skip()
 
 class CAHDynChatClickOption : public IActionHandler
 {
-	virtual void execute (CCtrlBase *pCaller, const string &Params)
+	virtual void execute (CCtrlBase *pCaller, const string &Params) NL_OVERRIDE
 	{
-		if (pCaller == NULL) return;
+		if (pCaller == nullptr) return;
 		// Get the bot UID
 		string id = pCaller->getId();
 		id = id.substr(33, id.size());
@@ -1431,7 +1445,7 @@ NLMISC_REGISTER_OBJECT(CViewBase, CGroupInSceneBubble, std::string, "in_scene_bu
 CGroupInSceneBubble::CGroupInSceneBubble(const TCtorParam &param)
 :	CGroupInScene(param)
 {
-	_Character = NULL;
+	_Character = nullptr;
 	_CanBeShown = false;
 	_ZBias= ClientCfg.BubbleZBias;
 }
@@ -1478,17 +1492,16 @@ void CGroupInSceneBubble::link (CCharacterCL	*entity, uint duration)
 void CGroupInSceneBubble::unlink ()
 {
 	if (_Character)
-		_Character->setBubble (NULL);
-	_Character = NULL;
+		_Character->setBubble (nullptr);
+	_Character = nullptr;
 	setActive (false);
 }
 
 // ***************************************************************************
 
-void CGroupInSceneBubble::setText (const string &text)
+void CGroupInSceneBubble::splitText(const string &text, vector<string> &textParts)
 {
-	if (text.empty()) return;
-	_TextParts.clear();
+	textParts.clear();
 
 	// Look for "{break}" in the message
 	string finalMsg = text;
@@ -1500,12 +1513,24 @@ void CGroupInSceneBubble::setText (const string &text)
 		if (index == string::npos) break;
 		tmpMsg = finalMsg.substr (0, index);
 		if (!tmpMsg.empty())
-			_TextParts.push_back(tmpMsg);
+			textParts.push_back(tmpMsg);
 		finalMsg = finalMsg.substr(index+7, finalMsg.size());
 	}
 	if (!finalMsg.empty())
-		_TextParts.push_back(finalMsg);
+		textParts.push_back(finalMsg);
+}
 
+// ***************************************************************************
+
+bool CGroupInSceneBubble::setText(const string &text)
+{
+	vector<string> textParts;
+	splitText(text, textParts);
+
+	// An empty text or a text made of "{break}" only has no part to show, the bubble keeps what it shows
+	if (textParts.empty()) return false;
+
+	_TextParts.swap(textParts);
 	_CurrentPart = 0;
 
 	setRawText(_TextParts[_CurrentPart]);
@@ -1513,6 +1538,7 @@ void CGroupInSceneBubble::setText (const string &text)
 	displayNextAndSkip( !isOnLastPage() );
 
 	invalidateCoords();
+	return true;
 }
 
 // ***************************************************************************
@@ -1544,7 +1570,7 @@ void CGroupInSceneBubble::setRawText (const string &text)
 	CInterfaceManager *pIM = CInterfaceManager::getInstance();
 	CInterfaceElement *pVTIE = CWidgetManager::getInstance()->getElementFromId(getId()+":header_opened:window:text");
 	CViewText *pVT= dynamic_cast<CViewText*>(pVTIE);
-	if (pVT != NULL)
+	if (pVT != nullptr)
 		pVT->setText(text);
 }
 
@@ -1554,11 +1580,11 @@ void CGroupInSceneBubble::displayNextAndSkip(bool show)
 {
 	CInterfaceManager *pIM = CInterfaceManager::getInstance();
 	CInterfaceElement *pIE = CWidgetManager::getInstance()->getElementFromId(getId()+":header_opened:window:but_next");
-	if (pIE != NULL) pIE->setActive(show);
+	if (pIE != nullptr) pIE->setActive(show);
 	pIE = CWidgetManager::getInstance()->getElementFromId(getId()+":header_opened:window:but_skip");
-	if (pIE != NULL) pIE->setActive(show);
+	if (pIE != nullptr) pIE->setActive(show);
 	pIE = CWidgetManager::getInstance()->getElementFromId(getId()+":header_opened:window:text");
-	if (pIE != NULL)
+	if (pIE != nullptr)
 	{
 		if (show)
 			pIE->setY(-24);
@@ -1571,19 +1597,19 @@ void CGroupInSceneBubble::displayNextAndSkip(bool show)
 
 class CHandlerBubbleNext : public IActionHandler
 {
-	void execute (CCtrlBase *pCaller, const std::string &/* sParams */)
+	void execute (CCtrlBase *pCaller, const std::string &/* sParams */) NL_OVERRIDE
 	{
 		// Find the bubble containing the caller
-		if (pCaller == NULL) return;
+		if (pCaller == nullptr) return;
 		CInterfaceGroup *pParent = pCaller->getParent();
-		CGroupInSceneBubble *pBubble = NULL;
-		while (pParent != NULL)
+		CGroupInSceneBubble *pBubble = nullptr;
+		while (pParent != nullptr)
 		{
 			pBubble = dynamic_cast<CGroupInSceneBubble*>(pParent);
-			if (pBubble != NULL) break;
+			if (pBubble != nullptr) break;
 			pParent = pParent->getParent();
 		}
-		if (pBubble == NULL) return;
+		if (pBubble == nullptr) return;
 
 		// Check if its a dynamic bubble
 		if (strnicmp(pBubble->getId().c_str(), "ui:interface:in_scene_dyn_bubble", 32) == 0)
@@ -1605,19 +1631,19 @@ REGISTER_ACTION_HANDLER( CHandlerBubbleNext, "bubble_next");
 
 class CHandlerBubbleSkip : public IActionHandler
 {
-	void execute (CCtrlBase *pCaller, const std::string &/* sParams */)
+	void execute (CCtrlBase *pCaller, const std::string &/* sParams */) NL_OVERRIDE
 	{
 		// Find the bubble containing the caller
-		if (pCaller == NULL) return;
+		if (pCaller == nullptr) return;
 		CInterfaceGroup *pParent = pCaller->getParent();
-		CGroupInSceneBubble *pBubble = NULL;
-		while (pParent != NULL)
+		CGroupInSceneBubble *pBubble = nullptr;
+		while (pParent != nullptr)
 		{
 			pBubble = dynamic_cast<CGroupInSceneBubble*>(pParent);
-			if (pBubble != NULL) break;
+			if (pBubble != nullptr) break;
 			pParent = pParent->getParent();
 		}
-		if (pBubble == NULL) return;
+		if (pBubble == nullptr) return;
 
 		// Check if its a dynamic bubble
 		if (strnicmp(pBubble->getId().c_str(), "ui:interface:in_scene_dyn_bubble", 32) == 0)
@@ -1639,7 +1665,7 @@ REGISTER_ACTION_HANDLER( CHandlerBubbleSkip, "bubble_skip");
 
 class CHandlerCharacterBubble : public IActionHandler
 {
-	void execute (CCtrlBase * /* pCaller */, const std::string &sParams)
+	void execute (CCtrlBase * /* pCaller */, const std::string &sParams) NL_OVERRIDE
 	{
 		CInterfaceManager *pIM = CInterfaceManager::getInstance();
 		uint entityId;
@@ -1663,7 +1689,7 @@ REGISTER_ACTION_HANDLER( CHandlerCharacterBubble, "character_bubble");
 
 class CHandlerSkillPopup : public IActionHandler
 {
-	void execute (CCtrlBase * /* pCaller */, const std::string &sParams)
+	void execute (CCtrlBase * /* pCaller */, const std::string &sParams) NL_OVERRIDE
 	{
 		// User Skill Up
 		UserEntity->skillUp();
@@ -1689,7 +1715,7 @@ REGISTER_ACTION_HANDLER( CHandlerSkillPopup, "skill_popup");
 
 class CHandlerMessagePopup : public IActionHandler
 {
-	void execute (CCtrlBase * /* pCaller */, const std::string &sParams)
+	void execute (CCtrlBase * /* pCaller */, const std::string &sParams) NL_OVERRIDE
 	{
 		CInterfaceManager *pIM = CInterfaceManager::getInstance();
 		string text0 = getParam (sParams, "text0");
@@ -1711,7 +1737,7 @@ REGISTER_ACTION_HANDLER( CHandlerMessagePopup, "message_popup");
 
 class CHandlerContextHelp : public IActionHandler
 {
-	void execute (CCtrlBase * /* pCaller */, const std::string &sParams)
+	void execute (CCtrlBase * /* pCaller */, const std::string &sParams) NL_OVERRIDE
 	{
 		CInterfaceManager	*pIM= CInterfaceManager::getInstance();
 
@@ -1730,7 +1756,7 @@ REGISTER_ACTION_HANDLER( CHandlerContextHelp, "context_help");
 
 class CHandlerContextHelpHTML : public IActionHandler
 {
-	void execute (CCtrlBase * /* pCaller */, const std::string &sParams)
+	void execute (CCtrlBase * /* pCaller */, const std::string &sParams) NL_OVERRIDE
 	{
 		contextHelp (sParams);
 	}
@@ -1741,7 +1767,7 @@ REGISTER_ACTION_HANDLER( CHandlerContextHelpHTML, "context_help_html");
 
 class CHandlerContextHelpIgnore : public IActionHandler
 {
-	void execute (CCtrlBase *pCaller, const std::string &/* sParams */)
+	void execute (CCtrlBase *pCaller, const std::string &/* sParams */) NL_OVERRIDE
 	{
 		if (pCaller)
 		{

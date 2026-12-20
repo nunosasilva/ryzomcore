@@ -136,6 +136,8 @@ CMeshGeom::CMeshGeom()
 	_BoneIdExtended= false;
 	_PreciseClipping= false;
 	_GPUSkinBuilt= false;
+	// compileRunTime() sets it; a geometry that never reaches it (an empty build) has no mesh block rendering
+	_SupportMBRFlags = 0;
 }
 
 
@@ -184,6 +186,9 @@ void	CMeshGeom::build (CMesh::CMeshBuild &m, uint numMaxMaterial)
 		_MatrixBlocks.clear();
 		_BBox.setCenter(CVector::Null);
 		_BBox.setSize(CVector::Null);
+		// no matrix block to render by mesh blocks (the flags of an earlier build would point the block
+		// rendering at _MatrixBlocks[0])
+		_SupportMBRFlags = 0;
 		return;
 	}
 	nlassert(numMaxMaterial>0);
@@ -2318,10 +2323,11 @@ void	CMeshGeom::renderPass(CMeshGeomRenderContext &rdrCtx, CMeshBaseInstance *mi
 	{
 		CMaterial	&material= mi->Materials[rdrPass.MaterialId];
 
-		// MeshVertexProgram ?
+		// MeshVertexProgram ? It sets the material up as for a mesh drawn alone (render()): the program of the
+		// wind tree that reads the blocks of the OpenGL 3 driver has the colours of the material in a block of its own
 		if( _SupportMBRFlags & MBRCurrentUseVP )
 		{
-			rdrCtx.RenderTrav->changeVPLightSetupMaterial(material, false);
+			_MeshVertexProgram->setupForMaterial(material, rdrCtx.Driver, rdrCtx.Scene, &_VBuffer);
 		}
 
 		if(rdrCtx.RenderThroughVBHeap)
@@ -3028,11 +3034,7 @@ void	CMeshGeom::buildGPUSkinVB()
 	for (std::map<uint32, uint32>::iterator it = materialIndexCount.begin(); it != materialIndexCount.end(); ++it)
 		totalIndices += it->second;
 
-	// This is one combined IB over every matrix block, so its vertex indices
-	// can exceed 65,535 even when each source PBlock is 16-bit. Runtime-built
-	// meshes already build the source blocks 32-bit (mesh.cpp); keep the
-	// combined copy 32-bit too instead of truncating it in release.
-	_GPUSkinIB.setFormat(CIndexBuffer::Indices32);
+	_GPUSkinIB.setFormat(NL_MESH_INDEX_FORMAT);
 	_GPUSkinIB.setBufferUsage(CIndexBuffer::Immutable, false);
 	_GPUSkinIB.setNumIndexes(totalIndices);
 

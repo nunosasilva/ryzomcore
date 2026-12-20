@@ -23,13 +23,13 @@
 #include "translation_manager_constants.h"
 
 // Qt includes
-#include <QtGui/QErrorMessage>
-#include <QtGui/QTableWidgetItem>
-#include <QtCore/qfileinfo.h>
-#include <QtGui/QMessageBox>
-#include <QtGui/QCloseEvent>
-#include <QtGui/QAction>
-#include <QtGui/QMenu>
+#include <QErrorMessage>
+#include <QTableWidgetItem>
+#include <QFileInfo>
+#include <QMessageBox>
+#include <QCloseEvent>
+#include <QAction>
+#include <QMenu>
 
 using namespace std;
 
@@ -399,8 +399,8 @@ bool CEditorWorksheet::compareWorksheetFile(QString filename)
 			ucstring itemC = wk_file.getData(0, i+ colIndex);
 			if(item != itemC)
 			{
-				nlwarning(item.toString().c_str());
-				nlwarning(itemC.toString().c_str());
+				nlwarning("%s", item.toString().c_str());
+				nlwarning("%s", itemC.toString().c_str());
 				return false;
 			}
 		}

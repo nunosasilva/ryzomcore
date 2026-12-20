@@ -1,6 +1,9 @@
 // Ryzom - MMORPG Framework <http://dev.ryzom.com/projects/ryzom/>
 // Copyright (C) 2010  Winch Gate Property Limited
 //
+// This source file has been modified by the following contributors:
+// Copyright (C) 2023  Jan BOON (Kaetemi) <jan.boon@kaetemi.be>
+//
 // This program is free software: you can redistribute it and/or modify
 // it under the terms of the GNU Affero General Public License as
 // published by the Free Software Foundation, either version 3 of the
@@ -34,11 +37,10 @@
 #include "game_share/ryzom_entity_id.h"
 #include "game_share/entity_types.h"
 #include "game_share/welcome_service_itf.h"
+#include "quic_transceiver.h"
 
 #include <vector>
 #include <deque>
-#include <map>
-
 
 const uint32 FirstClientId = 1;
 const uint16 InvalidClientId = 0xFFFF;
@@ -49,7 +51,6 @@ namespace NLNET
 };
 
 struct TPairState;
-
 
 /**
  * CClientIdPool
@@ -109,7 +110,7 @@ class CClientHost
 {
 public:
 	/// Constructor
-	CClientHost( const NLNET::CInetAddress& addr, TClientId id ) :
+	CClientHost( const NLNET::CInetAddress& addr, CQuicUserContext *quicUser, TClientId id ) :
 		Uid (0xFFFFFFFF),
 		InstanceId(0xFFFFFFFF),
 		StartupRole(WS::TUserRole::ur_player),
@@ -120,6 +121,7 @@ public:
 		_Id(NLMISC::CEntityId::Unknown),
 		_EntityIndex(),
 		_SendNumber(0),
+		m_SendNumberBase(0),
 		_SendSyncTick(0),
 		_Synchronized(false),
 		_Disconnected(false),
@@ -136,6 +138,7 @@ public:
 		LastReceivedAck(0xFFFFFFFF),
 		ImpulseMultiPartNumber (0),
 		AuthorizedCharSlot(~0),
+		ConnectionReportedToWS(false),
 		LastReceivedGameCycle(0),
 		LastSentSync(1),
 		//
@@ -146,17 +149,30 @@ public:
 		//
 		//AvailableImpulseBitsize( "AvailImpulseBitsize", MaxImpulseBitSizes[2] ),
 		NbActionsSentAtCycle(0),
-		QuitId(0)
+		QuitId(0),
+		RejectedMessages(0),
+		RejectedMessagesSince(0),
+		QuicUser(quicUser)
 		{
 			IdTranslator.setId( id );
 			ImpulseEncoder.setClientHost( this );
 			ConnectionState = Synchronize;
 			initClientBandwidth();
+			if (quicUser)
+			{
+				quicUser->ClientHost = this;
+				// (the allowance of its streams follows the numbers of this host's datagrams from here, and a report
+				// of the session before is not of them)
+				quicUser->StreamAllowance.newSession();
+				quicUser->QueueDelayReportsSeen = quicUser->QueueDelayReports;
+				quicUser->QueueDelayKnown = false;
+			}
 		}
 
 	/// Destructor
 	~CClientHost();
 
+	// clang-format off
 	/// Return IP and port
 	const NLNET::CInetAddress&	address() { return _Address; }
 
@@ -181,6 +197,9 @@ public:
 	/// Prepare a clean system header
 	void				setupSystemHeader( TOutBox& outbox, uint8 code);
 
+	/// On a connection of protocol level ryzomcore/4.2, add the fields of the level to a header, after its system bit
+	void				setupLatenessHeader( TOutBox& outbox );
+
 	/// Compute host stats
 	void				computeHostStats( const TReceivedMessage& msgin, uint32 currentcounter, bool updateAcknowledge );
 
@@ -189,6 +208,13 @@ public:
 
 	/// R access to last send number
 	uint32				sendNumber() const { return _SendNumber; }
+
+	/// Number this host's packets after those of the client's previous session (restored from limbo mode), so that the
+	/// client takes a datagram of the previous session that arrives late for an old one
+	void				continueSendNumbers(uint32 lastSendNumber) { _SendNumber = lastSendNumber; m_SendNumberBase = lastSendNumber; }
+
+	/// The send number this host started from: 0, or the last one of the client's previous session
+	uint32				sendNumberBase() const { return m_SendNumberBase; }
 
 	/// R/W access to first receive number
 	uint32&				firstReceiveNumber() { return _FirstReceiveNumber; }
@@ -209,6 +235,7 @@ public:
 	void				resetDatagramLost() { _DatagramLost = 0; }
 
 	uint32				datagramRepeated() const { return _DatagramRepeated; }
+	// clang-format on
 
 	/// Setup sync for tick measures with client connection
 	void				setFirstSentPacket(uint32 sentPacket, NLMISC::TGameCycle atTick)
@@ -303,15 +330,18 @@ public:
 	/// Return the cardinal direction from the player to the seen entity
 	const char *		getDirection( CEntity *seenEntity, const TEntityIndex& seenEntityIndex ) const;
 
-	/// Initialize the client bandwidth (calls setClientBandwidth)
+	/// Initialize the client bandwidth (calls setClientBandwidth) and the sizes of its impulsion channels: those of
+	/// a client whose connection has QUIC streams, or those of the others
 	void				initClientBandwidth();
+	/// The connection of the client has QUIC streams (protocol level ryzomcore/4.2)
+	bool				hasStreams() const;
 
 	/// Change the client bandwidth (set the nomimal size)
 	void				setClientBandwidth( sint32 cbw )
 	{
 		_MaxOutboxSizeInBit = cbw;
 		_BitBandwidthUsageAvg = _MaxOutboxSizeInBit;
-		_BitImpulsionUsageAvg = MaxImpulseBitSizes[2];
+		_BitImpulsionUsageAvg = (sint32)ImpulseEncoder.maxBitSize(2);
 		_ImpulsionPrevRemainingActions = 0;
 	}
 
@@ -328,7 +358,9 @@ public:
 		sint32 prevThrottle = getCurrentThrottle();
 #endif
 		// Update the average of bits sent
-		_BitBandwidthUsageAvg = (_BitBandwidthUsageAvg*(_SendNumber-1) + outbox.getPosInBit()) / _SendNumber;
+		// the average over the packets this host sent (at least the SYNC that preceded the connected state)
+		const uint32 nbSent = _SendNumber - m_SendNumberBase;
+		_BitBandwidthUsageAvg = (_BitBandwidthUsageAvg*(nbSent-1) + outbox.getPosInBit()) / nbSent;
 #ifdef NL_DEBUG
 		sint32 currThrottle = getCurrentThrottle();
 		if ( currThrottle != prevThrottle )
@@ -360,7 +392,8 @@ public:
 		else
 		{
 			// The remaining actions number is stable, calculate the available bitsize
-			_BitImpulsionUsageAvg = (_BitImpulsionUsageAvg*(_SendNumber-1) + currentNbBitsFilled) / _SendNumber;
+			const uint32 nbSent = _SendNumber - m_SendNumberBase;
+			_BitImpulsionUsageAvg = (_BitImpulsionUsageAvg*(nbSent-1) + currentNbBitsFilled) / nbSent;
 			sint32 availBitsize;
 			if ( _BitImpulsionUsageAvg < nominalBitSize )
 				availBitsize = nominalBitSize;
@@ -394,6 +427,7 @@ public:
 		
 	}
 
+	// clang-format off
 	// get Pair state
 	TPairState&			getPairState(CLFECOMMON::TCLEntityId e);
 	// get Pair state
@@ -434,6 +468,11 @@ public:
 
 	// The only character slot that will be granted to connect [0..4], or 0xF (15) for any character
 	uint8				AuthorizedCharSlot;
+
+	/// The login told the welcome service that the user connected (a pending cookie, see CLoginServer::isPendingCookie),
+	/// so the user leaving is told too, once
+	bool				ConnectionReportedToWS;
+	// clang-format on
 
 	/// States of the client connection
 	enum
@@ -479,21 +518,38 @@ public:
 	//@{
  	struct CGenericMultiPartTemp
  	{
- 		CGenericMultiPartTemp () : NbBlock(0xFFFFFFFF) { }
+ 		CGenericMultiPartTemp () : NbBlock(0xFFFFFFFF), NbCurrentBlock(0), Dropped(false) { }
+ 
+ 		/// The client's parts fit an impulse of 230 bytes, header included (CNetworkConnection::push)
+ 		enum { MaxClientMultiPartSize = 230 };
+ 
  		uint32								NbBlock;
- 		uint32								TempSize;
- 		/// the parts received so far by part number, so that the number of parts the client announces sizes nothing
- 		std::map<uint16, std::vector<uint8> >	Temp;
+ 		/// Parts received so far, which is also the index of the next part expected
+ 		uint32								NbCurrentBlock;
+ 		/// The parts received so far, one after the other
+ 		std::vector<uint8>					Temp;
+ 		/// The message was dropped (and counted once): its remaining parts are discarded until a first part starts the next
+ 		bool								Dropped;
  
  		void set (CLFECOMMON::CActionGenericMultiPart *agmp, CClientHost *client);
+ 
+ 		/// Drop the parts received so far and free their memory
+ 		void reset ();
+ 		/// Drop the message being reassembled, whose remaining parts will still come
+ 		void drop ();
  	};
  
- 	/// one entry per message number up to the highest seen; a deque, so that a new number never copies the parts stored for the others
- 	std::deque<CGenericMultiPartTemp>	GenericMultiPartTemp;
+ 	std::vector<CGenericMultiPartTemp>	GenericMultiPartTemp;
  	//@}
 
 	/// Quit Id
 	uint32				QuitId;
+
+	/// Messages rejected since RejectedMessagesSince (see RejectedMessagesLimit)
+	uint32				RejectedMessages;
+	NLMISC::TTime		RejectedMessagesSince;
+
+	CQuicUserContextPtr QuicUser;
 
 private:
 
@@ -511,6 +567,9 @@ private:
 
 	/// Latest send number
 	uint32				_SendNumber;
+
+	/// The send number this host started from (see continueSendNumbers): _SendNumber - m_SendNumberBase packets were sent
+	uint32				m_SendNumberBase;
 
 	/// Counter (or flag) determining when to send the prioritized properties to the client
 	bool				_WhenToSend;
@@ -591,20 +650,33 @@ class CLimboClient
 {
 public:
 	CLimboClient( CClientHost* client ) :
-		AddrFrom(client->address()), Uid(client->Uid), UserName(client->UserName), UserPriv(client->UserPriv), UserExtended(client->UserExtended),
+		AddrFrom(client->address()), QuicUser(client->QuicUser), Uid(client->Uid), UserName(client->UserName), UserPriv(client->UserPriv), UserExtended(client->UserExtended),
 		LanguageId(client->LanguageId), QuitId(client->QuitId)
 	{
 		// Set limbo timeout start
 		Timeout = NLMISC::CTime::getLocalTime();
 		LoginCookie = client->LoginCookie;
+		// The client is restored with what it logged in with (see exitFromLimboMode)
+		InstanceId = client->InstanceId;
+		AuthorizedCharSlot = client->AuthorizedCharSlot;
+		ConnectionReportedToWS = client->ConnectionReportedToWS;
+		SendNumber = client->sendNumber();
 	}
 
+	// clang-format off
 	NLNET::CInetAddress	AddrFrom;
+	CQuicUserContextPtr QuicUser;
 	TUid				Uid;
 	std::string			UserName, UserPriv, UserExtended, LanguageId;
 	uint32				QuitId;
 	NLMISC::TTime		Timeout;
 	NLNET::CLoginCookie	LoginCookie;
+	uint32				InstanceId;
+	uint8				AuthorizedCharSlot;
+	bool				ConnectionReportedToWS;
+	// the restored client's packets are numbered after these (CClientHost::continueSendNumbers)
+	uint32				SendNumber;
+	// clang-format on
 };
 
 

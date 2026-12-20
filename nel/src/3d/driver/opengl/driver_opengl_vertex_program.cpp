@@ -1580,7 +1580,7 @@ bool CDriverGL::setupARBVertexProgram (const CVPParser::TProgram &inParsedProgra
 #ifdef NL_OS_MAC
 	// Wait for GPU to finish program upload, else draw comands might crash.
 	// Happened to CVegetableBlendLayerModel (glDrawElements()).
-	// For more information, see http://dev.ryzom.com/issues/1006
+	// This was issue 1006 of the former issue tracker.
 	glFinish();
 #endif
 
@@ -2005,23 +2005,23 @@ bool CDriverGL::activeVertexProgram(CVertexProgram *program)
 	// Compile if necessary
 	if (program && !CDriverGL::compileVertexProgram(program)) return false;
 
-	bool res = false;
 	if (program)
 	{
 		// If the program was compiled with arbvp1, activate through the ARB path
 		// (needed for correct SpecularWritten / GL_COLOR_SUM_ARB handling)
 		if (program->profile() == CVertexProgram::arbvp1)
-			res = activeARBVertexProgram(program);
+			return activeARBVertexProgram(program);
+
 		// Extension-priority dispatch. NV-first is deliberate; see
 		// preferARBVertexProgram for when ARB takes precedence.
-		else if (preferARBVertexProgram())
-			res = activeARBVertexProgram(program);
+		if (preferARBVertexProgram())
+			return activeARBVertexProgram(program);
 		else if (_Extensions.NVVertexProgram)
-			res = activeNVVertexProgram(program);
+			return activeNVVertexProgram(program);
 		else if (_Extensions.ARBVertexProgram)
-			res = activeARBVertexProgram(program);
+			return activeARBVertexProgram(program);
 		else if (_Extensions.EXTVertexShader)
-			res = activeEXTVertexShader(program);
+			return activeEXTVertexShader(program);
 	}
 	else
 	{
@@ -2030,23 +2030,15 @@ bool CDriverGL::activeVertexProgram(CVertexProgram *program)
 		// On NVIDIA, GL_VERTEX_PROGRAM_ARB == GL_VERTEX_PROGRAM_NV, so this
 		// correctly disables the NV path too.
 		if (_Extensions.ARBVertexProgram)
-			res = activeARBVertexProgram(nullptr);
+			return activeARBVertexProgram(nullptr);
 		else if (_Extensions.NVVertexProgram)
-			res = activeNVVertexProgram(nullptr);
+			return activeNVVertexProgram(nullptr);
 		else if (_Extensions.EXTVertexShader)
-			res = activeEXTVertexShader(nullptr);
+			return activeEXTVertexShader(nullptr);
 	}
 
-	// A vertex buffer may be activated while no vertex program is active: the
-	// vegetable blend layer models do that (they bind their VB before switching to
-	// the z-sort program, because the GL3 driver selects its program from the
-	// vertex format at setupMaterial time). The arrays of that VB were then set up
-	// for the fixed-function pipeline. Set them up again for the vertex program,
-	// otherwise the program reads zeroed attributes and the geometry collapses.
-	if (res && program && !_LastSetupGLArrayVertexProgram && _LastVB.VBMode != CVertexBufferInfo::TVBModeNone)
-		setupGlArrays(_LastVB);
-
-	return res;
+	// Can't do anything
+	return false;
 }
 
 // ***************************************************************************

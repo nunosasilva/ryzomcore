@@ -1,6 +1,9 @@
 // NeL - MMORPG Framework <http://dev.ryzom.com/projects/nel/>
 // Copyright (C) 2010  Winch Gate Property Limited
 //
+// This source file has been modified by the following contributors:
+// Copyright (C) 2022  Jan BOON (Kaetemi) <jan.boon@kaetemi.be>
+//
 // This program is free software: you can redistribute it and/or modify
 // it under the terms of the GNU Affero General Public License as
 // published by the Free Software Foundation, either version 3 of the
@@ -45,7 +48,7 @@ inline CRefCount::~CRefCount()
 	if(!pinfo->IsNullPtrInfo)
 	{
 		// inform them of my destruction.
-		pinfo->Ptr= NULL;
+		pinfo->Ptr = nullptr;
 	}
 }
 
@@ -130,6 +133,8 @@ SMART_INLINE void	CRefPtr<T>::unRef() const
 		}
 		else
 		{
+			// Guarantueed by !pinfo->IsNullPtrInfo
+			nlassumeex(pinfo != &CRefCount::NullPtrInfo);
 			// If the CRefPtr still point to a valid object.
 			if(pinfo->Ptr)
 			{
@@ -312,6 +317,8 @@ SMART_INLINE void	CVirtualRefPtr<T>::unRef() const
 		}
 		else
 		{
+			// Guarantueed by !pinfo->IsNullPtrInfo
+			nlassumeex(pinfo != &CRefCount::NullPtrInfo);
 			// If the CVirtualRefPtr still point to a valid object.
 			if(pinfo->Ptr)
 			{
@@ -452,7 +459,7 @@ template <class T> inline CVirtualRefPtr<T>::operator T*()	const
 
 	// Refresh Ptr if necessary.
 	// NB: It is preferable (faster) here to test if NULL and set NULL if necessary, than dynamic_casting the ptr.
-	if (pinfo->Ptr == NULL)
+	if (pinfo->Ptr == nullptr)
 		Ptr = NULL;
 	return Ptr;
 }

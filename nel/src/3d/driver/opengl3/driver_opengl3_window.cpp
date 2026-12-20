@@ -73,6 +73,16 @@ namespace NL3D {
 namespace NLDRIVERGL3 {
 
 #ifdef NL_OS_WINDOWS
+// The window class of the driver, a name of its own: the legacy OpenGL driver registers "NLClass" for the same
+// module instance (the executable), and two drivers can be loaded in one process
+#ifdef USE_OPENGLES3
+static const wchar_t *s_WindowClassName = L"NLClassGLES3";
+#else
+static const wchar_t *s_WindowClassName = L"NLClassGL3";
+#endif
+#endif
+
+#ifdef NL_OS_WINDOWS
 
 bool GlWndProc(CDriverGL3 *driver, HWND hWnd, UINT message, WPARAM wParam, LPARAM lParam)
 {
@@ -80,6 +90,16 @@ bool GlWndProc(CDriverGL3 *driver, HWND hWnd, UINT message, WPARAM wParam, LPARA
 
 	if (!driver)
 		return false;
+
+	if (hWnd == driver->_win)
+	{
+		// The pictures of the minimized window: the window declares that it supplies them when it is minimized,
+		// until it is restored, and the requests of the desktop compositor are recorded. Nothing else is done
+		// from here: the driver enters and leaves its picture mode between two frames (see swapBuffers). The
+		// size the window had before it was minimized is the one the driver has before this message (the
+		// client area of a minimized window is empty)
+		driver->m_MinimizedPicture.processMessage(hWnd, message, wParam, lParam, driver->_CurrentMode.Width, driver->_CurrentMode.Height);
+	}
 
 	if (message == WM_SIZE)
 	{
@@ -203,14 +223,38 @@ bool GlWndProc(CDriverGL3 *driver, const void* e)
 	return driver->_EventEmitter.processMessage(event);
 }
 
+// ***************************************************************************
+void CDriverGL3::updateWindowFocus()
+{
+	// The focus is the key state of the window holding the view, in fullscreen too.
+	if (_win == EmptyWindow)
+		return;
+
+	bool focus = [[containerView() window] isKeyWindow] == YES;
+	if (focus == _WindowFocus)
+		return;
+
+	_WindowFocus = focus;
+	_EventEmitter.postFocusEvent(focus);
+
+	// a relative mouse would keep the cursor still for the other applications
+	updateMouseRelative();
+}
+
 #elif defined (NL_OS_UNIX) && !defined(__EMSCRIPTEN__)
 
 static Atom XA_WM_STATE = 0;
 static Atom XA_WM_STATE_FULLSCREEN = 0;
+static Atom XA_WM_STATE_HIDDEN = 0;
 static Atom XA_WM_ICON = 0;
 static Atom XA_WM_WINDOW_TYPE = 0;
 static Atom XA_WM_WINDOW_TYPE_NORMAL = 0;
 static Atom XA_FRAME_EXTENTS = 0;
+
+// The X error handler is for the whole process, while each driver opens its own display: the handler
+// is set when a display opens, and the one it replaced is set back when the last display closes
+static uint s_OpenDisplays = 0;
+static XErrorHandler s_PreviousXErrorsHandler = nullptr;
 
 sint nelXErrorsHandler(Display *dpy, XErrorEvent *e)
 {
@@ -218,6 +262,44 @@ sint nelXErrorsHandler(Display *dpy, XErrorEvent *e)
 	XGetErrorText(dpy, e->error_code, buf, sizeof(buf));
 	nlwarning("3D: XError: %s", buf);
 	return 1;
+}
+
+// A window manager that follows the Extended Window Manager Hints lists _NET_WM_STATE_HIDDEN in the _NET_WM_STATE
+// property of a window while the window is minimized, and not while the window is only on another desktop. This
+// reads the list from the X server: the changes of the property are events of the window (PropertyNotify), so
+// that it is read when it changed and not every frame.
+static bool isWindowStateHidden(Display *dpy, Window win)
+{
+	Atom type_return = 0;
+	int format_return = 0;
+	unsigned long nitems_return = 0;
+	unsigned long bytes_after_return = 0;
+	unsigned char *data = nullptr;
+
+	// the list has a few atoms, one for each state the window is in
+	int status = XGetWindowProperty(dpy, win, XA_WM_STATE, 0, 1024, False, XA_ATOM, &type_return, &format_return, &nitems_return, &bytes_after_return, &data);
+
+	bool hidden = false;
+
+	// a window without the property is in none of the states
+	if (status == Success && type_return == XA_ATOM && format_return == 32 && data)
+	{
+		// Xlib gives the items of a property of format 32 as long, which is the size of an Atom
+		const Atom *states = (const Atom *)data;
+		for (unsigned long i = 0; i < nitems_return; ++i)
+		{
+			if (states[i] == XA_WM_STATE_HIDDEN)
+			{
+				hidden = true;
+				break;
+			}
+		}
+	}
+
+	if (data)
+		XFree(data);
+
+	return hidden;
 }
 
 bool GlWndProc(CDriverGL3 *driver, XEvent &e)
@@ -254,6 +336,14 @@ bool GlWndProc(CDriverGL3 *driver, XEvent &e)
 		case UnmapNotify:
 		driver->_WndActive = false;
 		break;
+
+		case PropertyNotify:
+		// the window manager minimized or restored the window, or changed another of its states
+		if (e.xproperty.window == (Window)driver->_win && e.xproperty.atom == XA_WM_STATE)
+			driver->_WindowMinimized = e.xproperty.state == PropertyNewValue && isWindowStateHidden(driver->_dpy, driver->_win);
+		// (not answered as handled: the change of a property is nothing the driver takes from an application
+		// that looks at the answer for its own handling)
+		return false;
 
 		case Expose:
 //		nlwarning("Expose event");
@@ -326,6 +416,7 @@ bool CDriverGL3::init(uintptr_t windowIcon, emptyProc exitFunc)
 	if (!_Registered)
 	{
 		memset(&wc,0,sizeof(wc));
+		// clang-format off
 		wc.style			= CS_HREDRAW | CS_VREDRAW ;//| CS_DBLCLKS;
 		wc.lpfnWndProc		= (WNDPROC)WndProc;
 		wc.cbClsExtra		= 0;
@@ -334,8 +425,9 @@ bool CDriverGL3::init(uintptr_t windowIcon, emptyProc exitFunc)
 		wc.hIcon			= (HICON)windowIcon;
 		wc.hCursor			= _DefaultCursor;
 		wc.hbrBackground	= WHITE_BRUSH;
-		wc.lpszClassName	= L"NLClass";
+		wc.lpszClassName	= s_WindowClassName;
 		wc.lpszMenuName		= NULL;
+		// clang-format on
 		if (!RegisterClassW(&wc))
 		{
 			return false;
@@ -359,12 +451,13 @@ bool CDriverGL3::init(uintptr_t windowIcon, emptyProc exitFunc)
 
 	if (_dpy == nullptr)
 	{
-		nlerror ("XOpenDisplay failed on '%s'", getenv("DISPLAY"));
+		// no fatal error: setDisplay refuses the display, and the application says so in its own words
+		const char *displayName = getenv("DISPLAY");
+		nlwarning("3D: XOpenDisplay failed on '%s', there is no connection to an X server", displayName ? displayName : "(DISPLAY is not set)");
+		return false;
 	}
-	else
-	{
-		nldebug("3D: XOpenDisplay on '%s' OK", getenv("DISPLAY"));
-	}
+
+	nldebug("3D: XOpenDisplay on '%s' OK", XDisplayString(_dpy));
 
 	_xrandr_version = 0;
 
@@ -424,11 +517,14 @@ bool CDriverGL3::init(uintptr_t windowIcon, emptyProc exitFunc)
 	}
 
 	// set default X errors handler
-	XSetErrorHandler(nelXErrorsHandler);
+	XErrorHandler previousXErrorsHandler = XSetErrorHandler(nelXErrorsHandler);
+	if (s_OpenDisplays++ == 0)
+		s_PreviousXErrorsHandler = previousXErrorsHandler;
 
 	// define Atoms
 	XA_WM_STATE = XInternAtom(_dpy, "_NET_WM_STATE", False);
 	XA_WM_STATE_FULLSCREEN = XInternAtom(_dpy, "_NET_WM_STATE_FULLSCREEN", False);
+	XA_WM_STATE_HIDDEN = XInternAtom(_dpy, "_NET_WM_STATE_HIDDEN", False);
 	XA_WM_ICON = XInternAtom(_dpy, "_NET_WM_ICON", False);
 	XA_WM_WINDOW_TYPE = XInternAtom(_dpy, "_NET_WM_WINDOW_TYPE", False);
 	XA_WM_WINDOW_TYPE_NORMAL = XInternAtom(_dpy, "_NET_WM_WINDOW_TYPE_NORMAL", False);
@@ -455,6 +551,7 @@ bool CDriverGL3::unInit()
 
 #ifdef NL_OS_WINDOWS
 
+#if !NL3D_GL3_EGL
 	// Off-screen rendering ?
 	if (_PBuffer)
 	{
@@ -462,10 +559,11 @@ bool CDriverGL3::unInit()
 		nwglDestroyPbufferARB(_PBuffer);
 		_PBuffer = NULL;
 	}
+#endif
 
-	if (_Registered && !UnregisterClassW(L"NLClass", GetModuleHandle(NULL)))
+	if (_Registered && !UnregisterClassW(s_WindowClassName, GetModuleHandle(NULL)))
 	{
-		nlwarning("Can't unregister NLClass");
+		nlwarning("Can't unregister the window class %ls", s_WindowClassName);
 	}
 	_Registered = 0;
 
@@ -478,11 +576,16 @@ bool CDriverGL3::unInit()
 #elif defined (NL_OS_UNIX) && !defined(__EMSCRIPTEN__)
 
 #ifndef __EMSCRIPTEN__
-	// restore default X errors handler
-	XSetErrorHandler(nullptr);
+	if (_dpy)
+	{
+		// restore the X errors handler when no other driver has a display open
+		nlassert(s_OpenDisplays > 0);
+		if (--s_OpenDisplays == 0)
+			XSetErrorHandler(s_PreviousXErrorsHandler);
 
-	XCloseDisplay(_dpy);
-	_dpy = nullptr;
+		XCloseDisplay(_dpy);
+		_dpy = nullptr;
+	}
 #endif
 
 #endif // NL_OS_UNIX
@@ -589,16 +692,103 @@ void CDriverGL3::setWindowIcon(const std::vector<NLMISC::CBitmap> &bitmaps)
 }
 
 // --------------------------------------------------
+#if defined(NL_OS_UNIX) && !defined(NL_OS_MAC) && !defined(__EMSCRIPTEN__)
+// An X error of glXCreateContextAttribsARB (BadMatch, GLXBadFBConfig: the server has no such context) only
+// means that there is no core profile: the legacy context is made instead
+static bool s_CoreContextError = false;
+static int coreContextErrorHandler(Display * /* dpy */, XErrorEvent * /* event */)
+{
+	s_CoreContextError = true;
+	return 0;
+}
+
+// A core profile context of OpenGL 3.3 or later for the visual (the driver needs no more: the contexts of the
+// compatibility profile are not there on every system, macOS has none). Null when the server cannot make one
+static GLXContext createGlxCoreContext(Display *dpy, XVisualInfo *visualInfo)
+{
+	const char *glxExtensions = glXQueryExtensionsString(dpy, visualInfo->screen);
+	if (!glxExtensions || !strstr(glxExtensions, "GLX_ARB_create_context_profile"))
+	{
+		nlinfo("3D: GLX has no GLX_ARB_create_context_profile, the context is a legacy one");
+		return nullptr;
+	}
+
+	PFNGLXCREATECONTEXTATTRIBSARBPROC createContextAttribs = (PFNGLXCREATECONTEXTATTRIBSARBPROC)glXGetProcAddressARB((const GLubyte *)"glXCreateContextAttribsARB");
+	if (!createContextAttribs)
+	{
+		nlinfo("3D: glXCreateContextAttribsARB is not there, the context is a legacy one");
+		return nullptr;
+	}
+
+	// the frame buffer configuration of the visual chosen for the window
+	int configCount = 0;
+	GLXFBConfig *configs = glXGetFBConfigs(dpy, visualInfo->screen, &configCount);
+	GLXFBConfig config = nullptr;
+	for (int i = 0; configs && i < configCount && !config; ++i)
+	{
+		int visualId = 0;
+		if (glXGetFBConfigAttrib(dpy, configs[i], GLX_VISUAL_ID, &visualId) == Success && (VisualID)visualId == visualInfo->visualid)
+			config = configs[i];
+	}
+
+	GLXContext ctx = nullptr;
+	if (config)
+	{
+		static const int attribs[] =
+		{
+			GLX_CONTEXT_MAJOR_VERSION_ARB, 3,
+			GLX_CONTEXT_MINOR_VERSION_ARB, 3,
+			GLX_CONTEXT_PROFILE_MASK_ARB, GLX_CONTEXT_CORE_PROFILE_BIT_ARB,
+			None
+		};
+
+		XSync(dpy, False);
+		s_CoreContextError = false;
+		XErrorHandler previousHandler = XSetErrorHandler(coreContextErrorHandler);
+		ctx = createContextAttribs(dpy, config, nullptr, True, attribs);
+		XSync(dpy, False);
+		XSetErrorHandler(previousHandler);
+
+		if (s_CoreContextError && ctx)
+		{
+			glXDestroyContext(dpy, ctx);
+			ctx = nullptr;
+		}
+		if (!ctx)
+			nlinfo("3D: The X server gives no OpenGL 3.3 core profile context, the context is a legacy one");
+	}
+	else
+	{
+		nlinfo("3D: No frame buffer configuration of the visual 0x%lx, the context is a legacy one", (unsigned long)visualInfo->visualid);
+	}
+
+	if (configs)
+		XFree(configs);
+
+	if (ctx)
+		nlinfo("3D: OpenGL 3.3 core profile context");
+	return ctx;
+}
+#endif
+
 bool CDriverGL3::setDisplay(nlWindow wnd, const GfxMode &mode, bool show, bool resizeable)
 {
 	H_AUTO_OGL(CDriverGL3_setDisplay)
+
+	// the report of the driver has this display as refused, unless the end of this function is reached
+	CDisplayReportScope reportScope(*this);
 
 	if (!mode.OffScreen)
 		NLMISC::INelContext::getInstance().setWindowedApplication(true);
 
 	_win = EmptyWindow;
 
+	// The mode asked for, but the window is a window until setMode gives it that mode: the driver makes its window as
+	// one, and the window of an application stays one. setScreenMode and setWindowStyle go by what the window is to
+	// change it: told it was fullscreen already, they left a fullscreen mode with the frame and size of a window, and
+	// the resizes of that window were not followed.
 	_CurrentMode = mode;
+	_CurrentMode.Windowed = true;
 
 	_WindowVisible = false;
 	_Resizable = resizeable;
@@ -652,10 +842,12 @@ bool CDriverGL3::setDisplay(nlWindow wnd, const GfxMode &mode, bool show, bool r
 
 #elif defined(NL_OS_WINDOWS)
 
+#if !NL3D_GL3_EGL
 	// Init pointers
 	_PBuffer = NULL;
 	_hRC = NULL;
 	_hDC = NULL;
+#endif
 
 	// Driver caps.
 	//=============
@@ -664,7 +856,13 @@ bool CDriverGL3::setDisplay(nlWindow wnd, const GfxMode &mode, bool show, bool r
 	// Offscreen mode ?
 	if (_CurrentMode.OffScreen)
 	{
-#if 0
+#if NL3D_GL3_EGL
+		// no window: the context draws into a surface of EGL of the size of the mode, and no screen
+		// mode is changed for it
+		_CurrentMode.Windowed = true;
+		if (!createContext())
+			return false;
+#elif 0
 		if (!createWindow(mode))
 			return false;
 
@@ -950,7 +1148,17 @@ bool CDriverGL3::setDisplay(nlWindow wnd, const GfxMode &mode, bool show, bool r
 		// associate OpenGL driver to window
 		SetWindowLongPtr(_win, GWLP_USERDATA, (LONG_PTR)this);
 
+#if NL3D_GL3_EGL
+		if (!createContext())
+		{
+			// no fatal error: the application says in its own words that it has no display. What was
+			// made so far goes
+			destroyWindow();
+			return false;
+		}
+#else
 		createContext();
+#endif
 	}
 
 	/// release old emitter
@@ -984,7 +1192,7 @@ bool CDriverGL3::setDisplay(nlWindow wnd, const GfxMode &mode, bool show, bool r
 		 * parent and [NSView bounds.origin] is relative to it's own coordinate
 		 * system. This are incompatible notations. Qt should handle the conversion.
 		 * Fixes: #1013 Viewport size when embedding NeL Cocoa view in Qt
-		 *   (http://dev.ryzom.com/issues/1013)
+		 *   (issue 1013 of the former issue tracker)
 		 */
 		NSView* view = (NSView*)wnd;
 		if (view.frame.origin.x != 0 || view.frame.origin.y != 0) {
@@ -992,9 +1200,11 @@ bool CDriverGL3::setDisplay(nlWindow wnd, const GfxMode &mode, bool show, bool r
 		}
 	}
 
-	// setup opengl settings
+	// setup opengl settings: a core profile context first, as macOS gives OpenGL 3.2 or later (4.1 on the
+	// Macs of today) only to one; without it the context is OpenGL 2.1 and setupDisplay refuses it
 	NSOpenGLPixelFormatAttribute att[] =
 	{
+		NSOpenGLPFAOpenGLProfile, NSOpenGLProfileVersion3_2Core,
 		NSOpenGLPFADoubleBuffer,
 		NSOpenGLPFAColorSize,    24,
 		NSOpenGLPFADepthSize,    24,
@@ -1010,20 +1220,43 @@ bool CDriverGL3::setDisplay(nlWindow wnd, const GfxMode &mode, bool show, bool r
 	NSOpenGLPixelFormat* format =
 		[[NSOpenGLPixelFormat alloc] initWithAttributes:att];
 
-	if (!format)
-		nlerror("cannot create NSOpenGLPixelFormat");
+	if (format)
+	{
+		nlinfo("3D: OpenGL core profile pixel format");
+	}
+	else
+	{
+		// no renderer with a core profile: the legacy pixel format, the same without the first two items
+		nlinfo("3D: No renderer gives a core profile pixel format, the context is a legacy one");
+		format = [[NSOpenGLPixelFormat alloc] initWithAttributes:att + 2];
+	}
 
-	// intially set height/width, further updates through CocoaOpenGLView
+	if (!format)
+	{
+		// no fatal error: the application says in its own words that it has no display. What was made so
+		// far goes: the window, if it is the driver's (no view of this display exists yet)
+		nlwarning("3D: Cannot create the NSOpenGLPixelFormat, no renderer gives the pixel format the driver asks for");
+		_glView = nil;
+		destroyWindow();
+		return false;
+	}
+
+	// intially set height/width, further updates through CocoaOpenGL3View
 	_CurrentMode.Height = mode.Height;
 	_CurrentMode.Width = mode.Width;
 
 	// create a opengl view with the created format
-	_glView = [[CocoaOpenGLView alloc]
+	_glView = [[CocoaOpenGL3View alloc]
 		initWithFrame:NSMakeRect(0, 0, mode.Width, mode.Height)
 		pixelFormat:format];
 
 	if (!_glView)
-		nlerror("cannot create view");
+	{
+		nlwarning("3D: Cannot create the OpenGL view");
+		[format release];
+		destroyWindow();
+		return false;
+	}
 
 	// tell the view about the driver so the view is able to update "window" size
 	[_glView setDriver:this];
@@ -1041,7 +1274,17 @@ bool CDriverGL3::setDisplay(nlWindow wnd, const GfxMode &mode, bool show, bool r
 	_ctx = [_glView openGLContext];
 
 	if (!_ctx)
-		nlerror("cannot create context");
+	{
+		// the view is in the container by now, which for a view of the application is not the driver's to
+		// release: the view leaves it here
+		nlwarning("3D: Cannot create the OpenGL context of the view");
+		[format release];
+		[_glView removeFromSuperview];
+		[_glView release];
+		_glView = nil;
+		destroyWindow();
+		return false;
+	}
 
 	// free the pixel format object
 	[format release];
@@ -1052,6 +1295,9 @@ bool CDriverGL3::setDisplay(nlWindow wnd, const GfxMode &mode, bool show, bool r
 	// prevents scrambled content in the view before first swap
 	[_ctx flushBuffer];
 	[_glView display];
+
+	// Set context as thread context
+	CGLSetCurrentContext((CGLContextObj)[_ctx CGLContextObj]);
 
 	_EventEmitter.init(this, _glView, _DestroyWindow);
 
@@ -1083,31 +1329,51 @@ bool CDriverGL3::setDisplay(nlWindow wnd, const GfxMode &mode, bool show, bool r
 		None
 	};
 
+	if (_dpy == nullptr)
+	{
+		nlwarning("3D: The display cannot be set up, init() got no connection to an X server");
+		return false;
+	}
+
 	// first try 24bpp and if that fails 16bpp
 	XVisualInfo *visual_info = glXChooseVisual (_dpy, DefaultScreen(_dpy), sAttribList24bpp);
 	if (visual_info == nullptr)
 		visual_info = glXChooseVisual(_dpy, DefaultScreen(_dpy), sAttribList16bpp);
 	if (visual_info == nullptr)
 	{
-		nlerror("glXChooseVisual() failed");
+		int errorBase = 0, eventBase = 0;
+		if (!glXQueryExtension(_dpy, &errorBase, &eventBase))
+			nlwarning("3D: The X server has no GLX extension, OpenGL cannot be used on this display");
+		else
+			nlwarning("3D: glXChooseVisual() failed, the X server has no visual with RGBA colour, double buffering, a depth buffer and a stencil buffer");
+		return false;
 	}
 
 	_visual_info = visual_info;
 
-	// TODO: Use glXCreateContextAttribsARB with GLX_CONTEXT_CORE_PROFILE_BIT_ARB
-	// to request a GL 3.3 core profile context. This requires switching from
-	// glXChooseVisual to glXChooseFBConfig, and dynamically loading
-	// glXCreateContextAttribsARB via glXGetProcAddress.
-	_ctx = glXCreateContext (_dpy, visual_info, None, GL_TRUE);
+	// a core profile context first (Mesa gives a compatibility context of 3.3 or later only on some drivers),
+	// the legacy context of the visual when the server has none
+	_ctx = createGlxCoreContext(_dpy, visual_info);
+	if (_ctx == nullptr)
+		_ctx = glXCreateContext (_dpy, visual_info, None, GL_TRUE);
 	if (_ctx == nullptr)
 	{
-		nlerror("glXCreateContext() failed");
+		nlwarning("3D: glXCreateContext() failed");
+		XFree(_visual_info);
+		_visual_info = nullptr;
+		return false;
 	}
 
 	if (wnd == EmptyWindow)
 	{
 		if (!createWindow(mode))
+		{
+			glXDestroyContext(_dpy, _ctx);
+			_ctx = nullptr;
+			XFree(_visual_info);
+			_visual_info = nullptr;
 			return false;
+		}
 	}
 	else
 	{
@@ -1127,7 +1393,11 @@ bool CDriverGL3::setDisplay(nlWindow wnd, const GfxMode &mode, bool show, bool r
 
 //	XMapWindow(_dpy, _win);
 
-	_EventEmitter.init (_dpy, _win, this);
+	_EventEmitter.init(_dpy, _win, this, _DestroyWindow);
+
+	// the state the window is in by now (a window of the application may be minimized already): the events
+	// selected just above tell every change after this
+	_WindowMinimized = isWindowStateHidden(_dpy, _win);
 
 //	XEvent event;
 //	XIfEvent(dpy, &event, WaitForNotify, (char *)this);
@@ -1145,6 +1415,7 @@ bool CDriverGL3::setDisplay(nlWindow wnd, const GfxMode &mode, bool show, bool r
 	if (show || !_CurrentMode.Windowed)
 		showWindow(true);
 
+	reportScope.started();
 	return true;
 }
 
@@ -1293,9 +1564,15 @@ bool CDriverGL3::restoreScreenMode()
 // ***************************************************************************
 
 #ifdef XF86VIDMODE
+// the refresh rate of a mode line, 0 for one without totals
+static sint modeLineToFrequency(uint dotClock, uint hTotal, uint vTotal)
+{
+	return (hTotal && vTotal) ? (sint)(1000 * dotClock / (hTotal * vTotal)) : 0;
+}
+
 static sint modeInfoToFrequency(XF86VidModeModeInfo *info)
 {
-	return (info->htotal && info->vtotal) ? (1000 * info->dotclock / (info->htotal * info->vtotal)) : 0;
+	return modeLineToFrequency(info->dotclock, info->htotal, info->vtotal);
 }
 #endif // XF86VIDMODE
 
@@ -1475,8 +1752,8 @@ bool CDriverGL3::createWindow(const GfxMode &mode)
 		pos = 0;
 		hwndParent = NULL;
 	}
-	window = CreateWindowW(L"NLClass", L"NeL Window", dwStyle,
-		pos, pos, mode.Width, mode.Height, hwndParent, NULL, GetModuleHandle(NULL), NULL);
+	window = CreateWindowW(s_WindowClassName, L"NeL Window", dwStyle,
+	    pos, pos, mode.Width, mode.Height, hwndParent, NULL, GetModuleHandle(NULL), NULL);
 
 	if (window == EmptyWindow)
 	{
@@ -1491,31 +1768,34 @@ bool CDriverGL3::createWindow(const GfxMode &mode)
 	unsigned int styleMask = NSTitledWindowMask | NSClosableWindowMask |
 		NSMiniaturizableWindowMask | NSResizableWindowMask;
 
-	// create a cocoa window with the size provided by the mode parameter
-	NSWindow* cocoa_window = [[NSWindow alloc]
+	// create a cocoa window with the size provided by the mode parameter (it keeps the keyboard in fullscreen)
+	NSWindow* cocoa_window = [[CocoaGL3Window alloc]
 		initWithContentRect:NSMakeRect(0, 0, mode.Width, mode.Height)
 		styleMask:styleMask backing:NSBackingStoreBuffered defer:NO];
 
 	if (!cocoa_window)
 	{
-		nlerror("cannot create cocoa window");
+		nlwarning("3D: Cannot create the Cocoa window");
 		return false;
 	}
 
 	// create an application delegate
-	CocoaApplicationDelegate* appDelegate =
-		[[CocoaApplicationDelegate alloc] initWithDriver:this];
+	CocoaGL3ApplicationDelegate* appDelegate =
+		[[CocoaGL3ApplicationDelegate alloc] initWithDriver:this];
 
 	// set the application delegate, this will handle window/app close events
-	[NSApp setDelegate:(id<NSFileManagerDelegate>)appDelegate];
+	[NSApp setDelegate:(id<NSApplicationDelegate>)appDelegate];
 
 	// bind the close button of the window to applicationShouldTerminate
 	id closeButton = [cocoa_window standardWindowButton:NSWindowCloseButton];
 	[closeButton setAction:@selector(applicationShouldTerminate:)];
 	[closeButton setTarget:appDelegate];
 
-	// set the delegate which will handle window move events
-	[cocoa_window setDelegate:[[CocoaWindowDelegate alloc] initWithDriver:this]];
+	// set the delegate which will handle window move and focus events (the delegate of a window made
+	// before is detached, as it watches every window)
+	[m_WindowDelegate detachDriver];
+	m_WindowDelegate = [[CocoaGL3WindowDelegate alloc] initWithDriver:this];
+	[cocoa_window setDelegate:m_WindowDelegate];
 
 	// set the window to non transparent
 	[cocoa_window setOpaque:YES];
@@ -1561,7 +1841,7 @@ bool CDriverGL3::createWindow(const GfxMode &mode)
 
 	if (window == EmptyWindow)
 	{
-		nlerror("3D: XCreateWindow() failed");
+		nlwarning("3D: XCreateWindow() failed");
 		return false;
 	}
 
@@ -1605,6 +1885,12 @@ bool CDriverGL3::createWindow(const GfxMode &mode)
 
 	_win = window;
 
+#ifdef NL_OS_MAC
+	// the window became the key window before it was the driver's, and need not be (the application may
+	// not be active)
+	updateWindowFocus();
+#endif
+
 	_CurrentMode.Width = mode.Width;
 	_CurrentMode.Height = mode.Height;
 
@@ -1624,13 +1910,33 @@ bool CDriverGL3::destroyWindow()
 {
 	H_AUTO_OGL(CDriverGL3_destroyWindow)
 
+#ifdef NL_OS_WINDOWS
+	// The picture mode of a minimized window is left while the context is there to release its frame buffer
+	// object, and a window that lives on (one of the application) has its pictures from the desktop compositor
+	// again
+	if (m_MinimizedPictureMode)
+		leaveMinimizedPictureMode();
+	m_MinimizedPicture.release(_win);
+#endif // NL_OS_WINDOWS
+
 	releaseCursors();
 
 	// make sure window icons are deleted
-	std::vector<NLMISC::CBitmap> bitmaps;
-	setWindowIcon(bitmaps);
+#if defined(NL_OS_UNIX) && !defined(NL_OS_MAC) && !defined(__EMSCRIPTEN__)
+	// on X11 the icon is a property of the window: a window of the application keeps the one it has
+	if (_DestroyWindow)
+#endif
+	{
+		std::vector<NLMISC::CBitmap> bitmaps;
+		setWindowIcon(bitmaps);
+	}
 
-#if defined(NL_OS_WINDOWS)
+#if NL3D_GL3_EGL
+
+	// the context is the driver's own, also on a window of the application
+	releaseEglContext();
+
+#elif defined(NL_OS_WINDOWS)
 
 	// Then delete.
 	// wglMakeCurrent(NULL,NULL);
@@ -1638,7 +1944,8 @@ bool CDriverGL3::destroyWindow()
 	if (_hDC)
 		wglMakeCurrent(_hDC, NULL);
 
-	if (_DestroyWindow && _hRC)
+	// the context is the driver's own, also on a window of the application
+	if (_hRC)
 	{
 		wglDeleteContext(_hRC);
 		_hRC = NULL;
@@ -1653,10 +1960,22 @@ bool CDriverGL3::destroyWindow()
 #elif defined(NL_OS_MAC)
 #elif defined(NL_OS_UNIX) && !defined(__EMSCRIPTEN__)
 
-	if (_DestroyWindow && _ctx)
+	// the context is the driver's own, also on a window of the application
+	if (_ctx)
+	{
+		// the current context can be the one of another driver, of another window of the application
+		if (glXGetCurrentContext() == _ctx)
+			glXMakeCurrent(_dpy, None, nullptr);
 		glXDestroyContext(_dpy, _ctx);
+		_ctx = nullptr;
+	}
 
-	_ctx = nullptr;
+	// and so is the description of the visual it was made with
+	if (_visual_info)
+	{
+		XFree(_visual_info);
+		_visual_info = nullptr;
+	}
 
 #endif
 
@@ -1670,6 +1989,20 @@ bool CDriverGL3::destroyWindow()
 
 	if (_DestroyWindow)
 	{
+		// the dock and the menu bar get their behaviour back, and a new window starts windowed
+		if (m_FullscreenWindow)
+		{
+#ifdef NL_MAC_VERSION_10_6_UP
+			[NSApp setPresentationOptions:m_WindowedPresentationOptions];
+#endif
+			m_FullscreenWindow = false;
+		}
+
+		// the delegate watches every window, it must not reach the driver any more (it is not released,
+		// as a window does not retain its delegate)
+		[m_WindowDelegate detachDriver];
+		m_WindowDelegate = nil;
+
 		[[containerView() window] release];
 		[containerView() release];
 		[_glView release];
@@ -1755,7 +2088,14 @@ bool CDriverGL3::setWindowStyle(EWindowStyle windowStyle)
 		dwNewStyle |= WS_VISIBLE;
 
 	if (dwStyle != dwNewStyle)
+	{
 		SetWindowLong(_win, GWL_STYLE, dwNewStyle);
+
+		// the frame of the window follows its style only from here: SetWindowPos does not compute it again for a size
+		// it leaves as it is (a fullscreen mode of the size the window was made with), and the client area kept the
+		// room of the frame of the other style
+		SetWindowPos(_win, NULL, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE | SWP_FRAMECHANGED);
+	}
 
 //	if (windowStyle == EWSMaximized && isVisible && !isMaximized)
 //		ShowWindow(_hWnd, SW_SHOWMAXIMIZED);
@@ -1764,8 +2104,22 @@ bool CDriverGL3::setWindowStyle(EWindowStyle windowStyle)
 
 #elif defined(NL_OS_MAC)
 
+	NSWindow *window = [containerView() window];
+
+	// the bits of the title bar, the only ones fullscreen takes away and gives back
+	const NSUInteger titleBarMask = NSTitledWindowMask | NSClosableWindowMask | NSMiniaturizableWindowMask | NSResizableWindowMask;
+
+#if defined(MAC_OS_X_VERSION_10_7) && MAC_OS_X_VERSION_MAX_ALLOWED >= MAC_OS_X_VERSION_10_7
+	// in a full screen space of macOS (the green button), the style mask may only change in a transition of AppKit's
+	if ([window styleMask] & NSFullScreenWindowMask)
+	{
+		nlwarning("3D: The window is in a full screen space of macOS, it keeps its style until it leaves that space");
+		return false;
+	}
+#endif
+
 	// leave fullscreen mode, enter windowed mode
-	if (windowStyle == EWSWindowed && [containerView() isInFullScreenMode])
+	if (windowStyle == EWSWindowed && m_FullscreenWindow)
 	{
 		// disable manual setting of back buffer size, cocoa handles this
 		// automatically as soon as the view gets resized
@@ -1776,18 +2130,32 @@ bool CDriverGL3::setWindowStyle(EWindowStyle windowStyle)
 			nlerror("cannot disable kCGLCESurfaceBackingSize (%s)",
 				CGLErrorString(error));
 
-		// pull the view back from fullscreen restoring window options
-		[containerView() exitFullScreenModeWithOptions:nil];
+		// give the dock, the menu bar and the window back what they had before fullscreen (the title is cleared
+		// when the title bar comes back)
+#ifdef NL_MAC_VERSION_10_6_UP
+		[NSApp setPresentationOptions:m_WindowedPresentationOptions];
+		NSString *title = [[window title] copy];
+		[window setStyleMask:([window styleMask] & ~titleBarMask) | m_WindowedStyleMask];
+		[window setTitle:title];
+		[title release];
+#endif
+		[window setFrame:m_WindowedFrame display:YES];
+		m_FullscreenWindow = false;
+
+		// the title bar may have new buttons, bind the close button to applicationShouldTerminate again
+		id closeButton = [window standardWindowButton:NSWindowCloseButton];
+		[closeButton setAction:@selector(applicationShouldTerminate:)];
+		[closeButton setTarget:[NSApp delegate]];
 
 		// let the gl view receive key events
-		[[containerView() window] makeFirstResponder:_glView];
+		[window makeFirstResponder:_glView];
 
 		// bring the window containing the gl view to the front
-		[[containerView() window] makeKeyAndOrderFront:nil];
+		[window makeKeyAndOrderFront:nil];
 	}
 
 	// enter fullscreen, leave windowed mode
-	else if (windowStyle == EWSFullscreen && ![containerView() isInFullScreenMode])
+	else if (windowStyle == EWSFullscreen && !m_FullscreenWindow)
 	{
 		// enable manual back buffer size for mode setting in fullscreen
 		CGLError error = CGLEnable((CGLContextObj)[_ctx CGLContextObj],
@@ -1797,25 +2165,36 @@ bool CDriverGL3::setWindowStyle(EWindowStyle windowStyle)
 			nlerror("cannot enable kCGLCESurfaceBackingSize (%s)",
 				CGLErrorString(error));
 
-		// put the view in fullscreen mode, hiding the dock but enabling the menubar
-		// to pop up if the mouse hits the top screen border.
-		// NOTE: withOptions:nil disables <CMD>+<Tab> application switching!
-#if defined(MAC_OS_X_VERSION_10_6) && MAC_OS_X_VERSION_MAX_ALLOWED >= MAC_OS_X_VERSION_10_6
-		[containerView() enterFullScreenMode:[NSScreen mainScreen] withOptions:
-			[NSDictionary dictionaryWithObjectsAndKeys:
-				[NSNumber numberWithInt:
-					NSApplicationPresentationHideDock |
-					NSApplicationPresentationAutoHideMenuBar],
-				NSFullScreenModeApplicationPresentationOptions, nil]];
+		// The window itself covers the screen, without a title bar; the dock is hidden and the menu bar pops up when
+		// the mouse hits the top screen border, and <CMD>+<Tab> still switches applications. NSView
+		// enterFullScreenMode moved the view to a window of its own and left this one on screen, empty.
+#ifdef NL_MAC_VERSION_10_6_UP
+		m_WindowedPresentationOptions = [NSApp presentationOptions];
+		m_WindowedStyleMask = [window styleMask] & titleBarMask;
+		m_WindowedFrame = [window frame];
+		m_FullscreenWindow = true;
+
+		// the screen of the window, the main screen (that of the key window) only for a window on no screen
+		NSScreen *screen = [window screen];
+		if (screen == nil)
+			screen = [NSScreen mainScreen];
+
+		// the title is cleared when the title bar goes
+		NSString *title = [[window title] copy];
+		[NSApp setPresentationOptions:NSApplicationPresentationHideDock | NSApplicationPresentationAutoHideMenuBar];
+		[window setStyleMask:[window styleMask] & ~titleBarMask];
+		[window setTitle:title];
+		[title release];
+		[window setFrame:[screen frame] display:YES];
 #endif
-		/*
-			TODO check if simply using NSView enterFullScreenMode is a good idea.
-			 the context can be set to full screen as well, performance differences?
-		*/
 
 		// let the gl view receive key events
-		[[containerView() window] makeFirstResponder:_glView];
+		[window makeFirstResponder:_glView];
+		[window makeKeyAndOrderFront:nil];
 	}
+
+	// the key state of the window may have changed
+	updateWindowFocus();
 
 #elif defined(NL_OS_UNIX) && !defined(__EMSCRIPTEN__)
 
@@ -1888,9 +2267,10 @@ bool CDriverGL3::setMode(const GfxMode& mode)
 	cursorPos.x = 0;
 	cursorPos.y = 0;
 
-	BOOL cursorPosOk = isSystemCursorInClientArea()
-		&& GetCursorPos(&cursorPos)
-		&& ScreenToClient(_win, &cursorPos);
+	BOOL cursorPosOk = mayMoveSystemCursor()
+	    && isSystemCursorInClientArea()
+	    && GetCursorPos(&cursorPos)
+	    && ScreenToClient(_win, &cursorPos);
 	sint curX = (sint)cursorPos.x * (sint)mode.Width;
 	sint curY = (sint)cursorPos.y * (sint)mode.Height;
 #endif
@@ -2061,9 +2441,17 @@ bool CDriverGL3::getModes(std::vector<GfxMode> &modes)
 				// nldebug(" Display 0x%x: Mode %dx%d, %d BPP", dspy, w, h, bpp);
 			}
 		}
+
+#if defined(MAC_OS_X_VERSION_10_6) && MAC_OS_X_VERSION_MAX_ALLOWED >= MAC_OS_X_VERSION_10_6
+		CFRelease(modeList);
+#endif
 	}
 
 #elif defined (NL_OS_UNIX) && !defined(__EMSCRIPTEN__)
+
+	// init() got no connection to an X server
+	if (_dpy == nullptr)
+		return false;
 
 	bool found = false;
 	int screen = DefaultScreen(_dpy);
@@ -2180,7 +2568,7 @@ bool CDriverGL3::getCurrentScreenMode(GfxMode &mode)
 	mode.Depth     = NSBitsPerPixelFromDepth([screen depth]);
 
 	// in fullscreen mode
-	if ([containerView() isInFullScreenMode])
+	if (m_FullscreenWindow)
 	{
 		// return the size of the back buffer (like having switched monitor mode)
 		mode.Windowed  = false;
@@ -2198,6 +2586,10 @@ bool CDriverGL3::getCurrentScreenMode(GfxMode &mode)
 	}
 
 #elif defined(NL_OS_UNIX) && !defined(__EMSCRIPTEN__)
+
+	// init() got no connection to an X server
+	if (_dpy == nullptr)
+		return false;
 
 	bool found = false;
 	int screen = DefaultScreen(_dpy);
@@ -2255,9 +2647,14 @@ bool CDriverGL3::getCurrentScreenMode(GfxMode &mode)
 			mode.Windowed = _CurrentMode.Windowed;
 			mode.OffScreen = false;
 			mode.Depth = (uint) DefaultDepth(_dpy, screen);
-			mode.Frequency = 1000 * pixelClock / (xmode.htotal * xmode.vtotal) ;
+			mode.Frequency = modeLineToFrequency(pixelClock > 0 ? (uint)pixelClock : 0, xmode.htotal, xmode.vtotal);
 			mode.Width = xmode.hdisplay;
 			mode.Height = xmode.vdisplay;
+
+			// the mode line comes with private data of the driver, which is the caller's to free
+			if (xmode.privsize > 0)
+				XFree(xmode.c_private);
+
 			nlinfo("3D: Current XF86VidMode mode: %dx%d, %d Hz, %dbit", mode.Width, mode.Height, mode.Frequency, mode.Depth);
 
 			found = true;
@@ -2327,6 +2724,114 @@ void CDriverGL3::setWindowTitle(const ucstring &title)
 #endif // NL_OS_WINDOWS
 }
 
+#if defined(NL_OS_UNIX) && !defined(NL_OS_MAC) && !defined(__EMSCRIPTEN__)
+
+// ***************************************************************************
+void CDriverGL3::getMonitorRects(std::vector<NLMISC::CRect> &monitors) const
+{
+	monitors.clear();
+
+	// init() got no connection to an X server
+	if (_dpy == nullptr)
+		return;
+
+	int screen = DefaultScreen(_dpy);
+
+#ifdef HAVE_XRANDR
+	if (_xrandr_version >= 105)
+	{
+		int nmonitors = 0;
+		XRRMonitorInfo *monitor = XRRGetMonitors(_dpy, RootWindow(_dpy, screen), 1, &nmonitors);
+		if (monitor)
+		{
+			for (sint i = 0; i < nmonitors; ++i)
+			{
+				if (monitor[i].width <= 0 || monitor[i].height <= 0)
+					continue;
+
+				NLMISC::CRect rect(monitor[i].x, monitor[i].y, monitor[i].width, monitor[i].height);
+				if (monitor[i].primary)
+					monitors.insert(monitors.begin(), rect);
+				else
+					monitors.push_back(rect);
+			}
+
+			XRRFreeMonitors(monitor);
+		}
+	}
+#endif // HAVE_XRANDR
+
+	// without the monitors of XRandR 1.5, the X screen is the one rectangle there is
+	if (monitors.empty())
+		monitors.push_back(NLMISC::CRect(0, 0, DisplayWidth(_dpy, screen), DisplayHeight(_dpy, screen)));
+}
+
+#endif // NL_OS_UNIX && !NL_OS_MAC && !__EMSCRIPTEN__
+
+// ***************************************************************************
+bool CDriverGL3::keepWindowPosOnMonitors(sint32 &x, sint32 &y)
+{
+	// only a top level window of the driver has a place of its own on the desktop
+	if (_win == EmptyWindow || !_DestroyWindow)
+		return false;
+
+	// the monitors, and the size of the window with its frame
+	std::vector<NLMISC::CRect> monitors;
+	uint32 width = 0;
+	uint32 height = 0;
+
+#ifdef NL_OS_WINDOWS
+
+	// a minimized window is nowhere (Windows reports it at -32000,-32000): its position is left alone
+	RECT frame;
+	if (IsIconic(_win) || !GetWindowRect(_win, &frame))
+		return false;
+
+	width = (uint32)(frame.right - frame.left);
+	height = (uint32)(frame.bottom - frame.top);
+	getMonitorWorkAreas(monitors);
+
+#elif defined(NL_OS_MAC)
+
+	// Cocoa counts y upwards from the bottom of the screen with the menu bar, which is the first one; NeL counts
+	// it downwards from the top of that screen (see setWindowPos)
+	NSArray *screens = [NSScreen screens];
+	if ([screens count] == 0)
+		return false;
+
+	CGFloat menuScreenHeight = [(NSScreen *)[screens objectAtIndex:0] frame].size.height;
+	for (NSUInteger i = 0; i < [screens count]; ++i)
+	{
+		// the screen without the menu bar and the Dock
+		NSRect visible = [(NSScreen *)[screens objectAtIndex:i] visibleFrame];
+		monitors.push_back(NLMISC::CRect((sint32)visible.origin.x, (sint32)(menuScreenHeight - visible.origin.y - visible.size.height),
+		    (uint32)visible.size.width, (uint32)visible.size.height));
+	}
+
+	NSRect windowFrame = [[containerView() window] frame];
+	width = (uint32)windowFrame.size.width;
+	height = (uint32)windowFrame.size.height;
+
+#elif defined (NL_OS_UNIX) && !defined(__EMSCRIPTEN__)
+
+	// the frame of the window manager as far as it is known: its left and top sizes
+	sint32 frameLeft = std::max(_DecorationWidth, (sint32)0);
+	sint32 frameTop = std::max(_DecorationHeight, (sint32)0);
+	width = (uint32)_CurrentMode.Width + 2 * frameLeft;
+	height = (uint32)_CurrentMode.Height + frameTop + frameLeft;
+	getMonitorRects(monitors);
+
+#endif // NL_OS_WINDOWS
+
+	sint32 wantedX = x;
+	sint32 wantedY = y;
+	if (!keepWindowOnMonitors(monitors, x, y, width, height))
+		return false;
+
+	nlinfo("3D: The window position %d,%d is on no monitor: the window is centered on the primary monitor, at %d,%d", wantedX, wantedY, x, y);
+	return true;
+}
+
 // ***************************************************************************
 void CDriverGL3::setWindowPos(sint32 x, sint32 y)
 {
@@ -2338,15 +2843,24 @@ void CDriverGL3::setWindowPos(sint32 x, sint32 y)
 	if (_win == EmptyWindow || !_CurrentMode.Windowed)
 		return;
 
+	// a position on no monitor (saved under another monitor layout) leaves the window out of reach
+	if (keepWindowPosOnMonitors(x, y))
+	{
+		_WindowX = x;
+		_WindowY = y;
+	}
+
 #ifdef NL_OS_WINDOWS
 
 	// save relative cursor
 	POINT cursorPos;
-	BOOL cursorPosOk = isSystemCursorInClientArea()
-		&& GetCursorPos(&cursorPos)
-		&& ScreenToClient(_win, &cursorPos);
+	BOOL cursorPosOk = mayMoveSystemCursor()
+	    && isSystemCursorInClientArea()
+	    && GetCursorPos(&cursorPos)
+	    && ScreenToClient(_win, &cursorPos);
 
-	SetWindowPos(_win, NULL, x, y, 0, 0, /*SWP_NOZORDER | SWP_NOACTIVATE |*/ SWP_NOSIZE);
+	// without activation (setWindowActivation) the position neither activates the window nor brings it to the front
+	SetWindowPos(_win, NULL, x, y, 0, 0, SWP_NOSIZE | (_WindowActivation ? 0 : SWP_NOZORDER | SWP_NOACTIVATE));
 
 	if (cursorPosOk)
 	{
@@ -2397,7 +2911,12 @@ void CDriverGL3::showWindow(bool show)
 
 #ifdef NL_OS_WINDOWS
 
-	ShowWindow (_win, show ? SW_SHOW:SW_HIDE);
+	// without activation: shown with SetWindowPos, as the first ShowWindow of a process can take the show state the
+	// process was started with instead
+	if (show && !_WindowActivation)
+		SetWindowPos(_win, NULL, 0, 0, 0, 0, SWP_SHOWWINDOW | SWP_NOACTIVATE | SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER);
+	else
+		ShowWindow (_win, show ? SW_SHOW:SW_HIDE);
 
 #elif defined(NL_OS_MAC)
 
@@ -2433,9 +2952,187 @@ emptyProc CDriverGL3::getWindowProc()
 }
 
 // --------------------------------------------------
+#if NL3D_GL3_EGL
+
+// The extension that lets the application name the renderer of ANGLE (EGL_ANGLE_platform_angle), for
+// headers of an EGL that is not ANGLE
+#ifndef EGL_PLATFORM_ANGLE_ANGLE
+#define EGL_PLATFORM_ANGLE_ANGLE 0x3202
+#define EGL_PLATFORM_ANGLE_TYPE_ANGLE 0x3203
+#endif
+#ifndef EGL_PLATFORM_ANGLE_TYPE_D3D11_ANGLE
+#define EGL_PLATFORM_ANGLE_TYPE_D3D11_ANGLE 0x3208
+#endif
+#ifndef EGL_OPENGL_ES3_BIT
+#define EGL_OPENGL_ES3_BIT 0x00000040
+#endif
+
+// --------------------------------------------------
+bool CDriverGL3::createEglContext()
+{
+	H_AUTO_OGL(CDriverGL3_createEglContext)
+
+	// a display that is set again replaces the context of the one before
+	releaseEglContext();
+
+	// ANGLE is asked for its Direct3D 11 renderer by name: its default can be Direct3D 9, which has
+	// no OpenGL ES 3.0. Another EGL gives its default display
+	const char *clientExtensions = eglQueryString(EGL_NO_DISPLAY, EGL_EXTENSIONS);
+	EGLDisplay display = EGL_NO_DISPLAY;
+	if (clientExtensions && strstr(clientExtensions, "EGL_ANGLE_platform_angle_d3d"))
+	{
+		typedef EGLDisplay(EGLAPIENTRY * TGetPlatformDisplay)(EGLenum platform, void *nativeDisplay, const EGLint *attribList);
+		TGetPlatformDisplay getPlatformDisplay = (TGetPlatformDisplay)eglGetProcAddress("eglGetPlatformDisplayEXT");
+		if (!getPlatformDisplay)
+		{
+			nlwarning("3D: EGL names EGL_ANGLE_platform_angle_d3d and has no eglGetPlatformDisplayEXT");
+			return false;
+		}
+		const EGLint displayAttribs[] = {
+			EGL_PLATFORM_ANGLE_TYPE_ANGLE, EGL_PLATFORM_ANGLE_TYPE_D3D11_ANGLE,
+			EGL_NONE
+		};
+		recordDecision("egl_display", "EGL display", "ANGLE with its Direct3D 11 renderer", "asked for by name: the default of ANGLE can be Direct3D 9, which has no OpenGL ES 3.0");
+		display = getPlatformDisplay(EGL_PLATFORM_ANGLE_ANGLE, EGL_DEFAULT_DISPLAY, displayAttribs);
+	}
+	else
+	{
+		recordDecision("egl_display", "EGL display", "the default display", "EGL is not ANGLE with Direct3D");
+		display = eglGetDisplay(EGL_DEFAULT_DISPLAY);
+	}
+	if (display == EGL_NO_DISPLAY)
+	{
+		nlwarning("3D: EGL gives no display (0x%x)", (uint)eglGetError());
+		return false;
+	}
+
+	EGLint major = 0, minor = 0;
+	if (!eglInitialize(display, &major, &minor))
+	{
+		nlwarning("3D: eglInitialize failed (0x%x)", (uint)eglGetError());
+		return false;
+	}
+	m_EglDisplay = display;
+	const char *eglVendor = eglQueryString(m_EglDisplay, EGL_VENDOR);
+	const char *eglVersion = eglQueryString(m_EglDisplay, EGL_VERSION);
+	nlinfo("3D: EGL %d.%d, vendor '%s', version '%s'", (sint)major, (sint)minor, eglVendor ? eglVendor : "", eglVersion ? eglVersion : "");
+	recordReportEntry(CDriverReportEntry::Identity, "egl", "EGL", NLMISC::toString("%d.%d, vendor '%s', version '%s'", (sint)major, (sint)minor, eglVendor ? eglVendor : "", eglVersion ? eglVersion : ""));
+
+	if (!eglBindAPI(EGL_OPENGL_ES_API))
+	{
+		nlwarning("3D: eglBindAPI failed for OpenGL ES (0x%x)", (uint)eglGetError());
+		releaseEglContext();
+		return false;
+	}
+
+	// The frame buffer the other contexts of the driver ask for: RGBA with a depth and a stencil buffer
+	const bool offScreen = _CurrentMode.OffScreen;
+	const EGLint configAttribs[] = {
+		EGL_SURFACE_TYPE, offScreen ? EGL_PBUFFER_BIT : EGL_WINDOW_BIT,
+		EGL_RENDERABLE_TYPE, EGL_OPENGL_ES3_BIT,
+		EGL_RED_SIZE, 8,
+		EGL_GREEN_SIZE, 8,
+		EGL_BLUE_SIZE, 8,
+		EGL_ALPHA_SIZE, 8,
+		EGL_DEPTH_SIZE, 24,
+		EGL_STENCIL_SIZE, 8,
+		EGL_NONE
+	};
+	EGLint configCount = 0;
+	if (!eglChooseConfig(m_EglDisplay, configAttribs, &m_EglConfig, 1, &configCount) || configCount < 1)
+	{
+		nlwarning("3D: EGL has no OpenGL ES 3.0 config for a %s with RGBA colour, a 24 bit depth buffer and a stencil buffer (0x%x)", offScreen ? "pbuffer" : "window", (uint)eglGetError());
+		releaseEglContext();
+		return false;
+	}
+
+	EGLint configId = 0, redSize = 0, alphaSize = 0, depthSize = 0, stencilSize = 0;
+	eglGetConfigAttrib(m_EglDisplay, m_EglConfig, EGL_CONFIG_ID, &configId);
+	eglGetConfigAttrib(m_EglDisplay, m_EglConfig, EGL_RED_SIZE, &redSize);
+	eglGetConfigAttrib(m_EglDisplay, m_EglConfig, EGL_ALPHA_SIZE, &alphaSize);
+	eglGetConfigAttrib(m_EglDisplay, m_EglConfig, EGL_DEPTH_SIZE, &depthSize);
+	eglGetConfigAttrib(m_EglDisplay, m_EglConfig, EGL_STENCIL_SIZE, &stencilSize);
+	nlinfo("3D: EGL config %d: %d bits of red, %d of alpha, %d of depth, %d of stencil", (sint)configId, (sint)redSize, (sint)alphaSize, (sint)depthSize, (sint)stencilSize);
+
+	if (offScreen)
+	{
+		const EGLint surfaceAttribs[] = {
+			EGL_WIDTH, (EGLint)_CurrentMode.Width,
+			EGL_HEIGHT, (EGLint)_CurrentMode.Height,
+			EGL_NONE
+		};
+		m_EglSurface = eglCreatePbufferSurface(m_EglDisplay, m_EglConfig, surfaceAttribs);
+	}
+	else
+	{
+		m_EglSurface = eglCreateWindowSurface(m_EglDisplay, m_EglConfig, _win, nullptr);
+	}
+	if (m_EglSurface == EGL_NO_SURFACE)
+	{
+		nlwarning("3D: EGL gives no %s surface (0x%x)", offScreen ? "pbuffer" : "window", (uint)eglGetError());
+		releaseEglContext();
+		return false;
+	}
+
+	const EGLint contextAttribs[] = {
+		EGL_CONTEXT_CLIENT_VERSION, 3,
+		EGL_NONE
+	};
+	m_EglContext = eglCreateContext(m_EglDisplay, m_EglConfig, EGL_NO_CONTEXT, contextAttribs);
+	if (m_EglContext == EGL_NO_CONTEXT)
+	{
+		nlwarning("3D: eglCreateContext failed for OpenGL ES 3.0 (0x%x)", (uint)eglGetError());
+		releaseEglContext();
+		return false;
+	}
+
+	if (!eglMakeCurrent(m_EglDisplay, m_EglSurface, m_EglSurface, m_EglContext))
+	{
+		nlwarning("3D: eglMakeCurrent failed (0x%x)", (uint)eglGetError());
+		releaseEglContext();
+		return false;
+	}
+
+	return true;
+}
+
+// --------------------------------------------------
+void CDriverGL3::releaseEglContext()
+{
+	H_AUTO_OGL(CDriverGL3_releaseEglContext)
+
+	if (m_EglDisplay == EGL_NO_DISPLAY)
+		return;
+
+	// the current context can be the one of another driver, of another window of the application
+	if (m_EglContext != EGL_NO_CONTEXT && eglGetCurrentContext() == m_EglContext)
+		eglMakeCurrent(m_EglDisplay, EGL_NO_SURFACE, EGL_NO_SURFACE, EGL_NO_CONTEXT);
+	if (m_EglContext != EGL_NO_CONTEXT)
+		eglDestroyContext(m_EglDisplay, m_EglContext);
+	m_EglContext = EGL_NO_CONTEXT;
+	if (m_EglSurface != EGL_NO_SURFACE)
+		eglDestroySurface(m_EglDisplay, m_EglSurface);
+	m_EglSurface = EGL_NO_SURFACE;
+	m_EglConfig = nullptr;
+
+	// The display is the one of the process and stays initialized: another driver, or the
+	// application itself, may have contexts on it
+	m_EglDisplay = EGL_NO_DISPLAY;
+}
+
+#endif // NL3D_GL3_EGL
+
+// --------------------------------------------------
 bool CDriverGL3::createContext()
 {
-#if defined(NL_OS_WINDOWS)
+#if NL3D_GL3_EGL
+	// the colour depth of the screen
+	HDC hdc = GetDC(_win);
+	_CurrentMode.Depth = uint8(GetDeviceCaps(hdc, BITSPIXEL));
+	ReleaseDC(_win, hdc);
+
+	return createEglContext();
+#elif defined(NL_OS_WINDOWS)
 	_hDC = GetDC(_win);
 	_CurrentMode.Depth = uint8(GetDeviceCaps(_hDC,BITSPIXEL));
 
@@ -2480,6 +3177,8 @@ bool CDriverGL3::createContext()
 		wglMakeCurrent(_hDC,_hRC);
 		nldebug("Register WGL extensions");
 		registerWGlExtensions(_Extensions, _hDC);
+		if (!_Extensions.WGLARBCreateContextProfile)
+			recordDecision("context", "Context", "the context the system gives", "it has no WGL_ARB_create_context_profile to ask for a core profile with");
 	}
 
 	if (_Extensions.WGLARBCreateContextProfile)
@@ -2492,15 +3191,19 @@ bool CDriverGL3::createContext()
 			_hRC = NULL;
 		}
 		nldebug("Create OpenGL context for Core 3.30 profile");
+		// a debug context for IDriver::DiagnosticDebugOutput: some implementations (AMD's) give the
+		// details of their debug messages only in one
 		int attribList[] = {
 			WGL_CONTEXT_MAJOR_VERSION_ARB, 3,
 			WGL_CONTEXT_MINOR_VERSION_ARB, 3,
 			WGL_CONTEXT_PROFILE_MASK_ARB, WGL_CONTEXT_CORE_PROFILE_BIT_ARB,
+			WGL_CONTEXT_FLAGS_ARB, (m_Diagnostics & DiagnosticDebugOutput) ? WGL_CONTEXT_DEBUG_BIT_ARB : 0,
 			0, 0
 		};
 		_hRC = nwglCreateContextAttribsARB(_hDC, 0, attribList);
 		if (!_hRC)
 			return false;
+		recordDecision("context", "Context", (m_Diagnostics & DiagnosticDebugOutput) ? "OpenGL 3.3 core profile, debug context" : "OpenGL 3.3 core profile", "asked for through WGL_ARB_create_context_profile");
 
 		nldebug("Make current %p", _hRC);
 		wglMakeCurrent(_hDC,_hRC);
@@ -2515,10 +3218,18 @@ bool CDriverGL3::activate()
 {
 	H_AUTO_OGL(CDriverGL3_activate);
 
-	if (_win == EmptyWindow)
+	if (!hasDrawable())
 		return false;
 
-#if defined(NL_OS_WINDOWS)
+#if NL3D_GL3_EGL
+
+	if (eglGetCurrentContext() != m_EglContext && !eglMakeCurrent(m_EglDisplay, m_EglSurface, m_EglSurface, m_EglContext))
+	{
+		nlwarning("3D: eglMakeCurrent failed (0x%x)", (uint)eglGetError());
+		return false;
+	}
+
+#elif defined(NL_OS_WINDOWS)
 
 	HGLRC hglrc = wglGetCurrentContext();
 
@@ -2532,14 +3243,63 @@ bool CDriverGL3::activate()
 
 #elif defined (NL_OS_UNIX) && !defined(__EMSCRIPTEN__)
 
-	GLXContext nctx = glXGetCurrentContext();
-
-	if (nctx != nullptr && nctx != _ctx)
+	// also when no context is current: the release of the display deletes its objects in it
+	if (glXGetCurrentContext() != _ctx)
 		glXMakeCurrent(_dpy, _win, _ctx);
 
 #endif
 
 	return true;
+}
+
+// --------------------------------------------------
+void CDriverGL3::getCurrentContext(CCurrentContext &context) const
+{
+	context.Own = false;
+#if NL3D_GL3_EGL
+	context.Display = eglGetCurrentDisplay();
+	context.Draw = eglGetCurrentSurface(EGL_DRAW);
+	context.Read = eglGetCurrentSurface(EGL_READ);
+	context.Context = eglGetCurrentContext();
+	context.Own = context.Context == m_EglContext;
+#elif defined(USE_OPENGLES3)
+#elif defined(NL_OS_WINDOWS)
+	context.DC = wglGetCurrentDC();
+	context.Context = wglGetCurrentContext();
+	context.Own = context.Context == _hRC;
+#elif defined(NL_OS_MAC)
+	context.Context = [NSOpenGLContext currentContext];
+	context.Own = context.Context == _ctx;
+#elif defined(NL_OS_UNIX)
+	context.XDisplay = glXGetCurrentDisplay();
+	context.Draw = glXGetCurrentDrawable();
+	context.Context = glXGetCurrentContext();
+	context.Own = context.Context == _ctx;
+#endif
+}
+
+// --------------------------------------------------
+void CDriverGL3::makeCurrentAgain(const CCurrentContext &context) const
+{
+	// The context of this driver is gone with its display; when none was current, none is
+	if (context.Own)
+		return;
+#if NL3D_GL3_EGL
+	if (context.Context != EGL_NO_CONTEXT && !eglMakeCurrent(context.Display, context.Draw, context.Read, context.Context))
+		nlwarning("3D: the context that was current before the release of the display cannot be made current again (eglMakeCurrent 0x%x)",
+		    (uint)eglGetError());
+#elif defined(USE_OPENGLES3)
+#elif defined(NL_OS_WINDOWS)
+	if (context.Context && !wglMakeCurrent(context.DC, context.Context))
+		nlwarning("3D: the context that was current before the release of the display cannot be made current again (wglMakeCurrent %u)",
+		    (uint)GetLastError());
+#elif defined(NL_OS_MAC)
+	if (context.Context)
+		[context.Context makeCurrentContext];
+#elif defined(NL_OS_UNIX)
+	if (context.Context && !glXMakeCurrent(context.XDisplay, context.Draw, context.Context))
+		nlwarning("3D: the context that was current before the release of the display cannot be made current again (glXMakeCurrent)");
+#endif
 }
 
 // --------------------------------------------------
@@ -2589,9 +3349,26 @@ void CDriverGL3::getWindowSize(uint32 &width, uint32 &height)
 {
 	H_AUTO_OGL(CDriverGL3_getWindowSize)
 
+#ifdef NL_OS_WINDOWS
+	// In the picture mode of a minimized window, the size of the window is the one it had before it was
+	// minimized, which is the size of the frame buffer object the frames are drawn into
+	if (m_MinimizedPictureMode)
+	{
+		width = m_MinimizedPictureWidth;
+		height = m_MinimizedPictureHeight;
+		return;
+	}
+#endif // NL_OS_WINDOWS
+
 	if (_CurrentMode.OffScreen)
 	{
-#ifdef NL_OS_WINDOWS
+#if NL3D_GL3_EGL
+
+		// the surface was made with the size of the mode
+		width = _CurrentMode.Width;
+		height = _CurrentMode.Height;
+
+#elif defined(NL_OS_WINDOWS)
 
 		if (_PBuffer)
 		{
@@ -2603,7 +3380,7 @@ void CDriverGL3::getWindowSize(uint32 &width, uint32 &height)
 	else
 	{
 #ifdef NL_OS_MAC
-		if ([containerView() isInFullScreenMode])
+		if (m_FullscreenWindow)
 		{
 			width = _backBufferWidth;
 			height = _backBufferHeight;
@@ -2659,10 +3436,10 @@ void CDriverGL3::setWindowSize(uint32 width, uint32 height)
 #elif defined(NL_OS_MAC)
 
 	// for fullscreen mode, adjust the back buffer size to desired resolution
-	if ([containerView() isInFullScreenMode])
+	if (m_FullscreenWindow)
 	{
 		// disable and re-enable fullscreen
-		// fixes #1062 (http://dev.ryzom.com/issues/1062)
+		// fixes #1062 of the former issue tracker
 		setWindowStyle(EWSWindowed);
 		setWindowStyle(EWSFullscreen);
 
@@ -2750,8 +3527,12 @@ bool CDriverGL3::isActive()
 {
 	H_AUTO_OGL(CDriverGL3_isActive)
 
-	if (_win == EmptyWindow)
+	if (!hasDrawable())
 		return false;
+
+	// an off-screen surface has no window to lose
+	if (_win == EmptyWindow)
+		return true;
 
 	bool res = true;
 
@@ -2773,6 +3554,294 @@ bool CDriverGL3::isActive()
 
 	return res;
 }
+
+// --------------------------------------------------
+bool CDriverGL3::isWindowMinimized() const
+{
+	H_AUTO_OGL(CDriverGL3_isWindowMinimized)
+
+	if (_win == EmptyWindow)
+		return false;
+
+	bool res = false;
+
+#if defined(__EMSCRIPTEN__)
+
+	// the canvas of a page is no window of a window system and is never minimized: the browser decides by itself
+	// how often a page that is not shown gets a frame
+
+#elif defined(NL_OS_WINDOWS)
+
+	res = (IsIconic(_win) != FALSE);
+
+#elif defined(NL_OS_MAC)
+
+	// the window that holds the view of the driver, also in fullscreen
+	res = ([[(NSView *)_win window] isMiniaturized] == YES);
+
+#elif defined (NL_OS_UNIX)
+
+	// what the window manager states in the _NET_WM_STATE property of the window, see GlWndProc
+	res = _WindowMinimized;
+
+#endif // NL_OS_UNIX
+
+	return res;
+}
+
+// --------------------------------------------------
+void CDriverGL3::restoreWindow()
+{
+	H_AUTO_OGL(CDriverGL3_restoreWindow)
+
+	// only a window of the driver's own, and only when it is minimized
+	if (_win == EmptyWindow || !_DestroyWindow || !isWindowMinimized())
+		return;
+
+#if defined(__EMSCRIPTEN__)
+
+	// the canvas of a page is never minimized
+
+#elif defined(NL_OS_WINDOWS)
+
+	if (!_WindowActivation)
+	{
+		// Restored without being activated (setWindowActivation). Windows maximizes a window only by activating it
+		// (SW_SHOWMAXIMIZED): one that was maximized before it was minimized comes back at its normal size.
+		WINDOWPLACEMENT placement;
+		placement.length = sizeof(placement);
+		if (GetWindowPlacement(_win, &placement) && (placement.flags & WPF_RESTORETOMAXIMIZED) != 0)
+			nlinfo("The window comes back at its normal size, not maximized as before it was minimized: it is not activated (setWindowActivation), and Windows maximizes a window only by activating it");
+		ShowWindow(_win, SW_SHOWNOACTIVATE);
+		return;
+	}
+	ShowWindow(_win, SW_RESTORE);
+	// the system decides whether a program may take the foreground; where it does not let it, the button of
+	// the window flashes in the task bar
+	SetForegroundWindow(_win);
+
+#elif defined(NL_OS_MAC)
+
+	[[(NSView *)_win window] deminiaturize:nil];
+	[NSApp activateIgnoringOtherApps:YES];
+
+#elif defined (NL_OS_UNIX)
+
+	// A client maps its window to leave the iconic state. A window manager that keeps a minimized window mapped
+	// has nothing to do for that request, so it is also asked to activate the window, which shows it.
+	XMapRaised(_dpy, _win);
+
+	XEvent xev;
+	memset(&xev, 0, sizeof(xev));
+	xev.xclient.type = ClientMessage;
+	xev.xclient.window = _win;
+	xev.xclient.message_type = XInternAtom(_dpy, "_NET_ACTIVE_WINDOW", False);
+	xev.xclient.format = 32;
+	xev.xclient.data.l[0] = 1; // 1 for Application, 2 for Page or Taskbar, 0 for old source
+	xev.xclient.data.l[1] = CurrentTime;
+	xev.xclient.data.l[2] = 0;
+	if (!XSendEvent(_dpy, XDefaultRootWindow(_dpy), False, SubstructureRedirectMask | SubstructureNotifyMask, &xev))
+	{
+		nlwarning("3D: Failed to ask the window manager to activate the window");
+	}
+	XFlush(_dpy);
+
+#endif // NL_OS_UNIX
+}
+
+// --------------------------------------------------
+void CDriverGL3::setMinimizedWindowPictureSupplied(bool supplied)
+{
+	H_AUTO_OGL(CDriverGL3_setMinimizedWindowPictureSupplied)
+
+#ifdef NL_OS_WINDOWS
+
+	// (in picture mode the frames are drawn into a frame buffer object that stands for the window, which this
+	// driver always has; when the pictures are withdrawn, the mode is left at the end of the frame, see
+	// updateMinimizedPictureMode)
+	m_MinimizedPicture.setSupplied(_win, supplied);
+
+#endif // NL_OS_WINDOWS
+}
+
+// --------------------------------------------------
+bool CDriverGL3::isMinimizedWindowPictureWanted() const
+{
+	H_AUTO_OGL(CDriverGL3_isMinimizedWindowPictureWanted)
+
+#ifdef NL_OS_WINDOWS
+
+	return m_MinimizedPictureMode;
+
+#else
+
+	// no window system of the other platforms is supplied with such pictures
+	return false;
+
+#endif // NL_OS_WINDOWS
+}
+
+#ifdef NL_OS_WINDOWS
+
+// --------------------------------------------------
+void CDriverGL3::endMinimizedPictureFrame()
+{
+	// The frame that ends is in the frame buffer object that stands for the window, and that one is bound,
+	// as long as no texture is the render target (none is at the swap of an ordinary frame)
+	if (_win == EmptyWindow || _RenderTargetFBO || _TextureTarget)
+		return;
+
+	// It is read back the way the frame of a window is, and handed over, when a picture is due
+	if (m_MinimizedPicture.isPictureDue())
+	{
+		NLMISC::TTicks readStart = NLMISC::CTime::getPerformanceTime();
+		CBitmap picture;
+		getBuffer(picture);
+		m_MinimizedPicture.setPicture(_win, picture, readStart);
+	}
+
+	// The window was restored while this frame was drawn (picture mode is only left after the swap): the
+	// frame is copied to the back buffer of the window, so that the swap shows it. Where the window came back
+	// at another size, it gets its first frame with the next swap
+	if (!IsIconic(_win) && _CurrentMode.Width == m_MinimizedPictureWidth && _CurrentMode.Height == m_MinimizedPictureHeight)
+	{
+		// (the copy goes by the scissor, which setupScissor then puts back)
+		_DriverGLStates.enableScissorTest(false);
+		nglBindFramebuffer(GL_READ_FRAMEBUFFER, m_WindowFrameBuffer);
+		nglBindFramebuffer(GL_DRAW_FRAMEBUFFER, 0);
+		nglBlitFramebuffer(0, 0, (GLint)m_MinimizedPictureWidth, (GLint)m_MinimizedPictureHeight,
+			0, 0, (GLint)m_MinimizedPictureWidth, (GLint)m_MinimizedPictureHeight, GL_COLOR_BUFFER_BIT, GL_NEAREST);
+		_DriverGLStates.forceBindFramebuffer(m_WindowFrameBuffer);
+		setupScissor(_CurrScissor);
+	}
+}
+
+// --------------------------------------------------
+void CDriverGL3::updateMinimizedPictureMode()
+{
+	// The desktop compositor is told when the last picture is out of date, and the mode follows what it asks
+	// for: entered with its first request, left when it has stopped asking, when the window was restored and
+	// when the pictures are no longer supplied
+	bool wanted = _win != EmptyWindow && m_MinimizedPicture.endFrame(_win);
+	if (wanted && !m_MinimizedPictureMode)
+	{
+		// no frame can be read back without the mode: the window gets the pictures of the compositor again
+		if (!enterMinimizedPictureMode())
+			m_MinimizedPicture.setSupplied(_win, false);
+	}
+	else if (wanted && m_MinimizedPictureMode)
+	{
+		// the window was shown at another size and minimized again since the mode was entered: the frame
+		// buffer object is made again at the size the window has now
+		uint32 width, height;
+		m_MinimizedPicture.getWindowSize(width, height);
+		if (width != m_MinimizedPictureWidth || height != m_MinimizedPictureHeight)
+		{
+			leaveMinimizedPictureMode();
+			if (!enterMinimizedPictureMode())
+				m_MinimizedPicture.setSupplied(_win, false);
+		}
+	}
+	else if (!wanted && m_MinimizedPictureMode)
+	{
+		leaveMinimizedPictureMode();
+	}
+}
+
+// --------------------------------------------------
+bool CDriverGL3::enterMinimizedPictureMode()
+{
+	uint32 width, height;
+	m_MinimizedPicture.getWindowSize(width, height);
+
+	// A frame buffer object of the size the window had before it was minimized, with what the frame buffer of
+	// the window has: the colors, and a depth and a stencil buffer
+	GLuint frameBuffer = 0;
+	nglGenFramebuffers(1, &frameBuffer);
+	nglGenRenderbuffers(1, &m_MinimizedPictureColorBuffer);
+	nglGenRenderbuffers(1, &m_MinimizedPictureDepthStencilBuffer);
+	nglBindRenderbuffer(GL_RENDERBUFFER, m_MinimizedPictureColorBuffer);
+	nglRenderbufferStorage(GL_RENDERBUFFER, GL_RGBA8, (GLsizei)width, (GLsizei)height);
+	nglBindRenderbuffer(GL_RENDERBUFFER, m_MinimizedPictureDepthStencilBuffer);
+	nglRenderbufferStorage(GL_RENDERBUFFER, GL_DEPTH24_STENCIL8, (GLsizei)width, (GLsizei)height);
+	_DriverGLStates.forceBindFramebuffer(frameBuffer);
+	nglFramebufferRenderbuffer(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_RENDERBUFFER, m_MinimizedPictureColorBuffer);
+	nglFramebufferRenderbuffer(GL_FRAMEBUFFER, GL_DEPTH_STENCIL_ATTACHMENT, GL_RENDERBUFFER, m_MinimizedPictureDepthStencilBuffer);
+
+	GLenum status = (GLenum)nglCheckFramebufferStatus(GL_FRAMEBUFFER);
+	if (status != GL_FRAMEBUFFER_COMPLETE)
+	{
+		nlwarning("3D: The picture of the minimized window is not supplied: the frame buffer object of %ux%u to draw the frames into is not complete (status 0x%x)", width, height, (uint)status);
+		_DriverGLStates.forceBindFramebuffer(0);
+		nglDeleteFramebuffers(1, &frameBuffer);
+		nglDeleteRenderbuffers(1, &m_MinimizedPictureColorBuffer);
+		nglDeleteRenderbuffers(1, &m_MinimizedPictureDepthStencilBuffer);
+		m_MinimizedPictureColorBuffer = 0;
+		m_MinimizedPictureDepthStencilBuffer = 0;
+		// a texture that is the render target is bound again
+		if (_RenderTargetFBO)
+			activeFrameBufferObject(_RenderTargetFBO.getPtr());
+		return false;
+	}
+
+	// What new render buffers hold is undefined, and a frame does not have to draw over all of the window, nor
+	// to clear its stencil buffer: the three buffers start cleared. A clear goes by the scissor, which is set
+	// again below, and by the write masks, which are those of the defaults that swapBuffers sets after this
+	{
+		const GLfloat clearColor[] = { 0.f, 0.f, 0.f, 0.f };
+		const GLfloat clearDepth = 1.f;
+		const GLint clearStencil = 0;
+		_DriverGLStates.enableScissorTest(false);
+		_DriverGLStates.colorMask(true, true, true, true);
+		_DriverGLStates.enableZWrite(true);
+		_DriverGLStates.stencilMask(std::numeric_limits<GLuint>::max());
+		nglClearBufferfv(GL_COLOR, 0, clearColor);
+		nglClearBufferfv(GL_DEPTH, 0, &clearDepth);
+		nglClearBufferiv(GL_STENCIL, 0, &clearStencil);
+	}
+
+	// From here it stands for the frame buffer of the window, and is left bound as that; a texture that is the
+	// render target is bound again, and binds it when it is left
+	m_MinimizedPictureMode = true;
+	m_MinimizedPictureWidth = width;
+	m_MinimizedPictureHeight = height;
+	m_WindowFrameBuffer = frameBuffer;
+	if (_RenderTargetFBO)
+		activeFrameBufferObject(_RenderTargetFBO.getPtr());
+
+	// the viewport and the scissor go by the size of the window, which has changed
+	setupViewport(_CurrViewport);
+	setupScissor(_CurrScissor);
+
+	nldebug("3D: Minimized window: picture mode, the frames are drawn into a frame buffer object of %ux%u", width, height);
+	return true;
+}
+
+// --------------------------------------------------
+void CDriverGL3::leaveMinimizedPictureMode()
+{
+	GLuint frameBuffer = m_WindowFrameBuffer;
+	m_MinimizedPictureMode = false;
+	m_WindowFrameBuffer = 0;
+
+	// The frame buffer of the window is bound again, unless a texture is the render target, which binds it
+	// when it is left
+	if (!_RenderTargetFBO)
+		_DriverGLStates.forceBindFramebuffer(0);
+	nglDeleteFramebuffers(1, &frameBuffer);
+	nglDeleteRenderbuffers(1, &m_MinimizedPictureColorBuffer);
+	nglDeleteRenderbuffers(1, &m_MinimizedPictureDepthStencilBuffer);
+	m_MinimizedPictureColorBuffer = 0;
+	m_MinimizedPictureDepthStencilBuffer = 0;
+
+	// the viewport and the scissor go by the size of the window, which has changed
+	setupViewport(_CurrViewport);
+	setupScissor(_CurrScissor);
+
+	nldebug("3D: Minimized window: picture mode is left");
+}
+
+#endif // NL_OS_WINDOWS
 
 // ***************************************************************************
 bool CDriverGL3::supportMonitorColorProperties () const

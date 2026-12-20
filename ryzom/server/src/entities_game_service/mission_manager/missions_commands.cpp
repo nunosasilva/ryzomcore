@@ -32,13 +32,13 @@
 #include "phrase_manager/phrase_manager.h"
 #include "phrase_manager/toxic_cloud.h"
 #include "mission_manager/mission_manager.h"
+#include "mission_manager/mission_log.h"
 #include "primitives_parser.h"
 #include "team_manager/team.h"
 #include "team_manager/team_manager.h"
 #include "weather_everywhere.h"
 #include "death_penalties.h"
 #include "harvest_source.h"
-
 #include "mission_manager/mission_team.h"
 #include "mission_manager/mission_step_ai.h"
 #include "mission_manager/mission_guild.h"
@@ -138,10 +138,33 @@ NLMISC_COMMAND(simMissionEvent,"simulate a mission event","<player> <event type>
 //-----------------------------------------------
 // reload missions
 //-----------------------------------------------
-NLMISC_COMMAND(reloadMissions,"reload the mission primitives. Picked missions are erased","[bool telling if we have tio reset aliases (default : false)]")
+NLMISC_COMMAND(reloadMissions, "read the primitive files again and rebuild the missions. Picked missions are erased, and the service is blocked meanwhile", "[<1 to read the mission, bot and group names again too, which a mission that uses a new name needs; the AI service must be restarted after it> (default: 0)]")
 {
 	if (args.size() > 1)
 		return true;
+
+	// Read the primitive files again, before anything is touched: the missions are built from what is read here,
+	// not from the primitives of the start of the service. This runs on the main loop of the service.
+	const TTime startTime = CTime::getLocalTime();
+	vector<string> failedFiles;
+	if (!CPrimitivesParser::getInstance().reloadMissionPrimitives(failedFiles))
+	{
+		const uint blockedMs = (uint)(CTime::getLocalTime() - startTime);
+		if (failedFiles.empty())
+		{
+			log.displayNL("missions not reloaded, nothing was changed: the used primitive maps (UsedPrimitives) have no primitive file");
+		}
+		else
+		{
+			log.displayNL("missions not reloaded, nothing was changed: %u primitive files could not be read again (the service log says why):", (uint)failedFiles.size());
+			for (uint i = 0; i < failedFiles.size(); ++i)
+				log.displayNL("  %s", failedFiles[i].c_str());
+		}
+		log.displayNL("the service was blocked for %u ms", blockedMs);
+		return true;
+	}
+	const TTime readTime = CTime::getLocalTime();
+
 	CPlayerManager::TMapPlayers::const_iterator itPlayer = PlayerManager.getPlayers().begin();
 
 	for (; itPlayer != PlayerManager.getPlayers().end(); ++itPlayer)
@@ -180,7 +203,24 @@ NLMISC_COMMAND(reloadMissions,"reload the mission primitives. Picked missions ar
 	if (reloadAliases)
 		CAIAliasTranslator::init();
 	CMissionManager::init();
-	log.displayNL("missions reloaded");
+
+	// The mission manager and the alias translator keep nothing of the primitives they were built from
+	CPrimitivesParser::getInstance().releaseMissionPrimitives();
+
+	CMissionManager *missionManager = CMissionManager::getInstance();
+	const uint nbRefused = missionManager->getNbRefusedMissions();
+	log.displayNL("missions reloaded: %u missions and %u reference missions loaded, %u refused", (uint)missionManager->getMissionTemplates().size(), missionManager->getNbRefMissions(), nbRefused);
+	if (nbRefused != 0)
+	{
+		if (MissionLog.getLogFile().empty())
+			log.displayNL("the service log says why each mission was refused");
+		else
+			log.displayNL("the mission log '%s' says why each mission was refused", MissionLog.getLogFile().c_str());
+	}
+	if (!reloadAliases)
+		log.displayNL("the mission, bot and group names were not read again: a mission that uses a name added since the start of the service is refused. 'reloadMissions 1' reads them again, and the AI service must be restarted after it");
+	const TTime endTime = CTime::getLocalTime();
+	log.displayNL("the service was blocked for %u ms, %u ms of them to read the primitive files again", (uint)(endTime - startTime), (uint)(readTime - startTime));
 	return true;
 } // reloadMissions
 
@@ -322,12 +362,16 @@ NLMISC_COMMAND(simAISMAction, "simulate an AI action.", "<action name> *[params]
 			{
 				if (args[0] == "end_escort")
 				{
-					for (uint i = 0; i < templ->Instances.size() ; i++)
+					// an event can complete and remove an instance (see CMissionTemplate::isInstance)
+					const std::vector<CMission *> instances = templ->Instances;
+					for (uint i = 0; i < instances.size(); i++)
 					{
-						if (templ->Instances[i])
+						if (!templ->isInstance(instances[i]))
+							continue;
+						if (instances[i])
 						{
 							vector<TDataSetRow> entities;
-							templ->Instances[i]->getEntities(entities);
+							instances[i]->getEntities(entities);
 							for (uint j = 0; j < entities.size() ; j++)
 							{
 								CCharacter * user = PlayerManager.getChar(entities[j]);
@@ -374,12 +418,16 @@ NLMISC_COMMAND(simAISMAction, "simulate an AI action.", "<action name> *[params]
 				}
 				else
 				{
-					for (uint i = 0; i < templ->Instances.size() ; ++i)
+					// an event can complete and remove an instance (see CMissionTemplate::isInstance)
+					const std::vector<CMission *> instances = templ->Instances;
+					for (uint i = 0; i < instances.size(); ++i)
 					{
-						if (templ->Instances[i])
+						if (!templ->isInstance(instances[i]))
+							continue;
+						if (instances[i])
 						{
 							vector<TDataSetRow> entities;
-							templ->Instances[i]->getEntities(entities);
+							instances[i]->getEntities(entities);
 							for (uint j = 0 ; j < entities.size() ; ++j)
 							{
 								CCharacter * user = PlayerManager.getChar(entities[j]);
@@ -428,14 +476,15 @@ NLMISC_COMMAND(failMissionCategory,"fail all missions of a specified category fo
 			if (pChar != NULL)
 			{
 				// Parse all missions to see if there is a mission that belongs to the mission_category
-				std::map<TAIAlias, CMission*>::iterator itMiss = pChar->getMissionsBegin();
-				while (itMiss != pChar->getMissionsEnd())
+				// (onFailure can remove other missions of the character, those it stops: go through the aliases, and
+				// look each mission up again)
+				std::vector<TAIAlias> aliases;
+				for (std::map<TAIAlias, CMission *>::iterator itMiss = pChar->getMissionsBegin(); itMiss != pChar->getMissionsEnd(); ++itMiss)
+					aliases.push_back(itMiss->first);
+				for (uint i = 0; i < aliases.size(); ++i)
 				{
-					map<TAIAlias, CMission*>::iterator itNext = itMiss;
-					++itNext;
-
-					CMission *pMiss = itMiss->second;
-					if (pMiss != NULL)
+					CMission *pMiss = pChar->getMission(aliases[i]);
+					if (pMiss != NULL && !pMiss->getFinished()) // a mission already finished keeps its result
 					{
 						CMissionTemplate *pMissTemplate;
 						bool bFailed = false;
@@ -457,8 +506,6 @@ NLMISC_COMMAND(failMissionCategory,"fail all missions of a specified category fo
 									pMiss->onFailure(true, false);
 						}
 					}
-					// next mission
-					itMiss = itNext;
 				}
 			}
 		}
@@ -535,13 +582,24 @@ NLMISC_COMMAND(addMission,"Add mission to character", "<character_id> <Mission g
 	c->setAfkState(false);
 
 	std::list< CMissionEvent* > eventList;
-	CMissionManager::getInstance()->instanciateMission(c, missionAlias,	giverAlias, eventList);
-	c->processMissionEventList(eventList,true, CAIAliasTranslator::Invalid);
+	bool added = CMissionManager::getInstance()->instanciateMission(c, missionAlias, giverAlias, eventList) == 0;
+	c->processMissionEventList( eventList,true, CAIAliasTranslator::Invalid );
 
-	log.displayNL("Mission '%s' \t(alias %10u)  added to character %s",
-		CAIAliasTranslator::getInstance()->getMissionNameFromUniqueId(missionAlias).c_str(),
-		missionAlias,
-		args[0].c_str());
+	// the mission is not given when the character does not meet its prerequisites, or has a full journal
+	if (added)
+	{
+		log.displayNL("Mission '%s' \t(alias %10u)  added to character %s",
+		    CAIAliasTranslator::getInstance()->getMissionNameFromUniqueId(missionAlias).c_str(),
+		    missionAlias,
+		    args[0].c_str());
+	}
+	else
+	{
+		log.displayNL("Mission '%s' \t(alias %10u)  NOT added to character %s: the mission is unknown, or the character cannot take it (the mission log says why with VerboseMissions)",
+		    CAIAliasTranslator::getInstance()->getMissionNameFromUniqueId(missionAlias).c_str(),
+		    missionAlias,
+		    args[0].c_str());
+	}
 
 	return true;
 }
@@ -563,8 +621,7 @@ CInventoryPtr getInventory(CCharacter *c, const string &inv)
 			case INVENTORIES::bag:
 			case INVENTORIES::equipment:
 			case INVENTORIES::handling:
-			case INVENTORIES::hotbar:
-			case INVENTORIES::pet_animal1:
+			case INVENTORIES::hotbar: case INVENTORIES::pet_animal1:
 			case INVENTORIES::pet_animal2:
 			case INVENTORIES::pet_animal3:
 			case INVENTORIES::pet_animal4:
@@ -624,9 +681,9 @@ NLMISC_COMMAND(getEid, "get entitiy id of entity", "<uid>")
 NLMISC_COMMAND(spawnItem, "Spawn a new Item", "<uid> <inv> <quantity(0=force)> <sheetid> <quality> <drop=0|1> [<phraseid>|<param>=<value>,*]")
 {
 
+
 	if (args.size() < 6)
 		return false;
-
 	GET_ACTIVE_CHARACTER
 
 	string selected_inv = args[1];
@@ -669,7 +726,6 @@ NLMISC_COMMAND(spawnItem, "Spawn a new Item", "<uid> <inv> <quantity(0=force)> <
 					NLMISC::fromString(quality_params[1], recommended);
 					item->recommended(recommended);
 				}
-
 				const CStaticItem* form = CSheets::getForm(sheet);
 				if (form != NULL && form->Family == ITEMFAMILY::ITEM_SAP_RECHARGE)
 					item->setSapLoad(quality);
@@ -703,25 +759,23 @@ NLMISC_COMMAND(spawnItem, "Spawn a new Item", "<uid> <inv> <quantity(0=force)> <
 		if (finalItem != NULL)
 		{
 			if (quality_params.size() > 1)
-			{
-				uint16 recommended;
-				NLMISC::fromString(quality_params[1], recommended);
-				finalItem->recommended(recommended);
-			}
-
+				{
+					uint16 recommended;
+					NLMISC::fromString(quality_params[1], recommended);
+					finalItem->recommended(recommended);
+				}
 			const CStaticItem* form = finalItem->getStaticForm();
 
 			if (form != NULL) {
 				if (form->Family == ITEMFAMILY::ITEM_SAP_RECHARGE)
 					finalItem->setSapLoad(finalItem->quality());
 			}
-
 			if (c->addItemToInventory(getTInventory(selected_inv), finalItem))
 			{
+
 				log.displayNL("OK");
 				return true;
 			}
-
 			finalItem.deleteItem();
 		}
 	}
@@ -733,9 +787,9 @@ NLMISC_COMMAND(spawnItem, "Spawn a new Item", "<uid> <inv> <quantity(0=force)> <
 
 NLMISC_COMMAND(spawnNamedItem, "Spawn a named Item", "<uid> <inv> <quantity> <named_item>")
 {
+
 	if (args.size() < 4)
 		return false;
-
 	GET_ACTIVE_CHARACTER
 
 	string selected_inv = args[1];
@@ -813,17 +867,16 @@ NLMISC_COMMAND(spawnCrystalItem, "Spawn a crystalized spell or allegory", "<uid>
 		{
 			item->recommended(sap_charge);
 			item->applyEnchantment(sheets);
-
 			log.displayNL("OK");
 			return true;
 		}
+
 		item.deleteItem();
 	}
 
 	log.displayNL("ERR: adding item");
 	return true;
 }
-
 
 
 //----------------------------------------------------------------------------
@@ -1480,10 +1533,9 @@ NLMISC_COMMAND(getPlayerPosition, "get position of an user", "<player name>")
 	}
 
 	log.displayNL("%s", player->getPositionInfos().c_str());
+
 	return true;
 }
-
-
 
 
 //----------------------------------------------------------------------------
@@ -2191,7 +2243,6 @@ NLMISC_COMMAND(getPlayersInPowos, "get list of players in a powo", "[onlyPowoId]
 
 	if (args.size() >= 1)
 		fromString(args[0], onlyPowoId);
-
 	CPlayerManager::TMapPlayers::const_iterator itPlayer = PlayerManager.getPlayers().begin();
 
 	for (; itPlayer != PlayerManager.getPlayers().end(); ++itPlayer)
@@ -2539,7 +2590,6 @@ NLMISC_COMMAND(setAuraFx, "setAuraFx", "<uid> aura")
 
 	if (args[1] == "marauder")
 		fx.Aura = MAGICFX::TeleportMarauder;
-
 	if (args[1] == "levelup")
 		fx.Aura = MAGICFX::LevelUp;
 
@@ -2830,14 +2880,14 @@ NLMISC_COMMAND(spawn, "spawn entity", "<uid> quantity sheet dispersion spawnbot 
 	CEntityId playerId;
 	if (isChar)
 		playerId = c->getId();
-
 	// Replace an existing entity (e.g. a temporary mount) instead of spawning at x,y,z
 	CEntityId targetEntityId;
 	if (args.size() >= 13)
 		targetEntityId = CEntityId(args[12]);
 
 	CMessage msgout("EVENT_CREATE_NPC_GROUP");
-	uint32 messageVersion = 2;
+	// 3: with heightKnown after the entity the group takes the place of
+	uint32 messageVersion = 3;
 	msgout.serial(messageVersion);
 	msgout.serial(instanceNumber);
 	msgout.serial(playerId);
@@ -2853,6 +2903,9 @@ NLMISC_COMMAND(spawn, "spawn entity", "<uid> quantity sheet dispersion spawnbot 
 	msgout.serial(look);
 	msgout.serial(cell);
 	msgout.serial(targetEntityId);
+	// the place is given with the command, not measured: the layer is the one the vertical pos rule takes
+	bool heightKnown = false;
+	msgout.serial(heightKnown);
 	CWorldInstances::instance().msgToAIInstance2(instanceNumber, msgout);
 
 	return true;
@@ -2899,14 +2952,14 @@ NLMISC_COMMAND(grpScript, "executes a script on an event npc group", "<uid> <gro
 	else
 	{
 		msgout = CMessage("EVENT_NPC_GROUP_SCRIPT");
-		uint32 messageVersion = 1;
-		msgout.serial(messageVersion);
-		msgout.serial(nbString);
-		msgout.serial(playerEid);
-		msgout.serial(botsName);
-	}
+	uint32 messageVersion = 1;
+	msgout.serial(messageVersion);
+	msgout.serial(nbString);
 
-	for (uint32 i = 2; i < nbString; ++i)
+	msgout.serial(playerEid);
+	msgout.serial(botsName);
+	}
+	for (uint32 i=2; i<nbString; ++i)
 	{
 		string arg = args[i]+";";
 
@@ -2966,13 +3019,13 @@ NLMISC_COMMAND(setUrl, "changes the url of a bot", "<uid|@_ai_instance> <groupna
 		// try to find the bot name
 		vector<TAIAlias> aliases;
 
-		log.displayNL("NAME: %s", groupname.c_str());
-		CAIAliasTranslator::getInstance()->getNPCAliasesFromName(groupname, aliases);
-		if (aliases.empty())
-		{
-			log.displayNL("ERR: INVALID_BOT");
+	log.displayNL("NAME: %s", groupname.c_str());
+	CAIAliasTranslator::getInstance()->getNPCAliasesFromName(groupname, aliases);
+	if (aliases.empty())
+	{
+		log.displayNL("ERR: INVALID_BOT");
 			return true;
-		}
+	}
 
 		TAIAlias alias = aliases[0];
 
@@ -2989,16 +3042,16 @@ NLMISC_COMMAND(setUrl, "changes the url of a bot", "<uid|@_ai_instance> <groupna
 			uint32 program = creature->getBotChatProgram();
 			if (!(program & (1<<BOTCHATTYPE::WebPageFlag)))
 			{
-				program |= 1 << BOTCHATTYPE::WebPageFlag;
-				creature->setBotChatProgram(program);
-			}
+			program |= 1 << BOTCHATTYPE::WebPageFlag;
+			creature->setBotChatProgram(program);
+		}
 
-			const string &wp = creature->getWebPage();
-			if (args.size() < 3)
-			{
-				(string &)wp = "";
-				program &= ~(1 << BOTCHATTYPE::WebPageFlag);
-				creature->setBotChatProgram(program);
+		const string &wp = creature->getWebPage();
+		if (args.size() < 3)
+		{
+			(string &)wp = "";
+			program &= ~(1 << BOTCHATTYPE::WebPageFlag);
+			creature->setBotChatProgram(program);
 			}
 			else
 			{
@@ -3082,8 +3135,8 @@ NLMISC_COMMAND(setTitle, "set player title", "<uid> <title>")
 	sendMessageViaMirror("IOS", msgout);
 	return true;
 }
-
 //setTag 2 pvpA pvp_ally_6.tga
+
 //----------------------------------------------------------------------------
 NLMISC_COMMAND(setTag, "set player tags", "<uid> <tag> <value>")
 {
@@ -3329,11 +3382,13 @@ NLMISC_COMMAND(spawnArkMission,"spawn Mission","<uid> <bot_name> <mission_name>"
 	uint8 result = CMissionManager::getInstance()->instanciateMission(c, missionAlias, giverAlias, eventList);
 	if (!result)
 	{
-	c->processMissionEventList(eventList,true, CAIAliasTranslator::Invalid);
+		c->processMissionEventList(eventList,true, CAIAliasTranslator::Invalid);
 		log.displayNL("OK");
 	}
 	else
+	{
 		log.displayNL("ERR: %d", result);
+	}
 
 	return true;
 }
@@ -3544,7 +3599,6 @@ NLMISC_COMMAND(mount,"mount the target","<uid> [<eid>]")
 	if ( c->getRiderEntity().isNull() )
 	{
 		CEntityId e;
-
 		if (args.size() > 1)
 		{
 			e = CEntityId(args[1]);
@@ -3553,7 +3607,6 @@ NLMISC_COMMAND(mount,"mount the target","<uid> [<eid>]")
 		{
 			e = c->getTarget();
 		}
-
 		if( e.getType() == RYZOMID::creature || e.getType() == RYZOMID::npc )
 		{
 			CEntityBase * mount = CEntityBaseManager::getEntityBasePtr( e );
@@ -3674,6 +3727,7 @@ NLMISC_COMMAND(spawnMount,"spawn a RentAMount","<uid> <mount sheet name> [<pet c
 		log.displayNL("OK");
 		return true;
 	}
+
 
 	CContinent * continent = CZoneManager::getInstance().getContinent(msg.Coordinate_X, msg.Coordinate_Y);
 	if (!continent)
@@ -4080,7 +4134,6 @@ NLMISC_COMMAND(removePlayerPet, "remove player pet", "<uid> <slot> [<keepInvento
 
 	if (index >= MAX_INVENTORY_ANIMAL)
 	{
-
 		if (args.size() > 2)
 		{
 			CEntityId entityId(args[2]);
@@ -4159,7 +4212,6 @@ NLMISC_COMMAND(setPlayerVisual, "get visual of a player", "<uid> <visual_prop1>[
 
 
 	uint32 i=0;
-
 	if (args.size() == 3 && props.size() != prop_args.size())
 	{
 		log.displayNL("ERR: bad number of args");
@@ -4179,7 +4231,6 @@ NLMISC_COMMAND(setPlayerVisual, "get visual of a player", "<uid> <visual_prop1>[
 					c->setHairColor(c->getDefaultHairColor(), false, false);
 					continue;
 				}
-
 				CSheetId sheetId(prop_args[i]);
 				if (sheetId == CSheetId::Unknown)
 				{
@@ -4219,6 +4270,7 @@ NLMISC_COMMAND(setPlayerVisual, "get visual of a player", "<uid> <visual_prop1>[
 			{
 				uint32 color;
 				fromString(prop_args[i], color);
+
 
 				if (!c->setHairColor(color, props[i] == "wigcolor", false))
 					log.displayNL("ERR: same color");
@@ -4701,7 +4753,6 @@ NLMISC_COMMAND(haveBricks, "Return list of player selected learned bricks", "<ui
 {
 	if (args.size() != 2) return false;
 	GET_ACTIVE_CHARACTER
-
 	std::vector< std::string > bricks;
 	NLMISC::splitString(args[1], ",", bricks);
 	bool res = true;
@@ -4729,7 +4780,7 @@ NLMISC_COMMAND(addBricks, "Specified player learns given brick", "<uid> <brick1,
 	{
 		CSheetId brickId(bricks[i]);
 		if (!c->haveBrick(brickId))
-			c->addKnownBrick(brickId);
+		c->addKnownBrick(brickId);
 	}
 	return true;
 }
@@ -5582,14 +5633,14 @@ NLMISC_COMMAND(addEntitiesTrigger, "add an Entity as RP points trigger", "<uid> 
 	{
 		vector<TAIAlias> aliases;
 		CAIAliasTranslator::getInstance()->getNPCAliasesFromName( e, aliases );
-		if (aliases.empty())
+		if ( aliases.empty() )
 			id.fromString(args[1].c_str());
 		else
 			id = CAIAliasTranslator::getInstance()->getEntityId(aliases[0]);
 	}
-
 	if (id == CEntityId::Unknown)
 		return "ERR: no entity";
+
 	uint16 distance;
 	fromString(args[2], distance);
 	string url = args[3];
@@ -5668,7 +5719,6 @@ NLMISC_COMMAND(executePhrase,"execute a sabrina phrase","uid cyclic? [<brick ids
 	}
 	return true;
 }
-
 NLMISC_COMMAND(setSpecial,"set special values","uid special value")
 {
 	if (args.size() < 3)
@@ -5676,13 +5726,12 @@ NLMISC_COMMAND(setSpecial,"set special values","uid special value")
 
 	GET_ACTIVE_CHARACTER
 
-	if (args[1] == "speedswimbonus")
-	{
+
+	if (args[1] == "speedswimbonus") {
 		uint32 value;
 		NLMISC::fromString(args[2], value);
 		c->setCurrentSpeedSwimBonus(value);
 	}
-
 	if (args[1] == "invisible")
 	{
 		if (args[2] == "1" || strlwr(args[2]) == "on" || strlwr(args[2]) == "true")
@@ -5702,7 +5751,7 @@ NLMISC_COMMAND(setSpecial,"set special values","uid special value")
 				c->setAggroableSave(false);
 				//c->setAfkState(true);
 				log.displayNL("OK");
-			}
+}
 			else
 				log.displayNL("ERR:INVU");
 		}
@@ -5718,8 +5767,3 @@ NLMISC_COMMAND(setSpecial,"set special values","uid special value")
 	}
 	return true;
 }
-
-
-
-
-

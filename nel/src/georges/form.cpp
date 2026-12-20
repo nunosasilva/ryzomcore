@@ -89,12 +89,12 @@ const UFormElm& CForm::getRootNode () const
 // CForm
 // ***************************************************************************
 
-CForm::CForm () : Elements (this, NULL, NULL, 0xffffffff)
+CForm::CForm () : Elements (this, nullptr, nullptr, 0xffffffff)
 {
 	uint i;
 	for (i=0; i<HeldElementCount; i++)
 	{
-		HeldElements[i] = new CFormElmStruct (this, NULL, NULL, 0xffffffff);
+		HeldElements[i] = new CFormElmStruct (this, nullptr, nullptr, 0xffffffff);
 	}
 }
 
@@ -118,7 +118,7 @@ void CForm::write (xmlDocPtr doc, const std::string &filename)
 		_Filename = CFile::getFilename (filename);
 
 	// Create the first node
-	xmlNodePtr node = xmlNewDocNode (doc, NULL, (const xmlChar*)"FORM", NULL);
+	xmlNodePtr node = xmlNewDocNode (doc, nullptr, (const xmlChar*)"FORM", nullptr);
 	xmlDocSetRootElement (doc, node);
 
 	// List of parent
@@ -128,7 +128,7 @@ void CForm::write (xmlDocPtr doc, const std::string &filename)
 		if (!(ParentList[parent].ParentFilename.empty()))
 		{
 			// Add a parent node
-			xmlNodePtr parentNode = xmlNewChild ( node, NULL, (const xmlChar*)"PARENT", NULL );
+			xmlNodePtr parentNode = xmlNewChild ( node, nullptr, (const xmlChar*)"PARENT", nullptr);
 			xmlSetProp (parentNode, (const xmlChar*)"Filename", (const xmlChar*)ParentList[parent].ParentFilename.c_str());
 		}
 	}
@@ -153,11 +153,20 @@ void CForm::readParent (const char *parent, CFormLoader &loader)
 {
 	// Load the parent
 	CForm *theParent = (CForm*)loader.loadForm (parent);
-	if (theParent != NULL)
+	if (theParent != nullptr)
 	{
 		// Set the parent
 		if (!insertParent (getParentCount (), parent, theParent))
 		{
+			if (theParent->leadsToForm(this))
+			{
+				// insertParent has refused and logged a loop of parents, this form is read without that parent.
+				// No exception: the parent was given this form as its own parent while this form was being read,
+				// so this form must not be deleted.
+				xmlFree((void *)parent);
+				return;
+			}
+
 			// Make an error message
 			std::string parentName = parent;
 
@@ -195,7 +204,7 @@ void CForm::read (xmlNodePtr node, CFormLoader &loader, CFormDfn *dfn, const std
 	_Dfn = dfn;
 
 	// Check node name
-	if ( ((const char*)node->name == NULL) || (strcmp ((const char*)node->name, "FORM") != 0) )
+	if ( ((const char*)node->name == nullptr) || (strcmp ((const char*)node->name, "FORM") != 0) )
 	{
 		// Make an error message
 		warning (true, "read", "XML Syntax error in block line %d, node (%s) should be FORM.",
@@ -204,7 +213,7 @@ void CForm::read (xmlNodePtr node, CFormLoader &loader, CFormDfn *dfn, const std
 
 	// Get first struct node
 	xmlNodePtr child = CIXml::getFirstChildNode (node, "STRUCT");
-	if (child == NULL)
+	if (child == nullptr)
 	{
 		// Throw exception
 		warning (true, "read", "Syntax error in block line %d, node (%s) should have a STRUCT child node.",
@@ -217,7 +226,7 @@ void CForm::read (xmlNodePtr node, CFormLoader &loader, CFormDfn *dfn, const std
 	// Get next struct node
 	child = CIXml::getNextChildNode (node, "STRUCT");
 	uint index = 0;
-	while ( (child != NULL) && (index < HeldElementCount))
+	while ( (child != nullptr) && (index < HeldElementCount))
 	{
 		HeldElements[index]->read (child, loader, dfn, this);
 		index++;
@@ -286,10 +295,28 @@ bool CForm::insertParent (uint before, const std::string &filename, CForm *paren
 	// Set or reset ?
 	nlassert (parent);
 
+	// The parent must not lead back to this form, a lookup in the parents would never end
+	if (parent->leadsToForm(this))
+	{
+		if (parent == this)
+		{
+			nlwarning("ASSET ERROR: the form '%s' names itself as a parent, this parent is not used and is left out when the form is saved", _Filename.c_str());
+		}
+		else
+		{
+			nlwarning("ASSET ERROR: the form '%s' names the parent '%s', whose own parents lead back to '%s', this parent is not used and is left out when the form is saved",
+			    _Filename.c_str(), filename.c_str(), _Filename.c_str());
+		}
+		return false;
+	}
+
 	// Must have the same DFN
 	if (parent->Elements.FormDfn == Elements.FormDfn)
 	{
-		// Set members
+		// Set members. A caller that counts its parents itself can be ahead of the list after a refused parent:
+		// the parent then goes to the end.
+		if (before > ParentList.size())
+			before = (uint)ParentList.size();
 		std::vector<CParent>::iterator ite = ParentList.insert (ParentList.begin() + before, CParent());
 		ite->Parent = parent;
 		ite->ParentFilename = filename;
@@ -302,6 +329,32 @@ bool CForm::insertParent (uint before, const std::string &filename, CForm *paren
 		warning (false, "insertParent", "Can't insert parent form (%s) that has not the same DFN.", filename.c_str());
 	}
 
+	return false;
+}
+
+// ***************************************************************************
+
+bool CForm::leadsToForm(const CForm *form) const
+{
+	// Walk this form and its ancestors, each of them once
+	std::set<const CForm *> visited;
+	std::vector<const CForm *> toVisit;
+	toVisit.push_back(this);
+	while (!toVisit.empty())
+	{
+		const CForm *current = toVisit.back();
+		toVisit.pop_back();
+		if (current == form)
+			return true;
+		if (visited.insert(current).second)
+		{
+			for (uint i = 0; i < current->ParentList.size(); i++)
+			{
+				if (current->ParentList[i].Parent)
+					toVisit.push_back(current->ParentList[i].Parent);
+			}
+		}
+	}
 	return false;
 }
 

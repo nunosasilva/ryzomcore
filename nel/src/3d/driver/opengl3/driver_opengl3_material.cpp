@@ -30,19 +30,16 @@
 namespace NL3D {
 namespace NLDRIVERGL3 {
 
+// The identity texture matrix of the material blocks. Not CMatrix::Identity.get(): get() fills the rotation part of a
+// matrix on its first call, a write that crashes on a const matrix the linker puts in read-only memory (macOS)
+static const float s_IdentityMatrix44[16] = { 1.f, 0.f, 0.f, 0.f, 0.f, 1.f, 0.f, 0.f, 0.f, 0.f, 1.f, 0.f, 0.f, 0.f, 0.f, 1.f };
+
 CMaterialDrvInfosGL3::~CMaterialDrvInfosGL3()
 {
+	// In per-buffer mode every slot that was drawn with has a GL buffer
 	CDriverGL3 *drv = static_cast<CDriverGL3 *>(getDriver());
-	for (int i = 0; i < (int)MaterialUBOId.size(); ++i)
-	{
-		if (MaterialUBOId[i])
-		{
-			if (drv->_DriverGLStates.getCurrBoundUniformBufferBase(NL_BUILTIN_MATERIAL_BINDING) == MaterialUBOId[i])
-				drv->_DriverGLStates.forceBindUniformBufferBase(NL_BUILTIN_MATERIAL_BINDING, 0);
-			nglDeleteBuffers(1, &MaterialUBOId[i]);
-			MaterialUBOId[i] = 0;
-		}
-	}
+	for (size_t i = 0; i < MaterialUBOBlock.size(); ++i)
+		drv->releaseUniformBlock(MaterialUBOBlock[i]);
 }
 
 // Water fragment program GLSL source (4 variants via #defines)
@@ -88,15 +85,14 @@ static const char *WaterFPGLSL_Body = "layout(location = 8) smooth in vec4 texCo
                                       "#ifdef USE_CALC_REFLECTIVITY\n"
                                       "  // Calculated reflectivity: blend alpha from the per-vertex\n"
                                       "  // reflectivity base (texCoord2.z) boosted by the reflection's\n"
-                                      "  // gamma-space luma, reproducing the original assets' rule\n"
-                                      "  col.a = mix(texCoord2.z, 1.0, dot(col.rgb, vec3(0.2126, 0.7152, 0.0722)));\n"
+                                      "  // gamma-space luma, squared\n"
+                                      "  float luma = dot(col.rgb, vec3(0.2126, 0.7152, 0.0722));\n"
+                                      "  col.a = mix(texCoord2.z, 1.0, luma * luma);\n"
                                       "#endif\n"
                                       "#ifdef USE_DIFFUSE\n"
                                       "  col *= texture(sampler3, texCoord3.xy);\n"
                                       "#endif\n"
                                       "#ifdef USE_FOG\n"
-                                      "  // NeL eye space: X=right, Y=INTO THE SCREEN, Z=up, so fog depth is ecPos.y\n"
-                                      "  // (not GL's -z). start/end are WORLD-UNIT eye distances, like glFogf(GL_FOG_START).\n"
                                       "  float z = abs(ecPos.y / ecPos.w);\n"
                                       "  float fogFactor = clamp((fogParams.t - z) / (fogParams.t - fogParams.s), 0.0, 1.0);\n"
                                       "  col = vec4(mix(fogColor.rgb, col.rgb, fogFactor), col.a);\n"
@@ -134,14 +130,13 @@ static const char *WaterFPGLSL_UBO_Body = "smooth in vec4 texCoord0;\n"
                                           "#ifdef USE_CALC_REFLECTIVITY\n"
                                           "  // Calculated reflectivity: blend alpha from the per-vertex\n"
                                           "  // reflectivity base (texCoord2.z) boosted by the reflection's\n"
-                                          "  // gamma-space luma, reproducing the original assets' rule\n"
-                                          "  col.a = mix(texCoord2.z, 1.0, dot(col.rgb, vec3(0.2126, 0.7152, 0.0722)));\n"
+                                          "  // gamma-space luma, squared\n"
+                                          "  float luma = dot(col.rgb, vec3(0.2126, 0.7152, 0.0722));\n"
+                                          "  col.a = mix(texCoord2.z, 1.0, luma * luma);\n"
                                           "#endif\n"
                                           "#ifdef USE_DIFFUSE\n"
                                           "  col *= texture(sampler3, texCoord3.xy);\n"
                                           "#endif\n"
-                                          "  // NeL eye space: X=right, Y=INTO THE SCREEN, Z=up, so fog depth is ecPos.y\n"
-                                          "  // (not GL's -z). start/end are WORLD-UNIT eye distances, like glFogf(GL_FOG_START).\n"
                                           "  float z = abs(ecPos.y / ecPos.w);\n"
                                           "  // Fog disabled leaves fogParams at (0, 0); guard the degenerate\n"
                                           "  // denominator so it means \"no fog\" instead of NaN (black water)\n"
@@ -355,7 +350,7 @@ bool CDriverGL3::setupMaterial(CMaterial &mat)
 					    IDRV_MAT_MAXTEXTURES * 4 * sizeof(float));
 					// Identity texture matrices
 					for (uint stage = 0; stage < IDRV_MAT_MAXTEXTURES; ++stage)
-						memcpy(matUBO.texMatrix[stage], CMatrix::Identity.get(), 16 * sizeof(float));
+						memcpy(matUBO.texMatrix[stage], s_IdentityMatrix44, 16 * sizeof(float));
 					matDrv->TexEnvMatDefault = true;
 				}
 			}
@@ -381,6 +376,7 @@ bool CDriverGL3::setupMaterial(CMaterial &mat)
 			{
 				matDrv->Ambient = NLMISC::CRGBAF(mat.getAmbient()); // Object UBO
 				matDrv->Emissive = NLMISC::CRGBAF(mat.getEmissive()); // Object UBO
+				convColor(mat.getAmbient(), matUBO.materialAmbient);
 				convColor(mat.getDiffuse(), matUBO.materialDiffuse);
 				convColor(mat.getSpecular(), matUBO.materialSpecular);
 				matUBO.materialShininess = mat.getShininess();
@@ -457,7 +453,6 @@ bool CDriverGL3::setupMaterial(CMaterial &mat)
 
 	// NOTE: A vertex buffer MUST be enabled before calling setupMaterial!
 	nlassert(_CurrentVertexBufferGL);
-	uint16 vertexFormat = _CurrentVertexBufferGL->VB->getVertexFormat();
 
 	// Activate the textures.
 	// Do not do it for Lightmap and Water, because done in multipass in a very special fashion.
@@ -496,26 +491,10 @@ bool CDriverGL3::setupMaterial(CMaterial &mat)
 	if (matShader == CMaterial::Specular)
 	{
 		setTexGenModeVP(0, TexGenDisabled);
-		if (vertexFormat & g_VertexFlags[TexCoord1])
-		{
-			// nlwarning("GL3: Specular material with TexCoord1 provided in vertex buffer");
-			setTexGenModeVP(1, TexGenDisabled);
-		}
-		else
-		{
-			ITexture *text = mat.getTexture(1);
-			if (text)
-			{
-				if (text->isTextureCube())
-					setTexGenModeVP(1, TexGenReflectionMap);
-				else
-					setTexGenModeVP(1, TexGenSphereMap);
-			}
-			else
-			{
-				setTexGenModeVP(1, TexGenDisabled);
-			}
-		}
+		// As the OpenGL driver (setupSpecularBegin): stage 1 is always the reflection vector through the specular
+		// texture matrix, whether the map is a cube or 2D, and even when the vertex buffer has UV1 (a lightmapped mesh,
+		// where UV1 holds the lightmap coordinates)
+		setTexGenModeVP(1, mat.getTexture(1) ? TexGenReflectionMap : TexGenDisabled);
 	}
 	static const uint32 touchedGLState = IDRV_TOUCHED_BLENDFUNC | IDRV_TOUCHED_ZFUNC | IDRV_TOUCHED_BLEND
 		| IDRV_TOUCHED_DOUBLE_SIDED | IDRV_TOUCHED_ZWRITE | IDRV_TOUCHED_ZBIAS | IDRV_TOUCHED_LIGHTING;
@@ -713,7 +692,7 @@ void CDriverGL3::setupNormalMaterial()
 				if (texMatMask & (1 << stage))
 					memcpy(matUBO.texMatrix[stage], mat.getUserTexMat(stage).get(), 16 * sizeof(float));
 				else
-					memcpy(matUBO.texMatrix[stage], CMatrix::Identity.get(), 16 * sizeof(float));
+					memcpy(matUBO.texMatrix[stage], s_IdentityMatrix44, 16 * sizeof(float));
 			}
 		}
 
@@ -796,8 +775,10 @@ void CDriverGL3::computeLightMapInfos(const CMaterial &mat)
 		}
 	}
 
-	// Compute how many pass, according to driver caps.
-	_NLightMapPerPass = std::min(_Extensions.MaxFragmentTextureImageUnits, (GLint)IDRV_PROGRAM_MAXSAMPLERS) - 1;
+	// Three lightmaps a pass, as legacy OpenGL draws them with its four texture stages (CDriverGL::computeLightMapInfos)
+	// and Direct3D with its effects: the lightmaps of a pass, with the ambient of their compression, are summed up to
+	// white before the texture multiplies them, and the passes are added
+	_NLightMapPerPass = std::min(std::min(_Extensions.MaxFragmentTextureImageUnits, (GLint)IDRV_PROGRAM_MAXSAMPLERS), (GLint)IDRV_MAT_MAXTEXTURES) - 1;
 
 	// Number of pass.
 	_NLightMapPass = (_NLightMaps + _NLightMapPerPass - 1) / (_NLightMapPerPass);
@@ -835,7 +816,8 @@ sint CDriverGL3::beginLightMapMultiPass()
 	if (matDrv->MaterialUBO.size() < neededSlots)
 	{
 		matDrv->MaterialUBO.resize(neededSlots);
-		matDrv->MaterialUBOId.resize(neededSlots, 0);
+		matDrv->MaterialUBOBlock.resize(neededSlots);
+		matDrv->MaterialUBOWritten.resize(neededSlots);
 		matDrv->MaterialUBOTouched.resize(neededSlots, false);
 	}
 
@@ -846,11 +828,10 @@ sint CDriverGL3::beginLightMapMultiPass()
 // ***************************************************************************
 void CDriverGL3::setupLightMapPass(uint pass)
 {
-	// Under the linked-mega path there is no CPixelProgram object — the mega pixel program
-	// implements the LightMap shader directly (texCoord1 lightmap stages) and this function
-	// stages its state through the material UBO slots / _LightMapUBOOverride below. The
-	// program-object precondition only holds for the SSO/user-program paths.
-	nlassert(getProgram(PixelProgram) || (m_LinkedMegaShaders && m_UseMegaShaders));
+	// No pixel program is needed here: this function stages the state of the pass (material UBO slots,
+	// _LightMapUBOOverride, PPBuiltin) from which setupPass() then sets one up, the combined one or, on the
+	// per-material path, the one generated from PPBuiltin (which is not there yet at the first lightmap pass:
+	// the earlier assert that a pixel program was set failed there).
 	nlassert(!m_UserPixelProgram);
 
 	H_AUTO_OGL(CDriverGL3_setupLightMapPass)
@@ -873,7 +854,7 @@ void CDriverGL3::setupLightMapPass(uint pass)
 	{
 		// nldebug("No lightmaps");
 
-		ITexture *text = mat.getTexture(0);
+		ITexture *text = lightMapBaseTexture(mat);
 		activateTexture(0, text);
 
 		// Setup gen tex off
@@ -906,7 +887,7 @@ void CDriverGL3::setupLightMapPass(uint pass)
 			memset(matUBO.constant, 0, sizeof(matUBO.constant));
 			// Identity texture matrices
 			for (int i = 0; i < IDRV_MAT_MAXTEXTURES; ++i)
-				memcpy(matUBO.texMatrix[i], CMatrix::Identity.get(), 16 * sizeof(float));
+				memcpy(matUBO.texMatrix[i], s_IdentityMatrix44, 16 * sizeof(float));
 
 			// TextureActive from activated textures
 			uint maxSam = maxSamplers(matDrv->PPBuiltin.Shader, _Extensions);
@@ -999,7 +980,7 @@ void CDriverGL3::setupLightMapPass(uint pass)
 
 			activateTexture(stage, text);
 
-			// If texture not NULL, Change texture env fonction.
+			// If texture not NULL, Change texture env function.
 			//==================================================
 			if (text)
 			{
@@ -1023,7 +1004,7 @@ void CDriverGL3::setupLightMapPass(uint pass)
 			if (pass == 0 || (pass == _NLightMapPass - 1 && stage != _NLightMapPerPass))
 			{
 				// activate the texture at last stage.
-				ITexture *text = mat.getTexture(0);
+				ITexture *text = lightMapBaseTexture(mat);
 				activateTexture(stage, text);
 
 				if (stage < IDRV_MAT_MAXTEXTURES)
@@ -1125,7 +1106,7 @@ void CDriverGL3::setupLightMapPass(uint pass)
 		// No separate EMBM zeroing needed — lightmap factors in constant[4-7] overwrite EMBM slots
 		// Identity texture matrices
 		for (int i = 0; i < IDRV_MAT_MAXTEXTURES; ++i)
-			memcpy(matUBO.texMatrix[i], CMatrix::Identity.get(), 16 * sizeof(float));
+			memcpy(matUBO.texMatrix[i], s_IdentityMatrix44, 16 * sizeof(float));
 
 		// TextureActive from activated textures
 		uint maxSam = maxSamplers(matDrv->PPBuiltin.Shader, _Extensions);
@@ -1164,6 +1145,28 @@ void CDriverGL3::setupLightMapPass(uint pass)
 }
 
 // ***************************************************************************
+ITexture *CDriverGL3::lightMapBaseTexture(const CMaterial &mat)
+{
+	// A LightMap material without a texture at stage 0 is drawn as with a white one: its lightmaps as they are lit,
+	// doubled in the x2 mode, in every driver. (The texture stages of legacy OpenGL left a stage without a texture
+	// out, the doubling of the x2 mode with it; the effects of Direct3D sample a texture there)
+	ITexture *text = mat.getTexture(0);
+	if (text)
+		return text;
+	if (!m_WhiteTexture)
+	{
+		uint8 *pixels = new uint8[4];
+		memset(pixels, 255, 4);
+		CTextureMem *white = new CTextureMem(pixels, 4, true, false, 1, 1);
+		white->setFilterMode(ITexture::Nearest, ITexture::NearestMipMapOff);
+		m_WhiteTexture = white;
+	}
+	if (!setupTexture(*m_WhiteTexture))
+		return nullptr;
+	return m_WhiteTexture;
+}
+
+// ***************************************************************************
 void CDriverGL3::endLightMapMultiPass()
 {
 	H_AUTO_OGL(CDriverGL3_endLightMapMultiPass)
@@ -1173,10 +1176,8 @@ void CDriverGL3::endLightMapMultiPass()
 	CMaterialDrvInfosGL3 *matDrv = getMatDrv(mat);
 	matDrv->MaterialUBOCurrent = 0;
 
-	// Clear lightmap override state and force the next draw to rebuild the
-	// object UBO from its own vertex-buffer routing.
+	// Clear lightmap override state
 	_LightMapUBOOverride.Active = false;
-	_LastObjectUBOValid = false;
 	if (_FogColorOverrideBlack)
 	{
 		_FogColorOverrideBlack = false;

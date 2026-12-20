@@ -226,6 +226,11 @@ bool CChatMessageReaction::isValid() const
 	return true;
 }
 
+bool CChatMessageRevision::isValid() const
+{
+	return MessageId.size() == CHAT_MESSAGE::MessageIdLength;
+}
+
 bool CChatMessagePart::isValid() const
 {
 	switch (Type)
@@ -245,6 +250,8 @@ bool CChatMessagePart::isValid() const
 		return MacroValue.isValid();
 	case Reaction:
 		return ReactionValue.isValid();
+	case Revision:
+		return RevisionValue.isValid();
 	}
 	return false;
 }
@@ -300,6 +307,12 @@ bool CChatMessage::isValid() const
 		// Reactions carry nothing else.
 		if (Parts[i].Type == CChatMessagePart::Reaction &&
 			(Parts.size() != 1 || !TranslatedParts.empty() || !Mentions.empty() || !Quote.MessageId.empty()))
+			return false;
+		// A revision part ends the message. A deletion carries nothing else, an edit carries the new content.
+		if (Parts[i].Type == CChatMessagePart::Revision &&
+			(i + 1 != Parts.size() || !Quote.MessageId.empty() ||
+				(Parts[i].RevisionValue.Deleted ?
+					(Parts.size() != 1 || !TranslatedParts.empty() || !Mentions.empty()) : Parts.size() == 1)))
 			return false;
 	}
 	for (uint i = 0; i < TranslatedParts.size(); ++i)

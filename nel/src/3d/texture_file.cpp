@@ -25,8 +25,6 @@
 #include "nel/misc/debug.h"
 #include "nel/misc/hierarchical_timer.h"
 
-#include <algorithm>
-
 using namespace std;
 using namespace NLMISC;
 
@@ -235,40 +233,6 @@ void CTextureFile::buildBitmapFromFile(NLMISC::CBitmap &dest, const std::string 
 			dest.makeNonPowerOf2Dummy();
 		}
 	}
-
-	// The full map and the other enlarged-canvas UI textures are compressed
-	// DDS files with a single mip. A one-mip BC1 image minified into the map
-	// window aliases badly: the 4x4 block palettes show as checker/rainbow
-	// patches. The engine cannot mip a compressed or non-POT bitmap, so build
-	// the chain here: decode once, cap the canvas at 2048 (the content is
-	// still the same fraction of the canvas, so CGroupMap's _URatio remains
-	// valid), and let the regular RGBA path build and upload the mips.
-	const bool oneMipCompressed = (dest.PixelFormat == CBitmap::DXTC1 ||
-		dest.PixelFormat == CBitmap::DXTC1Alpha ||
-		dest.PixelFormat == CBitmap::DXTC3 ||
-		dest.PixelFormat == CBitmap::DXTC5) && dest.getMipMapCount() == 1;
-	if (enlargeCanvasNonPOW2Tex && oneMipCompressed &&
-		dest.getWidth() >= 1024 && dest.getHeight() >= 1024)
-	{
-		const uint32 srcW = dest.getWidth();
-		const uint32 srcH = dest.getHeight();
-		if (dest.convertToType(CBitmap::RGBA))
-		{
-			if (dest.getWidth() > 2048 || dest.getHeight() > 2048)
-			{
-				const uint32 maxDim = std::max(dest.getWidth(), dest.getHeight());
-				dest.resample((dest.getWidth() * 2048) / maxDim,
-					(dest.getHeight() * 2048) / maxDim);
-			}
-			dest.buildMipMaps();
-			nlinfo("TextureFile: '%s' is a %ux%u one-mip compressed texture; built %u RGBA mip levels at %ux%u",
-				fileName.c_str(), srcW, srcH, dest.getMipMapCount(), dest.getWidth(), dest.getHeight());
-		}
-		else
-		{
-			nlwarning("TextureFile: cannot decompress the one-mip texture '%s' for mip generation", fileName.c_str());
-		}
-	}
 }
 
 
@@ -346,6 +310,7 @@ void CTextureFile::dupInfo(const CTextureFile &other)
 	_MipMapSkipAtLoad = other._MipMapSkipAtLoad;
 	_EnlargeCanvasNonPOW2Tex   = other._EnlargeCanvasNonPOW2Tex;
 	m_UntrustedMaxSize = other.m_UntrustedMaxSize;
+	m_AsyncShareGroup = other.m_AsyncShareGroup;
 }
 
 
@@ -364,10 +329,14 @@ void			CTextureFile::setMipMapSkipAtLoad(uint8 level)
 // ***************************************************************************
 std::string		CTextureFile::getShareName() const
 {
+	std::string shareName = toLowerAscii(_FileName);
 	// an untrusted file (see setUntrustedMaxSize) is read with other checks, and is never shared with the trusted one
 	if (m_UntrustedMaxSize)
-		return toLowerAscii(_FileName) + toString("@Untrusted:%u", m_UntrustedMaxSize);
-	return toLowerAscii(_FileName);
+		shareName += toString("@Untrusted:%u", m_UntrustedMaxSize);
+	// the driver texture of the async texture manager is not the whole file (see enableAsyncShareGroup)
+	if (m_AsyncShareGroup)
+		shareName += "@Async";
+	return shareName;
 }
 
 

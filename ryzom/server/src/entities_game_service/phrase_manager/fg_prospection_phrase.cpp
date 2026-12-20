@@ -2,7 +2,7 @@
 // Copyright (C) 2010  Winch Gate Property Limited
 //
 // This source file has been modified by the following contributors:
-// Copyright (C) 2013-2020  Jan BOON (Kaetemi) <jan.boon@kaetemi.be>
+// Copyright (C) 2013-2023  Jan BOON (Kaetemi) <jan.boon@kaetemi.be>
 //
 // This program is free software: you can redistribute it and/or modify
 // it under the terms of the GNU Affero General Public License as
@@ -142,7 +142,7 @@ CSourceSpawnPosValidator::CSourceSpawnPosValidator( uint32 aiInstanceNumber, con
 	if ( _AisId.get() != 0 )
 	{
 		_MsgOut.setType( "SRC_SPWN_VLD" );
-		//_MsgOut.serial( const_cast<CVector&>(prospectingPos) );
+		_MsgOut.serial(const_cast<CVector &>(prospectingPos));
 		_SizePos = (uint16)_MsgOut.reserve( sizeof(_NbItems) );
 		_NbItems = 0;
 	}
@@ -612,7 +612,7 @@ public:
 	 * apply the effects of the... effect
 	 * \return true if the effect must be removed
 	 */
-	virtual bool update(CTimerEvent * event, bool applyEffect);
+	virtual bool update(CTimerEvent * event, bool applyEffect) NL_OVERRIDE;
 
 	///
 	void endProspection( bool found=false )
@@ -782,6 +782,10 @@ uint CFgProspectionPhrase::generateSources( CCharacter *player )
 				pos, weather, _EcotypeSpec,
 				_MaterialGroupFilter, _MaterialFamilyFilter, _CraftableItemPartFilter,
 				_MaterialEnergy, _FindExactMaterialEnergy, fromNeighbourhood, true, &deposit, &depositForK, reason );
+			// keep the reason of every failed attempt: a depleted site found by one probe must not be hidden by the
+			// "no deposit here" of a later probe that strayed off the deposit
+			if (!rawMaterial && reason != NFUnknown)
+				reasons.insert(reason);
 			if ( rawMaterial || (!deposit) )
 				break; // stop attempts if RM found (rawMaterial) or impossible to find one (!deposit)
 		}
@@ -886,12 +890,24 @@ uint CFgProspectionPhrase::generateSources( CCharacter *player )
 	}
 	else
 	{
-		// Message to explain why nothing has been found
+		// Message to explain why nothing has been found.
+		// Every probe point of the cone gave its own reason, and one is reported, in this order: a source that
+		// could not spawn, a depleted deposit, a depleted site, then the steps of the selection from the last to the
+		// first (material at the point, weather/time/season, stat energy, material filters, ecotype, no deposit).
+		// A depleted site comes before the material at the point, although the selection finds it earlier.
 		const char *reasonStr = NULL;
+
+		// No more sources can be spawned!
+		// "No more forage sources can be seen at the moment."
+		MSG_REASON( NFCantSpawnSource )
+
+		// The quantity in the deposit is 0
+		// "Some raw materials used to be present here, but all have been pulled out and the deposit is now empty for a while."
+		else MSG_REASON( NFDepositDepleted )
 
 		// RMs could be found but the site is depleted
 		// => "Some raw materials used to be present here, but the place seems exhausted."
-		MSG_REASON( NFSiteDepleted )
+		else MSG_REASON( NFSiteDepleted )
 
 		// A matching deposit has been found but stat does not match exactly at the random points
 		// => the player has to retry of move a little to find
@@ -908,39 +924,32 @@ uint CFgProspectionPhrase::generateSources( CCharacter *player )
 		// => "Some specified raw materials were detected near by, though."
 		else MSG_REASON( NFNoLocalMaterialForFilter )
 
-		// No deposit found with matching group/family filter at the random points
-		// => "No specified raw materials are present in the area."
-		else MSG_REASON( NFNoDepositForFilter )
+		// Deposits with time/weather not matching at the random points (the last filter on the deposits: the
+		// weather is reported when season and time of day match, the time of day when the season matches)
+		// => "No specified raw materials are present in the area in these weather conditions/at the moment/in this season."
+		else MSG_REASON( NFInvalidCurrentWeather )
+		else MSG_REASON( NFInvalidCurrentTimeOfDay )
+		else MSG_REASON( NFInvalidCurrentSeason )
+
+		// No deposit found with matching stat at the random points
+		// => "You could detect the presence of raw materials, but they have a higher class than your current prospecting action allows to find."
+		else MSG_REASON( NFStatEnergyTooHigh )
 
 		// No deposit found with exactly matching stat at the random points
 		// => "You could detect the presence of raw materials, but they have a different class than the materials searched by your current prospecting action."
 		else MSG_REASON( NFStatEnergyDifferent )
-		
-		// No deposit found with matching stat at the random points
-		// => "You could detect the presence of raw materials, but they have a higher class than your current prospecting action allows to find."
-		else MSG_REASON( NFStatEnergyTooHigh )
+
+		// No deposit found with matching group/family filter at the random points
+		// => "No specified raw materials are present in the area."
+		else MSG_REASON( NFNoDepositForFilter )
 
 		// Ecotype spec not matching any deposit at the random points
 		// => "The terrain specialization cannot be used here."
 		else MSG_REASON( NFInvalidEcotype )
 
-		// Deposits with time/weather not matching at the random points
-		// => "No specified raw materials are present in the area in this season/at the moment/in these weather conditions."
-		else MSG_REASON( NFInvalidCurrentSeason )
-		else MSG_REASON( NFInvalidCurrentTimeOfDay )
-		else MSG_REASON( NFInvalidCurrentWeather )
-
 		// No deposit found at the random points
 		// "No raw materials were detected in this area."
 		else MSG_REASON( NFNoDepositHere )
-
-		// The quantity in the deposit is 0
-		// "Some raw materials used to be present here, but all have been pulled out and the deposit is now empty for a while."
-		else MSG_REASON( NFDepositDepleted )
-
-		// No more sources can be spawned!
-		// "No more forage sources can be seen at the moment."
-		else MSG_REASON( NFCantSpawnSource )
 
 		if ( reasonStr )
 			PHRASE_UTILITIES::sendDynamicSystemMessage( _ActorRowId, reasonStr );
@@ -1059,7 +1068,10 @@ void CFgProspectionPhrase::stopLocateDeposit( CCharacter *player )
 /**
  *
  */
-struct COpenForProspectionPred : public std::unary_function< CDeposit*, bool >
+struct COpenForProspectionPred 
+#ifndef NL_CPP17
+	: public std::unary_function< CDeposit*, bool >
+#endif
 {
 	/// Predicate
 	bool operator() ( CDeposit* deposit ) const
@@ -1072,7 +1084,10 @@ struct COpenForProspectionPred : public std::unary_function< CDeposit*, bool >
 /**
  *
  */
-struct CContextMatchPred : public std::unary_function< CDeposit*, bool >
+struct CContextMatchPred 
+#ifndef NL_CPP17
+	: public std::unary_function< CDeposit*, bool >
+#endif
 {
 	enum TContextStatus { CSMatching=0, CSSeason=1, CSTimeOfDay=2, CSWeather=4 };
 
@@ -1242,7 +1257,13 @@ void CFgProspectionPhrase::filterDeposits(
 	// Filter the remaining deposits with ecotype specialization (if any)
 	if ( ecotypeSpec != ECOSYSTEM::common_ecosystem )
 	{
-		matchingEnd = partition( matchingDeposits.begin(), matchingEnd, bind2nd( mem_fun(&CDeposit::matchEcotype), ecotypeSpec ) );
+		matchingEnd = partition( matchingDeposits.begin(), matchingEnd,
+#ifndef NL_CPP17
+			bind2nd( mem_fun(&CDeposit::matchEcotype), ecotypeSpec ) 
+#else
+			std::bind(&CDeposit::matchEcotype, std::placeholders::_1, ecotypeSpec)
+#endif
+		);
 		if ( matchingEnd == matchingDeposits.begin() )
 		{
 			reason = NFInvalidEcotype;
@@ -1253,17 +1274,35 @@ void CFgProspectionPhrase::filterDeposits(
 	// Filter the remaining deposits with group and family filters, and item part filter
 	if ( craftableItemPartFilter != ~0 )
 	{
-		matchingEnd = partition( matchingDeposits.begin(), matchingEnd, bind2nd( mem_fun(&CDeposit::hasRMForItemPart), craftableItemPartFilter ) );
+		matchingEnd = partition( matchingDeposits.begin(), matchingEnd, 
+#ifndef NL_CPP17
+			bind2nd( mem_fun(&CDeposit::hasRMForItemPart), craftableItemPartFilter ) 
+#else
+		    std::bind(&CDeposit::hasRMForItemPart, std::placeholders::_1, craftableItemPartFilter)
+#endif		
+		);
 	}
 	if ( familyFilter != RM_FAMILY::Unknown )
 	{
-		matchingEnd = partition( matchingDeposits.begin(), matchingEnd, bind2nd( mem_fun(&CDeposit::hasFamily), familyFilter ) );
+		matchingEnd = partition( matchingDeposits.begin(), matchingEnd, 
+#ifndef NL_CPP17
+			bind2nd( mem_fun(&CDeposit::hasFamily), familyFilter ) 
+#else
+		    std::bind(&CDeposit::hasFamily, std::placeholders::_1, familyFilter)
+#endif
+		);
 	}
 	else
 	{
 		if ( groupFilter != RM_GROUP::Unknown )
 		{
-			matchingEnd = partition( matchingDeposits.begin(), matchingEnd, bind2nd( mem_fun(&CDeposit::hasGroup), groupFilter ) );
+			matchingEnd = partition( matchingDeposits.begin(), matchingEnd, 
+#ifndef NL_CPP17
+				bind2nd( mem_fun(&CDeposit::hasGroup), groupFilter ) 
+#else
+			    std::bind(&CDeposit::hasGroup, std::placeholders::_1, groupFilter)
+#endif
+			);
 		}
 	}
 	if ( matchingEnd == matchingDeposits.begin() )
@@ -1281,7 +1320,12 @@ void CFgProspectionPhrase::filterDeposits(
 	// Filter the remaining deposits with max stat energy
 
 	matchingEnd = partition( matchingDeposits.begin(), matchingEnd,
-		bind2nd( mem_fun( findExactStatEnergy ? &CDeposit::hasExactStatEnergy : &CDeposit::hasLowerStatEnergy ), statEnergy ) );
+#ifndef NL_CPP17
+		bind2nd( mem_fun( findExactStatEnergy ? &CDeposit::hasExactStatEnergy : &CDeposit::hasLowerStatEnergy ), statEnergy )
+#else
+	    std::bind(findExactStatEnergy ? &CDeposit::hasExactStatEnergy : &CDeposit::hasLowerStatEnergy, std::placeholders::_1, statEnergy)
+#endif
+	);
 	if ( matchingEnd == matchingDeposits.begin() )
 	{
 		if ( findExactStatEnergy )
@@ -1789,7 +1833,7 @@ public:
 	CBackgroundTask() : _Stopping(false), _Complete(false) {}
 
 	/// Destructor
-	virtual ~CBackgroundTask()
+	virtual ~CBackgroundTask() NL_OVERRIDE
 	{
 		if ( _Thread )
 		{
@@ -1833,7 +1877,7 @@ public:
 	bool	isComplete() const { return _Complete; }
 
 	///
-	virtual void run() = 0;
+	virtual void run() NL_OVERRIDE = 0;
 
 protected:
 
@@ -1843,8 +1887,8 @@ private:
 
 	void	pleaseStop() { _Stopping = true; }
 
-	volatile bool	_Stopping;
-	volatile bool	_Complete;
+	NLMISC::CAtomicBool _Stopping;
+	NLMISC::CAtomicBool _Complete;
 
 	NLMISC::IThread	*_Thread;
 };
@@ -1867,7 +1911,7 @@ public:
 	uint	currentMap() const { return _CurrentMap; }
 
 	///
-	virtual void run();
+	virtual void run() NL_OVERRIDE;
 
 private:
 
@@ -1929,7 +1973,7 @@ void CDepositMapsBatchTask::run()
 			imageFilename = imageFilename.replace( " ", "" );
 			CSString cmdLine = "makeDepositMap " + fields[FPos] + " " + pathName + imageFilename + " 1 600";
 			egs_feinfo( cmdLine.c_str() );
-			log.displayNL( ("\n\n<B><A HREF=\"" + imageFilename + "\">" + imageFilename + "</A></B>\n").c_str() );
+			log.displayNL("%s", ("\n\n<B><A HREF=\"" + imageFilename + "\">" + imageFilename + "</A></B>\n").c_str());
 			ICommand::execute( cmdLine, log );
 			++_CurrentMap;
 		}
@@ -1963,7 +2007,7 @@ public:
 	CCheckDepositContentTask() : _MustCreateMapOnProblem(false), _ResolutionForErroneousSmallDeposits(0.5f) {}
 
 	///
-	virtual void run();
+	virtual void run() NL_OVERRIDE;
 
 	float	_ResolutionForErroneousSmallDeposits;
 	bool	_MustCreateMapOnProblem;

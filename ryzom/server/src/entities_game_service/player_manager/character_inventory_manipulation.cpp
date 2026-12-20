@@ -2,7 +2,7 @@
 // Copyright (C) 2010  Winch Gate Property Limited
 //
 // This source file has been modified by the following contributors:
-// Copyright (C) 2019-2020  Jan BOON (Kaetemi) <jan.boon@kaetemi.be>
+// Copyright (C) 2019-2021  Jan BOON (Kaetemi) <jan.boon@kaetemi.be>
 //
 // This program is free software: you can redistribute it and/or modify
 // it under the terms of the GNU Affero General Public License as
@@ -25,6 +25,7 @@
 // Misc
 #include "nel/misc/sheet_id.h"
 
+#include "game_share/animal_status.h"
 #include "game_share/bot_chat_types.h"
 #include "game_share/chat_message.h"
 #include "game_share/inventories.h"
@@ -192,9 +193,7 @@ void CCharacter::initInventoriesDb()
 	_WearEquipmentMalus += pHand->getWearMalus();
 	CEquipInventory* pEquip = (CEquipInventory*)(CInventoryBase*)_Inventory[INVENTORIES::equipment];
 	_WearEquipmentMalus += pEquip->getWearMalus();
-	//	_PropertyDatabase.setProp( _DataIndexReminder->Modifiers.TotalMalusEquip, (uint32)(_WearEquipmentMalus * 50) );
-	CBankAccessor_PLR::getMODIFIERS().setTOTAL_MALUS_EQUIP(
-		_PropertyDatabase, checkedCast<uint8>(_WearEquipmentMalus * 50));
+	updateWearMalusDBEntry();
 
 	// update parry skill if no item in right hand
 	if (getRightHandItem() == NULL)
@@ -336,10 +335,18 @@ void CCharacter::itemPickup(const NLMISC::CEntityId &entity, bool harvest)
 						return;
 					}
 
-					// check creature and character are not too far away
+					// check creature and character are not too far away, measured from the edge of the creature: the client
+					// walks to the edge of a large one, which can be further than MaxHarvestDistance from its centre. Its
+					// size there includes the scale a GM can give it (eventSetBotScale)
+					CMirrorPropValueRO<TYPE_VPB> visualPropertyB(TheDataset, creature->getEntityRowId(), DSPropertyVPB);
+					const SAltLookProp2 altLook((uint64)visualPropertyB());
+					float scale = form->getScale();
+					if (altLook.PropertySubData.Scale != 0)
+						scale *= (float)altLook.PropertySubData.Scale / 100.0f;
 					const double distance = PHRASE_UTILITIES::getDistance(_Id, entity);
+					const double maxDistance = MaxHarvestDistance + form->getColRadius() * scale;
 
-					if (distance < 0 || distance > MaxHarvestDistance)
+					if (distance < 0 || distance > maxDistance)
 					{
 						sendDynamicSystemMessage(_Id, "EGS_HARVEST_CORPSE_TOO_FAR");
 						sendCloseTempInventoryImpulsion();
@@ -732,6 +739,15 @@ void CCharacter::destroyItem(INVENTORIES::TInventory invId, uint32 slot, uint32 
 		return;
 	}
 
+	// The hands and the equipment only refer to items of the bag: a whole item or stack destroyed through them was
+	// only taken off and stayed in the bag, while its owner was told that it is destroyed. The caller names the
+	// inventory the item is in.
+	if (inv->isRefInventory())
+	{
+		nlwarning("<CCharacter::destroyItem> %s: cannot destroy through inventory %u, which only refers to items", _Id.toString().c_str(), (uint)invId);
+		return;
+	}
+
 	// check if slot is valid
 	if (slot >= inv->getSlotCount())
 	{
@@ -852,10 +868,12 @@ void CCharacter::moveItem(INVENTORIES::TInventory srcInvId, uint32 srcSlot, INVE
 		return;
 	}
 
-	// handling, equipment and hotbar only refer to items of the bag, they are filled and emptied by equipping
+	// The hands and the equipment only refer to items of the bag: equipCharacter fills them and unequipCharacter
+	// empties them. Removing an item from one only unlinks it, so the destination would be given an item that is
+	// still in the bag, and inserting into one would take the item out of its real inventory.
 	if (srcInv->isRefInventory() || dstInv->isRefInventory())
 	{
-		nlwarning("cannot move from inventory %u to inventory %u, a reference inventory", srcInvId, dstInvId);
+		nlwarning("<CCharacter::moveItem> %s: cannot move from inventory %u to inventory %u, one of them only refers to items", _Id.toString().c_str(), (uint)srcInvId, (uint)dstInvId);
 		return;
 	}
 
@@ -1072,7 +1090,6 @@ void CCharacter::equipCharacter(INVENTORIES::TInventory dstInvId, uint32 dstSlot
 	if (item->getItemWornState() == ITEM_WORN_STATE::Worned
 			&& (form->Family != ITEMFAMILY::CRAFTING_TOOL && form->Family != ITEMFAMILY::HARVEST_TOOL))
 		return;
-
 	if (form->Family != ITEMFAMILY::AMMO && dstInvId != INVENTORIES::hotbar)
 	{
 		// split stack before use, item slot is not changed
@@ -1084,19 +1101,14 @@ void CCharacter::equipCharacter(INVENTORIES::TInventory dstInvId, uint32 dstSlot
 			{
 				switch(res)
 				{
-					case CInventoryBase::ior_no_free_slot:
-					{
+					case CInventoryBase::ior_no_free_slot: {
 						// TODO: better error message than just "bag full"
 						SM_STATIC_PARAMS_1(params, STRING_MANAGER::integer);
 						params[0].Int = bagInv->getSlotCount();
 						sendDynamicSystemMessage(_Id, "BAG_FULL", params);
 						break;
 					}
-					case CInventoryBase::ior_item_locked:
-					case CInventoryBase::ior_stack_undersize:
-					case CInventoryBase::ior_error:
-					default:
-						nlwarning("Split item stack failed: ior = %d", res);
+					case CInventoryBase::ior_item_locked: case CInventoryBase::ior_stack_undersize: case CInventoryBase::ior_error: default: nlwarning("Split item stack failed: ior = %d", res);
 						break;
 				}
 				return;
@@ -1198,10 +1210,8 @@ void CCharacter::unequipCharacter(INVENTORIES::TInventory invId, uint32 slot, bo
 		// ITEMFAMILY::RANGE_WEAPON )
 		_WearEquipmentMalus -= form->WearEquipmentMalus;
 	}
+	updateWearMalusDBEntry();
 
-	//	_PropertyDatabase.setProp(_DataIndexReminder->Modifiers.TotalMalusEquip, uint32(_WearEquipmentMalus * 50));
-	CBankAccessor_PLR::getMODIFIERS().setTOTAL_MALUS_EQUIP(
-		_PropertyDatabase, checkedCast<uint8>(_WearEquipmentMalus * 50));
 	// remove item modifiers
 	removeItemModifiers(item);
 	// if unequipped item may have a protection type, we must re-compute max protection
@@ -1240,7 +1250,7 @@ void CCharacter::unequipCharacter(INVENTORIES::TInventory invId, uint32 slot, bo
 			_PropertyDatabase, checkedCast<uint16>(_CurrentParryLevel));
 		CPhraseManager::getInstance().disengage(_EntityRowId, true);
 
-		// Remove enchant weapon effects as they are linked to equipped item
+	// Remove enchant weapon effects as they are linked to equipped item
 		CSEffectPtr const effect = lookForActiveEffect(EFFECT_FAMILIES::PowerEnchantWeapon);
 
 		if (effect)
@@ -1268,13 +1278,9 @@ bool CCharacter::checkItemValidityWithSlot(const CSheetId &sheet, INVENTORIES::T
 	BOMB_IF(form == 0,
 			NLMISC::toString("Item %s have no static form, recompute packed sheet.", sheet.toString().c_str()),
 			return false);
-
 	if (inv == INVENTORIES::hotbar) {
 		return
-			form->Family == ITEMFAMILY::ITEM_SAP_RECHARGE ||
-			form->Family == ITEMFAMILY::CRYSTALLIZED_SPELL ||
-			form->Family == ITEMFAMILY::CONSUMABLE ||
-			form->Family == ITEMFAMILY::XP_CATALYSER;
+			form->Family == ITEMFAMILY::ITEM_SAP_RECHARGE || form->Family == ITEMFAMILY::CRYSTALLIZED_SPELL || form->Family == ITEMFAMILY::CONSUMABLE || form->Family == ITEMFAMILY::XP_CATALYSER;
 	}
 
 	// if hands inventory, check if item match with slot (right hand and left hand)
@@ -1331,9 +1337,11 @@ bool CCharacter::checkItemValidityWithSlot(const CSheetId &sheet, INVENTORIES::T
 
 				if (item != 0)
 				{
-					const CStaticItem *form2 = CSheets::getForm(item->getSheetId());
-					BOMB_IF(form2 == 0, NLMISC::toString("Item %s have no static form, recompute packed sheet.", item->getSheetId().toString().c_str()),
+					const CStaticItem* form2 = CSheets::getForm(item->getSheetId());
+					BOMB_IF(form2 == 0, NLMISC::toString("Item %s have no static form, recompute packed sheet.",
+														 item->getSheetId().toString().c_str()),
 							return false);
+
 					if (form->Family == ITEMFAMILY::AMMO && form2->Family == ITEMFAMILY::RANGE_WEAPON)
 					{
 						result = checkIfAmmoCompatibleWithWeapon(form->Skill, form2->Skill);
@@ -1341,7 +1349,6 @@ bool CCharacter::checkItemValidityWithSlot(const CSheetId &sheet, INVENTORIES::T
 					else
 					{
 						result = checkRightLeftHandCompatibility(form2->Slots, form->Slots);
-
 						// if the current item we want to drop is a dagger, check if right hand is a sword or a dagger
 						if (form->Type == ITEM_TYPE::DAGGER && result)
 							result = form2->Type == ITEM_TYPE::DAGGER || form2->Type == ITEM_TYPE::SWORD;
@@ -2536,10 +2543,9 @@ bool CCharacter::buildItemInfos(uint32 slotId, CChatMessageItem &chatItem, bool 
 		{
 			CCharacter* trader = PlayerManager.getChar(_CurrentInterlocutor);
 
-			if (!trader || trader->_ExchangeView == NULL)
+			if (!trader || trader->_ExchangeView == nullptr)
 			{
-				nlwarning("<sendItemInfos>%s tries exchange inventory but has no trader exchange view",
-					_Id.toString().c_str());
+				nlwarning("<sendItemInfos>%s tries exchange inventory but has no trader exchange view", _Id.toString().c_str());
 				return false;
 			}
 
@@ -2601,18 +2607,31 @@ bool CCharacter::buildItemInfos(uint32 slotId, CChatMessageItem &chatItem, bool 
 				nlwarning("<sendItemInfos> user %s guild %d unknown !", _Id.toString().c_str(), toString(_GuildId).c_str());
 				return false;
 			}
+			// the slot comes from the client and indexes the info version tables, which have NbGuildSlots entries
+			if ( slot >= INVENTORIES::NbGuildSlots )
+			{
+				nlwarning("<sendItemInfos> user %s: guild inventory slot %u, count is %u", _Id.toString().c_str(), slot, INVENTORIES::NbGuildSlots);
+				return false;
+			}
 
 			item = guild->getItem(slot);
+
 			if (item == NULL)
 				return false;
+
 			infos.versionInfo = sendToClient ? guild->getAndSyncItemInfoVersion(slot, getId()) : 0;
 		}
 		else if (inventory == INVENTORIES::player_room)
 		{
-			CInventoryPtr roomInventory = _PlayerRoom == NULL ? NULL : _PlayerRoom->getInventory();
-			if (roomInventory == NULL || slot >= roomInventory->getSlotCount())
+			CInventoryPtr roomInv = _PlayerRoom->getInventory();
+
+			if (roomInv == NULL || slot >= roomInv->getSlotCount())
+			{
+				nlwarning("<sendItemInfos> user %s: room inventory %s, slot %u", _Id.toString().c_str(), roomInv == NULL ? "missing" : "too small", slot);
 				return false;
-			item = roomInventory->getItem(slot);
+			}
+
+			item = roomInv->getItem(slot);
 
 			if (item == NULL)
 				return false;
@@ -2790,7 +2809,9 @@ bool CCharacter::buildItemInfos(uint32 slotId, CChatMessageItem &chatItem, bool 
 		}
 
 		item->damage(skillVal, infos.CurrentDamage, infos.MaxDamage);
-		infos.HitRate = (uint16)(item->hitRate() * 6); // nb hit per minute
+		// nb hit per minute, to one decimal: the latency of an attack follows the float hit rate (CCombatWeapon)
+		infos.HitRate = floorf(item->hitRate() * 60.0f + 0.5f) / 10.0f;
+
 		infos.SapLoadCurrent = item->sapLoad();
 		infos.SapLoadMax = item->maxSapLoad();
 		infos.Range = item->range();
@@ -2871,8 +2892,7 @@ bool CCharacter::buildItemInfos(uint32 slotId, CChatMessageItem &chatItem, bool 
 			chatItem.NamePhraseId = form->Family == ITEMFAMILY::SCROLL_R2 ? std::string() : item->getPhraseId();
 			chatItem.Enchant = item->getClientEnchantValue();
 			chatItem.RMClassType = item->getItemClass();
-			chatItem.RMFaberStatType = item->getCraftParameters() == 0 ? RM_FABER_STAT_TYPE::Unknown :
-				item->getCraftParameters()->getBestItemStat();
+			chatItem.RMFaberStatType = item->getCraftParameters() == 0 ? RM_FABER_STAT_TYPE::Unknown : item->getCraftParameters()->getBestItemStat();
 			return true;
 		}
 
@@ -3004,7 +3024,6 @@ void CCharacter::createRechargeItem(uint32 sapRecharge)
 		sendDynamicSystemMessage(_EntityRowId, "WEAPONS_ONLY_CAN_BEEN_RECHARGED", params);
 		return;
 	}
-
 	if (rightHandItem->sapLoad() == rightHandItem->maxSapLoad()) {
 		SM_STATIC_PARAMS_2(params, STRING_MANAGER::item, STRING_MANAGER::integer);
 		params[0].SheetId = rightHandItem->getSheetId();
@@ -3021,6 +3040,32 @@ void CCharacter::createRechargeItem(uint32 sapRecharge)
 	sendDynamicSystemMessage(_EntityRowId, "ITEM_IS_RECHARGED", params);
 }
 
+// ****************************************************************************
+bool CCharacter::isInventoryWithinReach(INVENTORIES::TInventory invId, const char *context)
+{
+	// The room and the pack animals must be within reach, as for moving an item (moveItem). The client grays the
+	// entries for an inventory that is not available, but its menu can be older than the state.
+	if (invId == INVENTORIES::player_room && !getRoomInterface().canUseInventory(this, this))
+	{
+		nldebug("<%s> %s uses its room inventory, which it cannot use, refused", context, _Id.toString().c_str());
+		return false; // canUseInventory has told a trial player why
+	}
+	if (invId >= INVENTORIES::pet_animal && invId < INVENTORIES::max_pet_animal)
+	{
+		// the availability the client grays on, which selling and crafting also use
+		const uint32 beastIndex = invId - INVENTORIES::pet_animal;
+		if (beastIndex >= _PlayerPets.size() || (_PlayerPets[beastIndex].AnimalStatus & ANIMAL_STATUS::InventoryAvailableFlag) == 0)
+		{
+			nldebug("<%s> %s uses the inventory of pack animal %u, which is out of reach, refused", context, _Id.toString().c_str(), beastIndex);
+			SM_STATIC_PARAMS_1(params, STRING_MANAGER::integer);
+			params[0].Int = beastIndex + 1;
+			sendDynamicSystemMessage(_Id, "ANIMAL_INVENTORY_INACCESSIBLE", params);
+			return false;
+		}
+	}
+	return true;
+}
+
 // check if enchant or recharge an item
 // ****************************************************************************
 void CCharacter::enchantOrRechargeItem(INVENTORIES::TInventory invId, uint32 slot)
@@ -3030,6 +3075,9 @@ void CCharacter::enchantOrRechargeItem(INVENTORIES::TInventory invId, uint32 slo
 	static const CSheetId lightRechargeSheetId("light_sap_recharge.sitem");
 
 	if (!EnchantSystemEnabled)
+		return;
+
+	if (!isInventoryWithinReach(invId, "enchantOrRechargeItem"))
 		return;
 
 	CInventoryPtr inv = getInventory(invId);
@@ -3190,7 +3238,6 @@ void CCharacter::enchantItem(INVENTORIES::TInventory invId, uint32 slot)
 		// consume crystal (destroy it)
 		if (inv->deleteStackItem(slot, 1) == 0)
 			nlwarning("Consuming enchant crystal failed for user %s, slot %d", getId().toString().c_str(), slot);
-
 		SM_STATIC_PARAMS_1(params, STRING_MANAGER::item);
 		params[0].SheetId = rightHandItem->getSheetId();
 		sendDynamicSystemMessage(_EntityRowId, "ITEM_IS_NOW_ENCHANTED", params);
@@ -3215,7 +3262,6 @@ void CCharacter::rechargeItem(INVENTORIES::TInventory invId, uint32 slot)
 		// reload sap in right hand item
 		if (sapRechargeItem->sapLoad() == 0)
 			sapRechargeItem->setSapLoad(sapRechargeItem->quality());
-
 		if (rightHandItem->sapLoad() == rightHandItem->maxSapLoad()) {
 			SM_STATIC_PARAMS_2(params, STRING_MANAGER::item, STRING_MANAGER::integer);
 			params[0].SheetId = rightHandItem->getSheetId();
@@ -3237,7 +3283,7 @@ void CCharacter::rechargeItem(INVENTORIES::TInventory invId, uint32 slot)
 
 // proc enchantment of an item
 // ****************************************************************************
- void CCharacter::procEnchantment()
+void CCharacter::procEnchantment()
 {
 	if (!EnchantSystemEnabled)
 		return;
@@ -3268,6 +3314,35 @@ void CCharacter::rechargeItem(INVENTORIES::TInventory invId, uint32 slot)
 	{
 		if (rightHandItem->getEnchantment().size() > 0)
 		{
+			// the player asks for the proc (a phrase with a BEPA root): the player is told, the shard's log names the
+			// brick once
+			if (CPhraseManager::getInstance().refusesBrokenBricks(rightHandItem->getEnchantment(), _EntityRowId, "the enchantment", rightHandItem->getSheetId(), true))
+				return;
+
+#ifndef RYZOM_FORGE
+			// The enchantment holds the bricks of the phrase a crystal was made of, or of a phrase sheet (a mission
+			// item). Bricks against the phrase grammar that no sheet holds come from a phrase no stock client builds:
+			// the enchantment stays on the item and is not executed. Bricks that are fine are checked once.
+			// Not with RYZOM_FORGE: that game makes crystals of any list of bricks (its spawnCrystalItem command),
+			// and the items of its saves carry them.
+			if (!rightHandItem->isEnchantmentChecked())
+			{
+				std::string refusal;
+				if (!CPhraseManager::getInstance().checkPhraseGrammar(rightHandItem->getEnchantment(), refusal)
+				    && CPhraseManager::getInstance().findPhraseSheet(rightHandItem->getEnchantment()) == CSheetId::Unknown)
+				{
+					// once for each character in a run: a player may try again and again
+					static std::set<CEntityId> s_Reported;
+					if (s_Reported.insert(_Id).second)
+						nlwarning("%s: the enchantment of the item %s in the right hand is against the phrase grammar (%s), it is refused",
+						    _Id.toString().c_str(), rightHandItem->getSheetId().toString().c_str(), refusal.c_str());
+					sendDynamicSystemMessage(_EntityRowId, "EGS_ENCHANTMENT_INVALID");
+					return;
+				}
+				rightHandItem->setEnchantmentChecked();
+			}
+#endif
+
 			CMagicPhrase phrase;
 
 			if (!phrase.buildProc(_EntityRowId, rightHandItem->getEnchantment()))

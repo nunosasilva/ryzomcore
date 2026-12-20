@@ -1,5 +1,5 @@
 // Ryzom - MMORPG Framework <http://dev.ryzom.com/projects/ryzom/>
-// Copyright (C) 2010-2020  Winch Gate Property Limited
+// Copyright (C) 2010-2021  Winch Gate Property Limited
 //
 // This source file has been modified by the following contributors:
 // Copyright (C) 2013-2014  Laszlo KIS-ADAM (dfighter) <dfighter1985@gmail.com>
@@ -27,6 +27,7 @@
 #include "nel/misc/hierarchical_timer.h"
 #include "nel/misc/base64.h"
 #include "nel/misc/md5.h"
+#include "nel/gui/group_html.h"
 
 using namespace NLMISC;
 using namespace std;
@@ -39,10 +40,10 @@ using namespace NL3D;
 namespace NLGUI
 {
 
-	CViewRenderer* CViewRenderer::instance            = NULL;
-	NL3D::UDriver* CViewRenderer::driver              = NULL;
-	NL3D::UTextContext* CViewRenderer::textcontext    = NULL;
-	std::set< std::string >* CViewRenderer::hwCursors = NULL;
+	CViewRenderer* CViewRenderer::instance            = nullptr;
+	NL3D::UDriver* CViewRenderer::driver              = nullptr;
+	NL3D::UTextContext* CViewRenderer::textcontext    = nullptr;
+	std::set< std::string >* CViewRenderer::hwCursors = nullptr;
 	float CViewRenderer::hwCursorScale                = 1.0f;
 	CViewRenderer::TFontsList CViewRenderer::fonts;
 
@@ -59,7 +60,7 @@ namespace NLGUI
 		for(uint i=0;i<VR_NUM_LAYER;i++)
 		{
 			delete _StringRBLayers[i];
-			_StringRBLayers[i]= NULL;
+			_StringRBLayers[i] = nullptr;
 			_EmptyLayer[i]= true;
 		}
 	}
@@ -67,7 +68,7 @@ namespace NLGUI
 
 	CViewRenderer* CViewRenderer::getInstance()
 	{
-		if( instance == NULL )
+		if( instance == nullptr)
 			instance = new CViewRenderer;
 		return instance;
 	}
@@ -206,10 +207,10 @@ namespace NLGUI
 		_CurrentZ = 10;
 		for(uint i=0;i<VR_NUM_LAYER;i++)
 		{
-			_StringRBLayers[i]= NULL;
+			_StringRBLayers[i] = nullptr;
 			_EmptyLayer[i]= true;
 		}
-		_BlankGlobalTexture  = NULL;
+		_BlankGlobalTexture  = nullptr;
 		_Bilinear = false;
 
 		updateInterfaceScale();
@@ -241,20 +242,20 @@ namespace NLGUI
 		_Material.setBlend (true);
 		_Material.setBlendFunc (NL3D::UMaterial::srcalpha, NL3D::UMaterial::invsrcalpha);
 		_Material.setColor(CRGBA::White);
-		_Material.setTexture(0, NULL);
-		_Material.setTexture(1, NULL);
-		_Material.setTexture(2, NULL);
-		_Material.setTexture(3, NULL);
+		_Material.setTexture(0, nullptr);
+		_Material.setTexture(1, nullptr);
+		_Material.setTexture(2, nullptr);
+		_Material.setTexture(3, nullptr);
 		_Material.setZBias(0);
 	}
 
 	void CViewRenderer::release()
 	{
-		if( instance != NULL )
+		if( instance != nullptr)
 		{
 			instance->reset();
 			delete instance;
-			instance = NULL;
+			instance = nullptr;
 		}
 	}
 
@@ -329,7 +330,7 @@ namespace NLGUI
 
 		NL3D::UTextContext *context;
 		context = driver->createTextContext(fontFile);
-		if (context == NULL)
+		if (context == nullptr)
 		{
 			nlwarning("Cannot create a TextContext with font '%s'.", font.c_str());
 			return false;
@@ -922,7 +923,7 @@ namespace NLGUI
 			if (getTextureIdFromName(sTGAname) != -1)
 			{
 				string tmp = string("duplicate texture name in ") + textureFileName + "(" + sTGAname + ")";
-				nlwarning(tmp.c_str());
+				nlwarning("%s", tmp.c_str());
 			}
 			else
 			{
@@ -1003,17 +1004,25 @@ namespace NLGUI
 
 	bool CViewRenderer::loadTextureFromString(CViewRenderer::SGlobalTexture *gt, const std::string &data)
 	{
+		// a data URL comes from a web page; the log shows its beginning only
+		uint32 maxBytes = CGroupHTML::options.dataUrlMaxBytes;
+		if (maxBytes && data.size() > maxBytes)
+		{
+			nlwarning("A data URL of %u bytes is larger than %u: '%s'", (uint)data.size(), maxBytes, data.substr(0, 64).c_str());
+			return false;
+		}
+
 		size_t pos = data.find(";base64,");
 		if (pos == std::string::npos)
 		{
-			nlwarning("Data does not have 'data:image/...;base64,...' format '%s'", data.c_str());
+			nlwarning("Data does not have 'data:image/...;base64,...' format '%s'", data.substr(0, 64).c_str());
 			return false;
 		}
 
 		std::string decoded = base64::decode(data.substr(pos + 8));
 		if (decoded.empty())
 		{
-			nlwarning("base64 decoding failed '%s", data.substr(pos + 8).c_str());
+			nlwarning("base64 decoding failed '%s'", data.substr(0, 64).c_str());
 			return false;
 		}
 
@@ -1022,17 +1031,16 @@ namespace NLGUI
 		buf.serialBuffer((uint8 *)(decoded.data()), decoded.size());
 		buf.invert();
 
+		// the image comes from a web page; the texture memory is filled with RGBA pixels whatever the format read
 		CBitmap btm;
-		btm.load(buf);
-
-		gt->Width = gt->DefaultWidth = btm.getWidth();;
-		gt->Height = gt->DefaultHeight = btm.getHeight();
-
-		if (gt->Width == 0 || gt->Height == 0)
+		if (!btm.loadUntrusted(buf, CGroupHTML::options.getImageMaxSize()) || !btm.convertToType(CBitmap::RGBA))
 		{
-			nlwarning("Decoded image has width==0 || height==0, check image format. '%s'", data.c_str());
+			nlwarning("Cannot read the image of a data URL '%s'", data.substr(0, 64).c_str());
 			return false;
 		}
+
+		gt->Width = gt->DefaultWidth = btm.getWidth();
+		gt->Height = gt->DefaultHeight = btm.getHeight();
 
 		UTextureMem *texture = driver->createTextureMem(btm.getWidth(), btm.getHeight(), CBitmap::RGBA);
 		if (!texture)
@@ -1050,11 +1058,24 @@ namespace NLGUI
 
 	bool CViewRenderer::loadTextureFromFile(CViewRenderer::SGlobalTexture *gt, const std::string &filename)
 	{
+		// a file of the download cache comes from the web: the texture reads it as untrusted (see
+		// NLMISC::CBitmap::loadUntrusted), and a larger image than the browser accepts is not loaded
+		uint32 untrustedMaxSize = CGroupHTML::isCacheFile(filename) ? CGroupHTML::options.getImageMaxSize() : 0;
+
 		// load new file
 		CIFile ifTmp;
 		if (ifTmp.open(filename))
 		{
-			CBitmap::loadSize (ifTmp, gt->Width, gt->Height);
+			// the file may be a download of the web browser, which can be too short to hold a header
+			try
+			{
+				CBitmap::loadSize(ifTmp, gt->Width, gt->Height);
+			}
+			catch (const NLMISC::EStream &e)
+			{
+				nlwarning("Failed to load the texture '%s': %s", filename.c_str(), e.what());
+				return false;
+			}
 			gt->DefaultWidth = gt->Width;
 			gt->DefaultHeight = gt->Height;
 			if (gt->Width == 0 || gt->Height == 0)
@@ -1062,9 +1083,18 @@ namespace NLGUI
 				nlwarning("Failed to load the texture '%s', please check image format", filename.c_str());
 				return false;
 			}
+			if (untrustedMaxSize && (gt->Width > untrustedMaxSize || gt->Height > untrustedMaxSize))
+			{
+				nlwarning("The texture '%s' of %ux%u is larger than %u pixels a side", filename.c_str(), gt->Width, gt->Height,
+				    untrustedMaxSize);
+				return false;
+			}
 		}
 
-		gt->Texture = driver->createTextureFile(filename);
+		UTextureFile *texture = driver->createTextureFile(filename);
+		if (untrustedMaxSize)
+			texture->setUntrustedMaxSize(untrustedMaxSize);
+		gt->Texture = texture;
 		gt->FromGlobaleTexture = false;
 
 		return true;
@@ -1094,7 +1124,7 @@ namespace NLGUI
 			gtTmp.FromGlobaleTexture = false;
 			gtTmp.DefaultWidth = gtTmp.Width = 0;
 			gtTmp.DefaultHeight = gtTmp.Height = 0;
-			gtTmp.Texture = NULL;
+			gtTmp.Texture = nullptr;
 			_GlobalTextures.push_back(gtTmp);
 			ite = _GlobalTextures.end();
 			ite--;
@@ -1143,7 +1173,7 @@ namespace NLGUI
 				gtTmp.FromGlobaleTexture = false;
 				gtTmp.DefaultWidth = gtTmp.Width = 0;
 				gtTmp.DefaultHeight = gtTmp.Height = 0;
-				gtTmp.Texture = NULL;
+				gtTmp.Texture = nullptr;
 				_GlobalTextures.push_back(gtTmp);
 
 				TGlobalTextureList::iterator ite = _GlobalTextures.end();
@@ -1167,7 +1197,8 @@ namespace NLGUI
 		else
 		{
 			sLwrGTName = toLowerAscii(name);
-			std::string filename = CPath::lookup(sLwrGTName, false);
+			// a network or device path is only looked up by its file name, as in createTexture
+			std::string filename = CPath::lookup(CFile::isNetworkOrDevicePath(sLwrGTName) ? CFile::getFilenameAfterAnySeparator(sLwrGTName) : sLwrGTName, false);
 			if (filename.empty())
 			{
 				nlwarning("Unable to find file '%s for texture %d", name.c_str(), texId);
@@ -1233,7 +1264,11 @@ namespace NLGUI
 		// If global texture not exists create it
 		if (ite == _GlobalTextures.end())
 		{
-			string filename = CPath::lookup (sLwrGTName, false);
+			// A texture name can come from a web page (an image, a CSS background, a button): a network or device path
+			// is only looked up by its file name, never opened, as Windows would send the user's credentials to its
+			// host. CPath::lookup returns a name containing '@' (a file in a bnp) unchanged, so the path itself must not
+			// reach it.
+			string filename = CPath::lookup(CFile::isNetworkOrDevicePath(sLwrGTName) ? CFile::getFilenameAfterAnySeparator(sLwrGTName) : sLwrGTName, false);
 			if (filename.empty() ) return -1;
 
 			SGlobalTexture gtTmp;
@@ -1284,7 +1319,8 @@ namespace NLGUI
 		size_t pos = data.find(";base64,");
 		if (pos == std::string::npos)
 		{
-			nlwarning("Failed to parse dataURL (not base64?) '%s'", data.c_str());
+			// a data URL comes from a web page; the log shows its beginning only, as in loadTextureFromString
+			nlwarning("Failed to parse dataURL (not base64?) '%s'", data.substr(0, 64).c_str());
 			return -1;
 		}
 
@@ -1369,7 +1405,7 @@ namespace NLGUI
 		{
 			return ite->Texture;
 		}
-		return NULL;
+		return nullptr;
 	}
 
 	/*
@@ -1420,7 +1456,7 @@ namespace NLGUI
 					// This one ?
 					if (&(*iteGT) == gt)
 					{
-						if (iteGT->Texture == NULL)
+						if (iteGT->Texture == nullptr)
 							return;
 						// Remove this global texture
 						UTextureFile *tf = dynamic_cast<NL3D::UTextureFile *>(iteGT->Texture);
@@ -1538,7 +1574,7 @@ namespace NLGUI
 		}
 	}
 
-	float CViewRenderer::getTextureScaleFromId (sint32 id) const
+	float CViewRenderer::getTextureScaleFromId(sint32 id) const
 	{
 		if ((id < 0) || (id >= (sint32)_SImageIterators.size()))
 		{
@@ -1618,7 +1654,7 @@ namespace NLGUI
 			while (ite != _GlobalTextures.end())
 			{
 				// texture not loaded yet
-				if (ite->Texture == NULL)
+				if (ite->Texture == nullptr)
 				{
 					++ite;
 					continue;

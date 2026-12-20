@@ -2,7 +2,7 @@
 // Copyright (C) 2010  Winch Gate Property Limited
 //
 // This source file has been modified by the following contributors:
-// Copyright (C) 2016  Jan BOON (Kaetemi) <jan.boon@kaetemi.be>
+// Copyright (C) 2016-2023  Jan BOON (Kaetemi) <jan.boon@kaetemi.be>
 //
 // This program is free software: you can redistribute it and/or modify
 // it under the terms of the GNU Affero General Public License as
@@ -21,9 +21,11 @@
 #include "login_progress_post_thread.h"
 #include "game_share/login_registry.h"
 #include "nel/misc/system_info.h"
+#include "nel/web/http_client_curl.h"
 
 
 using namespace NLMISC;
+using namespace NLWEB;
 
 
 
@@ -159,7 +161,7 @@ public:
 	}
 
 	//============================================================================================
-	virtual void run()
+	virtual void run() NL_OVERRIDE
 	{
 		try
 		{
@@ -225,7 +227,7 @@ public:
 		}
 		catch (const std::exception &e)
 		{
-			nlwarning(e.what());
+			nlwarning("%s", e.what());
 		}
 		catch(...)
 		{
@@ -237,16 +239,23 @@ public:
 	//============================================================================================
 	std::string sendMsg(const std::string &msg)
 	{
-		CHttpClient httpClient;
+		CCurlHttpClient httpClient;
 		std::string ret;
-		if (!httpClient.connect("http://" + StartupHost))
+		if (!httpClient.connect(StartupHost))
 		{
 			throw NLMISC::Exception("Can't connect to http server");
 		}
+
+		// The thread runs unattended and release() waits for it when the client ends: a host that does not
+		// answer ends the request, as with CHttpPostTask, and the answer, which is a few tokens, is bounded
+		httpClient.setTimeout(10, 30);
+		httpClient.setMaxReceiveSize(64 * 1024);
+
 		//std::string postString = "http://" + StartupHost + StartupPage +  "?cmd=log&msg=" + msg;
 		//nlwarning("POST STRING = %s", postString.c_str());
-		if (!httpClient.sendPost("http://" + StartupHost + StartupPage, "cmd=log&msg=" + msg))
+		if (!httpClient.sendPost(StartupHost + StartupPage, "cmd=log&msg=" + msg))
 		{
+			httpClient.disconnect();
 			throw NLMISC::Exception("Post failed");
 		}
 		if (!httpClient.receive(ret))
@@ -280,8 +289,8 @@ public:
 CLoginProgressPostThread::CLoginProgressPostThread()
 {
 	// Construct
-	_Thread = NULL;
-	_Task = NULL;
+	_Thread = nullptr;
+	_Task = nullptr;
 }
 
 //===========================================================================================
@@ -318,8 +327,8 @@ void CLoginProgressPostThread::release()
 	if (_Thread && _Thread->isRunning()) _Thread->wait();
 	delete _Task;
 	delete _Thread;
-	_Task = NULL;
-	_Thread = NULL;
+	_Task = nullptr;
+	_Thread = nullptr;
 }
 
 //===========================================================================================
@@ -339,22 +348,27 @@ void CLoginProgressPostThread::init(NLMISC::CConfigFile &configFile)
 {
 	std::string installStartupPage;
 	std::string installStartupHost;
-	static std::string httpStr = "http://";
 
 	if (configFile.getVarPtr("InstallStatsUrl") )
 	{
-
-		static std::string httpStr = "http://";
-		static std::string::size_type httpStrSize = httpStr.size();
+		// The host half keeps its scheme: the request is sent to
+		// StartupHost + StartupPage, and a scheme-less url would make curl
+		// fall back to plain http. The old parser also only accepted the
+		// literal prefix "http://", so the https default in
+		// client_default.cfg silently disabled this thread altogether.
 		std::string tmp = configFile.getVarPtr("InstallStatsUrl")->asString(0);
-		std::string::size_type it= tmp.find(httpStr);
-		if (it == std::string::npos) return;
+		static const std::string schemeSep = "://";
+		std::string::size_type schemePos = tmp.find(schemeSep);
+		if (schemePos == std::string::npos) return;
+		std::string scheme = NLMISC::toLowerAscii(tmp.substr(0, schemePos));
+		if (scheme != "http" && scheme != "https") return;
 
-		std::string::size_type hostPageSeparator = tmp.find("/", httpStrSize);
+		std::string::size_type hostStart = schemePos + schemeSep.size();
+		std::string::size_type hostPageSeparator = tmp.find("/", hostStart);
 		if (hostPageSeparator == std::string::npos) return;
 
 		installStartupPage = tmp.substr(hostPageSeparator); //keep the leading slash
-		installStartupHost = tmp.substr(httpStrSize, hostPageSeparator  - httpStrSize); // dont keep the last slah
+		installStartupHost = tmp.substr(0, hostPageSeparator); // scheme + host, no trailing slash
 
 		init(installStartupHost, installStartupPage);
 	}

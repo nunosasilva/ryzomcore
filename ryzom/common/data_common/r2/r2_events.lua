@@ -560,7 +560,6 @@ function r2.events:updateElementEditor()
 	if instanceEvent.Event.ValueString and instanceEvent.Event.ValueString~="" then
 		eventType = eventType .. " '" .. instanceEvent.Event.ValueString .. "'"
 	end
-
 	local uc_when_text = ucstring()	
 	uc_when_text:fromUtf8(eventType)
 	whenMenuText.uc_hardtext_single_line_format = uc_when_text 
@@ -612,13 +611,12 @@ function r2.events:updateElementEditor()
 					actionType = actionType .. " '" .. instance:getShortName() .. "'"
 				end
 				if actionInst.Action.ValueString and actionInst.Action.ValueString ~= "" then
-					if string.gfind(actionType, "%%1")() then
-						actionType = string.gsub(actionType, "%%1", "'"..tostring(actionInst.Action.ValueString).."'")
+					if string.find(actionType, "%%1") then
+						actionType = replaceTag(actionType, "%%1", "'"..tostring(actionInst.Action.ValueString).."'")
 					else
 						actionType = actionType .. " '" .. tostring(actionInst.Action.ValueString).. "'"
 					end
 				end
-
 				local uc_action_text = ucstring()
 				uc_action_text:fromUtf8(actionType)
 				actionMenuText.uc_hardtext_single_line_format = uc_action_text 
@@ -665,7 +663,6 @@ function r2.events:updateElementEditor()
 				assert(instance)
 				conditionType = conditionType .. " '" .. instance:getShortName() .."'"
 			end
-
 			local uc_condition_text = ucstring()
 			uc_condition_text:fromUtf8(conditionType)
 			conditionMenuText.uc_hardtext_single_line_format = uc_condition_text
@@ -970,9 +967,7 @@ function r2.events:initEventMenu(categoryEvent)
 	if logicEntity then
 
 		firstLine = 2
-		local uc_name = ucstring()
-		uc_name:fromUtf8(logicEntity.Name)
-		logicEntityMenu:addLine(uc_name, "lua", "r2.events:setLogicEntity('".. logicEntity.InstanceId .."')", logicEntity.InstanceId)
+		logicEntityMenu:addLine(logicEntity.Name, "lua", r2:uiCall("r2.events:setLogicEntity", logicEntity.InstanceId), logicEntity.InstanceId)
 		logicEntityMenu:addSeparator()
 	
 		logicEntityMenu:addSubMenu(0)

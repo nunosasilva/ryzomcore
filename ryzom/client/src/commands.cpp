@@ -35,6 +35,7 @@
 #include "nel/misc/i18n.h"
 #include "nel/misc/o_xml.h"
 #include "nel/misc/async_file_manager.h"
+#include "nel/misc/cmd_args.h"
 
 #include "nel/3d/u_particle_system_instance.h"
 #include "nel/3d/u_play_list_manager.h"
@@ -49,6 +50,7 @@
 
 #include "game_share/player_visual_properties.h"
 #include "game_share/generic_xml_msg_mngr.h"
+#include "game_share/chat_group.h"
 #include "game_share/visual_slot_manager.h"
 #include "game_share/mode_and_behaviour.h"
 #include "game_share/brick_types.h"
@@ -76,10 +78,12 @@
 #include "continent.h"
 #include "ig_client.h"
 #include "commands.h"
+#include "window_desktop.h"
 #include "entities.h"
 #include "teleport.h"
 #include "nel/misc/cdb_leaf.h"
 #include "view.h"
+#include "motion/user_controls.h"
 #include "misc.h"
 #include "demo.h"
 #include "dummy_progress.h"
@@ -136,12 +140,13 @@ extern ULandscape					*Landscape;
 extern UScene						*Scene;
 extern CLog							 g_log;
 extern CEntityManager				EntitiesMngr;
+extern NLMISC::CCmdArgs Args;
 
 ///////////////
 // Variables //
 ///////////////
 
-NLLIGO::CPrimitives *LDPrim = 0;
+NLLIGO::CPrimitives *LDPrim = nullptr;
 static std::vector<UInstance> ShapeAddedByCommand; // list of shapes added with the 'shape' command
 
 
@@ -156,7 +161,7 @@ void releaseCommands()
 	if(LDPrim)
 	{
 		delete LDPrim;
-		LDPrim = 0;
+		LDPrim = nullptr;
 	}
 }
 
@@ -433,7 +438,7 @@ NLMISC_COMMAND(afk, "Set the player as 'away from keyboard'","[<custom text>]")
 		customText += args[i];
 	}
 
-	if (UserEntity != NULL)
+	if (UserEntity != nullptr)
 		UserEntity->setAFK(true,customText);
 /*
 	CBitMemStream out;
@@ -556,7 +561,7 @@ NLMISC_COMMAND(random, "Roll a dice and say the result around","[<min>] <max> [h
 	if (min>max)
 		std::swap(min, max);
 
-	if (UserEntity != NULL)
+	if (UserEntity != nullptr)
 		UserEntity->rollDice(min, max, hide);
 
 	return true;
@@ -825,6 +830,17 @@ NLMISC_COMMAND(shape, "Add a shape in the scene.", "<shape file>")
 		nlwarning("No scene available");
 		return false;
 	}
+	// A page's Lua may run this command: a network or device path is not opened, as Windows would send the user's
+	// credentials to its host, nor a device name (COM1 would wait on a serial port). A local path stays, for a shape
+	// outside the search paths: a page learns nothing from it, the command neither shows the file nor tells whether it
+	// was found.
+	if (CFile::isNetworkOrDevicePath(args[0]) || CFile::hasWindowsDeviceName(args[0]))
+	{
+		log.displayNL("shape: '%s' is refused: a network path (\\\\host\\share), a device path (\\\\.\\, \\\\?\\) or a "
+		              "device name (CON, NUL, COM1, LPT1...) is not opened. Copy the shape to a file of this computer.",
+		    args[0].c_str());
+		return true;
+	}
 	UInstance instance = Scene->createInstance(args[0]);
 	if(!instance.empty())
 	{
@@ -879,18 +895,19 @@ NLMISC_COMMAND(bugReport, "Call the bug report tool with dump", "<AddScreenshot>
 
 	string brn;
 
+	// beside the client, not in the current directory, which in profile mode is the user's folder of saved files
 	for (uint i = 0; i < sizeof(brname)/sizeof(brname[0]); i++)
 	{
-		if (CFile::fileExists (brname[i]))
+		if (CFile::fileExists(Args.getProgramPath() + brname[i]))
 		{
-			brn = brname[i];
+			brn = Args.getProgramPath() + brname[i];
 			break;
 		}
 	}
 
 	if (brn.empty())
 	{
-		log.displayNL("bug_report*.exe not found");
+		log.displayNL("bug_report*.exe not found in '%s'", Args.getProgramPath().c_str());
 		return false;
 	}
 
@@ -922,7 +939,7 @@ NLMISC_COMMAND(bugReport, "Call the bug report tool with dump", "<AddScreenshot>
 		sys += "ShardName OFFLINE ";
 
 	FILE *fp = nlfopen (getLogDirectory() + "bug_report.txt", "wb");
-	if (fp != NULL)
+	if (fp != nullptr)
 	{
 		string res = addSlashR(getDebugInformation());
 
@@ -947,6 +964,8 @@ NLMISC_COMMAND(bugReport, "Call the bug report tool with dump", "<AddScreenshot>
 
 	nlinfo ("Calling for bug report : '%s %s'", brn.c_str(), sys.c_str());
 
+	if (!WindowDesktop::mayOpen("the bug report tool"))
+		return true;
 	launchProgram(brn, sys);
 
 	// give some cpu to the launched application
@@ -1118,7 +1137,11 @@ NLMISC_COMMAND(dump, "Command to create a file with the current state of the cli
 
 	string dumpName;
 	if(args.size() == 1)
-		dumpName = args[0];
+	{
+		// one name in the current folder, which gets the extensions of the dump
+		if (!checkCommandFileName("dump", args[0], false, nullptr, dumpName, log))
+			return true;
+	}
 	else
 		dumpName = "default";
 
@@ -1259,6 +1282,10 @@ NLMISC_COMMAND(log, "Add/Del Positive/Negative Filters for logs", "Log System <d
 	else
 		return false;
 
+	// pos, neg and del take the filter, the third argument
+	if ((args[1] == "pos" || args[1] == "neg" || args[1] == "del") && args.size() != 3)
+		return false;
+
 	// Add a positive filter.
 	if     (string(args[1].c_str()) == "pos")
 		logSys->addPositiveFilter(args[2].c_str());
@@ -1285,9 +1312,16 @@ NLMISC_COMMAND(execScript, "Execute a script file (.cmd)","<FileName>")
 	if (size != 1)
 		return false;
 
+	// A page's Lua may run this command, and the lines of the file run as commands, whose messages quote them in
+	// windows the page can read: the script is a .cmd file of the client, found in the search paths or by a relative
+	// path, never an absolute or a network one, nor another file (save/, client.cfg)
+	std::string fileName;
+	if (!checkCommandFileName("execScript", args[0], true, "cmd", fileName, log))
+		return true;
+
 	CIFile iFile;
 
-	if (iFile.open(CPath::lookup(args[0], false)))
+	if (iFile.open(CPath::lookup(fileName, false)))
 	{
 		char line[512];
 		char *buffer;
@@ -1343,9 +1377,14 @@ NLMISC_COMMAND(execScript, "Execute a script file (.cmd)","<FileName>")
 						inComment++;
 					if(inComment<=0)
 					{
-						string ucline(line);
-						CInterfaceManager::parseTokens(ucline);
-						ICommand::execute(ucline, g_log);
+						// The line is split into its commands first; the values of the tokens go into the split
+						// commands. A line with a token that has no value is not run.
+						std::vector<NLMISC::CParsedCommand> commands;
+						if (CInterfaceManager::parseCommandLineWithTokens(line, commands, g_log))
+						{
+							for (uint i = 0; i < commands.size(); ++i)
+								ICommand::executeParsed(commands[i], g_log);
+						}
 					}
 					if(strncmp(line, "*/", 2)==0)
 						inComment--;
@@ -1475,9 +1514,13 @@ NLMISC_COMMAND(ah, "Launch an action handler", "<ActionHandler> <AHparam>")
 	if (args.empty())
 		return false;
 
-	if (!ClientCfg.AllowDebugLua && toLowerAscii(args[0]) == "lua")
+	// An action handler can run Lua in several ways: "lua" itself, also written with its parameters as
+	// "lua:...", "browse" with an "ah:" address, "command", "proc", "set" and the other handlers that evaluate
+	// an expression. So the command needs what the Lua commands need.
+	if (!ClientCfg.AllowDebugLua)
 	{
-		return false; // not allowed!!
+		log.displayNL("The ah command is available only if you add 'AllowDebugLua= 1;' in your client.cfg");
+		return true;
 	}
 
 	CInterfaceManager *pIM = CInterfaceManager::getInstance();
@@ -3993,6 +4036,50 @@ NLMISC_COMMAND(dist2side, "Change the distance to the side for a given sheet.", 
 	DIST_TO_COMMAND(dist2side, DistToSide);
 }
 
+//-----------------------------------------------
+// 'camera' : Show or set the direction and the distance of the camera, so that a view can be taken again exactly,
+// for screenshots and for measurements from the same point of view.
+//-----------------------------------------------
+NLMISC_COMMAND(camera, "Show or set the direction of the camera and its distance to the character, in the view from behind the character. Heading in degrees in the world: 0 looks east, 90 north. Pitch in degrees: 0 is level, positive looks up (up to 89). Distance in meters, at least the shortest distance of the view from behind; inside a building that forces the view from the eyes it is left as it is. The character keeps its facing.", "[<heading> <pitch> [<distance>]]")
+{
+	if (args.size() == 1 || args.size() > 3)
+		return false;
+	if (!UserEntity)
+	{
+		log.displayNL("The camera can be set in the game only");
+		return true;
+	}
+
+	if (args.size() >= 2)
+	{
+		float heading, pitch;
+		if (!fromString(args[0], heading) || !fromString(args[1], pitch) || !isValidDouble(heading) || !isValidDouble(pitch))
+			return false;
+		float distance = 0.f;
+		if (args.size() == 3 && (!fromString(args[2], distance) || !isValidDouble(distance) || distance < 0.f))
+			return false;
+
+		// The camera is placed at every frame from the facing of the character, the yaw the player added with the
+		// mouse, and the pitch of the head (CUserControls::commonSetView): the added yaw and the pitch are set here
+		UserControls.resetCameraDeltaYaw();
+		UserControls.appendCameraDeltaYaw(heading * (float)(Pi / 180.0) - UserEntity->frontYaw());
+		UserEntity->setHeadPitch(pitch * Pi / 180.0);
+
+		// As the mouse wheel: not inside a building that forces the view from the eyes. Never below the shortest
+		// distance of the view from behind, so that the same arguments always give the same view
+		if (args.size() == 3 && !UserEntity->forceIndoorFPV())
+			View.cameraDistance(std::max(distance, ClientCfg.CameraDistMin));
+	}
+
+	float heading = (UserEntity->frontYaw() + UserControls.getCameraDeltaYaw()) * (float)(180.0 / Pi);
+	heading = fmodf(fmodf(heading, 360.f) + 540.f, 360.f) - 180.f;
+	if (UserEntity->viewMode() == CUserEntity::FirstPV)
+		log.displayNL("Camera: heading %.1f, pitch %.1f, view from the eyes", heading, UserEntity->getHeadPitch() * 180.0 / Pi);
+	else
+		log.displayNL("Camera: heading %.1f, pitch %.1f, distance %.2f", heading, UserEntity->getHeadPitch() * 180.0 / Pi, ClientCfg.CameraDistance);
+	return true;
+}
+
 
 
 // Change the parent of an entity. 'parent slot' not defined remove the current parent.
@@ -4134,7 +4221,7 @@ NLMISC_COMMAND(dumpItems, "Sort items by category & display their sheet ids", ""
 		info += itemIt->IS->Id.toString();
 		info += "; Sheet ID = ";
 		info += toString(itemIt->ID.asInt());
-		nlwarning(info.c_str());
+		nlwarning("%s", info.c_str());
 	}
 	return true;
 }
@@ -4155,9 +4242,22 @@ NLMISC_COMMAND(skillToInt, "Convert a skill to an int", "")
 	return true;
 }
 
+// The browse action handler runs an address that starts with "ah:" as action handlers with their parameters: that
+// is for the links of the pages of a trusted site. A command a player types, or that a macro runs, opens pages only.
+// The handler reads the address through getParam, which drops the blanks before it: so does this test.
+static bool isActionHandlerAddress(const std::string &url, NLMISC::CLog &log)
+{
+	std::string::size_type start = url.find_first_not_of(" \t\r\n");
+	if (start == std::string::npos || url.compare(start, 3, "ah:") != 0)
+		return false;
+	log.displayNL("'%s' is not the address of a page: this command opens pages, it runs no action handler", url.c_str());
+	return true;
+}
+
 NLMISC_COMMAND(browse, "Browse a HTML document with the internal help web browser.", "")
 {
 	if (args.size() != 1) return false;
+	if (isActionHandlerAddress(args[0], log)) return true;
 	CInterfaceManager *im = CInterfaceManager::getInstance();
 	CAHManager::getInstance()->runActionHandler("browse", NULL, "name=ui:interface:help_browser:content:html|url="+args[0]);
 	return true;
@@ -4165,14 +4265,18 @@ NLMISC_COMMAND(browse, "Browse a HTML document with the internal help web browse
 
 NLMISC_COMMAND(openRingWindow, "Browse the main page in the ring web browser.", "")
 {
+	// the address comes from the login server, and the browse action handler would run an "ah:" one
+	if (isActionHandlerAddress(RingMainURL, log)) return true;
 	CInterfaceManager *im = CInterfaceManager::getInstance();
-	CAHManager::getInstance()->runActionHandler("browse", NULL, "name=ui:interface:r2ed_web_admin:content:admin_web_page|url="+RingMainURL);
+	// the page shows the sessions and invitations of one character: the one that is in game
+	CAHManager::getInstance()->runActionHandler("browse", NULL, "name=ui:interface:r2ed_web_admin:content:admin_web_page|url=" + RingMainURL);
 	return true;
 }
 
 NLMISC_COMMAND(browseRingAdmin, "Browse a HTML document with the ring web browser.", "")
 {
 	if (args.size() != 1) return false;
+	if (isActionHandlerAddress(args[0], log)) return true;
 	CInterfaceManager *im = CInterfaceManager::getInstance();
 	CAHManager::getInstance()->runActionHandler("browse", NULL, "name=ui:interface:r2ed_web_admin:content:admin_web_page|url="+args[0]);
 	return true;
@@ -4384,11 +4488,14 @@ NLMISC_COMMAND(logFaberMpCompatibles, "log all MP compatibles for faber the item
 
 	// get the faber plan
 	CSBrickSheet	*brick= pBM->getBrick(CSheetId(sheetId));
-	// get the origin of the item built
-	CItemSheet		*itemBuilt= NULL;
-	if(brick)
-		itemBuilt= dynamic_cast<CItemSheet*>(SheetMngr.get(brick->FaberPlan.ItemBuilt));
-	if(brick && itemBuilt)
+	if(!brick)
+	{
+		nlwarning("logFaberMpCompatibles: %s is not a brick the client knows", CSheetId(sheetId).toString().c_str());
+		return true;
+	}
+	// the item built: its origin decides which MPs the plan takes, or with RYZOM_FORGE the civilisation of the plan
+	CItemSheet		*itemBuilt= dynamic_cast<CItemSheet*>(SheetMngr.get(brick->FaberPlan.ItemBuilt));
+	ITEM_ORIGIN::EItemOrigin	itemOrigin= itemBuilt? itemBuilt->ItemOrigin : ITEM_ORIGIN::UNKNOWN;
 	{
 
 		// build array of MP sheetId
@@ -4406,7 +4513,11 @@ NLMISC_COMMAND(logFaberMpCompatibles, "log all MP compatibles for faber the item
 		// header
 		uint	numMpSlots= (uint)brick->FaberPlan.ItemPartMps.size();
 		nlinfo("**********  FABERLOG  **********");
-		nlinfo("  ItemBuilt Origin: %s", ITEM_ORIGIN::enumToString(itemBuilt->ItemOrigin).c_str() );
+		if(itemBuilt)
+			nlinfo("  ItemBuilt Origin: %s", ITEM_ORIGIN::enumToString(itemBuilt->ItemOrigin).c_str() );
+		else
+			nlwarning("  ItemBuilt %s: the client has no item sheet of that name", brick->FaberPlan.ItemBuilt.toString().c_str() );
+		nlinfo("  Plan civilisation: %s", EGSPD::CPeople::toString(brick->CivRestriction).c_str() );
 		nlinfo("  NumMPSlot: %d", numMpSlots);
 
 		// Parse All Slots.
@@ -4423,7 +4534,7 @@ NLMISC_COMMAND(logFaberMpCompatibles, "log all MP compatibles for faber the item
 				CItemSheet	*itemSheet= mps[i];
 				bool	ok= true;
 				// check faber type filter
-				if( mpSlot.FaberTypeFilter!=RM_FABER_TYPE::Unknown && !itemSheet->canBuildItemPart(mpSlot.FaberTypeFilter, itemBuilt->ItemOrigin))
+				if( mpSlot.FaberTypeFilter!=RM_FABER_TYPE::Unknown && !itemSheet->canBuildItemPart(mpSlot.FaberTypeFilter, itemOrigin, brick->CivRestriction))
 					ok= false;
 
 				if(ok)
@@ -4858,13 +4969,13 @@ NLMISC_COMMAND(stick_log, "", "<slot>")
 			if(!inst.empty())
 			{
 				string	str= toString("  %d: %X. %s", i, inst.getObjectPtr(), inst.getShapeName().c_str());
-				nlinfo(str.c_str());
+				nlinfo("%s", str.c_str());
 				pIM->displaySystemInfo(str);
 			}
 			else
 			{
 				string	str= toString("  %d: %X. NOT a TransformShape", i, sticks[i].getObjectPtr());
-				nlinfo(str.c_str());
+				nlinfo("%s", str.c_str());
 				pIM->displaySystemInfo(str);
 			}
 		}
@@ -5214,7 +5325,7 @@ NLMISC_COMMAND(dumpSounds, "Dump names of all loaded sound", "<>")
 	SoundMngr->getMixer()->getSoundNames(sounds);
 	for(uint k = 0; k < sounds.size(); ++k)
 	{
-		nlinfo(NLMISC::CStringMapper::unmap(sounds[k]).c_str());
+		nlinfo("%s", NLMISC::CStringMapper::unmap(sounds[k]).c_str());
 	}
 	return true;
 }
@@ -5222,6 +5333,8 @@ NLMISC_COMMAND(dumpSounds, "Dump names of all loaded sound", "<>")
 // ***************************************************************************
 // LUA
 // ***************************************************************************
+// The Lua commands are in every client, and do nothing unless AllowDebugLua is set in its configuration: the
+// default configuration does not set it, so a client as it is published takes no Lua from its player
 const char	*LUADebugNotEnabledMsg= "Lua Commands are available only if you add 'AllowDebugLua= 1;' in your client.cfg";
 
 NLMISC_COMMAND(luaReload, "reload all .lua script files", "")
@@ -5336,7 +5449,9 @@ NLMISC_COMMAND(luaGC, "Force a garbage collector of lua", "")
 	CInterfaceManager	*pIM= CInterfaceManager::getInstance();
 	if(ClientCfg.AllowDebugLua)
 	{
-		CLuaManager::getInstance().forceGarbageCollect();
+		pIM->dumpLuaString("Collecting Garbaged LUA variables");
+		uint memoryUsed = CLuaManager::getInstance().forceGarbageCollect();
+		pIM->dumpLuaString(NLMISC::toString("Memory Used : %u Kb", memoryUsed));
 		return true;
 	}
 	else
@@ -5353,6 +5468,7 @@ NLMISC_COMMAND(luaGC, "Force a garbage collector of lua", "")
 // ***************************************************************************
 
 std::map<std::string, CUserCommand*> CUserCommand::CommandMap;
+uint CUserCommand::s_RunningActions = 0;
 
 // release memory
 void CUserCommand::release()
@@ -5392,7 +5508,7 @@ bool CUserCommand::execute(const std::string &/* rawCommandString */, const std:
 	CInterfaceManager *pIM = CInterfaceManager::getInstance();
 
 	// Find the good keyword table
-	CMode *mode = NULL;
+	CMode *mode = nullptr;
 	if (FixedArgModes.find ((uint)args.size()) != FixedArgModes.end())
 		mode = &(FixedArgModes[(uint)args.size()]);
 	else
@@ -5407,6 +5523,13 @@ bool CUserCommand::execute(const std::string &/* rawCommandString */, const std:
 		uint i;
 		uint index = 0;
 		const vector<string> &keywords = mode->Keywords;
+		// The "command" action parses its parameters as a command line again: every argument is written
+		// into it escaped, so that it is read back as the one argument it is.
+		const bool composesCommandLine = (mode->Action == "command");
+		// For other actions the arguments are text of the action's parameter string. Arguments with a
+		// space keep the quotes they had on a command line with control characters; the text of a
+		// command without them (the chat commands) is kept as it was typed.
+		const bool quotesArgsWithSpaces = ICommand::isControlCharForCommandEnabled(CommandName);
 		for (i=0; i<keywords.size(); i++)
 		{
 			if ((keywords[i] == "$") || (keywords[i] == "+"))
@@ -5420,14 +5543,23 @@ bool CUserCommand::execute(const std::string &/* rawCommandString */, const std:
 				else
 				{
 					if (keywords[i] == "$")
-						finalArgs += args[index++];
+					{
+						if (composesCommandLine)
+							finalArgs += ICommand::escapeArg(args[index++]);
+						else
+							finalArgs += args[index++];
+					}
 					else
 					{
 						while (index<args.size())
 						{
 							finalArgs += (index > 0) ? " " : "";
+							if (composesCommandLine)
+							{
+								finalArgs += ICommand::escapeArg(args[index++]);
+							}
 							// If arg contains spaces then put it in quotes
-							if (string::npos != args[index].find(" "))
+							else if (quotesArgsWithSpaces && string::npos != args[index].find(" "))
 							{
 								finalArgs += "\"" + args[index++] + "\"";
 							}
@@ -5446,6 +5578,13 @@ bool CUserCommand::execute(const std::string &/* rawCommandString */, const std:
 		}
 
 		// Run the action handler
+#ifdef RYZOM_FORGE
+		// Only the talk action is given text to say there. The interface Lua of that game sends a command line
+		// through the talk action from inside a command of its own (/channel with a password): it stays a command.
+		CRunningAction runningAction(mode->Action == "talk");
+#else
+		CRunningAction runningAction;
+#endif
 		CAHManager::getInstance()->runActionHandler (mode->Action, CWidgetManager::getInstance()->getOldCaptureKeyboard(), finalArgs);
 	}
 	else
@@ -5586,7 +5725,7 @@ NLMISC_COMMAND(dumpPosAsPrim, "ld helper : add current position to pos.primitive
 		}
 		catch(const NLMISC::EStream &e)
 		{
-			nlinfo(e.what());
+			nlinfo("%s", e.what());
 			srcFile.clear();
 		}
 	}
@@ -5634,7 +5773,7 @@ NLMISC_COMMAND(dumpPosAsPrim, "ld helper : add current position to pos.primitive
 	}
 	catch(const NLMISC::EStream &e)
 	{
-		nlinfo(e.what());
+		nlinfo("%s", e.what());
 	}
 	return true;
 }
@@ -5674,7 +5813,7 @@ NLMISC_COMMAND(dumpAllLoadedZones, "dump all loaded zones", "")
 		Landscape->getAllZoneLoaded(loadedZones);
 		for(uint k = 0; k < loadedZones.size(); ++k)
 		{
-			nlwarning(loadedZones[k].c_str());
+			nlwarning("%s", loadedZones[k].c_str());
 		}
 	}
 	else
@@ -5900,6 +6039,9 @@ NLMISC_COMMAND (url, "launch a browser to the specified url", "<url>")
 	if (args.size () != 1)
 		return false;
 
+	// refused on another desktop: the command did not do what it was asked
+	if (!WindowDesktop::mayOpen("a browser for " + args[0]))
+		return false;
 	return openURL(args[0]);
 }
 
@@ -5921,7 +6063,7 @@ NLMISC_COMMAND(em, "emote command", "<emote phrase>")
 			emotePhrase += " ";
 			emotePhrase += args[i];
 		}
-		CAHManager::getInstance()->runActionHandler("emote", NULL, "nb=0|behav=255|custom_phrase="+emotePhrase);
+		CAHManager::getInstance()->runActionHandler("emote", nullptr, "nb=0|behav=255|custom_phrase="+emotePhrase);
 		return true;
 	}
 	return false;
@@ -5946,6 +6088,7 @@ NLMISC_COMMAND(guildmotd, "Set or see the guild message of the day","<msg of the
 		gmotd += " ";
 		gmotd += args[i];
 	}
+	gmotd = NLMISC::truncateUtf16(ucstring::makeFromUtf8(gmotd), CChatGroup::MaxClientTextLength).toUtf8(); // what the server accepts
 
 	out.serial (gmotd);
 	NetMngr.push (out);

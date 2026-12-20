@@ -103,6 +103,8 @@ public:
 		NLMISC::CEntityId &dynamicChannelId, std::string &receiver) const;
 	// Update the reaction rows of the reacted message.
 	void applyReaction(const CChatMessage &message);
+	// Replace or remove the lines of a message edited or deleted outside the game.
+	void applyRevision(const CChatMessage &message);
 	// React to the message chosen in the chat menu or in its reaction row.
 	void react(const std::string &emoji);
 	// Send the input as a reply to its quote; false when the input has no quote.
