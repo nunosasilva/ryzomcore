@@ -326,6 +326,7 @@ const char *VulkanObjectHeader =
 	"    int   nlNumPerPixelLights;\n"
 	"    int   nlFogEnabled;\n"
 	"    int   nlRtFlipMask;\n" // V flip for render-target texture stages
+	"    int   nlAttenuationInFactors;\n" // point/spot lights lit without attenuation
 	"};\n";
 
 const char *VulkanMaterialHeader =
@@ -581,11 +582,17 @@ void megavkVPGenerate(std::string &result, bool fogOrPpl, const char *insertSour
 		ss << "          adjDirOrPos = -li.dirOrPos;" << std::endl;
 		ss << "        else" << std::endl;
 		ss << "          adjDirOrPos = li.dirOrPos - pzbCameraPos;" << std::endl;
-		ss << "        computeLight(li.mode, adjDirOrPos," << std::endl;
+		ss << "        int mode = li.mode;" << std::endl;
+		ss << "        vec3 attn = vec3(li.constAttn, li.linAttn, li.quadAttn);" << std::endl;
+		ss << "        if (nlAttenuationInFactors != 0 && mode != " << (int)CLight::DirectionalLight << ") {" << std::endl;
+		ss << "          mode = " << (int)CLight::PointLight << ";" << std::endl;
+		ss << "          attn = vec3(1.0, 0.0, 0.0);" << std::endl;
+		ss << "        }" << std::endl;
+		ss << "        computeLight(mode, adjDirOrPos," << std::endl;
 		ss << "          li.diffuse * factor * effectiveDiffuse," << std::endl;
 		ss << "          li.specular * factor * materialSpecular," << std::endl;
 		ss << "          materialShininess," << std::endl;
-		ss << "          li.constAttn, li.linAttn, li.quadAttn," << std::endl;
+		ss << "          attn.x, attn.y, attn.z," << std::endl;
 		ss << "          li.spotDir, li.spotCutoff, li.spotExp," << std::endl;
 		ss << "          normal3, ecPos3, eyeDir, diffuseVertex, specularVertex);" << std::endl;
 		ss << "      }" << std::endl;
@@ -869,11 +876,17 @@ void megavkPPGenerate(std::string &result, bool fogOrPpl, bool cube, bool specul
 			ss << "      if (idx >= 0) {" << std::endl;
 			ss << "        NlLightInfo li = nlLights[idx];" << std::endl;
 			ss << "        float factor = " << s_LightFacAccess[i] << ";" << std::endl;
-			ss << "        computeLightPP(li.mode, li.dirOrPos," << std::endl;
+			ss << "        int mode = li.mode;" << std::endl;
+			ss << "        vec3 attn = vec3(li.constAttn, li.linAttn, li.quadAttn);" << std::endl;
+			ss << "        if (nlAttenuationInFactors != 0 && mode != " << (int)CLight::DirectionalLight << ") {" << std::endl;
+			ss << "          mode = " << (int)CLight::PointLight << ";" << std::endl;
+			ss << "          attn = vec3(1.0, 0.0, 0.0);" << std::endl;
+			ss << "        }" << std::endl;
+			ss << "        computeLightPP(mode, li.dirOrPos," << std::endl;
 			ss << "          li.diffuse * factor * pplMatDiff," << std::endl;
 			ss << "          li.specular * factor * materialSpecular," << std::endl;
 			ss << "          materialShininess," << std::endl;
-			ss << "          li.constAttn, li.linAttn, li.quadAttn," << std::endl;
+			ss << "          attn.x, attn.y, attn.z," << std::endl;
 			ss << "          li.spotDir, li.spotCutoff, li.spotExp," << std::endl;
 			ss << "          wsNormal, wsPos, eyeDir, pzbCameraPos," << std::endl;
 			ss << "          pplDiff, pplSpecAccum);" << std::endl;
@@ -1068,12 +1081,12 @@ void megavkPPGenerate(std::string &result, bool fogOrPpl, bool cube, bool specul
 	result = emitUsedVaryings(ss.str());
 }
 
-void watervkPPGenerate(std::string &result, bool calcReflectivity, bool diffuse, bool planar)
+void watervkPPGenerate(std::string &result, bool calcReflectivity, bool diffuse)
 {
 	std::stringstream ss;
 	ss << "#version 450" << std::endl;
 	ss << "// Vulkan water pixel program (calcReflectivity=" << (int)calcReflectivity
-	   << ", diffuse=" << (int)diffuse << ", planar=" << (int)planar << ")" << std::endl;
+	   << ", diffuse=" << (int)diffuse << ")" << std::endl;
 	ss << std::endl;
 
 	ss << "layout(location = 0) out vec4 fragColor;" << std::endl;
@@ -1117,42 +1130,21 @@ void watervkPPGenerate(std::string &result, bool calcReflectivity, bool diffuse,
 	ss << "  b0 = b0 * bump0ScaleBias.x + bump0ScaleBias.y;" << std::endl;
 	ss << "  vec2 b1 = texture(sampler1, texCoord1.xy + b0).xy;" << std::endl;
 	ss << "  b1 = b1 * bump1ScaleBias.x + bump1ScaleBias.y;" << std::endl;
-	// The water VP computes o[TEX2] once per screen-grid vertex. Interpolating
-	// it across the 20x20 grid makes each 64x40 cell flat-shaded (visible as
-	// dark/bright triangles). Recompute the world-space vertex-to-camera vector
-	// per fragment from the interpolated eye-space position: the VP's
-	// c[9] - v[0] is in world axes (the water model matrix is a translation
-	// only), so undo the view rotation here. Do not use the synthesized
-	// worldPos varying: the water VP's epilogue divides it by ecPos.w, which
-	// is not reliable for this program; ecPos is what the fog path already
-	// uses. Keep the per-vertex texCoord2.z for calculated reflectivity; only
-	// the envmap lookup becomes per-pixel.
-	ss << "  vec3 eyePos = ecPos.xyz / ecPos.w;" << std::endl;
-	if (planar)
-	{
-		// Planar reflection: the water VP (planar variant) already projected
-		// the vertex through the reflected camera's sub-frustum and wrote the
-		// UV in texCoord2, including the active reflection-target tile. Sample
-		// it directly, as GL3 does. Reflection targets are offscreen textures,
-		// which this driver stores top-down; undo that here like the mega
-		// pixel program does for render-target stages (stage 2 bit).
-		ss << "  vec2 uv2 = texCoord2.xy + b1;" << std::endl;
-		ss << "  if ((nlRtFlipMask & 4) != 0) uv2.y = 1.0 - uv2.y;" << std::endl;
-		ss << "  vec4 col = texture(sampler2, uv2);" << std::endl;
-	}
-	else
-	{
-		ss << "  vec3 worldPosFrag = transpose(mat3(viewMatrix)) * (eyePos - viewMatrix[3].xyz);" << std::endl;
-		ss << "  vec3 toObs = normalize(cameraWorldPos - worldPosFrag);" << std::endl;
-		ss << "  vec2 envUv = -toObs.xy * reflectParams.x + reflectParams.y + b1;" << std::endl;
-		ss << "  vec4 col = texture(sampler2, envUv);" << std::endl;
-	}
+	// Match the upstream GL3 water pixel program: the engine's water vertex
+	// program writes the reflection texture coordinates into texCoord2 (planar
+	// reflection or envmap, including the active reflection-target tile). The
+	// reflection targets are offscreen textures, stored top-down here, so undo
+	// the flip for that stage like the mega pixel program does.
+	ss << "  vec2 uv2 = texCoord2.xy + b1;" << std::endl;
+	ss << "  if ((nlRtFlipMask & 4) != 0) uv2.y = 1.0 - uv2.y;" << std::endl;
+	ss << "  vec4 col = texture(sampler2, uv2);" << std::endl;
 	if (calcReflectivity)
 	{
 		// Calculated reflectivity: the per-vertex fresnel base (texCoord2.z)
-		// blended towards opaque by the reflection's luminance, the same rule
-		// the GL3 water pixel program applies.
-		ss << "  col.a = mix(texCoord2.z, 1.0, dot(col.rgb, vec3(0.2126, 0.7152, 0.0722)));" << std::endl;
+		// blended towards opaque by the reflection's squared gamma-space luma,
+		// the same rule the GL3 water pixel program applies.
+		ss << "  float luma = dot(col.rgb, vec3(0.2126, 0.7152, 0.0722));" << std::endl;
+		ss << "  col.a = mix(texCoord2.z, 1.0, luma * luma);" << std::endl;
 	}
 	if (diffuse)
 		ss << "  col *= texture(sampler3, texCoord3.xy);" << std::endl;

@@ -21,7 +21,7 @@
 #define R2_TOOL_CHOOSE_POS_H
 
 #include "tool.h"
-#include "../legacy_decal.h"
+#include "../decal.h"
 #include "prim_render.h"
 #include "nel/misc/vector.h"
 #include "nel/misc/polygon.h"
@@ -92,8 +92,8 @@ protected:
 	bool					 _Valid;
 	NLMISC::CVector			 _CreatePosition;
 private:
-	CLegacyDecal					 _BadPlaceDecal;
-	CLegacyDecal					 _TestDecal;
+	CDecal					 _BadPlaceDecal;
+	CDecal					 _TestDecal;
 	bool					 _MultiPos;
 	bool					 _MultiPosLocked;
 	float					 _CreateAngle;

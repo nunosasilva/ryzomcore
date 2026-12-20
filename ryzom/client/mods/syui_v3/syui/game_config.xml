@@ -6,16 +6,6 @@
         h="600"
         active="true" />
   <lua file="game_config.lua" />
-  <!-- The game_config interface is loaded on its own (not config.xml), but
-       its scroll controls use the skin_scroll style. Without this definition
-       the landscape tab cannot scroll to the Micro-Vegetation rows. -->
-  <style style="skin_scroll"
-         type="scroll"
-         posref="BL BL"
-         w="8"
-         tx_topright="skin_scroll_t.tga"
-         tx_middle="skin_scroll_m.tga"
-         tx_bottomleft="skin_scroll_b.tga" />
   <!-- ******************** -->
   <!-- * UI COLOR & ALPHA * -->
   <!-- ******************** -->
@@ -1170,14 +1160,6 @@
                   posparent="lmv"
                   posref="BL TL"
                   x="20"
-                  y="-2" />
-        <instance template="tgcw_checkbox"
-                  id="lmvx"
-                  text="Micro-vegetation Extra"
-                  tooltip="Doubles the five bands (50m -> 100m); requires a relog"
-                  posparent="mvd"
-                  posref="BL TL"
-                  x="-20"
                   y="-2" />
       </group>
       <ctrl style="skin_scroll"
@@ -3280,12 +3262,6 @@
                ui_view="landscape:mvd:c_res"
                ui_unit="uigcUnitPercent"
                link="MicroVegetDensity"
-               preset="UI:TEMP:PRESET_LAND" />
-        <param ui="landscape:lmvx:c"
-               type="cfg"
-               widget="boolbut"
-               realtime="false"
-               link="MicroVegetExtra"
                preset="UI:TEMP:PRESET_LAND" />
         <param ui="char:maxpoly:c"
                type="cfg"

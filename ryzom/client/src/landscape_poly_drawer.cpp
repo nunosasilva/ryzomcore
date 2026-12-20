@@ -27,7 +27,7 @@
 #include "nel/3d/driver_user.h"
 
 // client
-#include "legacy_decal.h"
+#include "decal.h"
 
 using namespace NLMISC;
 using namespace NL3D;
@@ -310,7 +310,7 @@ void CLandscapePolyDrawer::renderLandscapePolyPart()
 	Driver->stencilFunc(UDriver::equal, 0x80, 0x80);
 
 	// call to render the decals just before the projected polygons on landscape
-	CLegacyDecalRenderList::getInstance().renderAllDecals();
+	CDecalRenderList::getInstance().renderAllDecals();
 
 	// disable stencil test
 	Driver->enableStencilTest(false);

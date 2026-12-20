@@ -554,7 +554,6 @@ struct CPipelineKey
 	uint32	WaterPP;          // water pixel stage (CMaterial::Water with the water VP)
 	uint32	WaterCalcRefl;    // water PP derives alpha from the per-vertex reflectivity
 	uint32	WaterDiffuse;     // water PP multiplies the colour map (stage 3)
-	uint32	WaterPlanar;      // water PP samples the planar reflection UVs (texCoord2)
 	uint32	SimpleCube0;      // simple shader: stage 0 is a cube, sampled with .xyz
 
 	bool operator==(const CPipelineKey &o) const { return memcmp(this, &o, sizeof(*this)) == 0; }
@@ -590,6 +589,11 @@ public:
 	virtual bool activate() override;
 	virtual bool isLost() const override;
 	virtual bool isActive() override;
+	virtual bool flushTextureUploads() override;
+	virtual bool isWindowMinimized() const override;
+	virtual void restoreWindow() override;
+	virtual void setMinimizedWindowPictureSupplied(bool supplied) override;
+	virtual bool isMinimizedWindowPictureWanted() const override;
 	virtual uint64 getSwapBufferCounter() const override;
 	virtual void disableHardwareVertexProgram() override;
 	virtual void disableHardwarePixelProgram() override;
@@ -733,7 +737,7 @@ public:
 	virtual void enableLightTableMode(bool enable) override;
 	virtual void setLightTableSize(uint count) override;
 	virtual void setLightTableEntry(uint index, const CLight &light) override;
-	virtual void setLights(const sint16 *tableIndices, const uint8 *factors, uint numLights, uint numPerPixelLights, NLMISC::CRGBA ambient) override;
+	virtual void setLights(const sint16 *tableIndices, const uint8 *factors, uint numLights, uint numPerPixelLights, NLMISC::CRGBA ambient, bool attenuationInFactors) override;
 	virtual bool isVertexProgramEmulated() const override;
 	virtual bool supportVertexProgram(CVertexProgram::TProfile profile) const override;
 	virtual bool compileVertexProgram(CVertexProgram *program) override;
@@ -849,6 +853,8 @@ private:
 	Window					_XWindow;
 	bool					_OwnWindow;
 	Atom					_WmDeleteMessage;
+	Atom					_WmStateAtom;
+	Atom					_WmStateHiddenAtom;
 	uint32					_WindowWidth;
 	uint32					_WindowHeight;
 	bool					_WindowVisible;
@@ -1214,7 +1220,7 @@ private:
 	VkShaderModule			getMegaPixelShader(bool cube, bool specular);
 	/// Water pixel stage, one variant per (calculated reflectivity, colour
 	/// map, planar reflection UVs).
-	VkShaderModule			getWaterPixelShader(bool calcReflectivity, bool diffuse, bool planar);
+	VkShaderModule			getWaterPixelShader(bool calcReflectivity, bool diffuse);
 	bool					canUseMegaPath(bool &cube);
 	void					fillMegaPipelineKey(CPipelineKey &key);
 	bool					bindMegaDescriptors(VkCommandBuffer cmd, CVertexBuffer &vb);
@@ -1785,6 +1791,9 @@ private:
 	SLightState				_LightTable[128];
 	uint32					_LightTableSize;
 	bool					_LightTableMode;
+	/// The factors passed to setLights() already hold the attenuation of the
+	/// point and spot lights (true for models without local attenuation).
+	bool					_LightTableAttenuationInFactors;
 	sint16					_LightIndices[8];
 	uint8					_LightFactors[8];
 	uint32					_LightCount;

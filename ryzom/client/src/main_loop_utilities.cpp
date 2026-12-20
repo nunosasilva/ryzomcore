@@ -193,8 +193,6 @@ void updateFromClientCfg()
 		{
 			if(ClientCfg.MicroVeget)
 			{
-				// Apply the current extra switch if microvegetation is re-enabled.
-				Landscape->setVegetableExtra(ClientCfg.MicroVegetExtra);
 				// if configured, enable the vegetable and load the texture.
 				Landscape->enableVegetable(true);
 				// Default setup. TODO later by gameDev.
@@ -202,6 +200,8 @@ void updateFromClientCfg()
 				// Default setup. should work well for night/day transition in 30 minutes.
 				// Because all vegetables will be updated every 20 seconds => 90 steps.
 				Landscape->setVegetableUpdateLightingFrequency(1/20.f);
+				// Density (percentage to ratio)
+				Landscape->setVegetableDensity(ClientCfg.MicroVegetDensity/100.f);
 			}
 			else
 			{

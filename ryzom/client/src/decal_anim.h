@@ -33,10 +33,10 @@ namespace NLGUI
 
 using namespace NLGUI;
 
-class CLegacyDecal;
+class CDecal;
 
 // TODO nico : this would fit nicely in the particle system animation system (would be more flexible)
-class CLegacyDecalAnim
+class CDecalAnim
 {
 public:
 	std::string		Texture;
@@ -49,8 +49,8 @@ public:
 	NLMISC::CRGBA	StartEmissive;
 	NLMISC::CRGBA	EndEmissive;
 public:
-	CLegacyDecalAnim();
-	void updateDecal(const NLMISC::CVector2f &pos, float animRatio, CLegacyDecal &dest, float refScale) const;
+	CDecalAnim();
+	void updateDecal(const NLMISC::CVector2f &pos, float animRatio, CDecal &dest, float refScale) const;
 	void buildFromLuaTable(CLuaObject &table);
 };
 

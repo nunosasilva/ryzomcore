@@ -181,10 +181,11 @@ int main(int argc, char **argv)
 
 	INelContext::getInstance().setWindowedApplication(true);
 
-	// Keep stdout for warnings, errors and asserts. The debug and info streams
-	// are written to client.log by the file displayer added in initLog().
+#ifndef NL_DEBUG
 	INelContext::getInstance().getDebugLog()->removeDisplayer("DEFAULT_SD");
 	INelContext::getInstance().getInfoLog()->removeDisplayer("DEFAULT_SD");
+	INelContext::getInstance().getWarningLog()->removeDisplayer("DEFAULT_SD");
+#endif // NL_DEBUG
 
 	Args.setVersion(getDisplayVersion());
 	Args.setDescription("Ryzom client");

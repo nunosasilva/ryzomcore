@@ -30,7 +30,6 @@ namespace NL3D {
 class	IDriver;
 class	CMaterial;
 class	CShadowMap;
-class	CDecalContext;
 
 
 // ***************************************************************************
@@ -100,14 +99,6 @@ public:
 												   std::vector<CRGBAVertex> &destTris, bool colorUpfacingVertices);
 
 
-	/** Collect triangles for a projected decal.
-	  * Selects triangles from the quad grid, clips per the decal context's planes,
-	  * and outputs raw CVector triangles to CDecalContext::DestTris.
-	  * \param cdc Decal context with clip planes, bounding box, and destination output.
-	  * \param vertDelta Offset to add to vertices (for landscape tile positioning).
-	  */
-	void			receiveDecal(CDecalContext &cdc, const CVector &vertDelta);
-
 	/** Use the triangles added for camera 3rd person collision
 	 *	return a [0,1] value. 0 => collision at start. 1 => no collision.
 	 *	\param testType is the type of intersection: simple ray, cylinder or cone
@@ -124,17 +115,10 @@ private:
 	public:
 		uint8			RefCount;
 		uint8			Flags;
-		/// Index in the render vertex buffer. This used to be a sint16, which
-		/// wrapped once the selected (clipped) triangles needed more than
-		/// 32767 vertices: the index became negative and no longer matched the
-		/// -1 "not inserted yet" sentinel, so a second vertex was written over
-		/// the first and the shadow triangles connected wrong vertices (black
-		/// structures in dense areas). The render VB is a stream, so a plain
-		/// 32-bit index costs nothing.
-		sint32			VBIdx;
+		sint16			VBIdx;
 
-		CVectorId() {RefCount=0; VBIdx= -1;}
-		CVectorId(const CVector &v) {(*(CVector*)this)= v; RefCount=0; VBIdx= -1;}
+		CVectorId() {RefCount=0;}
+		CVectorId(const CVector &v) {(*(CVector*)this)= v; RefCount=0;}
 	};
 	std::vector<CVectorId>				_Vertices;
 	std::vector<uint>					_FreeVertices;

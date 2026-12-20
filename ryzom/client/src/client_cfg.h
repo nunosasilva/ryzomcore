@@ -64,7 +64,8 @@ struct CClientConfig
 		Direct3D,
 		OpenGLES,
 		OpenGL3,
-		OpenGLES3
+		OpenGLES3,
+		Vulkan
 	};
 	enum TDriverSound { SoundDrvAuto = 0, SoundDrvFMod, SoundDrvOpenAL, SoundDrvDirectSound, SoundDrvXAudio2 };
 	enum TStageLCTUsage { StageUseNoLCT = 0, StageUseAllLCT, StageUsePosOnlyLCT };

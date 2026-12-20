@@ -357,13 +357,6 @@ public:
 	 */
 	uint8	load(NLMISC::IStream &f, uint mipMapSkip=0);
 
-	/**
-	 * Like load(), but reject images whose width or height exceeds maxSize.
-	 * Used for files that do not come from the game data (user-supplied images).
-	 * \return true if the image was loaded and is within the size limit.
-	 */
-	bool	loadUntrusted(NLMISC::IStream &f, uint32 maxSize, uint mipMapSkip=0);
-
 
 	/**
 	 * Read a bitmap of any format load() reads from a stream that is not trusted, such as a download of the web

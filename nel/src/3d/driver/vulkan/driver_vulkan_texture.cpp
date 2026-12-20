@@ -2027,6 +2027,64 @@ bool CDriverVulkan::setupTexture(ITexture &tex)
 	return setupTextureEx(tex, true, allUploaded, false);
 }
 
+bool CDriverVulkan::flushTextureUploads()
+{
+	if (!_Device || _ShuttingDown)
+		return false;
+
+	// Bring every touched texture to the GPU, the way a bind would during a
+	// draw (the window is minimized and no frame is being drawn).
+	for (ItTexDrvSharePtrList it = _TexDrvShares.begin(); it != _TexDrvShares.end(); ++it)
+	{
+		if (!(*it))
+			continue;
+		ITexture *tex = (*it)->getOwnerTexture();
+		if (tex && tex->touched())
+		{
+			if (!setupTexture(*tex))
+				return false;
+		}
+	}
+
+	// No frame is open to carry the upload command buffer: submit the queued
+	// copies synchronously so they reach the GPU now.
+	if (_PendingTextureCopies.empty() || _FrameOpen || _UploadRecording)
+		return true;
+
+	if (vkDeviceWaitIdle(_Device) != VK_SUCCESS)
+		return false;
+	if (!beginUploadBatch())
+		return false;
+	if (!submitUploadBatch())
+		return true;
+
+	VkSubmitInfo si;
+	memset(&si, 0, sizeof(si));
+	si.sType = VK_STRUCTURE_TYPE_SUBMIT_INFO;
+	si.commandBufferCount = 1;
+	si.pCommandBuffers = &_UploadCommandBuffers[_FrameIndex];
+
+	VkFenceCreateInfo fci;
+	memset(&fci, 0, sizeof(fci));
+	fci.sType = VK_STRUCTURE_TYPE_FENCE_CREATE_INFO;
+	VkFence fence = VK_NULL_HANDLE;
+	if (vkCreateFence(_Device, &fci, NULL, &fence) != VK_SUCCESS)
+	{
+		nlwarning("Vulkan: vkCreateFence(flushTextureUploads) failed");
+		return false;
+	}
+	VkResult result = vkQueueSubmit(_GraphicsQueue, 1, &si, fence);
+	if (result == VK_SUCCESS)
+		result = vkWaitForFences(_Device, 1, &fence, VK_TRUE, UINT64_MAX);
+	vkDestroyFence(_Device, fence, NULL);
+	if (result != VK_SUCCESS)
+	{
+		nlwarning("Vulkan: flushTextureUploads submit failed (%d)", (int)result);
+		return false;
+	}
+	return true;
+}
+
 bool CDriverVulkan::setupTextureEx(ITexture &tex, bool bUpload, bool &bAllUploaded, bool bMustRecreateSharedTexture)
 {
 	bAllUploaded = false;

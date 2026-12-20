@@ -34,7 +34,6 @@
 #include "nel/3d/material.h"
 #include "nel/3d/driver.h"
 #include "nel/3d/vegetable_uv8.h"
-#include "nel/3d/vegetable_extra.h"
 
 
 namespace NL3D
@@ -193,18 +192,6 @@ public:
 	/** Get density multiplicator [0,1], for performance reason for instance
 	 */
 	float			getGlobalDensity() const {return _GlobalDensity;}
-
-	/** Opt-in doubled microvegetation distance. Set it before the first
-	 *	vegetable block is created.
-	 */
-	const CVegetableExtra	&getExtra() const { return _Extra; }
-	void			setExtraEnabled(bool enabled);
-
-	/** Set the unlit hard VB cap from the driver limit (before the first IG). */
-	void			setMaxVertexInBufferHard(uint unlitCap);
-
-	/** Diagnostic: track the largest ZSort block triangle count. */
-	void			noteZSortTriangles(uint n);
 
 	// @}
 
@@ -415,21 +402,6 @@ private:
 	/// For Alpha Blend rdrPass, ordering into layers.
 	uint					_NumZSortBlendLayers;
 	float					_ZSortLayerDistMax;
-	/// Opt-in doubled microvegetation distance (20 m bands, 100 m far edge).
-	CVegetableExtra			_Extra;
-	/// RYZOM_VEG_VB_STATS=1 diagnostic state. Usage is sampled once per render().
-	bool					_VegVBStatsEnabled;
-	std::vector<uint32>		_VegVBUsage;
-	std::vector<uint32>		_VegVBSoftCap;
-	uint64					_VegVBFrame;
-	uint64					_VegVBPeakFrame;
-	uint32					_VegVBPeakTime;
-	uint32					_VegVBPeakUsage;
-	uint32					_VegVBPeakHard;
-	uint32					_VegVBPeakSoft;
-	uint64					_VegVBOverHard;
-	uint64					_VegVBSoftFrames;
-	uint32					_VegVBZSortTriMax;
 	CScene					*_ZSortScene;
 	std::vector<CVegetableBlendLayerModel*>		_ZSortModelLayers;
 	// The same but under water
@@ -439,10 +411,6 @@ private:
 	/// called by CVegetableBlendLayerModel.
 	void					setupRenderStateForBlendLayerModel(IDriver *driver);
 	void					exitRenderStateForBlendLayerModel(IDriver *driver);
-
-	/// Optional RYZOM_VEG_VB_STATS=1: hard/soft unlit vegetation VB usage.
-	void					sampleVegVBStats();
-	void					logVegVBStats(const char *why) const;
 
 	// @}
 

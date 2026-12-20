@@ -117,8 +117,10 @@ struct CObjectUBOData
 	sint32 numPerPixelLights;      // 4
 	sint32 fogEnabled;             // 4
 	sint32 rtFlipMask;             // 4 (V flip for render-target stages)
-};                                 // 320
-nlctassert(sizeof(CObjectUBOData) == 320);
+	sint32 attenuationInFactors;   // 4 (point/spot lights lit without attenuation)
+	sint32 _objPad[3];             // 12 (std140 block size)
+};                                 // 336
+nlctassert(sizeof(CObjectUBOData) == 336);
 
 // ***************************************************************************
 // Per-Material UBO data layout (std140, 480 bytes, matches GLSL NlMaterial block)
@@ -190,9 +192,7 @@ void megavkPPGenerate(std::string &result, bool fogOrPpl, bool cube, bool specul
 /// modulates the result, and the blend alpha comes from the environment map
 /// (or, for calculated reflectivity, from the per-vertex base boosted by the
 /// reflection's luminance). Uses the camera, object and water blocks.
-/// planar samples the per-vertex planar reflection UVs (texCoord2) instead of
-/// recomputing the environment lookup from the camera vector.
-void watervkPPGenerate(std::string &result, bool calcReflectivity, bool diffuse, bool planar);
+void watervkPPGenerate(std::string &result, bool calcReflectivity, bool diffuse);
 
 /// Builtin UBO blocks plus the user blocks described by a vertex program's
 /// UniformBufferFormats (implemented in driver_vulkan_vp.cpp). Returns false

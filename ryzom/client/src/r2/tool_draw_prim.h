@@ -22,7 +22,7 @@
 
 #include "tool.h"
 #include "prim_render.h"
-#include "../legacy_decal.h"
+#include "../decal.h"
 //
 #include "nel/misc/vector.h"
 
@@ -96,7 +96,7 @@ private:
 	bool				 _Extending;
 	bool				 _Commited;
 	bool				 _ForceShowPrims;
-	CLegacyDecal				 _TestDecal;
+	CDecal				 _TestDecal;
 private:
 	void commit();
 	void setPrimLook(bool closed, bool lastSegmentValid, bool valid);

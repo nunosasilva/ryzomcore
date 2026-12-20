@@ -51,7 +51,7 @@ CEventServer		CNELU::EventServer;
 CEventListenerAsync	CNELU::AsyncListener;
 
 
-bool			CNELU::initDriver (uint w, uint h, uint bpp, bool windowed, nlWindow systemWindow, bool offscreen, bool direct3d, bool gl3)
+bool			CNELU::initDriver (uint w, uint h, uint bpp, bool windowed, nlWindow systemWindow, bool offscreen, bool direct3d)
 {
 	// Init debug system
 //	NLMISC::InitDebug();
@@ -70,29 +70,6 @@ bool			CNELU::initDriver (uint w, uint h, uint bpp, bool windowed, nlWindow syst
 		CNELU::Driver= CDRU::createD3DDriver();
 	}
 #endif
-
-	// gl3 is asked for, not assumed. Two different failure shapes from CDRU::createGl3Driver
-	// (nel/src/3d/dru.cpp), both handled: a static build returns NULL when the driver was
-	// not compiled in (WITH_DRIVER_OPENGL3=OFF -> no NL_OPENGL3_AVAILABLE), a dynamic build
-	// throws EDruOpengl3DriverNotFound when the DLL will not load. initDriver falls back to
-	// the legacy GL driver either way.
-	// Note this whole block sits in the #else of the __EMSCRIPTEN__ branch above, so on Web
-	// the GLES3 driver is always used and gl3 is ignored rather than honoured.
-	if (!CNELU::Driver && gl3)
-	{
-		bool gl3LoadThrew = false;
-		try
-		{
-			CNELU::Driver = CDRU::createGl3Driver();
-		}
-		catch (const EDru &e)
-		{
-			gl3LoadThrew = true;
-			nlwarning("CNELU::initDriver: OpenGL3 driver failed to load (%s), falling back to the legacy OpenGL driver", e.what());
-		}
-		if (!CNELU::Driver && !gl3LoadThrew)
-			nlwarning("CNELU::initDriver: OpenGL3 driver not compiled in, falling back to the legacy OpenGL driver");
-	}
 
 	if (!CNELU::Driver)
 	{
@@ -210,10 +187,10 @@ void			CNELU::releaseDriver()
 	}
 }
 
-bool			CNELU::init (uint w, uint h, CViewport viewport, uint bpp, bool windowed, nlWindow systemWindow, bool offscreen, bool direct3d, bool gl3)
+bool			CNELU::init (uint w, uint h, CViewport viewport, uint bpp, bool windowed, nlWindow systemWindow, bool offscreen, bool direct3d)
 {
 	NL3D::registerSerial3d();
-	if (initDriver(w,h,bpp,windowed,systemWindow,offscreen,direct3d,gl3))
+	if (initDriver(w,h,bpp,windowed,systemWindow,offscreen,direct3d))
 	{
 		initScene(viewport);
 		initEventServer();

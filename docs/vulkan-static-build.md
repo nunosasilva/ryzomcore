@@ -191,9 +191,9 @@ usual modal, not a link failure.
 ## Run from a normal install
 
 Copy `build-static/bin/ryzom_client_dev` into the install directory (for
-example `~/Projects/ryzom/ryzom_live`). `Driver3D = "Auto"` now selects Vulkan
-when it is compiled in and can create the display, and falls back to OpenGL3 or
-OpenGL otherwise. To force one driver, set it in that directory's `client.cfg`:
+example `~/Projects/ryzom/ryzom_live`). `Driver3D = "Auto"` keeps the upstream
+choice (OpenGL3 on a 64-bit client, Direct3D on Windows, OpenGL elsewhere). To
+use the Vulkan driver, set it in that directory's `client.cfg`:
 
 ```
 Driver3D = "Vulkan";    // or "OpenGL3", "OpenGL"

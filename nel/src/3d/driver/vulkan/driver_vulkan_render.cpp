@@ -708,7 +708,7 @@ VkPipeline CDriverVulkan::getPipeline(const CPipelineKey &key)
 		{
 			// Water replaces the mega pixel stage as well; it reads the water
 			// vertex program's texture coordinates and the mega descriptor set.
-			fragmentShader = getWaterPixelShader(key.WaterCalcRefl != 0, key.WaterDiffuse != 0, key.WaterPlanar != 0);
+			fragmentShader = getWaterPixelShader(key.WaterCalcRefl != 0, key.WaterDiffuse != 0);
 			if (fragmentShader == VK_NULL_HANDLE)
 			{
 				nlwarning("Vulkan: no water pixel program for this variant");
@@ -3221,8 +3221,9 @@ void CDriverVulkan::setLightTableEntry(uint index, const CLight &light)
 	}
 }
 
-void CDriverVulkan::setLights(const sint16 *tableIndices, const uint8 *factors, uint numLights, uint numPerPixelLights, CRGBA ambient)
+void CDriverVulkan::setLights(const sint16 *tableIndices, const uint8 *factors, uint numLights, uint numPerPixelLights, CRGBA ambient, bool attenuationInFactors)
 {
+	_LightTableAttenuationInFactors = attenuationInFactors;
 	// Clear all slots first: the mega shaders read eight packed indices.
 	for (uint i = 0; i < 8; ++i)
 	{

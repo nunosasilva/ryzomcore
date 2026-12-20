@@ -23,8 +23,8 @@
 #include "nel/gui/lua_object.h"
 #include "instance.h"
 #include "tool.h"
-#include "../legacy_decal.h"
-#include "../legacy_decal_anim.h"
+#include "../decal.h"
+#include "../decal_anim.h"
 #include "entity_custom_select_box.h"
 #include "island_collision.h"
 #include "prim_render.h"
@@ -684,22 +684,22 @@ private:
 	CTool::TSmartPtr							_CurrentTool;
 	static bool									_ReloadWanted;
 	//
-	CLegacyDecal										_HighlightDecal;
-	CLegacyDecalAnim									_HighlightDecalAnim;
-	CLegacyDecal										_SelectDecal;
-	CLegacyDecalAnim									_SelectDecalAnim;
-	CLegacyDecalAnim									_SelectingDecalAnim;
-	CLegacyDecal										_PionneerDecal;
+	CDecal										_HighlightDecal;
+	CDecalAnim									_HighlightDecalAnim;
+	CDecal										_SelectDecal;
+	CDecalAnim									_SelectDecalAnim;
+	CDecalAnim									_SelectingDecalAnim;
+	CDecal										_PionneerDecal;
 	// alternative selection for huge element like particle systems, display a box on ground rather than
 	// the selection circle
 	CPrimRender									_SelectBox;
 	CPrimRender									_HighlightBox;
 	//
 	NLMISC::TTime								_LastAutoSaveTime;
-	CLegacyDecalAnim									_PionneerDecalAnim;
+	CDecalAnim									_PionneerDecalAnim;
 	struct CSelectingDecal : public NLMISC::CRefCount
 	{
-		CLegacyDecal Decal;
+		CDecal Decal;
 		sint64 EndDate;
 		NLMISC::CVector Pos;
 		float Scale;
@@ -943,7 +943,7 @@ private:
 	void			   saveCurrentKeySet();
 	void			   reloadUI(const char *filename);
 	void			   initHighlightDecal();
-	void			   updateDecalBlendRegion(CLegacyDecal &decal, const NLMISC::CVector &pos);
+	void			   updateDecalBlendRegion(CDecal &decal, const NLMISC::CVector &pos);
 	void               initPalette();
 	void			   initObjectProjectionMetatable();
 	void               registerDisplayers();
@@ -954,7 +954,7 @@ private:
 	void			   registerEnvFunction(const char *name, TLuaWrappedFunction func);
 	// Initialisation of contextual cursor.
 	void			   initDecals();
-	void			   showDecal(const NLMISC::CVector2f &pos, float scale, CLegacyDecal &decal, const CLegacyDecalAnim &decalAnim);
+	void			   showDecal(const NLMISC::CVector2f &pos, float scale, CDecal &decal, const CDecalAnim &decalAnim);
 	void			   updatePrimitiveContextualVisibility();
 	void			   initClassInheritanceTable();
 	// contextual mouse handling
@@ -966,9 +966,9 @@ private:
 	// update the display of decals created when the player select an instance in the scene
 	void updateSelectingDecals();
 	// display of highlight or select box (for selection of huge objects)
-	// the CLegacyDecalAnim is used to mimic the color cycle seen when standard selection circle is displayed
+	// the CDecalAnim is used to mimic the color cycle seen when standard selection circle is displayed
 	// (no CPrimRenderAnim for now)
-	void showPrimRender(CPrimRender &dest, const NLMISC::CAABBox &localBox, const NLMISC::CMatrix &worldMat, const CLegacyDecalAnim &refDecalAnim);
+	void showPrimRender(CPrimRender &dest, const NLMISC::CAABBox &localBox, const NLMISC::CMatrix &worldMat, const CDecalAnim &refDecalAnim);
 
 	CLuaObject _OldLuaRequestInsertNode;
 	CLuaObject _OldLuaRequestInsertGhostNode;

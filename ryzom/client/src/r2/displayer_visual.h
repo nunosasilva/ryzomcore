@@ -25,7 +25,7 @@
 #include "nel/misc/vectord.h"
 #include "nel/misc/rgba.h"
 //
-#include "../legacy_decal.h"
+#include "../decal.h"
 
 class CGroupInScene;
 

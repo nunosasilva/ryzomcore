@@ -226,13 +226,6 @@ template<class T> inline bool operator!=(const CNullPtrT &, T p) { return p != 0
 #define NL_REGISTER register
 #endif
 
-// 'register' was removed in C++17; keep the hint only where it is valid.
-#ifdef NL_CPP17
-#	define NL_REGISTER
-#else
-#	define NL_REGISTER register
-#endif
-
 #if defined(NL_COMP_VC) && (NL_COMP_VC_VERSION >= 140)
 #define nlmove(v) std::move(v)
 #else

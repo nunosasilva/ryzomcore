@@ -398,6 +398,9 @@ public:
 	/// Clear the current target surface stencil buffer. The function ignores the viewport settings but uses the scissor.
 	virtual bool			clearStencilBuffer(sint stencilval=0) = 0;
 
+	/// Clear both the depth and stencil buffers in one call. Drivers may override for efficiency.
+	virtual bool			clearDepthStencil(float zval=1, sint stencilval=0) { clearZBuffer(zval); clearStencilBuffer(stencilval); return true; }
+
 	/// Set the color mask filter through where the operation done will pass
 	virtual void			setColorMask(bool bRed, bool bGreen, bool bBlue, bool bAlpha) = 0;
 	// @}
@@ -470,6 +473,32 @@ public:
 	 *	NB: this method is thread safe.
 	 */
 	virtual bool			isTextureExist(const ITexture &tex) = 0;
+
+	/** True when the texture's image exists but not every mip has been
+	 *	uploaded yet. Drivers that do not track partial shared images return
+	 *	false. Used by CShapeBank to avoid linking a shape on a partially
+	 *	streamed shared image.
+	 */
+	virtual bool			isTextureSharedPartial(const ITexture &/*tex*/) { return false; }
+
+	/** Mark a shared image complete after its owner finished streaming all
+	 *	mips. No-op for drivers that do not track it.
+	 */
+	virtual void			markTextureFullyUploaded(ITexture &/*tex*/) {}
+
+	/** True when the driver tracks whether a shared image is complete and can
+	 *	stream into a compatible partial shared image in place. The async
+	 *	texture manager uses the legacy full-recreate path on drivers that
+	 *	do not expose this state.
+	 */
+	virtual bool			supportsSharedImageStreaming() { return false; }
+
+	/** True when the existing driver image for this texture has the same
+	 *	representation (width, height, mip count and source format) as the
+	 *	texture. Only meaningful when isTextureSharedPartial() is true and
+	 *	supportsSharedImageStreaming() is true.
+	 */
+	virtual bool			isTextureSharedCompatible(const ITexture &/*tex*/) { return false; }
 
 	/** setup a texture, generate and upload if needed. same as setupTextureEx(tex, true, dummy);
 	 */
@@ -1768,6 +1797,17 @@ public:
 	  */
 	virtual void			enableClipPlane(uint index, bool enable) = 0;
 	virtual void			setClipPlane(uint index, const NLMISC::CPlane &plane) = 0;
+
+	/** True if copyTargetToTexture() copies the currently bound texture target
+	  * directly, without a setRenderTarget() round trip per copy.
+	  *
+	  * Contract: the source is the offscreen target that is bound at call time,
+	  * the copy is exact (same format and orientation as a render-target read),
+	  * and a false return means the driver cannot do it and the caller must use
+	  * its own copy path. Kept at the end of the vtable so a separately built
+	  * driver DLL keeps the existing slots; the default is false (GL, D3D).
+	  */
+	virtual bool			supportsDirectTargetCopy() const { return false; }
 
 protected:
 	friend	class			IVBDrvInfos;

@@ -19,8 +19,8 @@
 
 #include "stdpch.h"
 //
-#include "legacy_decal_anim.h"
-#include "legacy_decal.h"
+#include "decal_anim.h"
+#include "decal.h"
 #include "nel/gui/lua_ihm.h"
 #include "nel/gui/lua_object.h"
 //
@@ -31,7 +31,7 @@
 using namespace NLMISC;
 
 // *****************************************************************************
-CLegacyDecalAnim::CLegacyDecalAnim()
+CDecalAnim::CDecalAnim()
 {
 	DurationInMs = 1000;
 	EndScaleFactor = 1.f;
@@ -43,7 +43,7 @@ CLegacyDecalAnim::CLegacyDecalAnim()
 }
 
 // *****************************************************************************
-void CLegacyDecalAnim::updateDecal(const NLMISC::CVector2f &pos, float animRatio, CLegacyDecal &dest, float refScale) const
+void CDecalAnim::updateDecal(const NLMISC::CVector2f &pos, float animRatio, CDecal &dest, float refScale) const
 {
 	dest.setTexture(Texture);
 	dest.setWorldMatrixForSpot(pos, refScale * blend(1.f, EndScaleFactor, animRatio), blend(0.f, EndAngleInDegrees, animRatio));
@@ -55,7 +55,7 @@ void CLegacyDecalAnim::updateDecal(const NLMISC::CVector2f &pos, float animRatio
 
 
 // *****************************************************************************
-void CLegacyDecalAnim::buildFromLuaTable(CLuaObject &table)
+void CDecalAnim::buildFromLuaTable(CLuaObject &table)
 {
 	// retrieve a value from a lua table or affect a default value if not found
 	#define GET_LUA_VALUE(dest, Type, CastType, Default) \

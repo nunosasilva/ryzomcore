@@ -922,6 +922,7 @@ void CClientConfig::setValues()
 		else if (nlstricmp(varPtr->asString(), "OpenGLES") == 0 || nlstricmp(varPtr->asString(), "3") == 0) ClientCfg.Driver3D = CClientConfig::OpenGLES;
 		else if (nlstricmp(varPtr->asString(), "OpenGL3") == 0 || nlstricmp(varPtr->asString(), "4") == 0) ClientCfg.Driver3D = CClientConfig::OpenGL3;
 		else if (nlstricmp(varPtr->asString(), "OpenGLES3") == 0 || nlstricmp(varPtr->asString(), "5") == 0) ClientCfg.Driver3D = CClientConfig::OpenGLES3;
+		else if (nlstricmp(varPtr->asString(), "Vulkan") == 0 || nlstricmp(varPtr->asString(), "6") == 0) ClientCfg.Driver3D = CClientConfig::Vulkan;
 	}
 	else
 		cfgWarning ("Default value used for 'Driver3D' !!!");

@@ -62,23 +62,10 @@ float		CLVBSqrDistLUT::Array[NL3D_VEGETABLE_BLOCK_NUMDIST+1];
 
 
 // ***************************************************************************
-/* Stock bands, or the doubled bands when MicroVegetExtra is enabled. */
-static const float *getSqrDistLUT(const CVegetableManager *vegetManager)
-{
-	const CVegetableExtra	&extra= vegetManager->getExtra();
-	return extra.isEnabled() ? extra.getSqrDistLUT() : CLVBSqrDistLUT::Array;
-}
-
-
-// ***************************************************************************
 CLandscapeVegetableBlock::CLandscapeVegetableBlock()
 {
 	_VegetableClipBlock = nullptr;
 	_CurDistType= NL3D_VEGETABLE_BLOCK_NUMDIST;
-	// No instance group created yet: only a view center inside the farthest
-	// bucket can leave update() with nothing to do.
-	_SqrDistMin= CLVBSqrDistLUT::Array[NL3D_VEGETABLE_BLOCK_NUMDIST];
-	_SqrDistMax= FLT_MAX;
 
 	for(uint j=0;j<NL3D_TESSBLOCK_TILESIZE;j++)
 	{
@@ -122,12 +109,6 @@ void			CLandscapeVegetableBlock::init(const CVector &center, CVegetableManager *
 		}
 	}
 
-	// No instance group created yet: cache the far bound of the active layout
-	// (stock 50m or extra 100m), so isInCurrentDistanceType() cannot skip the
-	// first update().
-	_SqrDistMin= getSqrDistLUT(vegetManager)[NL3D_VEGETABLE_BLOCK_NUMDIST];
-	_SqrDistMax= FLT_MAX;
-
 	// append to list.
 	vblist.append(this);
 }
@@ -159,8 +140,6 @@ void			CLandscapeVegetableBlock::release(CVegetableManager *vegeManager, CTessLi
 
 	// reset state.
 	_CurDistType= NL3D_VEGETABLE_BLOCK_NUMDIST;
-	_SqrDistMin= getSqrDistLUT(vegeManager)[NL3D_VEGETABLE_BLOCK_NUMDIST];
-	_SqrDistMax= FLT_MAX;
 
 	// remove from list.
 	vblist.remove(this);
@@ -170,15 +149,14 @@ void			CLandscapeVegetableBlock::release(CVegetableManager *vegeManager, CTessLi
 void			CLandscapeVegetableBlock::update(const CVector &viewCenter, CVegetableManager *vegeManager)
 {
 	float	sqrDist= (viewCenter-_Center).sqrnorm();
-	const float	*distLUT= getSqrDistLUT(vegeManager);
 
 	// compute new distance type. Incremental mode.
 	uint	newDistType= _CurDistType;
-	while(sqrDist<distLUT[newDistType])
+	while(sqrDist<CLVBSqrDistLUT::Array[newDistType])
 	{
 		newDistType--;
 	}
-	while(newDistType<NL3D_VEGETABLE_BLOCK_NUMDIST && sqrDist>distLUT[newDistType+1])
+	while(newDistType<NL3D_VEGETABLE_BLOCK_NUMDIST && sqrDist>CLVBSqrDistLUT::Array[newDistType+1])
 	{
 		newDistType++;
 	}
@@ -231,12 +209,8 @@ void			CLandscapeVegetableBlock::update(const CVector &viewCenter, CVegetableMan
 			}
 		}
 
-		// copy new dist type, and cache the bucket bounds used by
-		// isInCurrentDistanceType() to skip this call while nothing can change.
+		// copy new dist type.
 		_CurDistType= uint8(newDistType);
-		_SqrDistMin= distLUT[newDistType];
-		_SqrDistMax= (newDistType < NL3D_VEGETABLE_BLOCK_NUMDIST)
-			? distLUT[newDistType+1] : FLT_MAX;
 	}
 
 

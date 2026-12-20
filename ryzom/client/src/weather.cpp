@@ -22,8 +22,6 @@
 
 
 #include "stdpch.h"
-
-#include <cstdlib>
 #include "light_cycle_manager.h"
 #include "weather_manager_client.h"
 #include "game_share/light_cycle.h"
@@ -57,54 +55,7 @@ float               ManualWeatherValue = 0.f;
 EGSPD::CSeason::TSeason	ManualSeasonValue = EGSPD::CSeason::Spring;
 bool                ForceTrueWeatherValue = false;
 float				DayNightCycleHour = 12.f;
-
-/// Parse a forced value. Empty strings, garbage and trailing text are
-/// rejected (atof would silently turn "typo" into hour 0).
-static bool parseForcedFloat(const char *name, float &value)
-{
-	const char *env = getenv(name);
-	if (!env || !*env)
-		return false;
-	char *end = NULL;
-	const double parsed = strtod(env, &end);
-	if (end == env)
-		return false;
-	while (*end == ' ' || *end == '\t')
-		++end;
-	if (*end != '\0')
-		return false;
-	value = (float)parsed;
-	return true;
-}
-
-/// Test and screenshot hook: RYZOM_FORCE_LIGHT_HOUR=<hour> pins the light
-/// cycle hour at startup, exactly like /setLightHour (which is compiled out of
-/// FINAL builds). A same-hour visual A/B (OpenGL vs Vulkan) needs the same
-/// light in every run, and the chat command cannot be scripted reliably.
-static float initForcedDayNightCycleHour()
-{
-	float hour = -1.0f;
-	if (parseForcedFloat("RYZOM_FORCE_LIGHT_HOUR", hour) && hour >= 0.f)
-		return hour;
-	return -1.0f;
-}
-
-float				ForcedDayNightCycleHour = initForcedDayNightCycleHour();
-
-/// Test and screenshot hook: RYZOM_FORCE_WEATHER=<0..1> selects a weather
-/// setup by hand (the value the R2ED weather slider uses), so a visual test
-/// does not run in rain or at dusk because the server moved on between runs.
-/// The sky and the clouds are both pinned (updateWeatherManager and
-/// updateClouds). Negative or absent keeps the server weather.
-static float initForcedWeatherValue()
-{
-	float value = -1.0f;
-	if (parseForcedFloat("RYZOM_FORCE_WEATHER", value) && value >= 0.f)
-		return value > 1.f ? 1.f : value;
-	return -1.0f;
-}
-
-float				ForcedWeatherValue = initForcedWeatherValue();
+float				ForcedDayNightCycleHour = -1.0f;
 
 EGSPD::CSeason::TSeason CurrSeason = EGSPD::CSeason::Invalid;
 EGSPD::CSeason::TSeason StartupSeason = EGSPD::CSeason::Invalid;
@@ -201,10 +152,9 @@ void updateWeatherManager(CContinent *continent)
 
 	// Update the weather manager
 	// NB nico : even when light hour is forced, we use the real time to compute the weather (so that the weather will reflect the real one, even if hour & light is fixed)
-	if((ClientCfg.ManualWeatherSetup || ForcedWeatherValue >= 0.f) && !ForceTrueWeatherValue)
+	if(ClientCfg.ManualWeatherSetup && !ForceTrueWeatherValue)
 	{
-		WeatherManager.manualUpdate(RT.getRyzomDay(), (float) RT.getRyzomTime(), wc,
-			ForcedWeatherValue >= 0.f ? ForcedWeatherValue : ManualWeatherValue, CurrSeason);
+		WeatherManager.manualUpdate(RT.getRyzomDay(), (float) RT.getRyzomTime(), wc, ManualWeatherValue, CurrSeason);
 	}
 	else
 	{
@@ -227,10 +177,9 @@ void updateWeatherManager(const NLMISC::CMatrix &camMatrix, CContinent *continen
 
 	if (continent)
 	{
-		if((ClientCfg.ManualWeatherSetup || ForcedWeatherValue >= 0.f) && !ForceTrueWeatherValue)
+		if(ClientCfg.ManualWeatherSetup && !ForceTrueWeatherValue)
 		{
-			WeatherManager.manualUpdate(RT.getRyzomDay(), (float) RT.getRyzomTime(), wc,
-				ForcedWeatherValue >= 0.f ? ForcedWeatherValue : ManualWeatherValue, CurrSeason, camMatrix, *continent);
+			WeatherManager.manualUpdate(RT.getRyzomDay(), (float) RT.getRyzomTime(), wc, ManualWeatherValue, CurrSeason, camMatrix, *continent);
 		}
 		else
 		{

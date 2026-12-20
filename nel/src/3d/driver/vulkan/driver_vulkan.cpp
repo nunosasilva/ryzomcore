@@ -127,6 +127,8 @@ CDriverVulkan::CDriverVulkan()
 	, _XWindow(0)
 	, _OwnWindow(false)
 	, _WmDeleteMessage(0)
+	, _WmStateAtom(0)
+	, _WmStateHiddenAtom(0)
 	, _WindowWidth(0)
 	, _WindowHeight(0)
 	, _WindowVisible(false)
@@ -272,6 +274,7 @@ CDriverVulkan::CDriverVulkan()
 	// Light and ambient state, matching the GL3 driver's initial values.
 	_LightTableSize = 0;
 	_LightTableMode = false;
+	_LightTableAttenuationInFactors = false;
 	_LightCount = 0;
 	_NumPerPixelLights = 0;
 	memset(_Lights, 0, sizeof(_Lights));
@@ -1934,6 +1937,8 @@ bool CDriverVulkan::setDisplay(nlWindow wnd, const GfxMode &mode, bool show, boo
 	XSelectInput(_Display, _XWindow, KeyPressMask | KeyReleaseMask | ButtonPressMask | ButtonReleaseMask |
 		PointerMotionMask | StructureNotifyMask | FocusChangeMask | ExposureMask | EnterWindowMask | LeaveWindowMask);
 	_WmDeleteMessage = XInternAtom(_Display, "WM_DELETE_WINDOW", False);
+	_WmStateAtom = XInternAtom(_Display, "_NET_WM_STATE", False);
+	_WmStateHiddenAtom = XInternAtom(_Display, "_NET_WM_STATE_HIDDEN", False);
 	XSetWMProtocols(_Display, _XWindow, &_WmDeleteMessage, 1);
 	XStoreName(_Display, _XWindow, "Ryzom");
 
@@ -2112,6 +2117,75 @@ void CDriverVulkan::showWindow(bool show)
 		XSetErrorHandler(oldHandler);
 	}
 	_WindowVisible = show;
+}
+
+bool CDriverVulkan::isWindowMinimized() const
+{
+#if defined(NL_OS_UNIX) && !defined(NL_OS_MAC)
+	if (!_Display || !_XWindow || !_WmStateAtom || !_WmStateHiddenAtom)
+		return false;
+	Atom type = 0;
+	int format = 0;
+	unsigned long nitems = 0;
+	unsigned long bytesAfter = 0;
+	unsigned char *data = NULL;
+	XErrorHandler oldHandler = XSetErrorHandler(ignoreXError);
+	const int status = XGetWindowProperty(_Display, _XWindow, _WmStateAtom, 0, 1024, False, XA_ATOM,
+		&type, &format, &nitems, &bytesAfter, &data);
+	XSync(_Display, False);
+	XSetErrorHandler(oldHandler);
+	bool hidden = false;
+	if (status == Success && type == XA_ATOM && format == 32 && data)
+	{
+		const Atom *states = (const Atom *)data;
+		for (unsigned long i = 0; i < nitems; ++i)
+		{
+			if (states[i] == _WmStateHiddenAtom)
+			{
+				hidden = true;
+				break;
+			}
+		}
+	}
+	if (data)
+		XFree(data);
+	return hidden;
+#else
+	return false;
+#endif
+}
+
+void CDriverVulkan::restoreWindow()
+{
+#if defined(NL_OS_UNIX) && !defined(NL_OS_MAC)
+	if (!_OwnWindow || !_Display || !_XWindow || !isWindowMinimized())
+		return;
+	XErrorHandler oldHandler = XSetErrorHandler(ignoreXError);
+	XMapRaised(_Display, _XWindow);
+	XEvent xev;
+	memset(&xev, 0, sizeof(xev));
+	xev.xclient.type = ClientMessage;
+	xev.xclient.window = _XWindow;
+	xev.xclient.message_type = XInternAtom(_Display, "_NET_ACTIVE_WINDOW", False);
+	xev.xclient.format = 32;
+	xev.xclient.data.l[0] = 1; // 1 for Application, 2 for Page or Taskbar, 0 for old source
+	xev.xclient.data.l[1] = CurrentTime;
+	xev.xclient.data.l[2] = 0;
+	XSendEvent(_Display, DefaultRootWindow(_Display), False,
+		SubstructureRedirectMask | SubstructureNotifyMask, &xev);
+	XSync(_Display, False);
+	XSetErrorHandler(oldHandler);
+#endif
+}
+
+void CDriverVulkan::setMinimizedWindowPictureSupplied(bool supplied)
+{
+	(void)supplied;
+}
+
+bool CDriverVulkan::isMinimizedWindowPictureWanted() const
+{
+	return false;
 }
 
 void CDriverVulkan::getWindowSize(uint32 &width, uint32 &height)
