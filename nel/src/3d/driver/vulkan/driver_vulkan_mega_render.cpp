@@ -681,6 +681,14 @@ void CDriverVulkan::stageMegaObjectUBO(CVertexBuffer &vb, CObjectUBOData &data)
 		if (tex && tex->getRenderTarget())
 			data.rtFlipMask |= (1 << i);
 	}
+	// LightMap passes can bind their base texture on stages 4..7; these have
+	// no ITexture slot on CMaterial, but a render target has a framebuffer.
+	for (uint i = IDRV_MAT_MAXTEXTURES; i < NL_VK_MEGA_SAMPLER_COUNT; ++i)
+	{
+		const CTextureVulkan *tex = _StageTextures[i];
+		if (tex && tex->Framebuffer != VK_NULL_HANDLE)
+			data.rtFlipMask |= (1 << i);
+	}
 
 	data.lighting = mat.isLighted() ? 1 : 0;
 	data.vertexColorLighted = (mat.getFlags() & IDRV_MAT_LIGHTED_VERTEX_COLOR) ? 1 : 0;
@@ -736,7 +744,10 @@ void CDriverVulkan::stageMegaMaterialUBO(CMaterial &mat, CMaterialUBOData &data)
 	data.nlLightMapScale = 1.f;
 
 	uint32 textureActive = 0;
-	for (uint stage = 0; stage < IDRV_MAT_MAXTEXTURES; ++stage)
+	// LightMap passes can bind their lightmaps on the stages above the
+	// material's four (up to one per mega sampler), so every sampler stage
+	// has to be reported here.
+	for (uint stage = 0; stage < NL_VK_MEGA_SAMPLER_COUNT; ++stage)
 	{
 		if (_StageTextures[stage])
 			textureActive |= (1 << stage);

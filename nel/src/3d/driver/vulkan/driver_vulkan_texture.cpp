@@ -2197,8 +2197,27 @@ bool CDriverVulkan::uploadTexture(ITexture &tex, CRect &rect, uint8 nNumMipMap)
 	// streaming one rectangle of a mip level in (shape bank / async texture
 	// manager), so uploading the whole bitmap here would read regions that have
 	// not been generated yet.
-	if (info->Texture.Image == VK_NULL_HANDLE ||
-		info->Texture.Width != tex.getWidth() || info->Texture.Height != tex.getHeight())
+	//
+	// A streaming caller can hold a texture wrapper whose bitmap was already
+	// released (getWidth()/getHeight() == 0) for a shared image another wrapper
+	// uploaded: do not replace that image with an empty one, the zero-sized
+	// region below is a no-op. GL3 keeps the existing texture object here too.
+	const uint32 texWidth = tex.getWidth();
+	const uint32 texHeight = tex.getHeight();
+	if (info->Texture.Image == VK_NULL_HANDLE)
+	{
+		CTextureVulkan created;
+		if (!uploadTextureVulkan(tex, created, false))
+			return false;
+		setTextureImage(*info, created);
+	}
+	else if (texWidth == 0 || texHeight == 0)
+	{
+		// The wrapper has no bitmap (a released shared wrapper): the existing
+		// image belongs to another wrapper and must stay as it is.
+		return true;
+	}
+	else if (info->Texture.Width != texWidth || info->Texture.Height != texHeight)
 	{
 		CTextureVulkan created;
 		if (!uploadTextureVulkan(tex, created, false))

@@ -556,11 +556,15 @@ void megavkVPGenerate(std::string &result, bool fogOrPpl, const char *insertSour
 	// Lighting
 	ss << "  vec4 diffuseVertex;" << std::endl;
 	ss << "  vec4 specularVertex = vec4(0.0);" << std::endl;
-	ss << "  bool doLighting = (nlLighting != 0) && ((nlVertexFormat & NL_VP_NORMAL_FLAG) != 0);" << std::endl;
+	// A lit vertex is lit whether it has a normal or not: without one its
+	// normal is zero and only the self illumination (emissive and ambient)
+	// remains, matching upstream GL3 (and Direct3D). The LightMap passes are
+	// lit this way with the lightmap ambient as emissive.
+	ss << "  bool doLighting = (nlLighting != 0);" << std::endl;
 	ss << std::endl;
 
 	ss << "  if (doLighting) {" << std::endl;
-	ss << "    vec3 normal3 = normalize(normalMatrix * nlNorm);" << std::endl;
+	ss << "    vec3 normal3 = ((nlVertexFormat & NL_VP_NORMAL_FLAG) != 0) ? normalize(normalMatrix * nlNorm) : vec3(0.0);" << std::endl;
 	ss << "    vec3 ecPos3 = ecPos4.xyz / ecPos4.w;" << std::endl;
 	ss << "    vec3 eyeDir = normalize(-ecPos3);" << std::endl;
 	ss << "    diffuseVertex = vec4(0.0);" << std::endl;
@@ -862,7 +866,8 @@ void megavkPPGenerate(std::string &result, bool fogOrPpl, bool cube, bool specul
 		ss << "  vec4 pplMatDiff = (nlVertexColorLighted != 0) ? vec4(1.0) : materialDiffuse;" << std::endl;
 		ss << "  if (nlNumPerPixelLights > 0) {" << std::endl;
 		ss << "    vec3 wsPos = worldPos.xyz / worldPos.w;" << std::endl;
-		ss << "    vec3 wsNormal = normalize(normal.xyz);" << std::endl;
+		ss << "    vec3 nraw = normal.xyz;" << std::endl;
+		ss << "    vec3 wsNormal = dot(nraw, nraw) > 0.0 ? normalize(nraw) : vec3(0.0);" << std::endl;
 		// cameraWorldPos: precomputed on CPU as inverse view matrix position
 		ss << "    vec3 eyeDir = normalize(cameraWorldPos - wsPos);" << std::endl;
 		ss << "    vec4 pplDiff = vec4(0.0);" << std::endl;
@@ -1051,7 +1056,7 @@ void megavkPPGenerate(std::string &result, bool fogOrPpl, bool cube, bool specul
 	for (int i = 0; i < (int)NL_VK_MEGA_SAMPLER_COUNT; ++i)
 	{
 		ss << "      if (lastStage == " << i << ") {" << std::endl;
-		ss << "        fragColor.rgb = texel" << i << ".rgb * nlLightMapScale * (fragColor.rgb + lmAccum.rgb);" << std::endl;
+		ss << "        fragColor.rgb = texel" << i << ".rgb * nlLightMapScale * clamp(fragColor.rgb + lmAccum.rgb, 0.0, 1.0);" << std::endl;
 		ss << "        fragColor.a = texel" << i << ".a;" << std::endl;
 		ss << "      }" << std::endl;
 	}

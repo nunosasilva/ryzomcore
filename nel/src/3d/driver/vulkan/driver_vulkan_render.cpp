@@ -2121,17 +2121,30 @@ void CDriverVulkan::setupMaterialPass(uint pass)
 	for (uint stage = 0; stage < IDRV_PROGRAM_MAXSAMPLERS; ++stage)
 		_StageTextures[stage] = NULL;
 
-	// No usable lightmap: draw the material texture once, with the dynamic
-	// lighting kept as-is (no lightmap colour to add).
-	if (_NLightMaps == 0)
+	// A LightMap material without a base texture is drawn with a white one:
+	// its lightmaps are the visible colour (upstream GL3 does the same).
+	const auto setupBaseTexture = [&](uint stage)
 	{
 		ITexture *texture = mat.getTexture(0);
 		if (texture)
 		{
 			bool allUploaded = false;
 			if (setupTextureEx(*texture, true, allUploaded, false))
-				_StageTextures[0] = getTextureVulkan(*texture);
+				_StageTextures[stage] = getTextureVulkan(*texture);
+			else if (getBlackTexture() != VK_NULL_HANDLE)
+				_StageTextures[stage] = &_BlackTexture;
 		}
+		else if (getWhiteTexture() != VK_NULL_HANDLE)
+		{
+			_StageTextures[stage] = &_WhiteTexture;
+		}
+	};
+
+	// No usable lightmap: draw the material texture once, with the dynamic
+	// lighting kept as-is (no lightmap colour to add).
+	if (_NLightMaps == 0)
+	{
+		setupBaseTexture(0);
 		// Keep dynamic light only: white diffuse, no specular, no lightmap scale.
 		_MegaPassLightMapScale = 1.f;
 		return;
@@ -2189,13 +2202,7 @@ void CDriverVulkan::setupMaterialPass(uint pass)
 		}
 		else if (stage < nstages)
 		{
-			ITexture *texture = mat.getTexture(0);
-			if (texture)
-			{
-				bool allUploaded = false;
-				if (setupTextureEx(*texture, true, allUploaded, false))
-					_StageTextures[stage] = getTextureVulkan(*texture);
-			}
+			setupBaseTexture(stage);
 		}
 	}
 
