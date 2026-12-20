@@ -22,8 +22,6 @@
  * the engine, uniform buffers for camera/object/material/light state), but the
  * backend is Vulkan instead of OpenGL.
  *
- * Status: work in progress. The window, swapchain, frame loop and clears are
- * implemented; the draw path is being filled in subsystem by subsystem.
  */
 
 #include "stdvulkan.h"
@@ -127,8 +125,6 @@ CDriverVulkan::CDriverVulkan()
 	, _XWindow(0)
 	, _OwnWindow(false)
 	, _WmDeleteMessage(0)
-	, _WmStateAtom(0)
-	, _WmStateHiddenAtom(0)
 	, _WindowWidth(0)
 	, _WindowHeight(0)
 	, _WindowVisible(false)
@@ -477,6 +473,7 @@ CDriverVulkan::CDriverVulkan()
 	_UploadCommandBuffers[0] = VK_NULL_HANDLE;
 	_UploadCommandBuffers[1] = VK_NULL_HANDLE;
 	_UploadRecording = false;
+	_UploadEndFailed = false;
 	_UploadCopyCount = 0;
 	_BlitTestStage = 0;
 	_BlitTestRequestOk = false;
@@ -894,7 +891,7 @@ bool CDriverVulkan::createPipelineCache()
 				}
 				else
 				{
-					sum = pipelineCacheChecksum(&initialData[headerSize], initialData.size() - headerSize);
+					sum = pipelineCacheChecksum(initialData.data() + headerSize, initialData.size() - headerSize);
 					uint32 stored = 0;
 					memcpy(&stored, &initialData[sizeof(s_PipelineCacheMagic) + 2 * sizeof(uint32)], sizeof(uint32));
 					if (stored != sum)
@@ -967,9 +964,15 @@ void CDriverVulkan::savePipelineCache()
 					ok = ok && fwrite(&sum, 1, sizeof(uint32), file) == sizeof(uint32);
 					ok = ok && fwrite(&data[0], 1, size, file) == size;
 					fclose(file);
-					// Windows' MoveFile does not replace an existing file.
-					CFile::deleteFile(_PipelineCachePath);
-					if (ok && CFile::moveFile(_PipelineCachePath, tmpPath))
+					bool moved = ok && CFile::moveFile(_PipelineCachePath, tmpPath);
+					if (!moved && ok)
+					{
+						// Windows' MoveFile does not replace an existing file; keep the
+						// old cache until the new one is known to be written.
+						CFile::deleteFile(_PipelineCachePath);
+						moved = CFile::moveFile(_PipelineCachePath, tmpPath);
+					}
+					if (moved)
 						nlinfo("Vulkan: pipeline cache: saved %u KiB (%u pipelines) to %s",
 							(uint)(size / 1024), (uint)_PipelineCache.size(), _PipelineCachePath.c_str());
 					else
@@ -1935,10 +1938,8 @@ bool CDriverVulkan::setDisplay(nlWindow wnd, const GfxMode &mode, bool show, boo
 	}
 
 	XSelectInput(_Display, _XWindow, KeyPressMask | KeyReleaseMask | ButtonPressMask | ButtonReleaseMask |
-		PointerMotionMask | StructureNotifyMask | FocusChangeMask | ExposureMask | EnterWindowMask | LeaveWindowMask);
+		PointerMotionMask | StructureNotifyMask | FocusChangeMask | ExposureMask | EnterWindowMask | LeaveWindowMask | PropertyChangeMask);
 	_WmDeleteMessage = XInternAtom(_Display, "WM_DELETE_WINDOW", False);
-	_WmStateAtom = XInternAtom(_Display, "_NET_WM_STATE", False);
-	_WmStateHiddenAtom = XInternAtom(_Display, "_NET_WM_STATE_HIDDEN", False);
 	XSetWMProtocols(_Display, _XWindow, &_WmDeleteMessage, 1);
 	XStoreName(_Display, _XWindow, "Ryzom");
 
@@ -2122,34 +2123,7 @@ void CDriverVulkan::showWindow(bool show)
 bool CDriverVulkan::isWindowMinimized() const
 {
 #if defined(NL_OS_UNIX) && !defined(NL_OS_MAC)
-	if (!_Display || !_XWindow || !_WmStateAtom || !_WmStateHiddenAtom)
-		return false;
-	Atom type = 0;
-	int format = 0;
-	unsigned long nitems = 0;
-	unsigned long bytesAfter = 0;
-	unsigned char *data = NULL;
-	XErrorHandler oldHandler = XSetErrorHandler(ignoreXError);
-	const int status = XGetWindowProperty(_Display, _XWindow, _WmStateAtom, 0, 1024, False, XA_ATOM,
-		&type, &format, &nitems, &bytesAfter, &data);
-	XSync(_Display, False);
-	XSetErrorHandler(oldHandler);
-	bool hidden = false;
-	if (status == Success && type == XA_ATOM && format == 32 && data)
-	{
-		const Atom *states = (const Atom *)data;
-		for (unsigned long i = 0; i < nitems; ++i)
-		{
-			if (states[i] == _WmStateHiddenAtom)
-			{
-				hidden = true;
-				break;
-			}
-		}
-	}
-	if (data)
-		XFree(data);
-	return hidden;
+	return _EventEmitter.isWindowMinimized();
 #else
 	return false;
 #endif
@@ -2491,7 +2465,7 @@ bool CDriverVulkan::beginFrame()
 	// is dropped here; keep any change to this ordering behind a test that
 	// exercises a full zone load and a long session (a "keep between-frame
 	// allocations" variant was reverted after a freeze report, see
-	// AGENTS_todo).
+	// the freeze report).
 	_VertexRingFrameBase = _FrameIndex * _VertexRingHalf;
 	_VertexRingOffset = _VertexRingFrameBase;
 	_UniformRingFrameBase = _FrameIndex * _UniformRingHalf;
@@ -2576,11 +2550,6 @@ bool CDriverVulkan::clearStencilBuffer(sint stencilval)
 	_ClearStencil = stencilval;
 	_ClearStencilPending = true;
 	return true;
-}
-
-bool CDriverVulkan::clearDepthStencil(float zval, sint stencilval)
-{
-	return clearZBuffer(zval) && clearStencilBuffer(stencilval);
 }
 
 bool CDriverVulkan::swapBuffers()
@@ -3223,11 +3192,6 @@ void CDriverVulkan::getBuffer(CBitmap &bitmap)
 	vkFreeCommandBuffers(_Device, _CommandPool, 1, &cmd);
 	vkDestroyBuffer(_Device, buffer, NULL);
 	vkFreeMemory(_Device, memory, NULL);
-}
-
-void CDriverVulkan::recordFrameCommands(VkCommandBuffer cmd)
-{
-	// Filled in by the rendering subsystem. For now this only presents the clear.
 }
 
 } /* namespace NLVULKAN */

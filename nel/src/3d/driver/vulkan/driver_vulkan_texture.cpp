@@ -17,10 +17,9 @@
 /**
  * Texture handling for the Vulkan driver.
  *
- * Textures are converted to RGBA8 on the CPU and uploaded to device-local
- * images through a staging buffer. Compressed (DXTC) textures are decompressed
- * on upload for now; a native BC path can be added later without touching the
- * rest of the driver.
+ * Textures are uploaded to device-local images through a staging buffer.
+ * Compressed (DXTC) textures are uploaded directly as BC images when the
+ * device supports them, and otherwise converted to RGBA8 on the CPU.
  */
 
 #include "stdvulkan.h"
@@ -29,6 +28,7 @@
 #include "nel/3d/texture_cube.h"
 
 #include <chrono>
+#include <cstdlib>
 
 using namespace std;
 using namespace NLMISC;
@@ -718,7 +718,6 @@ VkImageView CDriverVulkan::getWhiteCubeTexture()
 		return VK_NULL_HANDLE;
 	_WhiteCubeTexture.Layout = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
 	_WhiteCubeTexture.Uploaded = true;
-	_WhiteCubeTexture.FullyUploaded = true;
 	return _WhiteCubeTexture.View;
 }
 
@@ -1271,7 +1270,6 @@ bool CDriverVulkan::uploadTextureVulkan(ITexture &tex, CTextureVulkan &out, bool
 		// NB: not "uploaded": the pixels are still the zero clear, the real
 		// ones are streamed in later through uploadTexture().
 		out.Uploaded = false;
-		out.FullyUploaded = false;
 		if (dbg)
 			nlinfo("VulkanTexDbg: '%s' image created WITHOUT pixels (cleared to zero, %u mips)", dbgName.c_str(), mipCount);
 		return true;
@@ -1424,6 +1422,7 @@ bool CDriverVulkan::beginUploadBatch()
 	// Called by beginFrame() after the frame fence proved that the submission
 	// which used this command buffer last has finished.
 	_UploadRecording = false;
+	_UploadEndFailed = false;
 	_UploadCopyCount = 0;
 	VkCommandBufferBeginInfo bi;
 	memset(&bi, 0, sizeof(bi));
@@ -1450,6 +1449,7 @@ bool CDriverVulkan::submitUploadBatch()
 	_UploadRecording = false;
 	if (vkEndCommandBuffer(_UploadCommandBuffers[_FrameIndex]) != VK_SUCCESS)
 	{
+		_UploadEndFailed = true;
 		nlwarning("Vulkan: vkEndCommandBuffer(upload) failed");
 		return false;
 	}
@@ -1637,7 +1637,6 @@ bool CDriverVulkan::uploadTextureCubeVulkan(ITexture &tex, CTextureVulkan &out)
 	out.SourceFormat = firstFace->getPixelFormat();
 	out.Layout = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
 	out.Uploaded = true;
-	out.FullyUploaded = true;
 	return true;
 }
 
@@ -1729,7 +1728,6 @@ bool CDriverVulkan::uploadTexturePixels(ITexture &tex, CTextureVulkan &out)
 
 	out.Layout = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
 	out.Uploaded = true;
-	out.FullyUploaded = true;
 	return true;
 }
 
@@ -1978,49 +1976,6 @@ bool CDriverVulkan::isTextureExist(const ITexture &tex)
 	return info != NULL && info->Texture.Image != VK_NULL_HANDLE;
 }
 
-bool CDriverVulkan::isTextureSharedPartial(const ITexture &tex)
-{
-	if (!tex.supportSharing())
-		return false;
-	const CTextureDrvInfosVulkan *info = findTextureDrvInfos(tex);
-	return info != NULL && info->Texture.Image != VK_NULL_HANDLE && !info->Texture.FullyUploaded;
-}
-
-bool CDriverVulkan::isTextureSharedCompatible(const ITexture &tex)
-{
-	const CTextureDrvInfosVulkan *info = findTextureDrvInfos(tex);
-	if (!info || info->Texture.Image == VK_NULL_HANDLE)
-		return false;
-
-	const CTextureVulkan &vk = info->Texture;
-	if (vk.Width != tex.getWidth() || vk.Height != tex.getHeight())
-		return false;
-	if (tex.mipMapOn() && vk.MipLevels != tex.getMipMapCount())
-		return false;
-	if (vk.SourceFormat != tex.getPixelFormat())
-		return false;
-
-	// The image format was chosen from the source format at creation time.
-	// Compare the two flags that also affect it (BC1/BC3 selection and the
-	// ForceDXTC RGBA->BC3 path); the name-only share key cannot see them.
-	const bool compressed = tex.getUploadFormat() == ITexture::Auto &&
-		compressedTextureFormat(tex.getPixelFormat()) != VK_FORMAT_UNDEFINED;
-	const bool compressFromRGBA = !compressed && _ForceDXTCCompression && _SupportsBC &&
-		tex.getUploadFormat() == ITexture::Auto && tex.getPixelFormat() == CBitmap::RGBA &&
-		tex.allowDegradation();
-	return vk.Compressed == compressed && vk.CompressFromRGBA == compressFromRGBA;
-}
-
-void CDriverVulkan::markTextureFullyUploaded(ITexture &tex)
-{
-	CTextureDrvInfosVulkan *info = findTextureDrvInfos(tex);
-	if (info)
-	{
-		info->Texture.Uploaded = true;
-		info->Texture.FullyUploaded = true;
-	}
-}
-
 bool CDriverVulkan::setupTexture(ITexture &tex)
 {
 	bool allUploaded = false;
@@ -2034,6 +1989,7 @@ bool CDriverVulkan::flushTextureUploads()
 
 	// Bring every touched texture to the GPU, the way a bind would during a
 	// draw (the window is minimized and no frame is being drawn).
+	bool ok = true;
 	for (ItTexDrvSharePtrList it = _TexDrvShares.begin(); it != _TexDrvShares.end(); ++it)
 	{
 		if (!(*it))
@@ -2042,27 +1998,34 @@ bool CDriverVulkan::flushTextureUploads()
 		if (tex && tex->touched())
 		{
 			if (!setupTexture(*tex))
-				return false;
+				ok = false;
 		}
 	}
 
 	// No frame is open to carry the upload command buffer: submit the queued
 	// copies synchronously so they reach the GPU now.
 	if (_PendingTextureCopies.empty() || _FrameOpen || _UploadRecording)
-		return true;
+		return ok;
 
 	if (vkDeviceWaitIdle(_Device) != VK_SUCCESS)
+	{
+		nlwarning("Vulkan: vkDeviceWaitIdle(flushTextureUploads) failed");
 		return false;
-	if (!beginUploadBatch())
-		return false;
-	if (!submitUploadBatch())
-		return true;
+	}
 
-	VkSubmitInfo si;
-	memset(&si, 0, sizeof(si));
-	si.sType = VK_STRUCTURE_TYPE_SUBMIT_INFO;
-	si.commandBufferCount = 1;
-	si.pCommandBuffers = &_UploadCommandBuffers[_FrameIndex];
+	// The device is idle: every submission is finished, so retired buffers
+	// can be released and the staging ring reused from its current half.
+	for (size_t i = 0; i < _PendingBufferDestroy.size(); ++i)
+	{
+		vkDestroyBuffer(_Device, _PendingBufferDestroy[i].second.first, NULL);
+		if (_PendingBufferDestroy[i].second.second)
+			vkFreeMemory(_Device, _PendingBufferDestroy[i].second.second, NULL);
+	}
+	_PendingBufferDestroy.clear();
+	_StagingRingOffset = _StagingRingHalf ? _FrameIndex * _StagingRingHalf : 0;
+	_StagingRingFrameBase = _StagingRingOffset;
+	if (_StagingRingSize > NL_VK_STAGING_RING_INITIAL)
+		shrinkStagingRing();
 
 	VkFenceCreateInfo fci;
 	memset(&fci, 0, sizeof(fci));
@@ -2073,16 +2036,63 @@ bool CDriverVulkan::flushTextureUploads()
 		nlwarning("Vulkan: vkCreateFence(flushTextureUploads) failed");
 		return false;
 	}
+
+	if (!beginUploadBatch())
+	{
+		vkDestroyFence(_Device, fence, NULL);
+		return false;
+	}
+	const bool uploadsPending = submitUploadBatch();
+	if (_UploadEndFailed)
+	{
+		vkDestroyFence(_Device, fence, NULL);
+		nlwarning("Vulkan: flushTextureUploads could not record the upload batch");
+		return false;
+	}
+	if (!uploadsPending)
+	{
+		vkDestroyFence(_Device, fence, NULL);
+		return ok;
+	}
+
+	VkSubmitInfo si;
+	memset(&si, 0, sizeof(si));
+	si.sType = VK_STRUCTURE_TYPE_SUBMIT_INFO;
+	si.commandBufferCount = 1;
+	si.pCommandBuffers = &_UploadCommandBuffers[_FrameIndex];
+
 	VkResult result = vkQueueSubmit(_GraphicsQueue, 1, &si, fence);
 	if (result == VK_SUCCESS)
-		result = vkWaitForFences(_Device, 1, &fence, VK_TRUE, UINT64_MAX);
-	vkDestroyFence(_Device, fence, NULL);
+	{
+		for (;;)
+		{
+			result = vkWaitForFences(_Device, 1, &fence, VK_TRUE, 5000000000ull);
+			if (result != VK_TIMEOUT)
+				break;
+			nlwarning("Vulkan: flushTextureUploads fence still unsignalled after 5 s (window minimized)");
+		}
+	}
+	if (result != VK_ERROR_DEVICE_LOST)
+		vkDestroyFence(_Device, fence, NULL);
 	if (result != VK_SUCCESS)
 	{
 		nlwarning("Vulkan: flushTextureUploads submit failed (%d)", (int)result);
 		return false;
 	}
-	return true;
+
+	// All copies were submitted and completed: their staging bytes can be
+	// reused immediately even though no frame advanced the ring offsets.
+	_StagingRingOffset = _StagingRingHalf ? _FrameIndex * _StagingRingHalf : 0;
+	_StagingRingFrameBase = _StagingRingOffset;
+	for (size_t i = 0; i < _PendingBufferDestroy.size(); )
+	{
+		vkDestroyBuffer(_Device, _PendingBufferDestroy[i].second.first, NULL);
+		if (_PendingBufferDestroy[i].second.second)
+			vkFreeMemory(_Device, _PendingBufferDestroy[i].second.second, NULL);
+		_PendingBufferDestroy[i] = _PendingBufferDestroy.back();
+		_PendingBufferDestroy.pop_back();
+	}
+	return ok;
 }
 
 bool CDriverVulkan::setupTextureEx(ITexture &tex, bool bUpload, bool &bAllUploaded, bool bMustRecreateSharedTexture)
@@ -2113,59 +2123,18 @@ bool CDriverVulkan::setupTextureEx(ITexture &tex, bool bUpload, bool &bAllUpload
 		return true;
 	}
 
-	// A shared texture found through its share name already holds the pixels
-	// another ITexture uploaded. Link it only when the creator finished the
-	// whole chain; a partially streamed image must not be handed to a shape
-	// (that is the Fairhaven mairie black/partial-high-mip race).
-	bool forceSharedUpload = false;
-	if (!createdInfo && tex.supportSharing() && !bMustRecreateSharedTexture)
+	// Shared textures follow the upstream GL3 driver: a texture whose share
+	// name already has a driver image is linked to it, without reloading or
+	// re-uploading it, even when bUpload is true or the wrapper is touched.
+	// The shape bank and the async texture manager stream the mips into that
+	// image themselves.
+	if (tex.supportSharing() && !createdInfo && !bMustRecreateSharedTexture && vk.Image != VK_NULL_HANDLE)
 	{
-		// NLVK_SHARED_STREAM_DUP=1 restores duplicate streaming for A/B;
-		// NLVK_NO_SHARED_STREAM=1 is kept as the explicit "skip" switch.
-		static const bool duplicateStream = getenv("NLVK_SHARED_STREAM_DUP") != NULL;
-		static const bool noSharedStream = getenv("NLVK_NO_SHARED_STREAM") != NULL;
-		if (vk.FullyUploaded || noSharedStream)
-		{
-			tex.clearTouched();
-			bAllUploaded = true;
-			return true;
-		}
-		if (duplicateStream || bUpload)
-		{
-			// A/B duplicate streaming, or a synchronous caller that must
-			// upload: fill the live image in place rather than replacing it.
-			forceSharedUpload = true;
-			std::string dbgName;
-			texDbgName(tex, dbgName);
-			if (texDbgEnabled(dbgName))
-				nlinfo("VulkanTexDbg: '%s' shared image partial, duplicating the stream", dbgName.c_str());
-		}
-		else
-		{
-			// CShapeBank calls with bUpload=false. Keep the shape in
-			// AsyncLoad_Texture and let the creator finish; never report a
-			// partial image as complete.
-			std::string dbgName;
-			texDbgName(tex, dbgName);
-			if (texDbgEnabled(dbgName))
-				nlinfo("VulkanTexDbg: '%s' shared image partial, waiting for creator", dbgName.c_str());
-			bAllUploaded = false;
-			return false;
-		}
+		tex.clearTouched();
+		return true;
 	}
 
-	if (forceSharedUpload && vk.Image != VK_NULL_HANDLE &&
-		(vk.Width != tex.getWidth() || vk.Height != tex.getHeight() ||
-			(tex.mipMapOn() && vk.MipLevels != tex.getMipMapCount())))
-	{
-		// A synchronous caller that hit a shared image with a different
-		// representation must not replace the live image another shape is
-		// using. Leave it alone; the shape-bank watchdog / a real reload will
-		// resolve the inconsistent share name.
-		return false;
-	}
-
-	if (vk.Image != VK_NULL_HANDLE && !bMustRecreateSharedTexture && !tex.touched() && !forceSharedUpload)
+	if (vk.Image != VK_NULL_HANDLE && !bMustRecreateSharedTexture && !tex.touched())
 		return true;
 
 	if (vk.Image != VK_NULL_HANDLE && !bMustRecreateSharedTexture &&

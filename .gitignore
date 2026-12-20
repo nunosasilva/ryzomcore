@@ -288,22 +288,3 @@ imgui.ini
 
 # Crash reports downloaded from Zulip
 ryzom/tools/crash_reports/crash_*.md
-
-# Local build trees
-build/
-build-*/
-
-# Messages for the user (agent -> human), not for version control
-AGENTS_nuno.md
-
-# Scratch space for agents/tests (never commit)
-/tmp/
-
-# Local test accounts (never commit)
-/AGENTS_accounts.md
-
-# Agent instructions and handoff files stay local
-/AGENTS*.md
-
-# Local reference screenshots (never commit)
-/local-screenshots/

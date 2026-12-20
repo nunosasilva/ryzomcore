@@ -76,11 +76,9 @@ const uint32 NL_VK_STAGING_RING_MAX = 64u * 1024u * 1024u;
 /// overflowed uint32 and spun forever in allocVertexRing().
 // The loading screen can spend seconds in one "frame" and fill the ring with
 // the buffers it prepares (measured: >128 MiB in a single frame, and the ring
-// used to reach 512 MiB during a zone load). A 1 GiB ring was still saturated
-// by the 100m vegetation mode's 3,931,800-byte hard VB (65,530 x 60 B), which
-// dropped the upload. 2 GiB leaves a 1 GiB per-frame half; nextRingSize() uses
-// 64-bit math and returns 0 above the cap, keeping the old ring. The 512k-cap
-// all-hard path needs up to ~30.7 MiB once.
+// used to reach 512 MiB during a zone load). 2 GiB leaves a 1 GiB per-frame
+// half; nextRingSize() uses 64-bit math and returns 0 above the cap, keeping
+// the old ring.
 const uint32 NL_VK_VERTEX_RING_MAX = 2u * 1024u * 1024u * 1024u;
 // Every indexed draw copies its indices into this per-frame ring: vegetation
 // sorted blocks and instance groups, landscape/polygon drawers, meshes, skinned
@@ -94,13 +92,10 @@ const uint32 NL_VK_VERTEX_RING_MAX = 2u * 1024u * 1024u * 1024u;
 // gives a 128 MiB half, like the uniform ring; the ring still only grows when
 // a frame needs it, so stock sessions keep the smaller ring.
 const uint32 NL_VK_INDEX_RING_MAX = 256u * 1024u * 1024u;
-// The stock 50m vegetation fits the 64 MiB uniform ring, but the 100m
-// MicroVegetExtra mode roughly quadruples the vegetation draws (measured
-// ~3.1k total draws at the Silan camp vs ~1.8k stock). Its per-frame half of
-// 32 MiB is just short there: the ring reached the cap and the last draws of
-// the frame were dropped. 128 MiB gives a 64 MiB half, and the ring only grows
-// when a frame actually needs it, so the stock path keeps its smaller ring.
-// 256 MiB leaves a 128 MiB per-frame half for the densest sessions.
+// Dense vegetation scenes can exceed a 64 MiB uniform ring: the ring reached
+// its cap and the last draws of the frame were dropped. 256 MiB leaves a
+// 128 MiB per-frame half for the densest sessions; the ring only grows when a
+// frame actually needs it, so ordinary sessions keep a smaller ring.
 const uint32 NL_VK_UNIFORM_RING_MAX = 256u * 1024u * 1024u;
 
 /// Size a ring buffer has to grow to for a `required`-byte upload: at least
@@ -407,7 +402,7 @@ struct CTextureVulkan
 {
 	CTextureVulkan()
 		: Image(VK_NULL_HANDLE), Memory(VK_NULL_HANDLE), MemorySize(0), View(VK_NULL_HANDLE), Sampler(VK_NULL_HANDLE)
-		, Framebuffer(VK_NULL_HANDLE), Width(0), Height(0), MipLevels(1), Layers(1), Cube(false), HasAlpha(false), Uploaded(false), FullyUploaded(false)
+		, Framebuffer(VK_NULL_HANDLE), Width(0), Height(0), MipLevels(1), Layers(1), Cube(false), HasAlpha(false), Uploaded(false)
 		, Compressed(false), CompressFromRGBA(false), SourceFormat(CBitmap::DonTKnow), Format(VK_FORMAT_UNDEFINED), Usage(0)
 		, Layout(VK_IMAGE_LAYOUT_UNDEFINED), DepthTarget(-1)
 	{
@@ -451,9 +446,6 @@ struct CTextureVulkan
 	bool			HasAlpha;
 	bool			Uploaded;
 	/// True only when every mip/face has been uploaded. Region uploads set
-	/// Uploaded but not this flag; the shape bank marks it when its stream
-	/// finishes.
-	bool			FullyUploaded;
 	/// True when the pixels are kept compressed (DXTC uploaded as a BC
 	/// format), which makes the driver keep the texture bitmap compressed and
 	/// upload raw blocks instead of converting every texel to RGBA.
@@ -622,6 +614,7 @@ public:
 	virtual bool clearZBuffer(float zval) override;
 	virtual bool clearStencilBuffer(sint stencilval) override;
 	virtual void setColorMask(bool bRed, bool bGreen, bool bBlue, bool bAlpha) override;
+
 	virtual void getBuffer(CBitmap &bitmap) override;
 	virtual void getZBuffer(std::vector<float> &zbuffer) override;
 	virtual void getBufferPart(CBitmap &bitmap, NLMISC::CRect &rect) override;
@@ -630,10 +623,6 @@ public:
 	virtual void setDepthRange(float znear, float zfar) override;
 	virtual void getDepthRange(float &znear, float &zfar) const override;
 	virtual bool isTextureExist(const ITexture &tex) override;
-	virtual bool isTextureSharedPartial(const ITexture &tex) override;
-	virtual void markTextureFullyUploaded(ITexture &tex) override;
-	virtual bool supportsSharedImageStreaming() override { return true; }
-	virtual bool isTextureSharedCompatible(const ITexture &tex) override;
 	virtual bool setupTexture(ITexture &tex) override;
 	virtual bool setupTextureEx(ITexture &tex, bool bUpload, bool &bAllUploaded, bool bMustRecreateSharedTexture) override;
 	virtual bool uploadTexture(ITexture &tex, NLMISC::CRect &rect, uint8 nNumMipMap) override;
@@ -726,7 +715,6 @@ public:
 	virtual bool setRenderTarget(ITexture *tex, uint32 x, uint32 y, uint32 width, uint32 height, uint32 mipmapLevel, uint32 cubeFace) override;
 	virtual bool getRenderTargetSize(uint32 &width, uint32 &height) override;
 	virtual bool copyTargetToTexture(ITexture *tex, uint32 offsetx, uint32 offsety, uint32 x, uint32 y, uint32 width, uint32 height, uint32 mipmapLevel) override;
-	virtual bool supportsDirectTargetCopy() const override;
 	virtual bool textureCoordinateAlternativeMode() const override;
 	virtual uint getMaxLight() const override;
 	virtual void setLight(uint8 num, const CLight &light) override;
@@ -840,7 +828,6 @@ public:
 	}
 	virtual bool isFrameReady() override { return true; }
 	virtual void setPolygonMode(TPolygonMode mode) override;
-	virtual bool clearDepthStencil(float zval, sint stencilval) override;
 	virtual void enableVertexProgramDoubleSidedColor(bool doubleSided) override;
 	virtual CVertexBuffer::TVertexColorType getVertexColorFormat() const override;
 	virtual void startBench(bool wantStandardDeviation, bool quick, bool reset) override;
@@ -853,8 +840,6 @@ private:
 	Window					_XWindow;
 	bool					_OwnWindow;
 	Atom					_WmDeleteMessage;
-	Atom					_WmStateAtom;
-	Atom					_WmStateHiddenAtom;
 	uint32					_WindowWidth;
 	uint32					_WindowHeight;
 	bool					_WindowVisible;
@@ -1014,7 +999,7 @@ private:
 	bool					_GpuTimeEnabled;
 	double					_GpuTimePeriod;
 
-	// --- Occlusion queries (flares, item 7) ---
+	// --- Occlusion queries (flares) ---
 	// One query pool per frame slot. beginFrame() resets the pool of the slot
 	// it is about to record, before the render pass opens, and therefore
 	// never touches a query that the other in-flight frame may still use.
@@ -1038,7 +1023,7 @@ private:
 	bool					createOcclusionPools();
 	void					harvestOcclusionQueries(uint32 frame);
 
-	// --- User clip planes (water reflection passes, item 6) ---
+	// --- User clip planes (water reflection passes) ---
 	/// shaderClipDistance device feature: when false the shaders are compiled
 	/// without gl_ClipDistance writes and supportVertexProgramClipPlanes()
 	/// stays false, so the engine keeps the static envmap water path.
@@ -1141,7 +1126,6 @@ private:
 	/// window-manager resize passing through 0x0) has none, and no swapchain
 	/// can be created for it.
 	bool					windowHasSize() const { return _WindowWidth > 0 && _WindowHeight > 0; }
-	void					recordFrameCommands(VkCommandBuffer cmd);
 	bool					beginFrame();
 	void					dumpScreenshot(const char *path);
 	void					recordScreenshotCopy(VkCommandBuffer cmd);
@@ -1218,8 +1202,7 @@ private:
 	void					shutdownMega();
 	VkShaderModule			getMegaVertexShader();
 	VkShaderModule			getMegaPixelShader(bool cube, bool specular);
-	/// Water pixel stage, one variant per (calculated reflectivity, colour
-	/// map, planar reflection UVs).
+	/// Water pixel stage, one variant per (calculated reflectivity, colour map).
 	VkShaderModule			getWaterPixelShader(bool calcReflectivity, bool diffuse);
 	bool					canUseMegaPath(bool &cube);
 	void					fillMegaPipelineKey(CPipelineKey &key);
@@ -1431,9 +1414,9 @@ private:
 
 	// --- Cached Vulkan render objects ---
 	std::map<CPipelineKey, CPipelineVulkan>	_PipelineCache;
-	/// Driver-side pipeline cache, kept in memory for the process and saved to
-	/// disk so a later run does not have to compile the same pipelines again.
-	/// NLVK_PIPELINE_CACHE=0 disables the disk file (memory cache stays).
+	/// Driver-side pipeline cache, kept in memory for the process. Disk
+	/// persistence is opt-in: NLVK_PIPELINE_CACHE=1 loads and saves it. The
+	/// memory cache stays either way.
 	VkPipelineCache			_VkPipelineCache;
 	std::string				_PipelineCachePath;
 	bool					createPipelineCache();
@@ -1618,11 +1601,12 @@ private:
 	// fence, which is what makes it safe to reuse.
 	VkCommandBuffer			_UploadCommandBuffers[2];
 	bool					_UploadRecording;
+	bool					_UploadEndFailed;
 	/// Copies recorded in the current command buffer (0 = nothing to submit).
 	uint32					_UploadCopyCount;
 	/// Mip levels one copy command can span (16 covers any texture the engine
 	/// can produce: 2^16 texels are not representable anyway).
-	static const uint		MaxTextureCopyRegions = 32;
+	static constexpr uint	MaxTextureCopyRegions = 32;
 	/// One image copy: layout transitions around a vkCmdCopyBufferToImage, or a
 	/// layout-only transition when RegionCount is 0.
 	struct STextureCopy

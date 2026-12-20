@@ -24,7 +24,7 @@
  *   binding 1 NlLightTable   (shared light table, once per frame)
  *   binding 2 NlModel        (per draw: matrices, light indices, controls)
  *   binding 3 NlMaterial     (per material: colours, texenv, tex matrices)
- *   binding 4-6              user VP/PP/skeleton UBOs (unused for now)
+ *   binding 4-6              user VP/PP/skeleton UBOs
  *   binding 8-15             sampler0-7
  */
 
@@ -542,7 +542,7 @@ void CDriverVulkan::stageMegaObjectUBO(CVertexBuffer &vb, CObjectUBOData &data)
 	// Same rule as the GL3 driver's drawLightAttenuationInFactors(): the
 	// dynamic LightMap light is an entry with the attenuation it is lit with.
 	data.attenuationInFactors = (_LightTableMode && _LightTableAttenuationInFactors
-		&& !(_LightMapDynamicLightEnabled && isLightMapDraw())) ? 1 : 0;
+		&& !isLightMapDraw()) ? 1 : 0;
 
 	// Matrices
 	CMatrix mvp = _GLProjMat * _ChangeBasis * _ModelViewMatrix;
@@ -1023,13 +1023,6 @@ bool CDriverVulkan::bindMegaDescriptors(VkCommandBuffer cmd, CVertexBuffer &vb)
 		waterData.bump0ScaleBias[1] = -factor0;
 		waterData.bump1ScaleBias[0] = 2.f * factor1;
 		waterData.bump1ScaleBias[1] = -factor1;
-		// Same mapping the water vertex program uses for o[TEX2]:
-		// -normalize(toObs) * 0.5 + 0.5. Constant in the engine
-		// (setupMaterialNVertexShader sets c[10] to (0.5, 0.5, 0, 1)).
-		waterData.reflectParams[0] = 0.5f;
-		waterData.reflectParams[1] = 0.5f;
-		waterData.reflectParams[2] = 0.0f;
-		waterData.reflectParams[3] = 1.0f;
 		const uint32 waterOffset = allocUniformBlock(&waterData, sizeof(waterData));
 		if (waterOffset == 0xFFFFFFFF)
 			return false;

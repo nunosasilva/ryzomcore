@@ -326,11 +326,7 @@ ELSE()
     ENDIF()
 
     IF(WITH_DRIVER_VULKAN)
-      IF(WIN32)
-        TARGET_LINK_LIBRARIES(${name} nel_drv_vulkan_win)
-      ELSE()
-        TARGET_LINK_LIBRARIES(${name} nel_drv_vulkan)
-      ENDIF()
+      TARGET_LINK_LIBRARIES(${name} nel_drv_vulkan)
     ENDIF()
 
     IF(WITH_DRIVER_OPENGLES)

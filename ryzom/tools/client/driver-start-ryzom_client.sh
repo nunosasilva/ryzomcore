@@ -16,8 +16,9 @@
 #
 # All parameters are KEY=VALUE, given as arguments or in the environment:
 #
-#   DRIVER=Auto|OpenGL|OpenGL3|Vulkan|DirectX
+#   DRIVER=Auto|OpenGL|OpenGL3|Vulkan|Direct3D|DirectX
 #                          Rewrite Driver3D in client.cfg (both occurrences).
+#                          DirectX is accepted as an alias for Direct3D.
 #                          Empty or "keep" leaves the file untouched.
 #   SCREEN=gamescope|gamescope-headless|xvfb|none
 #                          Virtual screen to run in (default: gamescope).
@@ -137,9 +138,10 @@ LOG=$(readlink -m "$LOG")
 # ---------------------------------------------------------------------------
 
 if [ -n "$DRIVER" ] && [ "$DRIVER" != keep ]; then
-	case "$DRIVER" in Auto|OpenGL|OpenGL3|Vulkan|DirectX) ;; *)
-		die "DRIVER must be Auto, OpenGL, OpenGL3, Vulkan or DirectX" ;;
+	case "$DRIVER" in Auto|OpenGL|OpenGL3|Vulkan|Direct3D|DirectX) ;; *)
+		die "DRIVER must be Auto, OpenGL, OpenGL3, Vulkan, Direct3D (or DirectX)" ;;
 	esac
+	[ "$DRIVER" = DirectX ] && DRIVER=Direct3D
 	[ -f client.cfg ] || die "client.cfg not found in $PWD"
 	[ -f client.cfg.harness-backup ] || cp -p client.cfg client.cfg.harness-backup
 	sed -i -E "s|^([[:space:]]*Driver3D[[:space:]]*=[[:space:]]*\")[^\"]*(\";)|\1${DRIVER}\2|" client.cfg

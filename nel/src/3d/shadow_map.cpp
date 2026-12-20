@@ -133,10 +133,9 @@ void			CShadowMap::buildCasterCameraMatrix(const CVector &lightDir, const CMatri
 	CAABBox		bbLocal;
 	bbLocal= CAABBox::transformAABBox(cameraMatrix.inverted() * localPosMatrix, bbShape);
 
-	// Enlarge by 4 pixels on each side (the +8 margin) so the blurred
-	// silhouette and the projection do not touch the cell border.
+	// Enlarge for 1 pixel left and right.
 	float	scaleSize= (float)getTextureSize();
-	scaleSize= (scaleSize+8)/scaleSize;
+	scaleSize= (scaleSize+2)/scaleSize;
 	CVector		hs= bbLocal.getHalfSize();
 	hs.x*= scaleSize;
 	hs.z*= scaleSize;

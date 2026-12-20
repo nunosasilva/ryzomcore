@@ -48,10 +48,41 @@ static int ignoreXErrorNoExit(Display *, XErrorEvent *)
 	return 0;
 }
 
+static bool isWindowStateHidden(Display *dpy, Window win, Atom stateAtom, Atom hiddenAtom)
+{
+	Atom type_return = 0;
+	int format_return = 0;
+	unsigned long nitems_return = 0;
+	unsigned long bytes_after_return = 0;
+	unsigned char *data = nullptr;
+	XErrorHandler oldHandler = XSetErrorHandler(ignoreXErrorNoExit);
+	const int status = XGetWindowProperty(dpy, win, stateAtom, 0, 1024, False, XA_ATOM,
+		&type_return, &format_return, &nitems_return, &bytes_after_return, &data);
+	XSync(dpy, False);
+	XSetErrorHandler(oldHandler);
+	bool hidden = false;
+	if (status == Success && type_return == XA_ATOM && format_return == 32 && data)
+	{
+		const Atom *states = (const Atom *)data;
+		for (unsigned long i = 0; i < nitems_return; ++i)
+		{
+			if (states[i] == hiddenAtom)
+			{
+				hidden = true;
+				break;
+			}
+		}
+	}
+	if (data)
+		XFree(data);
+	return hidden;
+}
+
 namespace NLMISC {
 
 CVulkanEventEmitter::CVulkanEventEmitter ():_dpy(nullptr)
     , _win(0), _driver(nullptr)
+    , _WmStateAtom(0), _WmStateHiddenAtom(0), _WindowMinimized(false)
 {
 	_im = nullptr;
 	_ic = nullptr;
@@ -69,7 +100,11 @@ void CVulkanEventEmitter::init(Display *dpy, Window win, NL3D::IDriver *driver)
 	_win = win;
 	_driver = driver;
 
-	XSelectInput (_dpy, _win, KeyPressMask|KeyReleaseMask|ButtonPressMask|ButtonReleaseMask|PointerMotionMask|StructureNotifyMask|ExposureMask|EnterWindowMask|LeaveWindowMask|FocusChangeMask);
+	XSelectInput (_dpy, _win, KeyPressMask|KeyReleaseMask|ButtonPressMask|ButtonReleaseMask|PointerMotionMask|StructureNotifyMask|ExposureMask|EnterWindowMask|LeaveWindowMask|FocusChangeMask|PropertyChangeMask);
+	_WmStateAtom = XInternAtom(dpy, "_NET_WM_STATE", False);
+	_WmStateHiddenAtom = XInternAtom(dpy, "_NET_WM_STATE_HIDDEN", False);
+	_WindowMinimized = (_WmStateAtom && _WmStateHiddenAtom)
+		? isWindowStateHidden(_dpy, _win, _WmStateAtom, _WmStateHiddenAtom) : false;
 
 	// define Atoms used by clipboard
 	XA_CLIPBOARD = XInternAtom(dpy, "CLIPBOARD", False);
@@ -146,6 +181,10 @@ void CVulkanEventEmitter::submitEvents(CEventServer & server, bool allWindows)
 		XNextEvent(_dpy, &Event);
 		if (allWindows || Event.xany.window == _win)
 		{
+			if (Event.type == PropertyNotify && Event.xproperty.window == _win
+				&& Event.xproperty.atom == _WmStateAtom)
+				_WindowMinimized = (_WmStateHiddenAtom != 0)
+					? isWindowStateHidden(_dpy, _win, _WmStateAtom, _WmStateHiddenAtom) : false;
 			// nlinfo("event: %d", Event.type);
 			if (_driver)
 			{
@@ -810,6 +849,8 @@ bool CVulkanEventEmitter::processMessage (XEvent &event, CEventServer *server)
 #endif
 		server->postEvent (new CEventSetFocus (false, this));
 		// server->postEvent(new CEventActivate(false, this));
+		break;
+	case PropertyNotify:
 		break;
 	case KeymapNotify:
 		break;

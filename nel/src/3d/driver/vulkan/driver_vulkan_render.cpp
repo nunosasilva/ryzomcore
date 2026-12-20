@@ -18,9 +18,9 @@
  * Rendering for the Vulkan driver: vertex/index buffers, pipeline cache,
  * materials, draw calls and the uniform upload.
  *
- * This first implementation targets the state that the 2D UI and the simple
- * world materials use. The shader is intentionally small and explicit; the
- * GL3 mega shaders will replace it once the draw path is proven.
+ * The simple shader path handles the 2D UI and draws the mega path does not
+ * support; the mega shaders (driver_vulkan_mega*.cpp) handle the main world
+ * materials, water and user programs.
  */
 
 #include "stdvulkan.h"
@@ -3234,7 +3234,10 @@ void CDriverVulkan::setLights(const sint16 *tableIndices, const uint8 *factors, 
 	_NumPerPixelLights = std::min(numPerPixelLights, _LightCount);
 	for (uint i = 0; i < _LightCount; ++i)
 	{
-		_LightIndices[i] = tableIndices[i];
+		const sint16 index = tableIndices[i];
+		if (index < 0 || (uint)index >= _LightTableSize || (uint)index >= 128)
+			continue;
+		_LightIndices[i] = index;
 		_LightFactors[i] = factors[i];
 	}
 	_ObjectAmbient = ambient;
@@ -3292,7 +3295,7 @@ CMatrix CDriverVulkan::getViewMatrix() const
 }
 
 // ---------------------------------------------------------------------------
-// User clip planes (water reflection passes, item 6)
+// User clip planes (water reflection passes)
 // ---------------------------------------------------------------------------
 
 sint32 CDriverVulkan::clipPlaneMask() const

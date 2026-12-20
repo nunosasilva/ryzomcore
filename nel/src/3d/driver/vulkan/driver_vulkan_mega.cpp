@@ -29,8 +29,7 @@
  *   - VertexFormat: All 16 in attributes declared; nlVertexFormat guards use.
  *   - Lighting on/off: uniform, skips the whole light block.
  *   - LightMode[8]: from the light table UBO (directional/point/spot).
- *   - TexGenMode[4]: from the object UBO; the Vulkan driver does not enable
- *     texgen yet, so stages stay on the attribute passthrough path.
+ *   - TexGenMode[4]: from the object UBO (object/eye linear, sphere, reflection).
  *   - Shader type, alpha test, texenv, fog mode, texture active mask: uniforms.
  *
  * Differences from the GL3 generator:
@@ -1107,19 +1106,16 @@ void watervkPPGenerate(std::string &result, bool calcReflectivity, bool diffuse)
 	ss << "layout(std140, set = 0, binding = " << NL_VK_MEGA_BINDING_USER_PIXEL_PROGRAM << ") uniform NlWater {" << std::endl;
 	ss << "    vec4 bump0ScaleBias;" << std::endl;
 	ss << "    vec4 bump1ScaleBias;" << std::endl;
-	ss << "    vec4 reflectParams;" << std::endl;
 	ss << "};" << std::endl;
 	ss << std::endl;
 
-	// Same fog as the mega pixel program (linear / exp / exp2).
+	// Same fog as the upstream GL3 water pixel program: linear only, with the
+	// degenerate-denominator guard (exp/exp2 fog are not supported there).
 	ss << "vec4 applyFog(vec4 col) {" << std::endl;
 	ss << "  float z = abs(ecPos.y / ecPos.w);" << std::endl;
-	ss << "  float fogFactor;" << std::endl;
-	ss << "  if (nlFogMode == 1) fogFactor = clamp(exp(-fogDensity * z), 0.0, 1.0);" << std::endl;
-	ss << "  else if (nlFogMode == 2) fogFactor = clamp(exp(-fogDensity * fogDensity * z * z), 0.0, 1.0);" << std::endl;
-	ss << "  else fogFactor = clamp((fogParams.t - z) / (fogParams.t - fogParams.s), 0.0, 1.0);" << std::endl;
-	ss << "  vec4 fColor = mix(fogColor, col, fogFactor);" << std::endl;
-	ss << "  fColor.a = col.a;" << std::endl;
+	ss << "  float fogDenom = fogParams.t - fogParams.s;" << std::endl;
+	ss << "  float fogFactor = fogDenom > 0.0 ? clamp((fogParams.t - z) / fogDenom, 0.0, 1.0) : 1.0;" << std::endl;
+	ss << "  vec4 fColor = vec4(mix(fogColor.rgb, col.rgb, fogFactor), col.a);" << std::endl;
 	ss << "  return fColor;" << std::endl;
 	ss << "}" << std::endl;
 	ss << std::endl;

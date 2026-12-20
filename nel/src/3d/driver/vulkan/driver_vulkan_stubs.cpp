@@ -4,6 +4,8 @@
 #include "stdvulkan.h"
 #include "driver_vulkan.h"
 
+#include <algorithm>
+
 using namespace NLMISC;
 using namespace NL3D;
 
@@ -45,12 +47,22 @@ bool CDriverVulkan::setMonitorColorProperties(const CMonitorColorProperties &pro
 
 bool CDriverVulkan::copyTextToClipboard(const std::string &text)
 {
+#if defined(NL_OS_UNIX) && !defined(NL_OS_MAC)
+	return _EventEmitter.copyTextToClipboard(text);
+#else
+	(void)text;
 	return false;
+#endif
 }
 
 bool CDriverVulkan::pasteTextFromClipboard(std::string &text)
 {
+#if defined(NL_OS_UNIX) && !defined(NL_OS_MAC)
+	return _EventEmitter.pasteTextFromClipboard(text);
+#else
+	(void)text;
 	return false;
+#endif
 }
 
 uint8 CDriverVulkan::getBitPerPixel()

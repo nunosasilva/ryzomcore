@@ -76,6 +76,8 @@ public:
 
 	void createIM();
 	void closeIM();
+	/// What the window manager states in _NET_WM_STATE (updated by PropertyNotify).
+	bool isWindowMinimized() const { return _WindowMinimized; }
 
 private:
 
@@ -106,6 +108,9 @@ private:
 	XIM						_im;
 	XIC						_ic;
 	NL3D::IDriver*			_driver;
+	Atom					_WmStateAtom;
+	Atom					_WmStateHiddenAtom;
+	bool					_WindowMinimized;
 	CUnixEventServer		_InternalServer;
 	std::string				_CopiedString;
 	bool					_SelectionOwned;

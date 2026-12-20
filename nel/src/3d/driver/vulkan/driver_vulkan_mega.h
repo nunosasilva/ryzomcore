@@ -96,7 +96,7 @@ struct CLightTableUBOEntry
 nlctassert(sizeof(CLightTableUBOEntry) == 96);
 
 // ***************************************************************************
-// Per-Object UBO data layout (std140, 320 bytes, matches GLSL NlModel block)
+// Per-Object UBO data layout (std140, 336 bytes, matches GLSL NlModel block)
 struct CObjectUBOData
 {
 	float modelViewProjection[16]; // 64
@@ -147,18 +147,15 @@ struct CMaterialUBOData
 nlctassert(sizeof(CMaterialUBOData) == 480);
 
 // ***************************************************************************
-// Water pixel program parameters (std140, 48 bytes, matches GLSL NlWater).
+// Water pixel program parameters (std140, 32 bytes, matches GLSL NlWater).
 // The bump maps are stored as normal maps: the shader expands them with
 // scale * texel + bias, the same normalisation the GL3 water shader uses.
-// reflectParams is (scaleReflectedRay, bias, 0, 1): the water VP maps the
-// reflected ray to [0,1] with -ray * scale + bias.
 struct CWaterUBOData
 {
 	float bump0ScaleBias[4];  // 16 (2 * factor, -factor, 0, 0)
 	float bump1ScaleBias[4];  // 16
-	float reflectParams[4];   // 16 (0.5, 0.5, 0, 1)
 };
-nlctassert(sizeof(CWaterUBOData) == 48);
+nlctassert(sizeof(CWaterUBOData) == 32);
 
 // GLSL headers prepended to the generated mega programs.
 std::string buildVulkanLightTableHeader(sint maxLights);

@@ -417,42 +417,11 @@ bool	CTextureFar::endPatchULTouch() const
 // Generate the texture. See ITexture::doGenerate().
 void CTextureFar::doGenerate (bool async)
 {
-	// Resize only when the atlas does not have its size yet. A partial update
-	// (the normal case: _ListInvalidRect holds the patch rects touched since
-	// the last generate) rebuilds only those rectangles, so reallocating here
-	// would leave every other patch in whatever memory the allocator returns.
-	// The Vulkan driver used to re-upload the whole bitmap on each update and
-	// that showed as rainbow/garbage patches at distance until relog.
-	//
-	// A released bitmap (GL drivers call release() after upload) keeps its
-	// dimensions but frees the pixels; a partial allocation can also leave
-	// the dimensions set. Check the pixel array itself, and rebuild every
-	// patch when the storage is new: the rectangles in _ListInvalidRect are
-	// not enough to fill a freshly allocated atlas.
-	bool reallocated = false;
-	if (getWidth() != NL_FAR_TEXTURE_EDGE_SIZE ||
-		getHeight() != NL_FAR_TEXTURE_EDGE_SIZE ||
-		getPixels().size() != NL_FAR_TEXTURE_EDGE_SIZE * NL_FAR_TEXTURE_EDGE_SIZE * sizeof(CRGBA))
-	{
-		CBitmap::resize (NL_FAR_TEXTURE_EDGE_SIZE, NL_FAR_TEXTURE_EDGE_SIZE, RGBA, false);
-		reallocated = true;
-	}
+	// Resize. But don't need to fill with 0!!
+	CBitmap::resize (NL_FAR_TEXTURE_EDGE_SIZE, NL_FAR_TEXTURE_EDGE_SIZE, RGBA, false);
 
-	if (reallocated)
-	{
-		// The whole atlas is new (or was released): rebuild every patch, not
-		// only the invalid rectangles. Otherwise the untouched patches keep
-		// uninitialised heap bytes, and the bilinear edge of each patch
-		// samples the uninitialised texel next to it.
-		TPosToPatchMap::iterator itPosToPid = _PosToPatchMap.begin();
-		while (itPosToPid != _PosToPatchMap.end())
-		{
-			rebuildPatch (itPosToPid->first, itPosToPid->second);
-			++itPosToPid;
-		}
-	}
 	// Rectangle invalidate ?
-	else if (_ListInvalidRect.begin()!=_ListInvalidRect.end())
+	if (_ListInvalidRect.begin()!=_ListInvalidRect.end())
 	{
 		// Yes, rebuild only those rectangles.
 

@@ -27,8 +27,6 @@
 #include "nel/3d/dru.h"
 #include "nel/3d/texture_mem.h"
 #include "nel/3d/visual_collision_manager.h"
-
-#include <cstdlib>
 #include "nel/misc/hierarchical_timer.h"
 #include "nel/misc/fast_floor.h"
 
@@ -320,14 +318,6 @@ void			CShadowMapManager::renderGenerate(CScene *scene)
 
 	uint	numSC= (uint)_GenerateShadowCasters.size();
 	uint	baseSC= 0;
-
-	// Vulkan copies a cell straight out of the blur atlas that is still
-	// bound. The old per-caster path below binds the destination map and
-	// draws a copy quad, which ends and resumes the main pass once per caster
-	// (and, now that the passes STORE depth, writes the whole window depth
-	// back each time). GL2/GL3 keep the quad path.
-	const bool	directCopy= driverForShadowGeneration->supportsDirectTargetCopy();
-
 	while(numSC>0)
 	{
 		uint	numPassSC= min(maxSCPerPass, numSC);
@@ -414,16 +404,6 @@ void			CShadowMapManager::renderGenerate(CScene *scene)
 			blurTarget = (i+1)&1;
 			const uint blurSource = i&1;
 			driverForShadowGeneration->setRenderTarget (_BlurTexture[blurTarget], 0, 0, numTotalCol*baseTextureSize, numTotalLine*baseTextureSize);
-			// Some drivers (Vulkan) install the sub-rect passed to
-			// setRenderTarget() as the viewport; GL keeps the caller's. The
-			// blur quads and fillBlackBorder() are in full-atlas coordinates,
-			// so a sub-rect viewport would shrink the cell on every blur pass
-			// (the mini-shadow bug). Restore the full-screen viewport.
-			// NLVK_NO_SHADOW_BLUR_VIEWPORT_FIX=1 reproduces the old behaviour
-			// for the A/B that diagnosed this.
-			static const bool blurViewportFixDisabled = getenv("NLVK_NO_SHADOW_BLUR_VIEWPORT_FIX") != NULL;
-			if (!blurViewportFixDisabled)
-				driverForShadowGeneration->setupViewport(vp);
 
 			// blur
 			applyFakeGaussianBlur(driverForShadowGeneration, numPassSC, numTextW, numTextH, baseTextureSize, blurSource);
@@ -451,13 +431,10 @@ void			CShadowMapManager::renderGenerate(CScene *scene)
 				{
 					uint	bts= baseTextureSize;
 
-					bool	cellCopied= false;
-					if(directCopy)
-						cellCopied= driverForShadowGeneration->copyTargetToTexture (text, 0, 0, textX*bts, textY*bts, bts, bts);
-
-					if(!cellCopied)
+					// todo hulud : Try the temporary buffer trick (openGL)
+					//if (!driverForShadowGeneration->copyTargetToTexture (text, 0, 0, textX*bts, textY*bts, bts, bts))
 					{
-						// Copy the texture through a temporary render target.
+						// Copy the texture
 						driverForShadowGeneration->setRenderTarget (text, 0, 0, bts, bts);
 						driverForShadowGeneration->clear2D (CRGBA(0,0,0,0));
 
@@ -1088,7 +1065,7 @@ struct	CShadowMapSort
 void			CShadowMapManager::selectShadowMapsToGenerate(CScene *scene)
 {
 	// TODO: Scene option.
-	const uint		maxPerFrame= 24;
+	const uint		maxPerFrame= 8;
 	const float		minCamDist= 10;
 	const CVector	&camPos= scene->getRenderTrav().CamPos;
 	uint			i;
