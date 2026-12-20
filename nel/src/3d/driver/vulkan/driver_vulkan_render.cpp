@@ -1945,8 +1945,13 @@ void CDriverVulkan::updateMaterialState(CMaterial &mat)
 	// result comes from the textures (and the lightmaps for LightMap).
 	if (_MaterialShader == CMaterial::LightMap || _MaterialShader == CMaterial::Specular)
 		_MaterialColor = CRGBA(255, 255, 255, _MaterialColor.A);
+	// getTexEnvMode() is only valid for Normal and UserColor shaders; the
+	// other material classes use the default TexEnv, as upstream GL3 does.
+	const bool texEnvShader = _MaterialShader == CMaterial::Normal || _MaterialShader == CMaterial::UserColor;
+	CMaterial::CTexEnv defaultTexEnv;
+	defaultTexEnv.setDefault();
 	for (uint stage = 0; stage < 4; ++stage)
-		_TexEnv[stage] = mat.getTexEnvMode(stage);
+		_TexEnv[stage] = texEnvShader ? mat.getTexEnvMode(stage) : defaultTexEnv.EnvPacked;
 	_CurrentMaterial = &mat;
 
 	// The water pixel program reads the bump maps' normalisation factors and
@@ -2298,12 +2303,16 @@ bool CDriverVulkan::commitPushConstants(const CPipelineKey &key, VkCommandBuffer
 		flags |= 64;
 	u.Flags = flags;
 
+	const bool texEnvShader = _MaterialShader == CMaterial::Normal || _MaterialShader == CMaterial::UserColor;
+	CMaterial::CTexEnv defaultTexEnv;
+	defaultTexEnv.setDefault();
 	for (uint stage = 0; stage < 4; ++stage)
 	{
 		u.TexEnv[stage] = _TexEnv[stage];
 		if (_CurrentMaterial)
 		{
-			const CRGBA &constant = _CurrentMaterial->_TexEnvs[stage].ConstantColor;
+			const CRGBA &constant = texEnvShader
+				? _CurrentMaterial->_TexEnvs[stage].ConstantColor : defaultTexEnv.ConstantColor;
 			u.TexEnvConstant[stage][0] = constant.R / 255.f;
 			u.TexEnvConstant[stage][1] = constant.G / 255.f;
 			u.TexEnvConstant[stage][2] = constant.B / 255.f;

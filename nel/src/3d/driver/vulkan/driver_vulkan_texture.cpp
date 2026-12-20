@@ -1005,9 +1005,10 @@ static bool texDbgEnabled(const std::string &name)
 static void texDbgName(ITexture &tex, std::string &out)
 {
 	out.clear();
-	// CTextureFile's share name is the file name; other textures fall back to
-	// the class name so the log is still usable.
-	out = toLowerAscii(tex.getShareName());
+	// Only shared textures have a getShareName() contract; CTextureMem and
+	// other unshared classes assert when it is called without sharing.
+	if (tex.supportSharing())
+		out = toLowerAscii(tex.getShareName());
 	if (out.empty())
 		out = "<unshared>";
 }

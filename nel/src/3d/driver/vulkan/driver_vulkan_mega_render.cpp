@@ -743,10 +743,24 @@ void CDriverVulkan::stageMegaMaterialUBO(CMaterial &mat, CMaterialUBOData &data)
 	}
 	data.nlTextureActive = (sint32)textureActive;
 
+	// getTexEnvMode() asserts that the material is a Normal/UserColor shader;
+	// Specular, LightMap and Water materials get the default TexEnv and
+	// identity texture matrices, matching the upstream GL3 material setup.
+	const bool texEnvShader = mat.getShader() == CMaterial::Normal || mat.getShader() == CMaterial::UserColor;
+	CMaterial::CTexEnv defaultTexEnv;
+	defaultTexEnv.setDefault();
 	for (uint stage = 0; stage < IDRV_MAT_MAXTEXTURES; ++stage)
 	{
-		data.nlTexEnvMode[stage] = mat.getTexEnvMode(stage);
-		convColor(mat._TexEnvs[stage].ConstantColor, data.constant[stage]);
+		if (texEnvShader)
+		{
+			data.nlTexEnvMode[stage] = mat.getTexEnvMode(stage);
+			convColor(mat._TexEnvs[stage].ConstantColor, data.constant[stage]);
+		}
+		else
+		{
+			data.nlTexEnvMode[stage] = defaultTexEnv.EnvPacked;
+			convColor(defaultTexEnv.ConstantColor, data.constant[stage]);
+		}
 	}
 
 	// constant[4-7] hold the EMBM matrices; this driver does not stage EMBM.
@@ -754,7 +768,7 @@ void CDriverVulkan::stageMegaMaterialUBO(CMaterial &mat, CMaterialUBOData &data)
 		memset(data.constant[stage], 0, 4 * sizeof(float));
 
 	// Texture matrices (identity unless the material uses a user matrix)
-	const uint texMatMask = (mat.getFlags() & IDRV_MAT_USER_TEX_MAT_ALL) >> IDRV_MAT_USER_TEX_FIRST_BIT;
+	const uint texMatMask = texEnvShader ? ((mat.getFlags() & IDRV_MAT_USER_TEX_MAT_ALL) >> IDRV_MAT_USER_TEX_FIRST_BIT) : 0;
 	for (uint stage = 0; stage < IDRV_MAT_MAXTEXTURES; ++stage)
 	{
 		if (texMatMask & (1 << stage))
