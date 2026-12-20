@@ -19,8 +19,6 @@
 
 #include "nel/misc/thread.h"
 #include "nel/misc/singleton.h"
-#include "game_share/http_client.h"
-
 
 namespace NLMISC
 {
@@ -38,7 +36,7 @@ public:
 public:
 	// if async is not null the return of the sendMsg will be in *async then *AsyncSent will be passed to true;
 	// You add to check via pulling if data have been send (maximum time 1 second)
-	CLoginStep(uint step = 0, const std::string &postString = "", std::string* asyncRet = 0, bool* asyncSent=0)
+	CLoginStep(uint step = 0, const std::string &postString = "", std::string* asyncRet = nullptr, bool* asyncSent=nullptr)
 		: Step(step), PostString(postString), AsyncRet(asyncRet), AsyncSent(asyncSent) {}
 };
 
@@ -57,7 +55,7 @@ class CLoginProgressPostThread : public NLMISC::CSingleton<CLoginProgressPostThr
 {
 public:
 	CLoginProgressPostThread();
-	~CLoginProgressPostThread();
+	~CLoginProgressPostThread() NL_OVERRIDE;
 	void init(const std::string &startupHost,
 			  const std::string &startupPage);
 	// Init from a config file (Using the InstallStatsUrl variable)

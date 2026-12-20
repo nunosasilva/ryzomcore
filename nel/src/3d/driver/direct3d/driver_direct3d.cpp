@@ -3,7 +3,7 @@
 //
 // This source file has been modified by the following contributors:
 // Copyright (C) 2010  Robert TIMM (rti) <mail@rtti.de>
-// Copyright (C) 2013-2020  Jan BOON (Kaetemi) <jan.boon@kaetemi.be>
+// Copyright (C) 2013-2022  Jan BOON (Kaetemi) <jan.boon@kaetemi.be>
 // Copyright (C) 2014  Matthew LAGOE (Botanic) <cyberempires@gmail.com>
 //
 // This program is free software: you can redistribute it and/or modify
@@ -31,6 +31,7 @@
 #include "nel/3d/index_buffer.h"
 #include "nel/misc/rect.h"
 #include "nel/misc/dynloadlib.h"
+#include "nel/misc/report.h"
 #include "nel/3d/viewport.h"
 #include "nel/3d/scissor.h"
 #include "nel/3d/u_driver.h"
@@ -165,11 +166,19 @@ __declspec(dllexport) uint32 NL3D_interfaceVersion ()
 CDriverD3D::CDriverD3D()
 {
 	_SwapBufferCounter = 0;
+	_MaxFrameLatency = 3;
 	_CurrentOcclusionQuery = NULL;
 	_D3D = NULL;
 	_HWnd = NULL;
 	_DeviceInterface = NULL;
 	_DestroyWindow = false;
+	m_Diagnostics = 0;
+	m_LastEffectNotCreated = false;
+	m_InternalEffectNotCreated = false;
+	m_InternalEffectNoTechniqueWithoutPixelShader = false;
+	m_LastEffectNoTechniqueWithoutPixelShader = false;
+	m_AbsentEffectWarned = 0;
+	m_QuietEffectErrors = false;
 	_CurrentMode.Width = 640;
 	_CurrentMode.Height = 480;
 	_WindowX = 0;
@@ -194,7 +203,13 @@ CDriverD3D::CDriverD3D()
 	_CurrentMaterial = NULL;
 	_CurrentMaterialInfo = NULL;
 	_CurrentShader = NULL;
+	// (as the blend color of OpenGL starts)
+	_BlendConstantAlphaSupported = false;
+	_BlendConstantColor = CRGBA(0, 0, 0, 0);
 	_BackBuffer = NULL;
+	m_ZeroAreaRenderTargetReported = false;
+	m_MinimizedPictureMode = false;
+	m_MinimizedPictureUnreadableReported = false;
 	_Maximized = false;
 	_HandlePossibleSizeChangeNextSize = false;
 	_WindowFocus = true;
@@ -229,7 +244,8 @@ CDriverD3D::CDriverD3D()
 #endif // NL_DISABLE_HARDWARE_PIXEL_SHADER
 
 	// Compute the Flag which say if one texture has been changed in CMaterial.
-	_MaterialAllTextureTouchedFlag= 0;
+	// Also include TEXMAT — legacy driver polls tex matrices every frame, so ignore the touch flag.
+	_MaterialAllTextureTouchedFlag= IDRV_TOUCHED_TEXMAT;
 	uint i;
 	for(i=0; i < IDRV_MAT_MAXTEXTURES; i++)
 	{
@@ -246,10 +262,24 @@ CDriverD3D::CDriverD3D()
 		nlwarning ("Can't create the direct 3d 9 object.");
 
 #ifdef NL_OS_WINDOWS
-		sint val = MessageBoxA(NULL, "Your DirectX version is too old. You need to install the latest one.\r\n\r\nPressing OK will quit the game and automatically open your browser to download the latest version of DirectX.\r\nPress Cancel will just quit the game.\r\n", "Mtp Target Error", MB_OKCANCEL);
-		if(val == IDOK)
+		// No box nor browser for a program whose windows must not show on the desktop shown: setWindowActivation()
+		// tells the driver so once it has a window, and before that the sign is the crash report tool that the
+		// program switched off (setReportToolEnabled, kept in the environment for all the modules of the process).
+		if (!isReportToolEnabled())
 		{
-			openURL("http://www.microsoft.com/downloads/details.aspx?FamilyID=4b1f5d0c-5e44-4864-93cd-464ef59da050");
+			nlwarning("The DirectX of this system is too old, or missing: the program quits without its message box, as its windows must not show on the desktop shown");
+		}
+		else
+		{
+			sint val = MessageBoxA(NULL,
+			    "Your DirectX version is too old. You need to install the latest one.\r\n\r\n"
+			    "Pressing OK will quit the game and automatically open your browser to download the latest version of DirectX.\r\n"
+			    "Press Cancel will just quit the game.\r\n",
+			    "NeL Error", MB_OKCANCEL);
+			if (val == IDOK)
+			{
+				openURL("https://www.microsoft.com/en-us/download/details.aspx?id=35");
+			}
 		}
 #endif
 		exit(EXIT_FAILURE);
@@ -260,6 +290,8 @@ CDriverD3D::CDriverD3D()
 	// default for lightmap
 	_LightMapDynamicLightDirty= false;
 	_LightMapDynamicLightEnabled= false;
+	_LightTableMode= false;
+	m_NbSetupLightCall = 0;
 	_CurrentMaterialSupportedShader= CMaterial::Normal;
 	// to avoid any problem if light0 never setuped, and ligthmap rendered
 	_UserLight0.setupDirectional(CRGBA::Black, CRGBA::White, CRGBA::White, CVector::K);
@@ -281,7 +313,15 @@ CDriverD3D::CDriverD3D()
 	_CurStencilOpZFail = D3DSTENCILOP_KEEP;
 	_CurStencilOpZPass = D3DSTENCILOP_KEEP;
 	_CurStencilWriteMask = std::numeric_limits<DWORD>::max();
+	_CurClipPlaneEnable = 0;
 
+	for (uint i = 0; i < MaxClipPlane; ++i)
+		_ClipPlaneWorld[i][0] = _ClipPlaneWorld[i][1] = _ClipPlaneWorld[i][2] = _ClipPlaneWorld[i][3] = 0.f;
+	_ClipPlaneSetMask = 0;
+	_ClipPlaneDirty = false;
+	_ClipPlaneShaderMode = false;
+	_ClipPlaneViewProjId = 0;
+	_ViewProjId = 0;
 
 	for(uint k = 0; k < MaxTexture; ++k)
 	{
@@ -304,6 +344,8 @@ CDriverD3D::CDriverD3D()
 	_SceneBegun = false;
 	_MaxVertexIndex = 0;
 	_QuadIB = NULL;
+	m_IndexBufferCount = 0;
+	m_VertexBufferCount = 0;
 	_MaxNumPerStageConstantLighted = 0;
 	_MaxNumPerStageConstantUnlighted = 0;
 	D3DXMatrixIdentity(&_D3DMatrixIdentity);
@@ -326,6 +368,8 @@ CDriverD3D::CDriverD3D()
 	_FrustumPerspective= false;
 	_FogStart = 0;
 	_FogEnd = 1;
+	_FogMode = FogLinear;
+	_FogDensity = 1.f;
 
 	_SumTextureMemoryUsed = false;
 
@@ -363,6 +407,9 @@ CDriverD3D::~CDriverD3D()
 void CDriverD3D::resetRenderVariables()
 {
 	H_AUTO_D3D(CDriver3D_resetRenderVariables);
+
+	// Device reset drops SetClipPlane state — force re-upload
+	_ClipPlaneDirty = true;
 
 	uint i;
 	for (i=0; i<MaxRenderState; i++)
@@ -431,11 +478,15 @@ void CDriverD3D::resetRenderVariables()
 	touchRenderVariable (&(_IndexBufferCache));
 	touchRenderVariable (&(_VertexDeclCache));
 
+	// setLights() sets the lights up again
+	forgetLightTableSlots();
 	for (i=0; i<MaxLight; i++)
 	{
 		if (*(uintptr_t*)(&(_LightCache[i].Light)) != 0xcccccccc)
 		{
+			// a reset device has lost its lights: their settings and their enable states are given to it again
 			_LightCache[i].EnabledTouched = true;
+			_LightCache[i].SettingsTouched = true;
 			touchRenderVariable (&(_LightCache[i]));
 		}
 	}
@@ -496,9 +547,12 @@ void CDriverD3D::resetRenderVariables()
 
 // ***************************************************************************
 
-void CDriverD3D::initRenderVariables()
+bool CDriverD3D::initRenderVariables()
 {
 	H_AUTO_D3D(CDriver3D_initRenderVariables);
+	// The internal effects first: choosing their techniques writes the device directly (see validateShader), so it
+	// is done before the cache below starts, not knowing any state of the device
+	bool shadersOk = initInternalShaders();
 	uint i;
 	for (i=0; i<MaxRenderState; i++)
 	{
@@ -514,6 +568,8 @@ void CDriverD3D::initRenderVariables()
 			_TextureStateCache[i][j].StageID = i;
 			_TextureStateCache[i][j].StateID = (D3DTEXTURESTAGESTATETYPE)j;
 			_TextureStateCache[i][j].Value = 0xcccccccc;
+			// what a device made before this one had is not this device's state
+			_TextureStateCache[i][j].DeviceValue = 0xcccccccc;
 			_TextureStateCache[i][j].Modified = false;
 		}
 	}
@@ -554,10 +610,12 @@ void CDriverD3D::initRenderVariables()
 	_IndexBufferCache.IndexBuffer = NULL;
 	_VertexDeclCache.Modified = false;
 	_VertexDeclCache.Decl = NULL;
+	forgetLightTableSlots();
 	for (i=0; i<MaxLight; ++i)
 	{
 		_LightCache[i].LightIndex = uint8(i);
 		*(uintptr_t*)&(_LightCache[i].Light) = 0xcccccccc;
+		_LightCache[i].FollowsCamera = false;
 		_LightCache[i].Modified = false;
 	}
 	_VertexProgramCache.Modified = false;
@@ -604,14 +662,15 @@ void CDriverD3D::initRenderVariables()
 	_CurrentMaterialInfo = NULL;
 	_CurrentShader = NULL;
 
-	// Shaders
-	initInternalShaders();
-
 	// Fog default values
 	_FogStart = 0;
 	_FogEnd = 1;
+	_FogMode = FogLinear;
+	_FogDensity = 1.f;
 	setRenderState (D3DRS_FOGSTART, *((DWORD*) (&_FogStart)));
 	setRenderState (D3DRS_FOGEND, *((DWORD*) (&_FogEnd)));
+	setRenderState (D3DRS_FOGVERTEXMODE, D3DFOG_LINEAR);
+	setRenderState (D3DRS_FOGDENSITY, *((DWORD*) (&_FogDensity)));
 	setRenderState (D3DRS_FOGVERTEXMODE, D3DFOG_LINEAR);
 
 	// Alpha render states
@@ -629,6 +688,8 @@ void CDriverD3D::initRenderVariables()
 
 	// Flush caches
 	updateRenderVariablesInternal();
+
+	return shadersOk;
 }
 
 // ***************************************************************************
@@ -1071,6 +1132,66 @@ void CDriverD3D::updateRenderVariablesInternal()
 		}
 	}
 
+	// Upload user clip plane equations in the convention of the pipeline
+	// about to draw (fixed function vs vertex shader)
+	updateClipPlanes();
+}
+
+// ***************************************************************************
+
+void CDriverD3D::updateClipPlanes()
+{
+	H_AUTO_D3D(CDriverD3D_updateClipPlanes);
+
+	// D3D9 interprets SetClipPlane equations in WORLD space with the fixed
+	// function pipeline, but in CLIP space (applied to the vertex shader's
+	// output position) when a vertex shader is bound. Reupload the
+	// equations when they change, when the pipeline type changes, or (in
+	// shader mode) when the view/projection changes.
+	const bool shaderMode = _VertexProgramCache.VertexProgram != NULL;
+	if (!_ClipPlaneDirty && shaderMode == _ClipPlaneShaderMode
+		&& (!shaderMode || _ClipPlaneViewProjId == _ViewProjId))
+		return;
+
+	if (_ClipPlaneSetMask)
+	{
+		if (shaderMode)
+		{
+			// Transform the world-space equations to clip space. With the
+			// row vector convention v_clip = v_world * (View * Projection),
+			// the plane satisfying dot(p_clip, v_clip) == dot(p_world, v_world)
+			// is p_clip = inverse(View * Projection) * p_world (each
+			// component is a row of the inverse dotted with the world
+			// equation).
+			D3DXMATRIX viewProj, invViewProj;
+			D3DXMatrixMultiply (&viewProj,
+				&(_MatrixCache[remapMatrixIndex (D3DTS_VIEW)].Matrix),
+				&(_MatrixCache[remapMatrixIndex (D3DTS_PROJECTION)].Matrix));
+			D3DXMatrixInverse (&invViewProj, NULL, &viewProj);
+			for (uint i = 0; i < MaxClipPlane; ++i)
+			{
+				if (!(_ClipPlaneSetMask & (1 << i))) continue;
+				const float *pw = _ClipPlaneWorld[i];
+				float pc[4];
+				for (uint r = 0; r < 4; ++r)
+					pc[r] = invViewProj.m[r][0] * pw[0] + invViewProj.m[r][1] * pw[1]
+					      + invViewProj.m[r][2] * pw[2] + invViewProj.m[r][3] * pw[3];
+				_DeviceInterface->SetClipPlane (i, pc);
+			}
+		}
+		else
+		{
+			for (uint i = 0; i < MaxClipPlane; ++i)
+			{
+				if (!(_ClipPlaneSetMask & (1 << i))) continue;
+				_DeviceInterface->SetClipPlane (i, _ClipPlaneWorld[i]);
+			}
+		}
+	}
+
+	_ClipPlaneDirty = false;
+	_ClipPlaneShaderMode = shaderMode;
+	_ClipPlaneViewProjId = _ViewProjId;
 }
 
 
@@ -1080,6 +1201,17 @@ void CDriverD3D::updateRenderVariablesInternal()
 void D3DWndProc(CDriverD3D *driver, HWND hWnd, UINT message, WPARAM wParam, LPARAM lParam)
 {
 	H_AUTO_D3D(D3DWndProc);
+
+	// The pictures of the minimized window: the window declares that it supplies them when it is minimized, until
+	// it is restored, and the requests of the desktop compositor are recorded, for swapBuffers. The driver keeps
+	// the size the window had before it was minimized (see handlePossibleSizeChange).
+	// A fullscreen device is lost for as long as its window is minimized, and nothing is drawn with it: no picture
+	// can be supplied then. That minimize is not passed on, and the window keeps the pictures of the compositor
+	if (driver != NULL && hWnd == driver->_HWnd
+		&& !(driver->_FullScreen && message == WM_SIZE && wParam == SIZE_MINIMIZED))
+	{
+		driver->m_MinimizedPicture.processMessage(hWnd, message, wParam, lParam, driver->_CurrentMode.Width, driver->_CurrentMode.Height);
+	}
 
 	// Check this message in parents
 
@@ -1372,13 +1504,34 @@ bool CDriverD3D::setDisplay(nlWindow wnd, const GfxMode& mode, bool show, bool r
 	if (!mode.OffScreen)
 		NLMISC::INelContext::getInstance().setWindowedApplication(true);
 
+	// the report of the driver has this display as refused, unless the end of this function is reached
+	CDisplayReportScope reportScope(*this);
+
 	if (!_D3D)
+	{
+		nlwarning("3D: The driver has no Direct3D 9 object: the display cannot be set");
 		return false;
+	}
 #ifndef NL_NO_ASM
 	CFpuRestorer fpuRestorer;
 #endif
 	// Release the driver if already setuped
 	release ();
+
+	// the adapter, which is known without a device: the report has it also when the display is refused
+	{
+		D3DADAPTER_IDENTIFIER9 identifier;
+		if (_D3D->GetAdapterIdentifier((_Adapter == 0xffffffff) ? D3DADAPTER_DEFAULT : (UINT)_Adapter, 0, &identifier) == D3D_OK)
+		{
+			// (the texts of the adapter are in the code page of the system)
+			recordReportEntry(CDriverReportEntry::Identity, "adapter", "Adapter", NLMISC::mbcsToUtf8(identifier.Description));
+			recordReportEntry(CDriverReportEntry::Identity, "adapter_driver", "Driver of the adapter", NLMISC::mbcsToUtf8(identifier.Driver));
+			recordReportEntry(CDriverReportEntry::Identity, "adapter_driver_version", "Version of the driver of the adapter",
+			    NLMISC::toString("%u.%u.%u.%u", (uint)HIWORD(identifier.DriverVersion.HighPart), (uint)LOWORD(identifier.DriverVersion.HighPart),
+			        (uint)HIWORD(identifier.DriverVersion.LowPart), (uint)LOWORD(identifier.DriverVersion.LowPart)));
+			recordReportEntry(CDriverReportEntry::Identity, "adapter_device", "Display device", NLMISC::mbcsToUtf8(identifier.DeviceName));
+		}
+	}
 
 	// Should be initialized
 	nlassert (!_WindowClass.empty());
@@ -1483,26 +1636,8 @@ bool CDriverD3D::setDisplay(nlWindow wnd, const GfxMode& mode, bool show, bool r
 		return false;
 	}
 
-	// The following code is taken from the NVPerfHud user guide
 	// Set default settings
 	_Rasterizer = RASTERIZER;
-#ifdef NL_D3D_USE_NV_PERF_HUD
-		// Look for 'NVIDIA NVPerfHUD' adapter
-		// If it is present, override default settings
-		for (UINT adapterIndex = 0; adapterIndex < _D3D->GetAdapterCount(); adapterIndex++)
-		{
-			D3DADAPTER_IDENTIFIER9 identifier;
-			HRESULT res = _D3D->GetAdapterIdentifier(adapterIndex, 0, &identifier);
-			if (strstr(identifier.Description, "PerfHUD") != 0)
-			{
-				adapter = adapterIndex;
-				_Adapter = adapter;
-				_Rasterizer = D3DDEVTYPE_REF;
-				nlinfo("Using NVIDIA NVPerfHUD adapter");
-				break;
-			}
-		}
-#endif
 
 	// Create device options
 	D3DPRESENT_PARAMETERS parameters;
@@ -1513,24 +1648,6 @@ bool CDriverD3D::setDisplay(nlWindow wnd, const GfxMode& mode, bool show, bool r
 		return false;
 	}
 
-	#if WITH_PERFHUD
-		// Look for 'NVIDIA PerfHUD' adapter
-		// If it is present, override default settings
-		for (UINT gAdapter=0;gAdapter<_D3D->GetAdapterCount();gAdapter++)
-		{
-			D3DADAPTER_IDENTIFIER9 Identifier;
-			HRESULT Res;
-			Res = _D3D->GetAdapterIdentifier(gAdapter,0,&Identifier);
-
-			if (strstr(Identifier.Description,"PerfHUD") != 0)
-			{
-				nlinfo ("Setting up with PerfHUD");
-				adapter=gAdapter;
-				_Rasterizer=D3DDEVTYPE_REF;
-				break;
-			}
-		}
-	#endif /* WITH_PERFHUD */
 	// Create the D3D device
 	HRESULT result = _D3D->CreateDevice (adapter, _Rasterizer, _HWnd, D3DCREATE_HARDWARE_VERTEXPROCESSING|D3DCREATE_PUREDEVICE, &parameters, &_DeviceInterface);
 	if (result != D3D_OK)
@@ -1551,17 +1668,40 @@ bool CDriverD3D::setDisplay(nlWindow wnd, const GfxMode& mode, bool show, bool r
 				release();
 				return false;
 			}
+			recordDecision("vertex_processing", "Vertex processing", "software",
+			    "the device cannot be created with hardware vertex processing (see the warnings before): the vertices are transformed on the processor, which is slower");
+		}
+		else
+		{
+			recordDecision("vertex_processing", "Vertex processing", "hardware", "the device cannot be created as a pure device (see the warning before)");
 		}
 	}
+	else
+	{
+		recordDecision("vertex_processing", "Vertex processing", "hardware, pure device");
+	}
+
+	// Without pixel shaders: in a build with NL_DISABLE_HARDWARE_PIXEL_SHADER, or for the diagnostics of the driver
+#ifdef NL_DISABLE_HARDWARE_PIXEL_SHADER
+	_DisableHardwarePixelShader = true;
+#else
+	_DisableHardwarePixelShader = (m_Diagnostics & DiagnosticNoPixelShaders) != 0;
+#endif
 
 	// Check some caps
+	// (zeroed: what the driver reads of them after a call that failed is defined)
 	D3DCAPS9 caps;
+	memset(&caps, 0, sizeof(caps));
+	// (for the report of the driver, which tells of the caps only what was read)
+	bool capsRead = false;
 	if (_DeviceInterface->GetDeviceCaps(&caps) == D3D_OK)
 	{
+		capsRead = true;
 		_TextureCubeSupported = (caps.TextureCaps & D3DPTEXTURECAPS_CUBEMAP) != 0;
 		_NbNeLTextureStages = (caps.MaxSimultaneousTextures<IDRV_MAT_MAXTEXTURES)?caps.MaxSimultaneousTextures:IDRV_MAT_MAXTEXTURES;
 		_MADOperatorSupported = (caps.TextureOpCaps & D3DTEXOPCAPS_MULTIPLYADD) != 0;
 		_EMBMSupported = (caps.TextureOpCaps &  D3DTOP_BUMPENVMAP) != 0;
+		_BlendConstantAlphaSupported = (caps.SrcBlendCaps & D3DPBLENDCAPS_BLENDFACTOR) != 0 && (caps.DestBlendCaps & D3DPBLENDCAPS_BLENDFACTOR) != 0;
 		_PixelShaderVersion = caps.PixelShaderVersion;
 		_CubbedMipMapSupported = (caps.TextureCaps & D3DPTEXTURECAPS_MIPCUBEMAP) != 0;
 		_MaxPrimitiveCount = caps.MaxPrimitiveCount;
@@ -1580,6 +1720,7 @@ bool CDriverD3D::setDisplay(nlWindow wnd, const GfxMode& mode, bool show, bool r
 		_NbNeLTextureStages = 1;
 		_MADOperatorSupported = false;
 		_EMBMSupported = false;
+		_BlendConstantAlphaSupported = false;
 		_CubbedMipMapSupported = false;
 		_PixelShaderVersion = 0;
 		_MaxPrimitiveCount = 0xffff;
@@ -1595,7 +1736,11 @@ bool CDriverD3D::setDisplay(nlWindow wnd, const GfxMode& mode, bool show, bool r
 	// If 16 bits vertices only, build a vb for quads rendering
 	if (_MaxVertexIndex <= 0xffff)
 	{
-		if (!buildQuadIndexBuffer()) return false;
+		if (!buildQuadIndexBuffer())
+		{
+			nlwarning("3D: The display is refused: the index buffer the driver draws quads with cannot be created");
+			return false;
+		}
 	}
 
 	// test for occlusion query support
@@ -1610,19 +1755,64 @@ bool CDriverD3D::setDisplay(nlWindow wnd, const GfxMode& mode, bool show, bool r
 		if (dummyQuery) dummyQuery->Release();
 	}
 
+	// D3D9 non-Ex always has a max frame latency of 3 (not queryable without CreateDeviceEx).
+	_MaxFrameLatency = 3;
 
 #ifdef NL_FORCE_TEXTURE_STAGE_COUNT
 	_NbNeLTextureStages = min ((uint)NL_FORCE_TEXTURE_STAGE_COUNT, (uint)IDRV_MAT_MAXTEXTURES);
 #endif // NL_FORCE_TEXTURE_STAGE_COUNT
 
-	_VertexProgram = !_DisableHardwareVertexProgram && ((caps.VertexShaderVersion&0xffff) >= 0x0100);
+	_VertexProgramVersion = _DisableHardwareVertexProgram ? 0x0000 : caps.VertexShaderVersion & 0xffff;
+	nldebug("Vertex Program Version: %i.%i", (uint32)((_VertexProgramVersion & 0xFF00) >> 8), (uint32)(_VertexProgramVersion & 0xFF));
+	_VertexProgram = _VertexProgramVersion >= 0x0100;
 	_PixelProgramVersion = _DisableHardwareVertexProgram ? 0x0000 : caps.PixelShaderVersion & 0xffff;
 	nldebug("Pixel Program Version: %i.%i", (uint32)((_PixelProgramVersion & 0xFF00) >> 8), (uint32)(_PixelProgramVersion & 0xFF));
 	_PixelProgram = _PixelProgramVersion >= 0x0101;
+	if (capsRead)
+	{
+		recordReportEntry(CDriverReportEntry::Limit, "vertex_shader_version", "Vertex shader version of the device",
+		    NLMISC::toString("%u.%u", (uint)((caps.VertexShaderVersion & 0xFF00) >> 8), (uint)(caps.VertexShaderVersion & 0xFF)));
+		recordReportEntry(CDriverReportEntry::Limit, "pixel_shader_version", "Pixel shader version of the device",
+		    NLMISC::toString("%u.%u", (uint)((caps.PixelShaderVersion & 0xFF00) >> 8), (uint)(caps.PixelShaderVersion & 0xFF)));
+	}
+	else
+	{
+		recordDecision("device_caps", "Capabilities of the device", "not known",
+		    "the device does not tell them (GetDeviceCaps): the driver goes on with one texture stage, indices of 16 bits, no shaders, no cube map textures, no textures of any size and no anisotropic filter");
+	}
+	if (_DisableHardwareVertexProgram)
+		recordDecision("engine_programs", "Vertex and pixel programs of the engine", "not used",
+		    "switched off by the application (disableHardwareVertexProgram); the effects of the driver, the water among them, still use the shaders of the device");
+	if (_DisableHardwarePixelShader)
+	{
+		// The driver draws without pixel shaders: the materials of the normal shader emulate their texture
+		// environments with the fixed function stages (two of them, see below), the internal effects draw with their
+		// techniques that have no pixel shader (validateShader), and the clouds and the water, whose effects have
+		// none such, are drawn by the scene without them (supportCloudRenderSinglePass, supportWaterShader)
+		_PixelProgramVersion = 0;
+		_PixelProgram = false;
+		_PixelShaderVersion = 0;
+		recordDecision("pixel_shaders", "Pixel shaders", "not used", "NL_DISABLE_HARDWARE_PIXEL_SHADER, or the diagnostics of the driver");
+	}
 	_MaxVerticesByVertexBufferHard = caps.MaxVertexIndex;
 	_MaxLight = caps.MaxActiveLights;
 
-	if(_MaxLight > 0xFF) _MaxLight = 3;
+	if (_MaxLight > 0xFF)
+	{
+		_MaxLight = 3;
+		recordDecision("lights_at_a_time", "Lights lit at a time", "3",
+		    capsRead ? NLMISC::toString("the device tells no bound that can be one (%u)", (uint)caps.MaxActiveLights) : std::string("the device tells no bound"));
+	}
+	// the driver has slots for MaxLight lights: setLights() and the other calls enable and disable lights up to
+	// this bound, and the engine is told it
+	if (_MaxLight > MaxLight)
+		_MaxLight = MaxLight;
+	if ((m_Diagnostics & DiagnosticFewerLights) && _MaxLight > 3)
+	{
+		_MaxLight = 3;
+		recordDecision("lights_at_a_time", "Lights lit at a time", "3",
+		    capsRead ? NLMISC::toString("as the diagnostics of the driver ask (the device lights %u)", (uint)caps.MaxActiveLights) : std::string("as the diagnostics of the driver ask"));
+	}
 
 	if (_PixelProgram)
 	{
@@ -1634,6 +1824,8 @@ bool CDriverD3D::setDisplay(nlWindow wnd, const GfxMode& mode, bool show, bool r
 		// emulation of per stage constant through diffuse
 		_MaxNumPerStageConstantLighted = 1;
 		_MaxNumPerStageConstantUnlighted = 2;
+		recordDecision("stage_constants", "Constant colours of the texture stages", "one for a lit material, two for an unlit one",
+		    "without pixel shaders the constant of a stage is emulated through the diffuse colour");
 	}
 
 	if (_DisableHardwarePixelShader && _NbNeLTextureStages > 3) // yes, 3 is not a bug
@@ -1642,7 +1834,28 @@ bool CDriverD3D::setDisplay(nlWindow wnd, const GfxMode& mode, bool show, bool r
 		// Radeon with 3 stages cases : let the third stage to ensure availability of the EMBM feature
 		// There is a special fix in CMaterial::isSupportedByDriver to force the number of stages to 2 for the radeons
 		_NbNeLTextureStages = 2;
+		recordDecision("texture_stages_used", "Texture stages used", "2", "without pixel shaders the constant colours of more stages cannot be emulated");
 	}
+
+	// faults of devices that the driver goes around (see the two places that test _IsGeforce)
+	if (_IsGeforce)
+		recordDecision("geforce_state_resets", "States set again for every draw", "the material of unlit draws, the texture coordinate indices",
+		    "the device is taken for a GeForce (no N-patches, and pixel shaders of version 2.0 or later, or before 1.4), whose drivers lost these states");
+
+	// the indices
+	if (_MaxVertexIndex <= 0xffff)
+		recordDecision("index_size", "Indices", "16 bits", "the device has no 32 bit indices: quads are drawn through an index buffer of the driver");
+
+	// what the textures can be
+	if (capsRead)
+		recordReportEntry(CDriverReportEntry::Limit, "texture_size", "Largest texture", NLMISC::toString("%ux%u", (uint)caps.MaxTextureWidth, (uint)caps.MaxTextureHeight));
+	{
+		const bool dxtc = isTextureFormatOk(adapter, _Rasterizer, D3DFMT_DXT1, adapterFormat) && isTextureFormatOk(adapter, _Rasterizer, D3DFMT_DXT3, adapterFormat)
+		    && isTextureFormatOk(adapter, _Rasterizer, D3DFMT_DXT5, adapterFormat);
+		recordReportEntry(CDriverReportEntry::Capability, "texture_compression_s3tc", "S3TC texture compression (DXTC)", dxtc ? "yes" : "no",
+		    dxtc ? "" : "the compressed textures of the game are decompressed when they are loaded, and take more memory");
+	}
+	recordReportEntry(CDriverReportEntry::Capability, "cube_map_textures", "Cube map textures", _TextureCubeSupported ? "yes" : "no");
 
 	// *** Check textures caps
 	uint j;
@@ -1664,7 +1877,38 @@ bool CDriverD3D::setDisplay(nlWindow wnd, const GfxMode& mode, bool show, bool r
 	}
 
 	// Reset render state cache
-	initRenderVariables();
+	if (!initRenderVariables())
+	{
+		// Without its internal effects the driver cannot draw what they draw: one message, by the cause.
+		// d3dx9_42.dll and d3dx9_43.dll load the effect compiler from a DLL of its own when it is first needed;
+		// the versions before them have it built in.
+		std::string remedy;
+		if (m_InternalEffectNoTechniqueWithoutPixelShader)
+		{
+			remedy = "build the driver without NL_DISABLE_HARDWARE_PIXEL_SHADER, or use another 3D driver";
+		}
+		else if (m_InternalEffectNotCreated)
+		{
+#if defined(D3DX_SDK_VERSION) && (D3DX_SDK_VERSION >= 42)
+			remedy = NLMISC::toString("d3dx9_%d.dll compiles the effects with D3DCompiler_%d.dll, which the DirectX end-user runtime installs: "
+			                          "install it, or use another 3D driver",
+			    D3DX_SDK_VERSION, D3DX_SDK_VERSION);
+#elif defined(D3DX_SDK_VERSION)
+			remedy = NLMISC::toString("d3dx9_%d.dll compiles the effects: install the DirectX end-user runtime, or use another 3D driver", D3DX_SDK_VERSION);
+#else
+			remedy = "install the DirectX end-user runtime, or use another 3D driver";
+#endif
+		}
+		else
+		{
+			remedy = "update the graphics driver, or use another 3D driver";
+		}
+		nlwarning("3D: The display is refused: the internal effect %s, on the device of %s. Without it the Direct3D driver cannot draw "
+		          "what it draws; %s",
+		    m_InternalEffectError.empty() ? "(unnamed) failed" : m_InternalEffectError.c_str(), getVideocardInformation(), remedy.c_str());
+		release();
+		return false;
+	}
 
 	// *** Event init
 
@@ -1694,6 +1938,7 @@ bool CDriverD3D::setDisplay(nlWindow wnd, const GfxMode& mode, bool show, bool r
 	_PrimitiveProfileOut.reset();
 	_NbSetupMaterialCall= 0;
 	_NbSetupModelMatrixCall= 0;
+	m_NbSetupLightCall = 0;
 	_VBHardProfiling= false;
 	_CurVBHardLockCount= 0;
 	_NumVBHardProfileFrame= 0;
@@ -1745,19 +1990,35 @@ bool CDriverD3D::setDisplay(nlWindow wnd, const GfxMode& mode, bool show, bool r
 
 	// Begin now
 	//nldebug("BeginScene");
-	if (!beginScene()) return false;
+	if (!beginScene())
+	{
+		nlwarning("3D: The display is refused: the device does not begin a scene");
+		return false;
+	}
 
 	// Done
+	reportScope.started();
 	return true;
 }
 
 // ***************************************************************************
-extern uint indexCount;
-extern uint vertexCount;
+void CDriverD3D::fillDriverReport(CDriverReport &report) const
+{
+	// what the queries of the driver rest on, as the reasons of the features the device does not give
+	if (!supportBloomEffect())
+		report.setReason("bloom", _DisableHardwareVertexProgram ? "needs vertex shaders, which the application switched off" : "needs vertex shaders, which the device does not have");
+	if (!supportWaterShader())
+		report.setReason("water_shader", _DisableHardwarePixelShader ? "the water is drawn flat, with its texture only: the driver draws without pixel shaders" : "the water is drawn flat, with its texture only: the device has no pixel shaders of version 1.1");
+	report.setReason("per_pixel_lighting", "these meshes are lit per vertex instead: this driver does not have it");
+	if (!supportCloudRenderSinglePass())
+		report.setReason("cloud_single_pass", "the clouds are drawn in several passes, without pixel shaders");
+}
 
+// ***************************************************************************
 bool CDriverD3D::release()
 {
 	H_AUTO_D3D(CDriver3D_release);
+	m_WhiteTexture = nullptr;
 	// Call IDriver::release() before, to destroy textures, shaders and VBs...
 	IDriver::release();
 
@@ -1814,14 +2075,20 @@ bool CDriverD3D::release()
 		std::vector<NLMISC::CBitmap> bitmaps;
 		setWindowIcon(bitmaps);
 
+		// a window that lives on (one that was handed to the driver) has its pictures from the desktop
+		// compositor again
+		m_MinimizedPicture.release(_HWnd);
+		m_MinimizedPictureMode = false;
+
 		if (_DestroyWindow)
 			DestroyWindow (_HWnd);
 		_HWnd = NULL;
 	}
 
-
-	nlassert (indexCount == 0);
-	nlassert (vertexCount == 0);
+	// IDriver::release deleted the driver infos of every index and vertex buffer of this driver: none of their buffers
+	// is left on the device (the buffers of another driver of the process are its own)
+	nlassert(m_IndexBufferCount == 0);
+	nlassert(m_VertexBufferCount == 0);
 
 	// restore desktop gamma ramp
 	if (_DesktopGammaRampValid)
@@ -1893,6 +2160,81 @@ bool CDriverD3D::isActive ()
 }
 
 // ***************************************************************************
+bool CDriverD3D::isWindowMinimized() const
+{
+	// the driver keeps the size the window had before it was minimized, so that getWindowSize does not tell
+	return _HWnd != NULL && IsIconic(_HWnd) != FALSE;
+}
+
+// ***************************************************************************
+void CDriverD3D::restoreWindow()
+{
+	// only a window of the driver's own, and only when it is minimized
+	if (_HWnd == NULL || !_DestroyWindow || !isWindowMinimized())
+		return;
+
+	if (!_WindowActivation)
+	{
+		// Restored without being activated (setWindowActivation). Windows maximizes a window only by activating it
+		// (SW_SHOWMAXIMIZED): one that was maximized before it was minimized comes back at its normal size.
+		WINDOWPLACEMENT placement;
+		placement.length = sizeof(placement);
+		if (GetWindowPlacement(_HWnd, &placement) && (placement.flags & WPF_RESTORETOMAXIMIZED) != 0)
+			nlinfo("The window comes back at its normal size, not maximized as before it was minimized: it is not activated (setWindowActivation), and Windows maximizes a window only by activating it");
+		ShowWindow(_HWnd, SW_SHOWNOACTIVATE);
+		return;
+	}
+	ShowWindow(_HWnd, SW_RESTORE);
+	// the system decides whether a program may take the foreground; where it does not let it, the button of
+	// the window flashes in the task bar
+	SetForegroundWindow(_HWnd);
+}
+
+// ***************************************************************************
+void CDriverD3D::setMinimizedWindowPictureSupplied(bool supplied)
+{
+	m_MinimizedPicture.setSupplied(_HWnd, supplied);
+}
+
+// ***************************************************************************
+bool CDriverD3D::isMinimizedWindowPictureWanted() const
+{
+	return m_MinimizedPictureMode;
+}
+
+// ***************************************************************************
+void CDriverD3D::takeMinimizedPicture()
+{
+	// The back buffer keeps the size the window had before it was minimized, and the frames are drawn into it
+	// as for a window that is shown: the frame that ends is read from it when a picture is due
+
+	if (_HWnd == NULL || !m_MinimizedPicture.isPictureDue())
+		return;
+
+	// nothing was drawn with a lost device: the picture waits for a frame
+	if (_Lost)
+		return;
+
+	// The back buffer can only be locked without multisampling (see the presentation flags set for the
+	// device): with it there is no frame to read, and the window gets the pictures of the compositor again
+	if (_CurrentMode.AntiAlias != -1)
+	{
+		if (!m_MinimizedPictureUnreadableReported)
+		{
+			m_MinimizedPictureUnreadableReported = true;
+			nlinfo("3D: The picture of the minimized window is not available with antialiasing: the back buffer cannot be read");
+		}
+		m_MinimizedPicture.setSupplied(_HWnd, false);
+		return;
+	}
+
+	NLMISC::TTicks readStart = NLMISC::CTime::getPerformanceTime();
+	NLMISC::CBitmap picture;
+	getBuffer(picture);
+	m_MinimizedPicture.setPicture(_HWnd, picture, readStart);
+}
+
+// ***************************************************************************
 nlWindow CDriverD3D::getDisplay()
 {
 	return _HWnd;
@@ -1931,7 +2273,7 @@ uint32 CDriverD3D::getImplementationVersion () const
 // ***************************************************************************
 const char *CDriverD3D::getDriverInformation ()
 {
-	return "Directx 9 NeL Driver";
+	return "Direct3D 9 NeL Driver";
 }
 
 // ***************************************************************************
@@ -1983,7 +2325,7 @@ bool CDriverD3D::clearZBuffer(float zval)
 
 // ***************************************************************************
 
-bool CDriverD3D::clearStencilBuffer(float stencilval)
+bool CDriverD3D::clearStencilBuffer(sint stencilval)
 {
 	H_AUTO_D3D(CDriverD3D_clearStencilBuffer);
 	nlassert (_DeviceInterface);
@@ -2037,6 +2379,10 @@ bool CDriverD3D::swapBuffers()
 	// todo hulud volatile
 	//_DeviceInterface->SetStreamSource(0, _VolatileVertexBufferRAM[1]->VertexBuffer, 0, 12);
 
+	// The frame that ends is the picture of the minimized window, when the desktop compositor waits for one
+	if (m_MinimizedPicture.isSupplied())
+		takeMinimizedPicture();
+
 	// End now
 	if (!endScene())
 	{
@@ -2063,11 +2409,19 @@ bool CDriverD3D::swapBuffers()
 	// Check window size
 	handlePossibleSizeChange ();
 
+	// The end of the frame for the pictures of the minimized window: the desktop compositor is told when the
+	// last one is out of date, and whether it shows a picture is known for the next frame
+	if (m_MinimizedPicture.isSupplied())
+		m_MinimizedPictureMode = _HWnd != NULL && m_MinimizedPicture.endFrame(_HWnd);
+	else
+		m_MinimizedPictureMode = false;
+
 	// Reset the profiling counter.
 	_PrimitiveProfileIn.reset();
 	_PrimitiveProfileOut.reset();
 	_NbSetupMaterialCall= 0;
 	_NbSetupModelMatrixCall= 0;
+	m_NbSetupLightCall = 0;
 
 	// Reset the texture set
 	_TextureUsed.clear();
@@ -2232,6 +2586,38 @@ CRGBA CDriverD3D::getFogColor() const
 
 // ***************************************************************************
 
+void CDriverD3D::setupFogMode(TFogMode mode, float density)
+{
+	H_AUTO_D3D(CDriverD3D_setupFogMode);
+	_FogMode = mode;
+	_FogDensity = density;
+	DWORD d3dMode;
+	switch (mode)
+	{
+	case FogExp:  d3dMode = D3DFOG_EXP; break;
+	case FogExp2: d3dMode = D3DFOG_EXP2; break;
+	default:      d3dMode = D3DFOG_LINEAR; break;
+	}
+	setRenderState(D3DRS_FOGVERTEXMODE, d3dMode);
+	setRenderState(D3DRS_FOGDENSITY, *((DWORD *)(&density)));
+}
+
+// ***************************************************************************
+
+IDriver::TFogMode CDriverD3D::getFogMode() const
+{
+	return _FogMode;
+}
+
+// ***************************************************************************
+
+float CDriverD3D::getFogDensity() const
+{
+	return _FogDensity;
+}
+
+// ***************************************************************************
+
 CVertexBuffer::TVertexColorType CDriverD3D::getVertexColorFormat() const
 {
 	return CVertexBuffer::TBGRA;
@@ -2281,7 +2667,7 @@ bool CDriverD3D::getModes(std::vector<GfxMode> &modes)
 				gfxMode.Width=(uint16)mode.Width;
 				gfxMode.Height=(uint16)mode.Height;
 				gfxMode.Depth=depth[f];
-				gfxMode.Frequency=(uint8)mode.RefreshRate;
+				gfxMode.Frequency = mode.RefreshRate;
 				modes.push_back (gfxMode);
 			}
 		}
@@ -2300,7 +2686,7 @@ bool CDriverD3D::getCurrentScreenMode(GfxMode &gfxMode)
 	gfxMode.Width = (uint16)mode.Width;
 	gfxMode.Height = (uint16)mode.Height;
 	gfxMode.Depth = ((mode.Format==D3DFMT_A8R8G8B8)||(mode.Format==D3DFMT_X8R8G8B8))?32:16;
-	gfxMode.Frequency = (uint8)mode.RefreshRate;
+	gfxMode.Frequency = mode.RefreshRate;
 
 	return true;
 }
@@ -2384,6 +2770,20 @@ void CDriverD3D::setWindowIcon(const std::vector<NLMISC::CBitmap> &bitmaps)
 // ***************************************************************************
 void CDriverD3D::setWindowPos(sint32 x, sint32 y)
 {
+	// a position on no monitor (saved under another monitor layout) leaves the window out of reach. Only a top
+	// level window of the driver has a place of its own on the desktop, and a minimized one is nowhere (Windows
+	// reports it at -32000,-32000)
+	RECT frame;
+	if (_HWnd && _DestroyWindow && !_FullScreen && !IsIconic(_HWnd) && GetWindowRect(_HWnd, &frame))
+	{
+		std::vector<NLMISC::CRect> monitors;
+		getMonitorWorkAreas(monitors);
+		sint32 wantedX = x;
+		sint32 wantedY = y;
+		if (keepWindowOnMonitors(monitors, x, y, (uint32)(frame.right - frame.left), (uint32)(frame.bottom - frame.top)))
+			nlinfo("3D: The window position %d,%d is on no monitor: the window is centered on the primary monitor, at %d,%d", wantedX, wantedY, x, y);
+	}
+
 	_WindowX = x;
 	_WindowY = y;
 	SetWindowPos(_HWnd, NULL, _WindowX, _WindowY, 0, 0, SWP_NOZORDER | SWP_NOACTIVATE | SWP_NOSIZE);
@@ -2392,7 +2792,12 @@ void CDriverD3D::setWindowPos(sint32 x, sint32 y)
 // ***************************************************************************
 void CDriverD3D::showWindow(bool show)
 {
-	ShowWindow (_HWnd, show ? SW_SHOW:SW_HIDE);
+	// without activation: shown with SetWindowPos, as the first ShowWindow of a process can take the show state the
+	// process was started with instead
+	if (show && !_WindowActivation)
+		SetWindowPos(_HWnd, NULL, 0, 0, 0, 0, SWP_SHOWWINDOW | SWP_NOACTIVATE | SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER);
+	else
+		ShowWindow (_HWnd, show ? SW_SHOW:SW_HIDE);
 }
 
 // ***************************************************************************
@@ -2500,17 +2905,21 @@ bool CDriverD3D::setMode (const GfxMode& mode)
 			return false;
 	}
 
+	// a window that is not activated (setWindowActivation) and not shown yet stays hidden, and showWindow() shows it
+	const bool visible = _WindowActivation || IsWindowVisible(_HWnd);
+	const LONG visibleStyle = visible ? WS_VISIBLE : 0;
+
 	// set the mode
 	if( mode.Windowed )
 	{
 		// Set windowed-mode style
-		SetWindowLongW( _HWnd, GWL_STYLE, D3D_WINDOWED_STYLE|WS_VISIBLE);
+		SetWindowLongW(_HWnd, GWL_STYLE, D3D_WINDOWED_STYLE | visibleStyle);
 		_FullScreen = false;
 	}
 	else
 	{
 		// Set fullscreen-mode style
-		SetWindowLongW( _HWnd, GWL_STYLE, D3D_FULLSCREEN_STYLE|WS_VISIBLE);
+		SetWindowLongW(_HWnd, GWL_STYLE, D3D_FULLSCREEN_STYLE | visibleStyle);
 		_FullScreen = true;
 	}
 
@@ -2530,11 +2939,14 @@ bool CDriverD3D::setMode (const GfxMode& mode)
 			WndRect.bottom=_WindowY+_CurrentMode.Height;
 			AdjustWindowRect(&WndRect, GetWindowLongW (_HWnd, GWL_STYLE), FALSE);
 
+			// without activation (setWindowActivation) the window is neither activated nor brought to the front, and one
+			// not shown yet is left for showWindow()
+			UINT showFlags = _WindowActivation ? SWP_SHOWWINDOW : (SWP_NOACTIVATE | SWP_NOZORDER | (visible ? SWP_SHOWWINDOW : 0));
 			SetWindowPos( _HWnd, HWND_NOTOPMOST,
 				std::max ((int)WndRect.left, 0), std::max ((int)WndRect.top, 0),
 						  ( WndRect.right - WndRect.left ),
 						  ( WndRect.bottom - WndRect.top ),
-						  SWP_NOMOVE | SWP_SHOWWINDOW );
+						  SWP_NOMOVE | showFlags );
 		}
 		return true;
 	}
@@ -2701,16 +3113,13 @@ bool CDriverD3D::reset (const GfxMode& mode)
 #ifndef NL_NO_ASM
 		CFpuRestorer fpuRestorer; // fpu control word is changed by "Reset"
 #endif
-		if (_Rasterizer!=D3DDEVTYPE_REF)
+		HRESULT hr = _DeviceInterface->Reset (&parameters);
+		if (hr != D3D_OK)
 		{
-			HRESULT hr = _DeviceInterface->Reset (&parameters);
-			if (hr != D3D_OK)
-			{
-				nlwarning("CDriverD3D::reset: Reset on _DeviceInterface error 0x%x", hr);
-				// tmp
-				nlstopex(("CDriverD3D::reset: Reset on _DeviceInterface"));
-				return false;
-			}
+			nlwarning("CDriverD3D::reset: Reset on _DeviceInterface error 0x%x", hr);
+			// tmp
+			nlstopex(("CDriverD3D::reset: Reset on _DeviceInterface"));
+			return false;
 		}
 	}
 
@@ -2919,12 +3328,101 @@ const char *CDriverD3D::getVideocardInformation ()
 
 // ***************************************************************************
 
+// Minimal DXGI declarations for dynamic loading.
+// We avoid #include <dxgi.h> so this builds with the XP SDK and VS2008.
+namespace
+{
+
+// {7b7166ec-21c7-44ae-b21a-c9ae321ae369}
+static const GUID NL_IID_IDXGIFactory =
+	{ 0x7b7166ec, 0x21c7, 0x44ae, { 0xb2, 0x1a, 0xc9, 0xae, 0x32, 0x1a, 0xe3, 0x69 } };
+
+struct NL_DXGI_ADAPTER_DESC
+{
+	WCHAR  Description[128];
+	UINT   VendorId;
+	UINT   DeviceId;
+	UINT   SubSysId;
+	UINT   Revision;
+	SIZE_T DedicatedVideoMemory;
+	SIZE_T DedicatedSystemMemory;
+	SIZE_T SharedSystemMemory;
+	LUID   AdapterLuid;
+};
+
+// Minimal COM vtable layout for IDXGIAdapter (inherits IDXGIObject <- IUnknown).
+// IUnknown:    QueryInterface, AddRef, Release          (indices 0-2)
+// IDXGIObject: SetPrivateData, ..., GetParent           (indices 3-6)
+// IDXGIAdapter: EnumOutputs, GetDesc, CheckInterfaceSupport (indices 7-9)
+struct NL_IDXGIAdapter
+{
+	struct Vtbl
+	{
+		void *methods[8]; // 0..7: skip to GetDesc
+		HRESULT (STDMETHODCALLTYPE *GetDesc)(NL_IDXGIAdapter *This, NL_DXGI_ADAPTER_DESC *pDesc);
+	};
+	Vtbl *lpVtbl;
+
+	ULONG Release() { return ((ULONG (STDMETHODCALLTYPE *)(NL_IDXGIAdapter *))lpVtbl->methods[2])(this); }
+	HRESULT GetDesc(NL_DXGI_ADAPTER_DESC *pDesc) { return lpVtbl->GetDesc(this, pDesc); }
+};
+
+// Minimal COM vtable layout for IDXGIFactory (inherits IDXGIObject <- IUnknown).
+// IDXGIFactory: EnumAdapters is index 7
+struct NL_IDXGIFactory
+{
+	struct Vtbl
+	{
+		void *methods[7]; // 0..6: skip to EnumAdapters
+		HRESULT (STDMETHODCALLTYPE *EnumAdapters)(NL_IDXGIFactory *This, UINT Adapter, NL_IDXGIAdapter **ppAdapter);
+	};
+	Vtbl *lpVtbl;
+
+	ULONG Release() { return ((ULONG (STDMETHODCALLTYPE *)(NL_IDXGIFactory *))lpVtbl->methods[2])(this); }
+	HRESULT EnumAdapters(UINT Adapter, NL_IDXGIAdapter **ppAdapter) { return lpVtbl->EnumAdapters(this, Adapter, ppAdapter); }
+};
+
+typedef HRESULT (WINAPI *PFN_CreateDXGIFactory)(REFIID riid, void **ppFactory);
+
+} // anonymous namespace
+
 sint CDriverD3D::getTotalVideoMemory () const
 {
 	H_AUTO_D3D(CDriverD3D_getTotalVideoMemory);
 
-	// Can't use _DeviceInterface->GetAvailableTextureMem() because it's not reliable
-	// Returns 4 GiB instead of 2 with my GPU
+	// Try DXGI (available on Vista+). Dynamic load so we still run on XP.
+	HMODULE hDXGI = LoadLibraryW(L"dxgi.dll");
+	if (hDXGI)
+	{
+		sint result = -1;
+		PFN_CreateDXGIFactory pCreateFactory = (PFN_CreateDXGIFactory)GetProcAddress(hDXGI, "CreateDXGIFactory1");
+		if (!pCreateFactory)
+			pCreateFactory = (PFN_CreateDXGIFactory)GetProcAddress(hDXGI, "CreateDXGIFactory");
+
+		if (pCreateFactory)
+		{
+			NL_IDXGIFactory *factory = NULL;
+			if (SUCCEEDED(pCreateFactory(NL_IID_IDXGIFactory, (void **)&factory)))
+			{
+				NL_IDXGIAdapter *adapter = NULL;
+				if (SUCCEEDED(factory->EnumAdapters(0, &adapter)))
+				{
+					NL_DXGI_ADAPTER_DESC desc;
+					if (SUCCEEDED(adapter->GetDesc(&desc)))
+					{
+						result = (sint)(desc.DedicatedVideoMemory / 1024);
+						nlinfo("3D: DXGI DedicatedVideoMemory = %u MiB", (uint32)(desc.DedicatedVideoMemory / (1024 * 1024)));
+					}
+					adapter->Release();
+				}
+				factory->Release();
+			}
+		}
+		FreeLibrary(hDXGI);
+		if (result > 0)
+			return result;
+	}
+
 	return -1;
 }
 
@@ -3201,6 +3699,13 @@ void CDriverD3D::flush()
 	endScene();
 	//nldebug("BeginScene");
 	beginScene();
+}
+
+// ***************************************************************************
+
+bool CDriverD3D::supportMonitorColorProperties () const
+{
+	return _DesktopGammaRampValid;
 }
 
 // ***************************************************************************
@@ -3552,6 +4057,49 @@ void CDriverD3D::stencilMask(uint mask)
 	setRenderState (D3DRS_STENCILWRITEMASK, _CurStencilWriteMask);
 }
 
+// ***************************************************************************
+void CDriverD3D::enableClipPlane(uint index, bool enable)
+{
+	H_AUTO_D3D(CDriverD3D_enableClipPlane);
+	nlassert(index < 6);
+
+	DWORD bit = 1 << index;
+	DWORD newValue;
+	if (enable)
+		newValue = _CurClipPlaneEnable | bit;
+	else
+		newValue = _CurClipPlaneEnable & ~bit;
+	if (newValue != _CurClipPlaneEnable)
+	{
+		_CurClipPlaneEnable = newValue;
+		setRenderState(D3DRS_CLIPPLANEENABLE, _CurClipPlaneEnable);
+	}
+}
+
+// ***************************************************************************
+void CDriverD3D::setClipPlane(uint index, const NLMISC::CPlane &plane)
+{
+	H_AUTO_D3D(CDriverD3D_setClipPlane);
+	nlassert(index < MaxClipPlane);
+
+	// Plane is in NeL world space. The D3D World matrix operates in NeL
+	// space (basis conversion is in the View matrix), so no basis
+	// conversion is needed on the plane coefficients.
+	// Adjust d for _PZBCameraPos precision optimization.
+	// The equation is uploaded by updateClipPlanes() in the convention of
+	// the pipeline about to draw: D3D9 interprets SetClipPlane in world
+	// space for fixed function draws but in CLIP space when a vertex
+	// shader is bound.
+	_ClipPlaneWorld[index][0] = plane.a;
+	_ClipPlaneWorld[index][1] = plane.b;
+	_ClipPlaneWorld[index][2] = plane.c;
+	_ClipPlaneWorld[index][3] = plane.d + plane.a * _PZBCameraPos.x
+	                          + plane.b * _PZBCameraPos.y
+	                          + plane.c * _PZBCameraPos.z;
+	_ClipPlaneSetMask |= (1 << index);
+	_ClipPlaneDirty = true;
+}
+
 // volatile bool preciseStateProfile = false;
 // ***************************************************************************
 void CDriverD3D::CRenderState::apply(CDriverD3D *driver)
@@ -3836,11 +4384,13 @@ void CDriverD3D::CLightState::apply(CDriverD3D *driver)
 		{
 			if (SettingsTouched)
 			{
-				// New position
-				Light.Position.x -= driver->_PZBCameraPos.x;
-				Light.Position.y -= driver->_PZBCameraPos.y;
-				Light.Position.z -= driver->_PZBCameraPos.z;
-				driver->_DeviceInterface->SetLight (LightIndex, &Light);
+				// New position, relative to the camera position. The light keeps its own, for the device to
+				// be given it again when the camera position changes
+				D3DLIGHT9 light = Light;
+				light.Position.x -= driver->_PZBCameraPos.x;
+				light.Position.y -= driver->_PZBCameraPos.y;
+				light.Position.z -= driver->_PZBCameraPos.z;
+				driver->_DeviceInterface->SetLight(LightIndex, &light);
 				SettingsTouched = false;
 			}
 		}

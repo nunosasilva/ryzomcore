@@ -34,6 +34,7 @@
 #include "nel/3d/mesh_geom.h"
 #include "nel/3d/mrm_level_detail.h"
 #include "nel/3d/shadow_skin.h"
+#include "nel/3d/gpu_skin_vp.h"
 #include <set>
 #include <vector>
 
@@ -75,7 +76,7 @@ class	CMeshMRMGeom : public IMeshGeom
 public:
 	/// Constructor
 	CMeshMRMGeom();
-	~CMeshMRMGeom();
+	~CMeshMRMGeom() NL_OVERRIDE;
 
 	/** Build a mesh, replacing old.
 	 * this is much slower than CMeshGeom::build(), because it computes the MRM.
@@ -100,26 +101,26 @@ public:
 	// @{
 
 	/// Init instance info.
-	virtual	void	initInstance(CMeshBaseInstance *mbi);
+	virtual	void	initInstance(CMeshBaseInstance *mbi) NL_OVERRIDE;
 
 	/// clip this mesh in a driver. true if visible.
-	virtual bool	clip(const std::vector<CPlane>	&pyramid, const CMatrix &worldMatrix) ;
+	virtual bool	clip(const std::vector<CPlane>	&pyramid, const CMatrix &worldMatrix) NL_OVERRIDE ;
 
 	/// render() this mesh in a driver, given an instance and his materials.
-	virtual void	render(IDriver *drv, CTransformShape *trans, float polygonCount, uint32 rdrFlags, float globalAlpha);
+	virtual void	render(IDriver *drv, CTransformShape *trans, float polygonCount, uint32 rdrFlags, float globalAlpha) NL_OVERRIDE;
 
 	/// render() this mesh as a skin
-	virtual void	renderSkin(CTransformShape *trans, float alphaMRM);
+	virtual void	renderSkin(CTransformShape *trans, float alphaMRM) NL_OVERRIDE;
 
 	/// get an approximation of the number of triangles this instance will render for a fixed distance.
-	virtual float	getNumTriangles (float distance);
+	virtual float	getNumTriangles (float distance) NL_OVERRIDE;
 
 	/// serial this meshGeom.
-	virtual void	serial(NLMISC::IStream &f);
+	virtual void	serial(NLMISC::IStream &f) NL_OVERRIDE;
 	NLMISC_DECLARE_CLASS(CMeshMRMGeom);
 
 	/// Scene profile
-	void	profileSceneRender(CRenderTrav *rdrTrav, CTransformShape *trans, float polygonCount, uint32 rdrFlags);
+	void	profileSceneRender(CRenderTrav *rdrTrav, CTransformShape *trans, float polygonCount, uint32 rdrFlags) NL_OVERRIDE;
 
 	// @}
 
@@ -159,7 +160,7 @@ public:
 	// @{
 
 	/// get the extended axis aligned bounding box of the mesh
-	const NLMISC::CAABBoxExt& getBoundingBox() const
+	const NLMISC::CAABBoxExt& getBoundingBox() const NL_OVERRIDE
 	{
 		return _BBox;
 	}
@@ -254,19 +255,19 @@ public:
 	/** true if this meshGeom support meshBlock rendering.
 	 *	return false if skinned/meshMorphed.
 	 */
-	virtual bool	supportMeshBlockRendering () const;
+	virtual bool	supportMeshBlockRendering () const NL_OVERRIDE;
 
-	virtual bool	sortPerMaterial() const;
-	virtual uint	getNumRdrPassesForMesh() const ;
-	virtual uint	getNumRdrPassesForInstance(CMeshBaseInstance *inst) const ;
-	virtual	void	beginMesh(CMeshGeomRenderContext &rdrCtx) ;
-	virtual	void	activeInstance(CMeshGeomRenderContext &rdrCtx, CMeshBaseInstance *inst, float polygonCount, void *vbDst) ;
-	virtual	void	renderPass(CMeshGeomRenderContext &rdrCtx, CMeshBaseInstance *inst, float polygonCount, uint rdrPass) ;
-	virtual	void	endMesh(CMeshGeomRenderContext &rdrCtx) ;
+	virtual bool	sortPerMaterial() const NL_OVERRIDE;
+	virtual uint	getNumRdrPassesForMesh() const NL_OVERRIDE ;
+	virtual uint	getNumRdrPassesForInstance(CMeshBaseInstance *inst) const NL_OVERRIDE ;
+	virtual	void	beginMesh(CMeshGeomRenderContext &rdrCtx) NL_OVERRIDE ;
+	virtual	void	activeInstance(CMeshGeomRenderContext &rdrCtx, CMeshBaseInstance *inst, float polygonCount, void *vbDst) NL_OVERRIDE ;
+	virtual	void	renderPass(CMeshGeomRenderContext &rdrCtx, CMeshBaseInstance *inst, float polygonCount, uint rdrPass) NL_OVERRIDE ;
+	virtual	void	endMesh(CMeshGeomRenderContext &rdrCtx) NL_OVERRIDE ;
 
-	virtual	bool	getVBHeapInfo(uint &vertexFormat, uint &numVertices);
-	virtual	void	computeMeshVBHeap(void *dst, uint indexStart);
-	virtual	bool	isActiveInstanceNeedVBFill() const;
+	virtual	bool	getVBHeapInfo(uint &vertexFormat, uint &numVertices) NL_OVERRIDE;
+	virtual	void	computeMeshVBHeap(void *dst, uint indexStart) NL_OVERRIDE;
+	virtual	bool	isActiveInstanceNeedVBFill() const NL_OVERRIDE;
 
 	// @}
 
@@ -284,7 +285,7 @@ public:
 	// @}
 
 	// Is this mesh Geom has a VertexProgram bound?
-	virtual bool	hasMeshVertexProgram() const {return _MeshVertexProgram!=NULL;}
+	virtual bool	hasMeshVertexProgram() const NL_OVERRIDE {return _MeshVertexProgram != nullptr; }
 
 	/// \name ShadowMap Skin rendering
 	// @{
@@ -306,6 +307,30 @@ public:
 	bool			intersectSkin(CMeshMRMInstance	*mi, const CMatrix &toRaySpace, float &dist2D, float &distZ, bool computeDist2D);
 
 	// @}
+
+	// clang-format off
+	/// \name GPU Skinning Rendering
+	// @{
+	bool			supportGPUSkinning() const { return _GPUSkinBuilt; }
+	/** Makes the GPU skinning buffers if they are not made yet, for a draw that uses them: false when the GPU skinning
+	 *	cannot hold this geometry (blend shapes, too many bones, levels that read beyond the vertices), which the CPU
+	 *	path draws then
+	 */
+	bool			prepareGPUSkinning();
+	void			renderGPUSkin(CMeshMRMInstance *mi, float alphaMRM, CSkeletonModel *skeleton);
+	/** The GPU skinning buffers (see supportGPUSkinning()), laid out by CGPUGeomorphLayout: the vertices from
+	 *	getGPUSkinMorphStart() on blend from their values toward their morph target (TexCoord4 to 7: position, normal,
+	 *	texture coordinates and bone indices, bone weights)
+	 */
+	const CVertexBuffer	&getGPUSkinVertexBuffer() const { return _GPUSkinVB; }
+	const CIndexBuffer	&getGPUSkinIndexBuffer() const { return _GPUSkinIB; }
+	uint32			getGPUSkinMorphStart() const { return m_GPUSkinMorphStart; }
+	/// The first index and the number of indices of a render pass of a level in getGPUSkinIndexBuffer()
+	void			getGPUSkinRdrPass(uint lodId, uint renderPass, uint32 &firstIndex, uint32 &numIndexes) const;
+	/// The scales the values of the GPU skinning buffer are multiplied by: 1, they are floats
+	void			getGPUSkinScales(float &position, float &uv, float &morphNormal, float &morphWeight) const;
+	// @}
+	// clang-format on
 
 // ************************
 private:
@@ -537,6 +562,36 @@ private:
 	bool							_SupportShadowSkinGrouping;
 	// @}
 
+	// clang-format off
+	/// \name GPU Skinning
+	// @{
+	/// GPU skinning vertex buffer (bind-pose data + morph targets). Immutable once built.
+	CVertexBuffer					_GPUSkinVB;
+	/// GPU skinning combined index buffer for all LODs. Immutable once built.
+	CIndexBuffer					_GPUSkinIB;
+	/// True once _GPUSkinVB and _GPUSkinIB are built.
+	bool							_GPUSkinBuilt;
+	/// Per-LOD per-pass info for the GPU IB.
+	struct GPULodPass
+	{
+		uint32 IBOffset;	///< First index in _GPUSkinIB
+		uint32 IBCount;		///< Number of indices
+	};
+	/// _GPULodPasses[lodId][passId]
+	std::vector<std::vector<GPULodPass> >	_GPULodPasses;
+	/// The first vertex of _GPUSkinVB that blends (CGPUGeomorphLayout::getMorphStart())
+	uint32							m_GPUSkinMorphStart;
+	/// True once the GPU skinning was found not to hold this geometry (too many bones, or levels that read a vertex
+	/// beyond the buffer, which is said once): no GPU skinning buffers
+	bool							m_GPUSkinRefused;
+	/// Build the GPU skinning VB and IB from the standard vertex data, with the bone ids it has (those of the
+	/// skeleton after computeBonesId()).
+	void	buildGPUSkinVB();
+	/// Let the GPU skinning buffers go (they are made again at the next draw that uses them)
+	void	releaseGPUSkinVB();
+	// @}
+	// clang-format on
+
 private:
 	/// serial a subset of the vertices.
 	void	serialLodVertexData(NLMISC::IStream &f, uint startWedge, uint endWedge);
@@ -690,29 +745,29 @@ public:
 	// @{
 
 	/// Create a CMeshInstance, which contains materials.
-	virtual	CTransformShape		*createInstance(CScene &scene);
+	virtual	CTransformShape		*createInstance(CScene &scene) NL_OVERRIDE;
 
 	/// clip this mesh in a driver.
-	virtual bool	clip(const std::vector<CPlane>	&pyramid, const CMatrix &worldMatrix) ;
+	virtual bool	clip(const std::vector<CPlane>	&pyramid, const CMatrix &worldMatrix) NL_OVERRIDE ;
 
 	/// render() this mesh in a driver.
-	virtual void	render(IDriver *drv, CTransformShape *trans, bool passOpaque);
+	virtual void	render(IDriver *drv, CTransformShape *trans, bool passOpaque) NL_OVERRIDE;
 
 	/// get an approximation of the number of triangles this instance will render for a fixed distance.
-	virtual float	getNumTriangles (float distance);
+	virtual float	getNumTriangles (float distance) NL_OVERRIDE;
 
 	/// serial this mesh.
-	virtual void	serial(NLMISC::IStream &f);
+	virtual void	serial(NLMISC::IStream &f) NL_OVERRIDE;
 	NLMISC_DECLARE_CLASS(CMeshMRM);
 
 	/// Get bbox.
-	virtual void	getAABBox(NLMISC::CAABBox &bbox) const {bbox= getBoundingBox().getAABBox();}
+	virtual void	getAABBox(NLMISC::CAABBox &bbox) const NL_OVERRIDE {bbox= getBoundingBox().getAABBox();}
 
 	/// profiling
-	virtual void	profileSceneRender(CRenderTrav *rdrTrav, CTransformShape *trans, bool opaquePass);
+	virtual void	profileSceneRender(CRenderTrav *rdrTrav, CTransformShape *trans, bool opaquePass) NL_OVERRIDE;
 
 	/// System Mem Geometry Copy, built at load time
-	virtual void	buildSystemGeometry();
+	virtual void	buildSystemGeometry() NL_OVERRIDE;
 
 	// @}
 
@@ -768,7 +823,7 @@ public:
 
 	/// \name Mesh Block Render Interface
 	// @{
-	virtual IMeshGeom	*supportMeshBlockRendering (CTransformShape *trans, float &polygonCount ) const;
+	virtual IMeshGeom	*supportMeshBlockRendering (CTransformShape *trans, float &polygonCount ) const NL_OVERRIDE;
 	// @}
 
 

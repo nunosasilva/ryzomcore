@@ -1,9 +1,9 @@
 // Ryzom - MMORPG Framework <http://dev.ryzom.com/projects/ryzom/>
-// Copyright (C) 2010-2019  Winch Gate Property Limited
+// Copyright (C) 2010-2022  Winch Gate Property Limited
 //
 // This source file has been modified by the following contributors:
 // Copyright (C) 2013  Laszlo KIS-ADAM (dfighter) <dfighter1985@gmail.com>
-// Copyright (C) 2014-2020  Jan BOON (Kaetemi) <jan.boon@kaetemi.be>
+// Copyright (C) 2014-2023  Jan BOON (Kaetemi) <jan.boon@kaetemi.be>
 //
 // This program is free software: you can redistribute it and/or modify
 // it under the terms of the GNU Affero General Public License as
@@ -29,6 +29,7 @@
 #include "nel/misc/common.h"
 #include "nel/misc/debug.h"
 #include "nel/misc/path.h"
+#include "nel/misc/cmd_args.h"
 #include "nel/misc/thread.h"
 #include "nel/misc/big_file.h"
 #include "nel/misc/system_utils.h"
@@ -68,6 +69,10 @@
 #include "misc.h"
 #include "user_agent.h"
 
+#include "main_loop_debug.h"
+#include "client_ctrl.h"
+#include "window_desktop.h"
+
 void ConnectToShard();
 
 // ***************************************************************************
@@ -85,6 +90,7 @@ using namespace std;
 // ***************************************************************************
 
 extern bool SetMousePosFirstTime;
+extern NLMISC::CCmdArgs Args;
 
 vector<CShard> Shards;
 
@@ -156,17 +162,26 @@ uint32 TotalPatchSize;
 
 CLoginStateMachine LoginSM;
 
+// Time limits, in seconds, of the login and create account requests. They run on the main thread, so a host that does
+// not answer must not hold the login screen for minutes. The request limit leaves room for the login script's own
+// waits on the login service and the shard unifier (a connection and a read of 10 s for each, 40 s at worst), so
+// that its error message reaches the player.
+static const uint s_LoginConnectTimeout = 10;
+static const uint s_LoginRequestTimeout = 60;
+
 // TODO : nico : put this in an external file, this way it isn't included by the background downloader
 #ifndef RY_BG_DOWNLOADER
 
 bool CStartupHttpClient::connectToLogin()
 {
-	bool checkConnect = connect(ClientCfg.ConfigFile.getVar("StartupHost").asString(0));
+	if (!connect(ClientCfg.ConfigFile.getVar("StartupHost").asString(0)))
+		return false;
 
-	if (ClientCfg.ConfigFile.exists("StartupVerify"))
-		checkConnect = checkConnect && verifyServer(ClientCfg.ConfigFile.getVar("StartupVerify").asBool(0));
-
-	return checkConnect;
+	setTimeout(s_LoginConnectTimeout, s_LoginRequestTimeout);
+	// on unless a development build is told otherwise (StartupVerify, READ_BOOL_DEV)
+	if (!ClientCfg.StartupVerify)
+		nlwarning("StartupVerify is 0: the certificate of the login host is not verified (development build)");
+	return verifyServer(ClientCfg.StartupVerify);
 }
 
 CStartupHttpClient HttpClient;
@@ -222,7 +237,7 @@ void createOptionalCatUI()
 {
 	CInterfaceManager *pIM = CInterfaceManager::getInstance();
 	CInterfaceGroup *pList = dynamic_cast<CInterfaceGroup*>(CWidgetManager::getInstance()->getElementFromId(GROUP_LIST_CAT));
-	if (pList == NULL)
+	if (pList == nullptr)
 	{
 		nlwarning("element " GROUP_LIST_CAT " not found probably bad login_main.xml");
 		return;
@@ -230,7 +245,7 @@ void createOptionalCatUI()
 
 	// Update optional categories
 
-	CInterfaceGroup *pPrevLine = NULL;
+	CInterfaceGroup *pPrevLine = nullptr;
 	for(uint i = 0; i < InfoOnPatch.OptCat.size(); i++)
 	{
 		vector< pair < string, string > > params;
@@ -240,12 +255,12 @@ void createOptionalCatUI()
 			params.push_back(pair<string,string>("posref", "BL TL"));
 
 		CInterfaceGroup *pNewLine = CWidgetManager::getInstance()->getParser()->createGroupInstance("t_cat", GROUP_LIST_CAT, params);
-		if (pNewLine != NULL)
+		if (pNewLine != nullptr)
 		{
 			CViewText *pVT = dynamic_cast<CViewText*>(pNewLine->getView("name"));
-			if (pVT != NULL) pVT->setText(InfoOnPatch.OptCat[i].Name);
+			if (pVT != nullptr) pVT->setText(InfoOnPatch.OptCat[i].Name);
 			pVT = dynamic_cast<CViewText*>(pNewLine->getView("size"));
-			if (pVT != NULL)
+			if (pVT != nullptr)
 			{
 				pVT->setText(BGDownloader::getWrittenSize(InfoOnPatch.OptCat[i].Size));
 			}
@@ -280,7 +295,7 @@ void initEula()
 	}
 	else
 	{
-		CAHManager::getInstance()->runActionHandler("accept_eula", NULL);
+		CAHManager::getInstance()->runActionHandler("accept_eula", nullptr);
 	}
 }
 
@@ -289,7 +304,7 @@ static void setDataScanLog(const std::string &text)
 {
 	CInterfaceManager	*pIM= CInterfaceManager::getInstance();
 	CViewText *pVT = dynamic_cast<CViewText*>(CWidgetManager::getInstance()->getElementFromId("ui:login:datascan:content:log_txt:log"));
-	if (pVT != NULL)
+	if (pVT != nullptr)
 	{
 		pVT->setText(text);
 	}
@@ -300,10 +315,10 @@ static void setDataScanState(const std::string &text, const std::string &progres
 {
 	CInterfaceManager	*pIM= CInterfaceManager::getInstance();
 	CViewText *pVT = dynamic_cast<CViewText*>(CWidgetManager::getInstance()->getElementFromId("ui:login:datascan:content:state"));
-	if (pVT != NULL) pVT->setText(text);
+	if (pVT != nullptr) pVT->setText(text);
 
 	pVT = dynamic_cast<CViewText*>(CWidgetManager::getInstance()->getElementFromId("ui:login:datascan:content:progress"));
-	if (pVT != NULL) pVT->setText(progress);
+	if (pVT != nullptr) pVT->setText(progress);
 }
 
 void initCatDisplay()
@@ -340,7 +355,7 @@ static void setPatcherStateText(const std::string &baseUIPath, const std::string
 {
 	CInterfaceManager *pIM = CInterfaceManager::getInstance();
 	CViewText *pVT = dynamic_cast<CViewText*>(CWidgetManager::getInstance()->getElementFromId(baseUIPath + ":content:state"));
-	if (pVT != NULL)
+	if (pVT != nullptr)
 	{
 		pVT->setText(str);
 	}
@@ -351,7 +366,7 @@ static void setPatcherProgressText(const std::string &baseUIPath, const std::str
 {
 	CInterfaceManager *pIM = CInterfaceManager::getInstance();
 	CViewText *pVT = dynamic_cast<CViewText*>(CWidgetManager::getInstance()->getElementFromId(baseUIPath + ":content:progress"));
-	if (pVT != NULL)
+	if (pVT != nullptr)
 	{
 		pVT->setText(str);
 	}
@@ -404,6 +419,11 @@ static void updatePatchingInfoText(const std::string &baseUIPath)
 	}
 }
 
+#if !FINAL_RELEASE
+// forward declaration
+void loginDebug();
+#endif
+
 // ***************************************************************************
 // Main loop of the login step
 void loginMainLoop()
@@ -437,23 +457,18 @@ void loginMainLoop()
 		Driver->setMatrixMode2D11();
 
 		// Update sound
-		if (SoundMngr != NULL)
+		if (SoundMngr != nullptr)
 			SoundMngr->update();
 
 		// Interface handling & displaying
 		pIM->updateFrameEvents();
-		pIM->updateFrameViews(NULL);
+		pIM->updateFrameViews(nullptr);
 		IngameDbMngr.flushObserverCalls();
 		NLGUI::CDBManager::getInstance()->flushObserverCalls();
 
-
-
-//		if (::GetAsyncKeyState(VK_SPACE))
-//		{
-//			pIM->displayUIViewBBoxs("");
-//			pIM->displayUICtrlBBoxs("");
-//			pIM->displayUIGroupBBoxs("");
-//		}
+#if !FINAL_VERSION
+		loginDebug();
+#endif
 
 		// Force the client to sleep a bit.
 		if(ClientCfg.Sleep >= 0)
@@ -461,7 +476,11 @@ void loginMainLoop()
 			nlSleep(ClientCfg.Sleep);
 		}
 		// Display
+		ClientCtrl::beforeSwap();
 		Driver->swapBuffers();
+
+		// This screen needs no more frames than a display shows
+		limitOutgameFrameRate();
 
 //		sint32 screen = NLGUI::CDBManager::getInstance()->getDbProp("UI:VARIABLES:SCREEN")->getValue32();
 		if (LoginSM.getCurrentState() == CLoginStateMachine::st_check_patch)
@@ -502,7 +521,8 @@ void loginMainLoop()
 						if (!windowBlinkDone)
 						{
 							bgDownloader.hideDownloader();
-							ShowWindow (hWnd, SW_RESTORE);
+							// not activated on another virtual desktop (WindowDesktop)
+							ShowWindow (hWnd, WindowDesktop::isRequested() ? SW_SHOWNOACTIVATE : SW_RESTORE);
 							windowBlinkDone = true;
 						}
 
@@ -730,7 +750,7 @@ void loginMainLoop()
 			string sTmp;
 			sTmp = BGDownloader::getWrittenSize(currentPatchingSize);
 			sTmp += " / " + BGDownloader::getWrittenSize(totalPatchSize);
-			if (pVT != NULL) pVT->setText(sTmp);
+			if (pVT != nullptr) pVT->setText(sTmp);
 		}
 //		else if (screen == UI_VARIABLES_SCREEN_CATDISP) // If we are displaying patch info
 		else if (LoginSM.getCurrentState() == CLoginStateMachine::st_display_cat)
@@ -742,15 +762,15 @@ void loginMainLoop()
 			TotalPatchSize = 0;
 			vector<sint32> ReqCat;
 			CInterfaceGroup *pList = dynamic_cast<CInterfaceGroup*>(CWidgetManager::getInstance()->getElementFromId(GROUP_LIST_CAT));
-			if (pList != NULL)
+			if (pList != nullptr)
 			{
 				for(uint i = 0; i < InfoOnPatch.OptCat.size(); i++)
 				{
 					CInterfaceGroup *pLine = pList->getGroup("c"+toString(i));
-					if (pLine != NULL)
+					if (pLine != nullptr)
 					{
 						CCtrlButton *pCB = dynamic_cast<CCtrlButton*>(pLine->getCtrl("on_off"));
-						if ((pCB != NULL) && (pCB->getPushed()))
+						if ((pCB != nullptr) && (pCB->getPushed()))
 						{
 							TotalPatchSize += InfoOnPatch.OptCat[i].Size;
 							if (InfoOnPatch.OptCat[i].Req != -1)
@@ -779,10 +799,10 @@ void loginMainLoop()
 			// Total size of the patches is optional cats + required cat (f(optCat)) + non opt cat
 
 			CViewText *pVT = dynamic_cast<CViewText*>(CWidgetManager::getInstance()->getElementFromId(VIEW_TOTAL_SIZE));
-			if (pVT != NULL) pVT->setText(BGDownloader::getWrittenSize(TotalPatchSize));
+			if (pVT != nullptr) pVT->setText(BGDownloader::getWrittenSize(TotalPatchSize));
 
 			pVT = dynamic_cast<CViewText*>(CWidgetManager::getInstance()->getElementFromId(VIEW_NON_OPTIONAL_SIZE));
-			if (pVT != NULL) pVT->setText(BGDownloader::getWrittenSize(nNonOptSize));
+			if (pVT != nullptr) pVT->setText(BGDownloader::getWrittenSize(nNonOptSize));
 		}
 	}
 }
@@ -819,24 +839,27 @@ void initLoginScreen()
 	if(!l.empty())
 	{
 		CGroupEditBox *pGEB = dynamic_cast<CGroupEditBox*>(CWidgetManager::getInstance()->getElementFromId(CTRL_EDITBOX_LOGIN));
-		if (pGEB != NULL && (pGEB->getInputString().empty()))
+		if (pGEB != nullptr && (pGEB->getInputString().empty()))
 		{
 			pGEB->setInputString(l);
 		}
-		CAHManager::getInstance()->runActionHandler("set_keyboard_focus", NULL, "target=" CTRL_EDITBOX_PASSWORD "|select_all=false");
+		CAHManager::getInstance()->runActionHandler("set_keyboard_focus", nullptr, "target=" CTRL_EDITBOX_PASSWORD "|select_all=false");
 	}
 	else
 	{
-		CAHManager::getInstance()->runActionHandler("set_keyboard_focus", NULL, "target=" CTRL_EDITBOX_LOGIN "|select_all=false");
+		CAHManager::getInstance()->runActionHandler("set_keyboard_focus", nullptr, "target=" CTRL_EDITBOX_LOGIN "|select_all=false");
 	}
 
 
 	CCtrlTextButton *pCB = dynamic_cast<CCtrlTextButton*>(CWidgetManager::getInstance()->getElementFromId(CTRL_BUTTON_CONNECT));
-	if (pCB != NULL) pCB->setActive(false);
+	if (pCB != nullptr) pCB->setActive(false);
 
 	setLoginFinished( false );
 	loginOK = false;
 }
+// Login with LoginLogin / LoginPassword. On failure the error is shown and ev_bad_login is pushed; on success the
+// caller pushes ev_login_ok once it is ready to go on (auto login first selects the shard in legacy mode).
+static bool tryLogin(bool vanishScreen);
 
 void initAutoLogin()
 {
@@ -845,9 +868,12 @@ void initAutoLogin()
 	CGroupEditBox *pGEBPwd = dynamic_cast<CGroupEditBox*>(CWidgetManager::getInstance()->getElementFromId(CTRL_EDITBOX_PASSWORD));
 	pGEBLog->setInputString(LoginLogin);
 	pGEBPwd->setInputString(LoginPassword);
-	CAHManager::getInstance()->runActionHandler("on_login", NULL, "");
 
-/*	if (ClientCfg.R2Mode)
+	// a failed login shows the error and pushes ev_bad_login, the state machine returns to the login screen
+	if (!tryLogin(true))
+		return;
+
+	if (ClientCfg.R2Mode)
 	{
 		LoginSM.pushEvent(CLoginStateMachine::ev_login_ok);
 	}
@@ -871,12 +897,10 @@ void initAutoLogin()
 		}
 		else
 		{
-
 			LoginSM.pushEvent(CLoginStateMachine::ev_login_ok);
 			//		CAHManager::getInstance()->runActionHandler("login_connect_2", NULL);
 		}
 	}
-	* */
 }
 
 void initAltLogin()
@@ -934,6 +958,7 @@ void initAltLogin()
 bool login()
 {
 	CLoginProgressPostThread::getInstance().step(CLoginStep(LoginStep_LoginScreen, "login_step_login_screen"));
+	ClientCtrl::setPhase("login");
 
 	CInterfaceManager *pIM = CInterfaceManager::getInstance();
 	CPatchManager *pPM = CPatchManager::getInstance();
@@ -950,8 +975,6 @@ bool login()
 	Driver->showCursor (false);
 	SetMouseFreeLook ();
 	SetMouseCursor (false);
-	SetMouseSpeed (ClientCfg.CursorSpeed);
-	SetMouseAcceleration (ClientCfg.CursorAcceleration);
 	SetMousePosFirstTime = true;
 	InitMouseWithCursor (ClientCfg.HardwareCursor && !StereoDisplayAttached);
 
@@ -1074,8 +1097,20 @@ void removeSpace(string &s)
 }
 
 // ***************************************************************************
-static void getPatchParameters(std::string &url, std::string &ver, std::vector<std::string> &patchURIs)
+// True for an https address, or for none
+static bool isHttpsOrNoPatchUrl(const std::string &url)
 {
+	return url.empty() || startsWithCaseInsensitiveAscii(url, "https://");
+}
+
+// ***************************************************************************
+// The servers the patcher downloads from. Returns the text of the error when the login answer gives one that
+// is not https, empty when they can be used.
+static std::string getPatchParameters(std::string &url, std::string &ver, std::vector<std::string> &patchURIs)
+{
+	// patchURIs always come from the login answer, url unless PatchUrl of the configuration replaces it
+	bool urlFromServer = false;
+
 	if (ClientCfg.R2Mode)
 	{
 		url = ClientCfg.PatchUrl;
@@ -1087,6 +1122,7 @@ static void getPatchParameters(std::string &url, std::string &ver, std::vector<s
 			patchURIs = R2PatchURLs;
 			url = R2BackupPatchURL;
 			ver = R2ServerVersion;
+			urlFromServer = true;
 		}
 	}
 	else
@@ -1095,13 +1131,39 @@ static void getPatchParameters(std::string &url, std::string &ver, std::vector<s
 		patchURIs = Shards[ShardSelected].PatchURIs;
 		url = Shards[ShardSelected].EmergencyPatchURL;
 		ver = Shards[ShardSelected].Version;
+		urlFromServer = true;
 
 		if (!ClientCfg.PatchUrl.empty())
+		{
 			url = ClientCfg.PatchUrl;
+			urlFromServer = false;
+		}
 
 		if (!ClientCfg.PatchVersion.empty())
 			ver = ClientCfg.PatchVersion;
 	}
+
+	// The patcher replaces the files of the client, the program included, with what these servers send: an
+	// address from the login answer must be https
+	std::string notHttps;
+	if (urlFromServer && !isHttpsOrNoPatchUrl(url))
+		notHttps = url;
+	for (uint i = 0; i < patchURIs.size() && notHttps.empty(); ++i)
+	{
+		if (!isHttpsOrNoPatchUrl(patchURIs[i]))
+			notHttps = patchURIs[i];
+	}
+	if (notHttps.empty())
+		return std::string();
+
+#ifdef RYZOM_FORGE
+	// The login answer of that game is taken as it is: its patch servers are the ones it names, https or not
+	nlwarning("PATCH: The login server gives the patch address '%s', which is not https", notHttps.c_str());
+	return std::string();
+#else
+	nlwarning("PATCH: The login server gives the patch address '%s', which is not https: nothing is patched. The server operator must give https:// addresses in patch_urls and backup_patch_url of the domain.", notHttps.c_str());
+	return toString("The patch address '%s' given by the login server is not https (error code 73)", notHttps.c_str());
+#endif
 }
 
 // ***************************************************************************
@@ -1109,7 +1171,7 @@ std::string getBGDownloaderCommandLine()
 {
 	#ifdef NL_DEBUG
 		CConfigFile::CVar *bgdCommandLine = ClientCfg.ConfigFile.getVarPtr("BackgroundDownloaderCommandLine");
-		if (bgdCommandLine != NULL && !bgdCommandLine->asString().empty())
+		if (bgdCommandLine != nullptr && !bgdCommandLine->asString().empty())
 		{
 			return bgdCommandLine->asString();
 		}
@@ -1117,7 +1179,11 @@ std::string getBGDownloaderCommandLine()
 	string url;
 	string ver;
 	std::vector<std::string> patchURIs;
-	getPatchParameters(url, ver, patchURIs);
+	if (!getPatchParameters(url, ver, patchURIs).empty())
+	{
+		// the servers must not be used and are not passed on, the reason was logged
+		return std::string();
+	}
 	std::string commandLine = /*R2ServerVersion + " " + VersionName + " " + */ url + " " + ver;
 	for (uint i = 0; i < patchURIs.size(); ++i)
 	{
@@ -1149,9 +1215,17 @@ void initPatchCheck()
 	if (!isBGDownloadEnabled())
 #endif
 	{
-		getPatchParameters(url, ver, patchURIs);
-		pPM->init(patchURIs, url, ver);
-		pPM->startCheckThread(true /* include background patchs */);
+		std::string patchUrlError = getPatchParameters(url, ver, patchURIs);
+		if (patchUrlError.empty())
+		{
+			pPM->init(patchURIs, url, ver);
+			pPM->startCheckThread(true /* include background patchs */);
+		}
+		else
+		{
+			// no check thread is started: isCheckThreadEnded() ends the check as failed, with this message
+			pPM->setErrorMessage(patchUrlError);
+		}
 	}
 #ifdef RYZOM_BG_DOWNLOADER
 	else
@@ -1173,7 +1247,7 @@ void initShardDisplay()
 	NLGUI::CDBManager::getInstance()->getDbProp("UI:VARIABLES:SCREEN")->setValue32(UI_VARIABLES_SCREEN_SHARDDISP);
 
 	CInterfaceGroup *pList = dynamic_cast<CInterfaceGroup*>(CWidgetManager::getInstance()->getElementFromId(GROUP_LIST_SHARD));
-	if (pList == NULL)
+	if (pList == nullptr)
 	{
 		nlwarning("element " GROUP_LIST_SHARD " not found probably bad login_main.xml");
 		return;
@@ -1186,7 +1260,7 @@ void initShardDisplay()
 		Shards.push_back(s);
 	}*/
 
-	CInterfaceGroup *pPrevLine = NULL;
+	CInterfaceGroup *pPrevLine = nullptr;
 	for(uint i = 0; i < Shards.size(); i++)
 	{
 		vector< pair < string, string > > params;
@@ -1196,24 +1270,24 @@ void initShardDisplay()
 			params.push_back(pair<string,string>("posref", "BL TL"));
 
 		CInterfaceGroup *pNewLine = CWidgetManager::getInstance()->getParser()->createGroupInstance("t_shard", GROUP_LIST_SHARD, params);
-		if (pNewLine != NULL)
+		if (pNewLine != nullptr)
 		{
 			CViewText *pVT = dynamic_cast<CViewText*>(pNewLine->getView("name"));
-			if (pVT != NULL) pVT->setText(Shards[i].Name);
+			if (pVT != nullptr) pVT->setText(Shards[i].Name);
 
 			pVT = dynamic_cast<CViewText*>(pNewLine->getView("version"));
-			if (pVT != NULL) pVT->setText(Shards[i].Version);
+			if (pVT != nullptr) pVT->setText(Shards[i].Version);
 
 			CViewBase *pVBon = pNewLine->getView("online");
 			CViewBase *pVBoff = pNewLine->getView("offline");
-			if ((pVBon != NULL) && (pVBoff != NULL))
+			if ((pVBon != nullptr) && (pVBoff != nullptr))
 			{
 				pVBon->setActive (Shards[i].Online);
 				pVBoff->setActive (!Shards[i].Online);
 			}
 
 			pVT = dynamic_cast<CViewText*>(pNewLine->getView("nbplayer"));
-			if (pVT != NULL) pVT->setText(toString(Shards[i].NbPlayers));
+			if (pVT != nullptr) pVT->setText(toString(Shards[i].NbPlayers));
 
 
 			// Add to the list
@@ -1229,7 +1303,7 @@ void initShardDisplay()
 	if (!Shards.empty())
 	{
 		CCtrlButton *pCB = dynamic_cast<CCtrlButton*>(CWidgetManager::getInstance()->getElementFromId(GROUP_LIST_SHARD ":s0:but"));
-		if (pCB != NULL)
+		if (pCB != nullptr)
 		{
 			pCB->setPushed(true);
 			CAHManager::getInstance()->runActionHandler(pCB->getActionOnLeftClick(), pCB, pCB->getParamsOnLeftClick());
@@ -1240,7 +1314,7 @@ void initShardDisplay()
 
 // ***************************************************************************
 
-void onlogin(bool vanishScreen = true)
+static bool tryLogin(bool vanishScreen)
 {
 	CInterfaceManager *pIM = CInterfaceManager::getInstance();
 
@@ -1258,14 +1332,8 @@ void onlogin(bool vanishScreen = true)
 		NLGUI::CDBManager::getInstance()->getDbProp("UI:VARIABLES:SCREEN")->setValue32(-1);
 
 	// Check the login/pass
-
-	// main menu page for r2mode
 	string res = checkLogin(LoginLogin, LoginPassword, ClientApp, LoginCustomParameters);
-	if (res.empty())
-	{
-		LoginSM.pushEvent(CLoginStateMachine::ev_login_ok);
-	}
-	else
+	if (!res.empty())
 	{
 		// close the socket in case of error
 		HttpClient.disconnect();
@@ -1273,12 +1341,22 @@ void onlogin(bool vanishScreen = true)
 		pIM->messageBoxWithHelp("Error : " + res, "ui:login");
 
 		LoginSM.pushEvent(CLoginStateMachine::ev_bad_login);
+		return false;
 	}
+	return true;
+}
+
+// ***************************************************************************
+
+void onlogin(bool vanishScreen = true)
+{
+	if (tryLogin(vanishScreen))
+		LoginSM.pushEvent(CLoginStateMachine::ev_login_ok);
 }
 
 class CAHOnLogin : public IActionHandler
 {
-	virtual void execute (CCtrlBase * /* pCaller */, const string &/* Params */)
+	virtual void execute (CCtrlBase * /* pCaller */, const string &/* Params */) NL_OVERRIDE
 	{
 		//nlinfo("CAHOnLogin called");
 
@@ -1286,7 +1364,7 @@ class CAHOnLogin : public IActionHandler
 
 		CGroupEditBox *pGEBLog = dynamic_cast<CGroupEditBox*>(CWidgetManager::getInstance()->getElementFromId(CTRL_EDITBOX_LOGIN));
 		CGroupEditBox *pGEBPwd = dynamic_cast<CGroupEditBox*>(CWidgetManager::getInstance()->getElementFromId(CTRL_EDITBOX_PASSWORD));
-		if ((pGEBLog == NULL) || (pGEBPwd == NULL))
+		if ((pGEBLog == nullptr) || (pGEBPwd == nullptr))
 		{
 			nlwarning("element " CTRL_EDITBOX_LOGIN " or " CTRL_EDITBOX_PASSWORD " not found probably bad login_main.xml");
 			return;
@@ -1304,13 +1382,18 @@ REGISTER_ACTION_HANDLER (CAHOnLogin, "on_login");
 // ***************************************************************************
 class CAHOnGameConfiguration : public IActionHandler
 {
-	virtual void execute (CCtrlBase * /* pCaller */, const string &/* Params */)
+	virtual void execute (CCtrlBase * /* pCaller */, const string &/* Params */) NL_OVERRIDE
 	{
 		nlinfo("CAHOnGameConfiguration called");
 
-		static string Configurator = "ryzom_configuration_rd.exe";
+		// beside the client, not in the current directory, which in profile mode is the user's folder of saved files
+		const string Configurator = Args.getProgramPath() + "ryzom_configuration_rd.exe";
 
-		if (CFile::fileExists (Configurator))
+		if (!CFile::fileExists (Configurator))
+		{
+			nlwarning("<CAHOnGameConfiguration::execute> can't find ryzom configurator : %s",Configurator.c_str());
+		}
+		else if (WindowDesktop::mayOpen("the configurator"))
 		{
 			// launch the ryzom configurator
 			launchProgram(Configurator, "");
@@ -1318,10 +1401,6 @@ class CAHOnGameConfiguration : public IActionHandler
 			loginOK = false;
 
 			LoginSM.pushEvent(CLoginStateMachine::ev_quit);
-		}
-		else
-		{
-			nlwarning("<CAHOnGameConfiguration::execute> can't find ryzom configurator : %s",Configurator.c_str());
 		}
 	}
 };
@@ -1331,7 +1410,7 @@ REGISTER_ACTION_HANDLER (CAHOnGameConfiguration, "on_game_configuration");
 // ***************************************************************************
 class CAHLoginQuit : public IActionHandler
 {
-	virtual void execute (CCtrlBase * /* pCaller */, const string &/* Params */)
+	virtual void execute (CCtrlBase * /* pCaller */, const string &/* Params */) NL_OVERRIDE
 	{
 		nlinfo("CAHLoginQuit called");
 
@@ -1347,7 +1426,7 @@ REGISTER_ACTION_HANDLER (CAHLoginQuit, "login_quit");
 // ***************************************************************************
 class CAHLoginTab : public IActionHandler
 {
-	virtual void execute (CCtrlBase * /* pCaller */, const string &/* Params */)
+	virtual void execute (CCtrlBase * /* pCaller */, const string &/* Params */) NL_OVERRIDE
 	{
 		nlinfo("CAHLoginTab called");
 
@@ -1356,7 +1435,7 @@ class CAHLoginTab : public IActionHandler
 		if (NLGUI::CDBManager::getInstance()->getDbProp("UI:VARIABLES:SCREEN")->getValue32() == UI_VARIABLES_SCREEN_CHECKPASS)
 		{
 			CCtrlBase *pCB = CWidgetManager::getInstance()->getCaptureKeyboard();
-			if (pCB != NULL)
+			if (pCB != nullptr)
 			{
 				CCtrlBase *pNewCB;
 				string sID = pCB->getId();
@@ -1370,7 +1449,7 @@ class CAHLoginTab : public IActionHandler
 		else if (NLGUI::CDBManager::getInstance()->getDbProp("UI:VARIABLES:SCREEN")->getValue32() == UI_VARIABLES_SCREEN_CREATE_ACCOUNT)
 		{
 			CCtrlBase *pCB = CWidgetManager::getInstance()->getCaptureKeyboard();
-			if (pCB != NULL)
+			if (pCB != nullptr)
 			{
 				CCtrlBase *pNewCB;
 				string sID = pCB->getId();
@@ -1393,23 +1472,23 @@ REGISTER_ACTION_HANDLER (CAHLoginTab, "login_tab");
 // ***************************************************************************
 class CAHShardSelect : public IActionHandler
 {
-	virtual void execute (CCtrlBase *pCaller, const string &/* Params */)
+	virtual void execute (CCtrlBase *pCaller, const string &/* Params */) NL_OVERRIDE
 	{
 		nlinfo("CAHShardSelect called");
 
 		CInterfaceManager *pIM = CInterfaceManager::getInstance();
 
-		CCtrlButton *pCB = NULL;
+		CCtrlButton *pCB = nullptr;
 		// Unselect
 		if (ShardSelected != -1)
 		{
 			pCB = dynamic_cast<CCtrlButton*>(CWidgetManager::getInstance()->getElementFromId(GROUP_LIST_SHARD ":s"+toString(ShardSelected)+":but"));
-			if (pCB != NULL)
+			if (pCB != nullptr)
 				pCB->setPushed(false);
 		}
 
 		pCB = dynamic_cast<CCtrlButton*>(pCaller);
-		if (pCB != NULL)
+		if (pCB != nullptr)
 		{
 			string name = pCB->getId();
 			name = name.substr(0,name.rfind(':'));
@@ -1420,7 +1499,7 @@ class CAHShardSelect : public IActionHandler
 		}
 
 		CCtrlTextButton *pCTB = dynamic_cast<CCtrlTextButton*>(CWidgetManager::getInstance()->getElementFromId(CTRL_BUTTON_CONNECT));
-		if (pCTB != NULL)
+		if (pCTB != nullptr)
 			pCTB->setActive(true);
 	}
 };
@@ -1468,7 +1547,7 @@ void ConnectToShard()
 // ***************************************************************************
 class CAHLoginConnect : public IActionHandler
 {
-	virtual void execute (CCtrlBase * /* pCaller */, const string &/* Params */)
+	virtual void execute (CCtrlBase * /* pCaller */, const string &/* Params */) NL_OVERRIDE
 	{
 		nlinfo("CAHLoginConnect called");
 
@@ -1517,7 +1596,7 @@ REGISTER_ACTION_HANDLER (CAHLoginConnect, "login_connect");
 // see if we have to continue patching or directly go ingame)
 class CAHLoginConnect2 : public IActionHandler
 {
-	virtual void execute (CCtrlBase * /* pCaller */, const string &/* Params */)
+	virtual void execute (CCtrlBase * /* pCaller */, const string &/* Params */) NL_OVERRIDE
 	{
 		nlinfo("CAHLoginConnect2 called");
 		CInterfaceManager *pIM = CInterfaceManager::getInstance();
@@ -1571,7 +1650,7 @@ void initPatch()
 		vector<string> vCategories;
 
 		CInterfaceGroup *pList = dynamic_cast<CInterfaceGroup*>(CWidgetManager::getInstance()->getElementFromId(GROUP_LIST_CAT));
-		if (pList == NULL)
+		if (pList == nullptr)
 		{
 			nlwarning("element " GROUP_LIST_CAT " not found probably bad login_main.xml");
 			return;
@@ -1625,7 +1704,7 @@ void initPatch()
 // Called after the check has been done. The page is full of optional categories that must be selected for patching
 class CAHLoginPatch : public IActionHandler
 {
-	virtual void execute (CCtrlBase * /* pCaller */, const string &/* Params */)
+	virtual void execute (CCtrlBase * /* pCaller */, const string &/* Params */) NL_OVERRIDE
 	{
 		nlinfo("CAHLoginPatch called");
 
@@ -1683,7 +1762,7 @@ REGISTER_ACTION_HANDLER (CAHLoginPatch, "login_patch");
 // Called after the check has been done. The page is full of optional categories that must be selected for patching
 class CAHClosePatch : public IActionHandler
 {
-	virtual void execute (CCtrlBase * /* pCaller */, const string &/* Params */)
+	virtual void execute (CCtrlBase * /* pCaller */, const string &/* Params */) NL_OVERRIDE
 	{
 		nlinfo("CAHClosePatch called");
 
@@ -1697,7 +1776,7 @@ REGISTER_ACTION_HANDLER (CAHClosePatch, "close_patch");
 // Called after pushing the read note at the opening of the modal window
 class CAHSetReleaseNote : public IActionHandler
 {
-	virtual void execute (CCtrlBase * /* pCaller */, const string &sParams)
+	virtual void execute (CCtrlBase * /* pCaller */, const string &sParams) NL_OVERRIDE
 	{
 		nlinfo("CAHSetReleaseNote called");
 
@@ -1707,7 +1786,7 @@ class CAHSetReleaseNote : public IActionHandler
 		string sGroupHtml = getParam(sParams, "group");
 
 		CGroupHTML *pQH = dynamic_cast<CGroupHTML*>(CWidgetManager::getInstance()->getElementFromId(sGroupHtml));
-		if (pQH == NULL)
+		if (pQH == nullptr)
 			return;
 
 		string sURL;
@@ -1717,7 +1796,7 @@ class CAHSetReleaseNote : public IActionHandler
 			sURL = ClientCfg.RingReleaseNotePath +
 				"?version=" + (VersionName.empty() ? R2ServerVersion : VersionName)+
 				"&lang=" + ClientCfg.LanguageCode +
-				"&ca=" + ClientCfg.ConfigFile.getVar("Application").asString(0);
+				"&ca=" + ClientCfg.ConfigFile.getVar("Application").asString(0) +
 				"&startPage="+RingMainURL;
 		}
 		else
@@ -1746,7 +1825,7 @@ REGISTER_ACTION_HANDLER (CAHSetReleaseNote, "set_release_note");
 // Called after pushing the read note at the opening of the modal window
 class CAHReboot : public IActionHandler
 {
-	virtual void execute (CCtrlBase * /* pCaller */, const string &/* sParams */)
+	virtual void execute (CCtrlBase * /* pCaller */, const string &/* sParams */) NL_OVERRIDE
 	{
 		nlinfo("CAHReboot called");
 
@@ -1789,7 +1868,7 @@ REGISTER_ACTION_HANDLER (CAHReboot, "reboot");
 // ***************************************************************************
 class CAHAcceptEula : public IActionHandler
 {
-	virtual void execute (CCtrlBase * /* pCaller */, const string &/* sParams */)
+	virtual void execute (CCtrlBase * /* pCaller */, const string &/* sParams */) NL_OVERRIDE
 	{
 		//nlinfo("CAHAcceptEula called");
 		if(CFile::fileExists(getLogDirectory() + "show_eula"))
@@ -1818,7 +1897,7 @@ REGISTER_ACTION_HANDLER (CAHAcceptEula, "accept_eula");
 // ***************************************************************************
 class CAHOpenURL : public IActionHandler
 {
-	virtual void execute (CCtrlBase * /* pCaller */, const string &sParams)
+	virtual void execute (CCtrlBase * /* pCaller */, const string &sParams) NL_OVERRIDE
 	{
 		nlinfo("CAHOpenURL called");
 
@@ -1888,7 +1967,7 @@ class CAHOpenURL : public IActionHandler
 		{
 			url = sParams;
 		}
-
+		
 		if(sParams != "cfg_ConditionsTermsURL" && sParams != "cfg_NamingPolicyURL")
 		{
 			// modify existing languages
@@ -1919,9 +1998,12 @@ class CAHOpenURL : public IActionHandler
 			}
 		}
 
-		openURL(url);
+		if (WindowDesktop::mayOpen("a browser for " + url))
+		{
+			openURL(url);
 
-		nlinfo("openURL %s", url.c_str());
+			nlinfo("openURL %s", url.c_str());
+		}
 	}
 };
 REGISTER_ACTION_HANDLER (CAHOpenURL, "open_url");
@@ -1936,10 +2018,10 @@ sint CurrentPreset = -1;
 // ***************************************************************************
 class CAHInitResLod : public IActionHandler
 {
-	virtual void execute (CCtrlBase * /* pCaller */, const string &/* sParams */)
+	virtual void execute (CCtrlBase * /* pCaller */, const string &/* sParams */) NL_OVERRIDE
 	{
 		//nlinfo("CAHInitResLod called");
-		if (Driver == NULL) return;
+		if (Driver == nullptr) return;
 
 		VideoModes.clear();
 		StringModeList.clear();
@@ -1955,16 +2037,20 @@ class CAHInitResLod : public IActionHandler
 		// If the client is in windowed mode, still in windowed mode and do not change anything
 		if (ClientCfg.Windowed)
 			CurrentMode = 0;
-		// If we have not found the mode so it can be an error or machine change, so propose the first available
+		// The configured mode is not in the list (a mode the list leaves out, another machine): it is listed
+		// as it is, so that leaving this screen keeps the configuration unless the player picks another mode
 		else if (CurrentMode == -1)
+		{
+			StringModeList.insert(StringModeList.begin() + 1, toString(ClientCfg.Width) + " x " + toString(ClientCfg.Height));
 			CurrentMode = 1;
+		}
 		// We inserted 'Windowed' as first mode, so index needs to move too
 		else
 			++CurrentMode;
 
 		CInterfaceManager *pIM = CInterfaceManager::getInstance();
 		CViewText *pVT = dynamic_cast<CViewText*>(CWidgetManager::getInstance()->getElementFromId("ui:login:checkpass:content:res_value"));
-		if (pVT != NULL)
+		if (pVT != nullptr)
 			pVT->setHardText(StringModeList[CurrentMode]);
 
 		StringPresetList.clear();
@@ -1996,13 +2082,14 @@ class CAHInitResLod : public IActionHandler
 		CfgPresetList.push_back(pair<string,bool>("Bloom",					false));
 		CfgPresetList.push_back(pair<string,bool>("SquareBloom",			false));
 		CfgPresetList.push_back(pair<string,bool>("DensityBloom",			true));
+		CfgPresetList.push_back(pair<string,bool>("MaxWaterReflections",	false));
 
 		// Check if all the preset-able cfg-variable are in a preset mode
 		sint nPreset = -1;
 		for (uint32 i = 0; i < CfgPresetList.size(); ++i)
 		{
 			CConfigFile::CVar *cfgVarPtr = ClientCfg.ConfigFile.getVarPtr(CfgPresetList[i].first);
-			if (cfgVarPtr == NULL) continue;
+			if (cfgVarPtr == nullptr) continue;
 			// Get the preset of the variable i
 			sint nVarPreset = 0;
 			for (uint32 j = 0; j < 4; ++j) // CInterfaceDDX::NumPreset
@@ -2042,7 +2129,7 @@ class CAHInitResLod : public IActionHandler
 		}
 
 		pVT = dynamic_cast<CViewText*>(CWidgetManager::getInstance()->getElementFromId("ui:login:checkpass:content:lod_value"));
-		if (pVT != NULL)
+		if (pVT != nullptr)
 			pVT->setHardText(StringPresetList[CurrentPreset]);
 	}
 };
@@ -2051,14 +2138,14 @@ REGISTER_ACTION_HANDLER (CAHInitResLod, "init_res_lod");
 // ***************************************************************************
 class CAHMoreRes : public IActionHandler
 {
-	virtual void execute (CCtrlBase * /* pCaller */, const string &/* sParams */)
+	virtual void execute (CCtrlBase * /* pCaller */, const string &/* sParams */) NL_OVERRIDE
 	{
 		nlinfo("CAHMoreRes called");
 		if (CurrentMode < ((sint)StringModeList.size()-1))
 			CurrentMode++;
 		CInterfaceManager *pIM = CInterfaceManager::getInstance();
 		CViewText *pVT = dynamic_cast<CViewText*>(CWidgetManager::getInstance()->getElementFromId("ui:login:checkpass:content:res_value"));
-		if (pVT != NULL)
+		if (pVT != nullptr)
 			pVT->setHardText(StringModeList[CurrentMode]);
 	}
 };
@@ -2067,14 +2154,14 @@ REGISTER_ACTION_HANDLER (CAHMoreRes, "more_res");
 // ***************************************************************************
 class CAHLessRes : public IActionHandler
 {
-	virtual void execute (CCtrlBase * /* pCaller */, const string &/* sParams */)
+	virtual void execute (CCtrlBase * /* pCaller */, const string &/* sParams */) NL_OVERRIDE
 	{
 		nlinfo("CAHLessRes called");
 		if (CurrentMode > 0)
 			CurrentMode--;
 		CInterfaceManager *pIM = CInterfaceManager::getInstance();
 		CViewText *pVT = dynamic_cast<CViewText*>(CWidgetManager::getInstance()->getElementFromId("ui:login:checkpass:content:res_value"));
-		if (pVT != NULL)
+		if (pVT != nullptr)
 			pVT->setHardText(StringModeList[CurrentMode]);
 	}
 };
@@ -2083,14 +2170,14 @@ REGISTER_ACTION_HANDLER (CAHLessRes, "less_res");
 // ***************************************************************************
 class CAHMoreLod : public IActionHandler
 {
-	virtual void execute (CCtrlBase * /* pCaller */, const string &/* sParams */)
+	virtual void execute (CCtrlBase * /* pCaller */, const string &/* sParams */) NL_OVERRIDE
 	{
 		nlinfo("CAHMoreLod called");
 		if (CurrentPreset < ((sint)StringPresetList.size()-1))
 			CurrentPreset++;
 		CInterfaceManager *pIM = CInterfaceManager::getInstance();
 		CViewText *pVT = dynamic_cast<CViewText*>(CWidgetManager::getInstance()->getElementFromId("ui:login:checkpass:content:lod_value"));
-		if (pVT != NULL)
+		if (pVT != nullptr)
 			pVT->setHardText(StringPresetList[CurrentPreset]);
 	}
 };
@@ -2099,14 +2186,14 @@ REGISTER_ACTION_HANDLER (CAHMoreLod, "more_lod");
 // ***************************************************************************
 class CAHLessLod : public IActionHandler
 {
-	virtual void execute (CCtrlBase * /* pCaller */, const string &/* sParams */)
+	virtual void execute (CCtrlBase * /* pCaller */, const string &/* sParams */) NL_OVERRIDE
 	{
 		nlinfo("CAHMoreLod called");
 		if (CurrentPreset > 0)
 			CurrentPreset--;
 		CInterfaceManager *pIM = CInterfaceManager::getInstance();
 		CViewText *pVT = dynamic_cast<CViewText*>(CWidgetManager::getInstance()->getElementFromId("ui:login:checkpass:content:lod_value"));
-		if (pVT != NULL)
+		if (pVT != nullptr)
 			pVT->setHardText(StringPresetList[CurrentPreset]);
 	}
 };
@@ -2116,13 +2203,20 @@ REGISTER_ACTION_HANDLER (CAHLessLod, "less_lod");
 // TODO: remove resolution change from login screen
 class CAHUninitResLod : public IActionHandler
 {
-	virtual void execute (CCtrlBase * /* pCaller */, const string &/* sParams */)
+	virtual void execute (CCtrlBase * /* pCaller */, const string &/* sParams */) NL_OVERRIDE
 	{
 		//nlinfo("CAHUninitResLod called");
 
 		// If the mode requested is a windowed mode do nothnig
 		if (CurrentMode == 0)
 		{
+			if (!ClientCfg.Windowed)
+			{
+				// leaving fullscreen: the size of the screen is no size for a window
+				getWindowSizeLeavingFullscreen(ClientCfg.Width, ClientCfg.Height);
+				ClientCfg.writeInt("Width", ClientCfg.Width);
+				ClientCfg.writeInt("Height", ClientCfg.Height);
+			}
 			ClientCfg.Windowed = true;
 			ClientCfg.writeBool("FullScreen", false);
 		}
@@ -2151,7 +2245,7 @@ class CAHUninitResLod : public IActionHandler
 			for (uint32 i = 0; i < CfgPresetList.size(); ++i)
 			{
 				CConfigFile::CVar *cfgVarPtr = ClientCfg.ConfigFile.getVarPtr(CfgPresetList[i].first);
-				if (cfgVarPtr == NULL) continue;
+				if (cfgVarPtr == nullptr) continue;
 
 				string sPresetName = CfgPresetList[i].first + "_ps" + toString(CurrentPreset);
 				CConfigFile::CVar *presetVarPtr = ClientCfg.ConfigFile.getVarPtr(sPresetName);
@@ -2167,7 +2261,7 @@ class CAHUninitResLod : public IActionHandler
 
 		// **** Save the config
 		if (ClientCfg.SaveConfig)
-			ClientCfg.ConfigFile.save ();
+			ClientCfg.saveConfigFile ();
 		ClientCfg.IsInvalidated = true;
 	}
 };
@@ -2192,7 +2286,7 @@ void initDataScan()
 // Called after the check has been done. The page is full of optional categories that must be selected for patching
 class CAHOnScanDataStart : public IActionHandler
 {
-	virtual void execute (CCtrlBase * /* pCaller */, const string &/* Params */)
+	virtual void execute (CCtrlBase * /* pCaller */, const string &/* Params */) NL_OVERRIDE
 	{
 		nlinfo("CAHOnScanDataStart called");
 
@@ -2206,7 +2300,7 @@ REGISTER_ACTION_HANDLER (CAHOnScanDataStart, "on_scan_data_start");
 // Called when the user cancel the scan
 class CAHOnScanDataClose : public IActionHandler
 {
-	virtual void execute (CCtrlBase * /* pCaller */, const string &/* Params */)
+	virtual void execute (CCtrlBase * /* pCaller */, const string &/* Params */) NL_OVERRIDE
 	{
 		nlinfo("CAHOnScanDataClose called");
 		CInterfaceManager *pIM = CInterfaceManager::getInstance();
@@ -2327,6 +2421,7 @@ bool initCreateAccount()
 			nlwarning("Can't connect");
 			return false;
 		}
+		CurlHttpClient.setTimeout(s_LoginConnectTimeout, s_LoginRequestTimeout);
 
 		std::string lang = ClientCfg.LanguageCode;
 		if(lang=="wk") lang = "uk";
@@ -2342,7 +2437,7 @@ bool initCreateAccount()
 		{
 			string errorMessage("Can't send (error code 60)");
 			errorMessageBox(errorMessage);
-			nlwarning(errorMessage.c_str());
+			nlwarning("%s", errorMessage.c_str());
 			return false;
 		}
 
@@ -2351,7 +2446,7 @@ bool initCreateAccount()
 		{
 			string errorMessage("Can't receive (error code 61)");
 			errorMessageBox(errorMessage);
-			nlwarning(errorMessage.c_str());
+			nlwarning("%s", errorMessage.c_str());
 			return false;
 		}
 
@@ -2359,7 +2454,7 @@ bool initCreateAccount()
 		{
 			string errorMessage("Empty result (error code 13)");
 			errorMessageBox(errorMessage);
-			nlwarning(errorMessage.c_str());
+			nlwarning("%s", errorMessage.c_str());
 			return false;
 		}
 
@@ -2410,7 +2505,7 @@ bool initCreateAccount()
 			rulesGr->setActive(false);
 
 		// must be done after hide rules
-		CAHManager::getInstance()->runActionHandler("set_keyboard_focus", NULL, "target=" CTRL_EDITBOX_CREATEACCOUNT_LOGIN "|select_all=false");
+		CAHManager::getInstance()->runActionHandler("set_keyboard_focus", nullptr, "target=" CTRL_EDITBOX_CREATEACCOUNT_LOGIN "|select_all=false");
 	}
 
 
@@ -2423,7 +2518,7 @@ bool initCreateAccount()
 // Called when the user focus one of the edit boxes during the account creation
 class CAHCreateAccountRules : public IActionHandler
 {
-	virtual void execute (CCtrlBase * /* pCaller */, const string &Params)
+	virtual void execute (CCtrlBase * /* pCaller */, const string &Params) NL_OVERRIDE
 	{
 		nlinfo("CAHCreateAccountRules called");
 
@@ -2463,7 +2558,7 @@ REGISTER_ACTION_HANDLER (CAHCreateAccountRules, "create_account_rules");
 // Called when the user choose the account creation
 class CAHOnCreateAccount : public IActionHandler
 {
-	virtual void execute (CCtrlBase * /* pCaller */, const string &/* Params */)
+	virtual void execute (CCtrlBase * /* pCaller */, const string &/* Params */) NL_OVERRIDE
 	{
 		nlinfo("CAHOnCreateAccount called");
 
@@ -2476,7 +2571,7 @@ REGISTER_ACTION_HANDLER (CAHOnCreateAccount, "on_create_account");
 // Called when the user submit the account creation
 class CAHOnCreateAccountSubmit : public IActionHandler
 {
-	virtual void execute (CCtrlBase * /* pCaller */, const string &/* Params */)
+	virtual void execute (CCtrlBase * /* pCaller */, const string &/* Params */) NL_OVERRIDE
 	{
 		nlinfo("CAHOnCreateAccountSubmit called");
 
@@ -2518,9 +2613,10 @@ class CAHOnCreateAccountSubmit : public IActionHandler
 			{
 				string errorMessage("Can't connect");
 				errorMessageBox(errorMessage);
-				nlwarning(errorMessage.c_str());
+				nlwarning("%s", errorMessage.c_str());
 				return;
 			}
+			CurlHttpClient.setTimeout(s_LoginConnectTimeout, s_LoginRequestTimeout);
 
 			std::string params = "Username=" + results[0] + "&Password=" + results[1]
 				+ "&ConfirmPass=" + results[2] + "&Email=" + results[3];
@@ -2545,7 +2641,7 @@ class CAHOnCreateAccountSubmit : public IActionHandler
 			{
 				string errorMessage("Can't send (error code 60)");
 				errorMessageBox(errorMessage);
-				nlwarning(errorMessage.c_str());
+				nlwarning("%s", errorMessage.c_str());
 				return;
 			}
 
@@ -2554,7 +2650,7 @@ class CAHOnCreateAccountSubmit : public IActionHandler
 			{
 				string errorMessage("Can't receive (error code 61)");
 				errorMessageBox(errorMessage);
-				nlwarning(errorMessage.c_str());
+				nlwarning("%s", errorMessage.c_str());
 				return;
 			}
 
@@ -2562,7 +2658,7 @@ class CAHOnCreateAccountSubmit : public IActionHandler
 			{
 				string errorMessage("Empty result (error code 13)");
 				errorMessageBox(errorMessage);
-				nlwarning(errorMessage.c_str());
+				nlwarning("%s", errorMessage.c_str());
 				return;
 			}
 
@@ -2628,7 +2724,7 @@ REGISTER_ACTION_HANDLER (CAHOnCreateAccountSubmit, "on_create_account_submit");
 // Called when the user cancel the account creation
 class CAHOnCreateAccountClose : public IActionHandler
 {
-	virtual void execute (CCtrlBase * /* pCaller */, const string &/* Params */)
+	virtual void execute (CCtrlBase * /* pCaller */, const string &/* Params */) NL_OVERRIDE
 	{
 		nlinfo("CAHOnCreateAccountClose called");
 
@@ -2640,7 +2736,7 @@ REGISTER_ACTION_HANDLER (CAHOnCreateAccountClose, "on_create_account_close");
 // ***************************************************************************
 class CAHCreateAccountLogin : public IActionHandler
 {
-	virtual void execute (CCtrlBase * /* pCaller */, const string &/* Params */)
+	virtual void execute (CCtrlBase * /* pCaller */, const string &/* Params */) NL_OVERRIDE
 	{
 		nlinfo("CAHCreateAccountLogin called");
 
@@ -2667,7 +2763,7 @@ REGISTER_ACTION_HANDLER (CAHCreateAccountLogin, "create_account_login");
 // Called by html embeded lua script
 class CAHOnConnectToShard: public IActionHandler
 {
-	virtual void execute (CCtrlBase * /* pCaller */, const string &Params)
+	virtual void execute (CCtrlBase * /* pCaller */, const string &Params) NL_OVERRIDE
 	{
 		// warning : pCaller is null when event come from lua scrip embeded in HTML
 		Cookie = getParam(Params, "cookie");
@@ -2692,7 +2788,7 @@ REGISTER_ACTION_HANDLER (CAHOnConnectToShard, "on_connect_to_shard");
 // Called to return to login screen in case of error
 class CAHOnBackToLogin: public IActionHandler
 {
-	virtual void execute (CCtrlBase * /* pCaller */, const string &/* Params */)
+	virtual void execute (CCtrlBase * /* pCaller */, const string &/* Params */) NL_OVERRIDE
 	{
 		setLoginFinished( false );
 		loginOK = false;
@@ -2715,6 +2811,67 @@ REGISTER_ACTION_HANDLER (CAHOnBackToLogin, "on_back_to_login");
 
 
 // ***************************************************************************
+// Login protocol, set by "StartupLoginProtocol" in the client config:
+//  2 (default) legacy: the server gives a salt (cmd=ask) and the client sends crypt(password, salt) in the URL of a GET.
+//    The stored hash is then enough to log in, and the URL (with the hash) can end up in logs.
+//  3 secure: no salt request, the password is sent in the BODY of a POST, only over HTTPS with the certificate verified
+//    (StartupVerify = 1). The server keeps only slow salted hashes (argon2id) and never accepts a hash as a credential.
+// Returns 2 or 3. When 3 is asked but the connection is not secure enough, "error" is filled and 0 is returned.
+static uint32 getLoginProtocol(string &error)
+{
+	error.clear();
+	if (!ClientCfg.ConfigFile.exists("StartupLoginProtocol"))
+		return 2;
+
+	sint32 protocol = ClientCfg.ConfigFile.getVar("StartupLoginProtocol").asInt(0);
+	if (protocol != 3)
+		return 2;
+
+	const string host = ClientCfg.ConfigFile.getVar("StartupHost").asString(0);
+	const bool verify = ClientCfg.ConfigFile.exists("StartupVerify") && ClientCfg.ConfigFile.getVar("StartupVerify").asBool(0);
+	if (host.compare(0, 8, "https://") != 0 || !verify)
+	{
+		// never send a password in clear over an unverified connection
+		error = "Secure login needs StartupHost in https:// and StartupVerify = 1 (error code 70)";
+		return 0;
+	}
+	return 3;
+}
+
+// Re-encodes the custom parameters ("&name=value&name2=value2", e.g. "&steam_auth_session_ticket=..&dbg=1") for the body of a POST:
+// every value goes through encodeURIComponent, names are kept as is
+static string encodeCustomParameters(const string &extra)
+{
+	string result;
+	vector<string> items;
+	explode(extra, string("&"), items);
+	for (uint i = 0; i < items.size(); ++i)
+	{
+		if (items[i].empty())
+			continue;
+		string::size_type eq = items[i].find('=');
+		if (eq == string::npos)
+			result += "&" + items[i];
+		else
+			result += "&" + items[i].substr(0, eq + 1) + encodeURIComponent(items[i].substr(eq + 1));
+	}
+	return result;
+}
+
+// Body of the POST of the secure protocol (values are URL encoded: a password can contain any character).
+// An empty login and password are sent as is: the Steam login has no login, the server identifies the player with the Steam ticket in "extra"
+static string getSecureLoginParams(const string &login, const string &password, const string &clientApp, const string &extra, uint32 shardId = 0xFFFFFFFF)
+{
+	string params = "cmd=login";
+	if (shardId != 0xFFFFFFFF)
+		params += "&shardid=" + toString(shardId);
+	params += "&login=" + encodeURIComponent(login);
+	params += "&password=" + encodeURIComponent(password);
+	params += "&clientApplication=" + encodeURIComponent(clientApp) + "&cp=3&lg=" + ClientCfg.LanguageCode;
+	return params + encodeCustomParameters(extra);
+}
+
+// ***************************************************************************
 string checkLogin(const string &login, const string &password, const string &clientApp, const std::string &customParameters)
 {
 	CPatchManager *pPM = CPatchManager::getInstance();
@@ -2735,8 +2892,14 @@ string checkLogin(const string &login, const string &password, const string &cli
 
 	std::string url = ClientCfg.ConfigFile.getVar("StartupHost").asString() + ClientCfg.ConfigFile.getVar("StartupPage").asString();
 
-	// don't use login with alt method
-	if (!login.empty())
+	string protocolError;
+	const uint32 loginProtocol = getLoginProtocol(protocolError);
+	if (loginProtocol == 0)
+		return protocolError;
+	const bool secureLogin = loginProtocol == 3;
+
+	// don't use login with alt method (the secure protocol has no salt request)
+	if (!login.empty() && !secureLogin)
 	{
 		// ask server for salt
 		if(!HttpClient.sendGet(url + "?cmd=ask&cp=2&login=" + login + "&lg=" + ClientCfg.LanguageCode, "", pPM->isVerboseLog()))
@@ -2775,6 +2938,8 @@ string checkLogin(const string &login, const string &password, const string &cli
 		}
 
 		nldebug("res1: %s", res.c_str());
+		if (res.empty())
+			return "Empty answer body from server (error code 71)";
 
 		if (res[0] == 'H')
 		{
@@ -2809,7 +2974,13 @@ string checkLogin(const string &login, const string &password, const string &cli
 	{
 		// R2 login sequence
 
-		if (!login.empty())
+		if (secureLogin)
+		{
+			// login, password (both can be empty for a Steam login) and Steam ticket in the body of a POST over a verified HTTPS connection
+			if(!HttpClient.sendPost(url, getSecureLoginParams(login, password, clientApp, customParameters)))
+				return std::string("Can't send (error code 2) ") + HttpClient.lastError();
+		}
+		else if (!login.empty())
 		{
 			std::string	cryptedPassword = CCrypt::crypt(password, Salt);
 
@@ -2856,7 +3027,9 @@ string checkLogin(const string &login, const string &password, const string &cli
 			res = res.substr(first + 2);
 		}
 
-		nldebug("res2: %s", res.c_str());
+		nldebug("res2: %u bytes", (uint)res.size()); // the answer holds the login cookie, a credential
+		if (res.empty())
+			return "Empty answer body from server (error code 70)";
 
 		if (res[0] == 'H')
 		{
@@ -2926,7 +3099,10 @@ string checkLogin(const string &login, const string &password, const string &cli
 	}
 	else
 	{
-		// standard ryzom login sequence
+		// standard ryzom login sequence (legacy only)
+		if (secureLogin)
+			return "Secure login is only available in R2 mode (error code 71)";
+
 		std::string	cryptedPassword = CCrypt::crypt(password, Salt);
 
 		if(!HttpClient.sendGet(url + "?login=" + login + "&password=" + cryptedPassword + "&clientApplication=" + clientApp + "&cp=2"))
@@ -2967,7 +3143,9 @@ string checkLogin(const string &login, const string &password, const string &cli
 			res = res.substr(first + 2);
 		}
 
-		nldebug("res2: %s", res.c_str());
+		nldebug("res2: %u bytes", (uint)res.size()); // the answer holds the login cookie, a credential
+		if (res.empty())
+			return "Empty answer body from server (error code 72)";
 
 		if (res[0] == 'H')
 		{
@@ -3019,7 +3197,7 @@ string checkLogin(const string &login, const string &password, const string &cli
 					}*/
 				}
 
-				if (res.size() < 7 && res.size() > 8)
+				if (res.size() < 7 || res.size() > 8)
 				{
 					nlwarning("bad | numbers %u != %d", (uint)res.size(), 8);
 					nlwarning("'%s'", lines[i].c_str());
@@ -3062,13 +3240,27 @@ string selectShard(uint32 shardId, string &cookie, string &addr)
 	if(LoginPassword.empty()) return "Empty Password (error code 9)";
 	if(ClientApp.empty()) return "Empty Client Application (error code 10)";
 
-	// send login + crypted password + client app and cp=2 (as crypted password)
-	std::string	cryptedPassword = CCrypt::crypt(LoginPassword, Salt);
-
 	std::string url = ClientCfg.ConfigFile.getVar("StartupHost").asString() + ClientCfg.ConfigFile.getVar("StartupPage").asString();
 
-	if(!HttpClient.sendGet(url + "?cmd=login&shardid=" + toString(shardId) + "&login=" + LoginLogin + "&password=" + cryptedPassword + "&clientApplication=" + ClientApp + "&cp=2"))
-		return "Can't send (error code 11)";
+	string protocolError;
+	const uint32 loginProtocol = getLoginProtocol(protocolError);
+	if (loginProtocol == 0)
+		return protocolError;
+
+	if (loginProtocol == 3)
+	{
+		// secure protocol: the password goes again in the body of a POST over HTTPS
+		if(!HttpClient.sendPost(url, getSecureLoginParams(LoginLogin, LoginPassword, ClientApp, string(), shardId)))
+			return std::string("Can't send (error code 11) ") + HttpClient.lastError();
+	}
+	else
+	{
+		// send login + crypted password + client app and cp=2 (as crypted password)
+		std::string	cryptedPassword = CCrypt::crypt(LoginPassword, Salt);
+
+		if(!HttpClient.sendGet(url + "?cmd=login&shardid=" + toString(shardId) + "&login=" + LoginLogin + "&password=" + cryptedPassword + "&clientApplication=" + ClientApp + "&cp=2"))
+			return std::string("Can't send (error code 11) ") + HttpClient.lastError();
+	}
 
 	string res;
 
@@ -3101,7 +3293,12 @@ string selectShard(uint32 shardId, string &cookie, string &addr)
 		res = res.substr(first + 2);
 	}
 
-	nldebug("res2: %s", res.c_str());
+	nldebug("res2: %u bytes", (uint)res.size()); // the answer holds the login cookie, a credential
+
+	// a headers-only reply would otherwise fall through the parse below
+	// and come back as success with an empty cookie
+	if (res.empty())
+		return "Empty answer body from server (error code 67)";
 
 	if (res[0] == 'H')
 	{
@@ -3132,7 +3329,7 @@ string selectShard(uint32 shardId, string &cookie, string &addr)
 
 		std::vector<std::string>	patchURIs;
 
-		CShard*	shard = NULL;
+		CShard*	shard = nullptr;
 		uint	i;
 		for (i=0; i<Shards.size(); ++i)
 		{
@@ -3238,3 +3435,135 @@ void loginIntro()
 	beginLoading(StartBackground);
 	ProgressBar.finish();
 }
+
+#if !FINAL_VERSION
+static bool DebugLoginUI = false;
+static bool DebugLoginNextScreen = false;
+static bool DebugLoginPrevScreen = false;
+static bool DebugLoginReloadUI = false;
+static bool DebugLoginShowHelp = false;
+
+void loginDebug()
+{
+	if (DebugLoginUI)
+	{
+		CInterfaceManager *pIM = CInterfaceManager::getInstance();
+		pIM->displayUIViewBBoxs("");
+		pIM->displayUICtrlBBoxs("");
+		pIM->displayUIGroupBBoxs("");
+		displayDebugUIUnderMouse();
+	}
+
+	if (DebugLoginNextScreen)
+	{
+		DebugLoginNextScreen = false;
+		sint maxValue = UI_VARIABLES_SCREEN_CREATE_ACCOUNT;
+		CCDBNodeLeaf *node;
+		node = NLGUI::CDBManager::getInstance()->getDbProp("UI:VARIABLES:DEBUG:SCREEN_MAX", false);
+		if (node) maxValue = node->getValue32();
+		node = NLGUI::CDBManager::getInstance()->getDbProp("UI:VARIABLES:SCREEN", false);
+		if (node) node->setValue32(std::min(maxValue, node->getValue32() + 1));
+	}
+
+	if (DebugLoginPrevScreen)
+	{
+		DebugLoginPrevScreen = false;
+		CCDBNodeLeaf *node = NLGUI::CDBManager::getInstance()->getDbProp("UI:VARIABLES:SCREEN", false);
+		if (node) node->setValue32(std::max(0, node->getValue32() - 1));
+	}
+
+	if (DebugLoginReloadUI)
+	{
+		DebugLoginReloadUI = false;
+		CInterfaceManager *pIM = CInterfaceManager::getInstance();
+		sint32 activeScreen = NLGUI::CDBManager::getInstance()->getDbProp("UI:VARIABLES:SCREEN")->getValue32();
+		if (activeScreen == -1) activeScreen = UI_VARIABLES_SCREEN_CHECKPASS;
+		pIM->uninitLogin();
+		pIM->initLogin();
+
+		NLGUI::CDBManager::getInstance()->getDbProp("UI:VARIABLES:SCREEN")->setValue32(activeScreen);
+		NLGUI::CDBManager::getInstance()->getDbProp("UI:VARIABLES:DISPLAY_ACCOUNT_BUTTONS")->setValue32(ClientCfg.DisplayAccountButtons);
+
+		IngameDbMngr.flushObserverCalls();
+		NLGUI::CDBManager::getInstance()->flushObserverCalls();
+		Actions.enable(true);
+		EditActions.enable(true);
+		CWidgetManager::getInstance()->getParser()->reloadAllLuaFileScripts();
+	}
+
+	if (DebugLoginShowHelp)
+	{
+#define DISP_TEXT(x, text) \
+		TextContext->printfAt(x, line, std::string(text).c_str()); \
+		line += lineStep;
+
+		TextContext->setShaded(true);
+		TextContext->setShadeOutline(false);
+		TextContext->setFontSize(ClientCfg.DebugFontSize);
+		TextContext->setColor(ClientCfg.HelpFontColor);
+		TextContext->setHotSpot(UTextContext::TopLeft);
+
+		float line = 1.0f;
+		float lineStep = -ClientCfg.HelpLineStep;
+
+		DISP_TEXT(0.0f, getActionKey("debug_login_toggle_help") + " : This Menu");
+		DISP_TEXT(0.0f, getActionKey("debug_login_reload_ui") + " : Reload UI");
+		DISP_TEXT(0.0f, getActionKey("debug_login_prev_screen") + " : Previous screen");
+		DISP_TEXT(0.0f, getActionKey("debug_login_next_screen") + " : Next screen");
+		DISP_TEXT(0.0f, getActionKey("debug_login_ui") + " : Debug elements under mouse");
+
+#undef DISP_TEXT
+	}
+}
+
+// ***************************************************************************
+class CAHDebugLoginToggleHelp : public IActionHandler
+{
+	virtual void execute (CCtrlBase * /* pCaller */, const string &/* Params */)
+	{
+		DebugLoginShowHelp = !DebugLoginShowHelp;
+	}
+};
+REGISTER_ACTION_HANDLER (CAHDebugLoginToggleHelp, "debug_login_toggle_help");
+
+// ***************************************************************************
+class CAHDebugLoginPrevScreen : public IActionHandler
+{
+	virtual void execute (CCtrlBase * /* pCaller */, const string &/* Params */)
+	{
+		DebugLoginPrevScreen = !DebugLoginPrevScreen;
+	}
+};
+REGISTER_ACTION_HANDLER (CAHDebugLoginPrevScreen, "debug_login_prev_screen");
+
+// ***************************************************************************
+class CAHDebugLoginNextScreen : public IActionHandler
+{
+	virtual void execute (CCtrlBase * /* pCaller */, const string &/* Params */)
+	{
+		DebugLoginNextScreen = !DebugLoginNextScreen;
+	}
+};
+REGISTER_ACTION_HANDLER (CAHDebugLoginNextScreen, "debug_login_next_screen");
+
+// ***************************************************************************
+class CAHDebugLoginReloadUI : public IActionHandler
+{
+	virtual void execute (CCtrlBase * /* pCaller */, const string &/* Params */)
+	{
+		DebugLoginReloadUI = !DebugLoginReloadUI;
+	}
+};
+REGISTER_ACTION_HANDLER (CAHDebugLoginReloadUI, "debug_login_reload_ui");
+
+// ***************************************************************************
+class CAHDebugLoginUI : public IActionHandler
+{
+	virtual void execute (CCtrlBase * /* pCaller */, const string &/* Params */)
+	{
+		DebugLoginUI = !DebugLoginUI;
+	}
+};
+REGISTER_ACTION_HANDLER (CAHDebugLoginUI, "debug_login_ui");
+
+#endif

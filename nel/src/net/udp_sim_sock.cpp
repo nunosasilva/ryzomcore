@@ -1,6 +1,9 @@
 // NeL - MMORPG Framework <http://dev.ryzom.com/projects/nel/>
 // Copyright (C) 2010  Winch Gate Property Limited
 //
+// This source file has been modified by the following contributors:
+// Copyright (C) 2023  Jan BOON (Kaetemi) <jan.boon@kaetemi.be>
+//
 // This program is free software: you can redistribute it and/or modify
 // it under the terms of the GNU Affero General Public License as
 // published by the Free Software Foundation, either version 3 of the
@@ -42,14 +45,14 @@ struct CBufferizedOutPacket
 		Packet = new uint8[packetSize];
 		memcpy (Packet, packet, packetSize);
 
-		if (addr != NULL)
+		if (addr != nullptr)
 		{
 			Addr = new CInetAddress;
 			*Addr = *addr;
 		}
 		else
 		{
-			Addr = NULL;
+			Addr = nullptr;
 		}
 	}
 
@@ -57,11 +60,11 @@ struct CBufferizedOutPacket
 	{
 		nlassert (Packet != NULL);
 		delete [] Packet;
-		Packet = NULL;
-		Client = NULL;
+		Packet = nullptr;
+		Client = nullptr;
 		PacketSize = 0;
 		Time = 0;
-		if (Addr != NULL)
+		if (Addr != nullptr)
 			delete Addr;
 	}
 
@@ -94,7 +97,7 @@ uint8	CUdpSimSock::_OutPacketDisordering = 0;
 
 void CUdpSimSock::sendUDPNow (const uint8 *buffer, uint32 len, const CInetAddress *addr)
 {
-	if (addr == NULL)
+	if (addr == nullptr)
 		UdpSock.send (buffer, len);
 	else
 		UdpSock.sendTo (buffer, len, *addr);
@@ -217,9 +220,9 @@ void				CUdpSimSock::setSimValues (NLMISC::CConfigFile &cf)
 		cbSimVar( *pv );
 }
 
-void				CUdpSimSock::connect( const CInetAddress& addr )
+void				CUdpSimSock::connect( const CInetHost& addrs )
 {
-	UdpSock.connect (addr);
+	UdpSock.connect (addrs);
 }
 
 void				CUdpSimSock::close()

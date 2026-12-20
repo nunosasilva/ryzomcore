@@ -247,10 +247,8 @@ local registerFeature = function ()
 						local subMenu = menu:getSubMenu(ev)
 						local func = ""
 						for i=0, 9 do
-							local uc_name = ucstring()
-							uc_name:fromUtf8( tostring(i) )
-							func = "r2.events:setEventValue('','" .. categoryEvent .."','".. tostring(i).."')"
-							subMenu:addLine(uc_name, "lua", func, tostring(i))
+							func = r2:uiCall("r2.events:setEventValue", "", categoryEvent, tostring(i))
+							subMenu:addLine(tostring(i), "lua", func, tostring(i))
 						end
 
 					elseif r2.events.eventTypeWithValue[eventType]~=nil then
@@ -261,7 +259,7 @@ local registerFeature = function ()
 							local sequence = this:getBehavior().Activities[s]
 							local func = ""
 							if r2.events.eventTypeWithValue[eventType]=="ActivitySequence" then
-								func = "r2.events:setEventValue('".. sequence.InstanceId .."','" .. categoryEvent .."')"
+								func = r2:uiCall("r2.events:setEventValue", sequence.InstanceId, categoryEvent)
 							end
 
 							local uc_name = ucstring()
@@ -285,10 +283,8 @@ local registerFeature = function ()
 								
 								for a=0, sequence.Components.Size-1 do
 									local activity = sequence.Components[a]
-									local uc_name = ucstring()
-									uc_name:fromUtf8(activity:getShortName())
-									activitiesMenu:addLine(uc_name, "lua", 
-										"r2.events:setEventValue('".. activity.InstanceId .."','" .. categoryEvent .."')", activity.InstanceId)
+									activitiesMenu:addLine(activity:getShortName(), "lua", 
+										r2:uiCall("r2.events:setEventValue", activity.InstanceId, categoryEvent), activity.InstanceId)
 								end
 
 								-- no activity in the sequence
@@ -405,6 +401,7 @@ local registerFeature = function ()
 				{Name="Aggro", Type="Number",  Min="0", Max="120", DefaultValue="30", DefaultInBase=1, 
 					Visible=function(this) return this:isGroupedAndLeader() or not this:isGrouped() and not this:isBotObject() end
 				},
+				
 				{Name="TypeNPC", Type="Number", WidgetStyle="EnumDropDown", SecondRequestFunc=r2.updateType,
 					Enum= {}, Visible=true, DefaultValue="-1",
 				},	
@@ -1030,7 +1027,17 @@ local registerFeature = function ()
 						-- add delta to have primitive center in world over player pos
 						src.Position.x = src.Position.x + px - mx + 4 * (math.random() - 0.5)
 						src.Position.y = src.Position.y + py - my + 4 * (math.random() - 0.5)
-						src.Position.z = src.Position.z + pz - mz + 4 * (math.random() - 0.5)
+						-- at the height of the player, and every vertex on the ground under its new place in the world,
+						-- relative to the primitive: the AI service puts a point on the layer nearest to its height. A vertex
+						-- off the ground the AI can use, where the editor may find no height, keeps its height relative to
+						-- the primitive, as before.
+						src.Position.z = src.Position.z + pz - mz
+						for k, v in pairs(src.Points) do
+							local wx, wy = src.Position.x + v.Position.x, src.Position.y + v.Position.y
+							if r2:isValidPos(wx, wy) then
+								v.Position.z = r2:snapZToGround(wx, wy) - src.Position.z
+							end
+						end
 					--end
 				end						
 				r2.requestInsertNode(r2.Scenario:getBaseAct():getDefaultFeature().InstanceId, "Components", -1, "", src)
@@ -1421,14 +1428,11 @@ local registerFeature = function ()
 --				{Name="Reactions", Type="Table"}
 
 		},
-		updateVersion = function(this, scenarioValue, currentValue)
+		updateVersion = function(this, scenarioValue, currentValue, update)
 			local patchValue = scenarioValue
 			if patchValue < 1 then
 				-- Patch only for old save (not the 0.0.3)
-				if this.Reactions  ~= nil then
-					-- TODO use identifier instead				
-					r2.requestEraseNode(this.InstanceId, "Reactions", -1)
-				end	
+				update:erase(this, "Reactions")
 				patchValue = 1
 			end
 
@@ -1691,9 +1695,7 @@ local registerFeature = function ()
 				addLine = not (entity:isKindOf("NpcCreature") or entity:isBotObject() or entity:isPlant() or entity:isGrouped()) --TEMP
 			end  --TEMP
 			if addLine then
-				local uc_name = ucstring()
-				uc_name:fromUtf8(entity.Name)
-				subMenu:addLine(uc_name, "lua", calledFunction.."('".. entity.InstanceId .."')", entity.InstanceId)
+				subMenu:addLine(entity.Name, "lua", r2:uiCall(calledFunction, entity.InstanceId), entity.InstanceId)
 				empty = false
 			end
 		end
@@ -1711,25 +1713,25 @@ local registerFeature = function ()
 			["ApplicableActions"] = {
 				["Activate"]		= {menu=i18n.get("uiR2EdActivates"):toUtf8(), 
 										text=r2:lowerTranslate("uiR2EdActivates")},
-				["Deactivate"]		= {menu=i18n.get("uiR2EdDeactivates"):toUtf8(), 
+							["Deactivate"]		= {menu=i18n.get("uiR2EdDeactivates"):toUtf8(), 
 										text=r2:lowerTranslate("uiR2EdDeactivates")},
-				["Sit Down"]		= {menu=i18n.get("uiR2EdSitDown"):toUtf8(), 
+							["Sit Down"]		= {menu=i18n.get("uiR2EdSitDown"):toUtf8(), 
 										text=r2:lowerTranslate("uiR2EdSitsDown")},
-				["Stand Up"]		= {menu=i18n.get("uiR2EdStandUp"):toUtf8(), 
+							["Stand Up"]		= {menu=i18n.get("uiR2EdStandUp"):toUtf8(), 
 										text=r2:lowerTranslate("uiR2EdStandsUp")},
-				["Kill"]			= {menu=i18n.get("uiR2EdKill"):toUtf8(), 
+							["Kill"]			= {menu=i18n.get("uiR2EdKill"):toUtf8(), 
 										text=r2:lowerTranslate("uiR2EdKills")},
-				["begin activity sequence"]		= {menu=i18n.get("uiR2EdBeginActivitySequ"):toUtf8(), 
+							["begin activity sequence"]		= {menu=i18n.get("uiR2EdBeginActivitySequ"):toUtf8(), 
 													text=r2:lowerTranslate("uiR2EdSequenceStarts")},
-				["Fight with player"]		= {menu=i18n.get("uiR2EdFightWithPlayer"):toUtf8(), 
+								["Fight with player"]		= {menu=i18n.get("uiR2EdFightWithPlayer"):toUtf8(), 
 										text=r2:lowerTranslate("uiR2EdFightWithPlayer")},
-				["Fight with Npcs"]		= {menu=i18n.get("uiR2EdFightWithNpcs"):toUtf8(), 
+							["Fight with Npcs"]		= {menu=i18n.get("uiR2EdFightWithNpcs"):toUtf8(), 
 										text=r2:lowerTranslate("uiR2EdFightWithNpcs")},
-				["Dont fight with player"]		= {menu=i18n.get("uiR2EdDontFightWithPlayer"):toUtf8(), 
+							["Dont fight with player"]		= {menu=i18n.get("uiR2EdDontFightWithPlayer"):toUtf8(), 
 										text=r2:lowerTranslate("uiR2EdDontFightWithPlayer")},
-				["Dont fight with Npcs"]		= {menu=i18n.get("uiR2EdDontFightWithNpcs"):toUtf8(), 
+							["Dont fight with Npcs"]		= {menu=i18n.get("uiR2EdDontFightWithNpcs"):toUtf8(), 
 										text=r2:lowerTranslate("uiR2EdDontFightWithNpcs")},
-				["Run"]		= {menu=i18n.get("uiR2EdRun"):toUtf8(), 
+							["Run"]		= {menu=i18n.get("uiR2EdRun"):toUtf8(), 
 										text=r2:lowerTranslate("uiR2EdRun")},
 				["Dont run"]		= {menu=i18n.get("uiR2EdDontRun"):toUtf8(), 
 										text=r2:lowerTranslate("uiR2EdDontRun")},
@@ -1738,19 +1740,19 @@ local registerFeature = function ()
 			["Events"] = {	
 				["activation"]					= {menu=i18n.get("uiR2EdActivation"):toUtf8(), 
 													text=r2:lowerTranslate("uiR2EdActivation")},
-				["desactivation"]				= {menu=i18n.get("uiR2EdDeactivation"):toUtf8(), 
+								["desactivation"]				= {menu=i18n.get("uiR2EdDeactivation"):toUtf8(), 
 													text=r2:lowerTranslate("uiR2EdDeactivation")},
-				["death"]						= {menu=i18n.get("uiR2EdDeath"):toUtf8(), 
+								["death"]						= {menu=i18n.get("uiR2EdDeath"):toUtf8(), 
 													text=r2:lowerTranslate("uiR2EdDeath")},
-				["end of activity step"]		= {menu=i18n.get("uiR2EdEndActivityStep"):toUtf8(), 
+								["end of activity step"]		= {menu=i18n.get("uiR2EdEndActivityStep"):toUtf8(), 
 													text=r2:lowerTranslate("uiR2EdEndActivityStep")},
-				["end of activity sequence"]	= {menu=i18n.get("uiR2EdEndActivitySequ"):toUtf8(), 
+								["end of activity sequence"]	= {menu=i18n.get("uiR2EdEndActivitySequ"):toUtf8(), 
 													text=r2:lowerTranslate("uiR2EdEndActivitySequ")},
 				["begin of activity step"]		= {menu=i18n.get("uiR2EdBeginActivityStep"):toUtf8(), 
 												text=r2:lowerTranslate("uiR2EdBeginActivityStep")},
 				["begin of activity sequence"]	= {menu=i18n.get("uiR2EdBeginOfActivitySequ"):toUtf8(), 
 													text=r2:lowerTranslate("uiR2EdBeginOfActivitySequ")},
-				["targeted by player"]				= {menu=i18n.get("uiR2EdTargetedByplayer"):toUtf8(), 
+								["targeted by player"]				= {menu=i18n.get("uiR2EdTargetedByplayer"):toUtf8(), 
 													text=r2:lowerTranslate("uiR2EdTargetedByplayer")}
 
 			},
@@ -1922,9 +1924,7 @@ local registerFeature = function ()
 				addLine = not (entity:isKindOf("NpcPlant") or entity:isGrouped())	
 			end																		
 			if addLine then
-				local uc_name = ucstring()
-				uc_name:fromUtf8(entity.Name)
-				subMenu:addLine(uc_name, "lua", calledFunction.."('".. entity.InstanceId .."')", entity.InstanceId)
+				subMenu:addLine(entity.Name, "lua", r2:uiCall(calledFunction, entity.InstanceId), entity.InstanceId)
 				empty = false
 			end
 		end
@@ -1957,7 +1957,7 @@ local registerFeature = function ()
 			["ApplicableActions"] = {
 				["Activate"]		= {menu=i18n.get("uiR2EdActivates"):toUtf8(), 
 										text=r2:lowerTranslate("uiR2EdActivates")},
-				["Deactivate"]		= {menu=i18n.get("uiR2EdDeactivates"):toUtf8(), 
+							["Deactivate"]		= {menu=i18n.get("uiR2EdDeactivates"):toUtf8(), 
 										text=r2:lowerTranslate("uiR2EdDeactivates")},
 				["Kill"]			= {menu=i18n.get("uiR2EdKill"):toUtf8(), 
 										text=r2:lowerTranslate("uiR2EdKills")},
@@ -1966,9 +1966,9 @@ local registerFeature = function ()
 			["Events"] = {	
 				["activation"]					= {menu=i18n.get("uiR2EdActivation"):toUtf8(), 
 													text=r2:lowerTranslate("uiR2EdActivation")},
-				["desactivation"]				= {menu=i18n.get("uiR2EdDeactivation"):toUtf8(), 
+								["desactivation"]				= {menu=i18n.get("uiR2EdDeactivation"):toUtf8(), 
 													text=r2:lowerTranslate("uiR2EdDeactivation")},
-				["death"]						= {menu=i18n.get("uiR2EdDeath"):toUtf8(), 
+								["death"]						= {menu=i18n.get("uiR2EdDeath"):toUtf8(), 
 													text=r2:lowerTranslate("uiR2EdDeath")},
 				["targeted by player"]						= {menu=i18n.get("uiR2EdTargetedByplayer"):toUtf8(), 
 													text=r2:lowerTranslate("uiR2EdTargetedByplayer")}
@@ -1976,9 +1976,9 @@ local registerFeature = function ()
 			["Conditions"] = {	
 				["is active"]					= {menu=i18n.get("uiR2EdIsActive"):toUtf8(), 
 													text=r2:lowerTranslate("uiR2EdIsActive")},
-				["is dead"]						= {menu=i18n.get("uiR2EdIsDead"):toUtf8(), 
+								["is dead"]						= {menu=i18n.get("uiR2EdIsDead"):toUtf8(), 
 													text=r2:lowerTranslate("uiR2EdIsDead")},
-				["is alive"]					= {menu=i18n.get("uiR2EdIsAlive"):toUtf8(), 
+								["is alive"]					= {menu=i18n.get("uiR2EdIsAlive"):toUtf8(), 
 													text=r2:lowerTranslate("uiR2EdIsAlive")},
 				["is inactive"]					= {menu=i18n.get("uiR2EdIsInactive"):toUtf8(), 
 													text=r2:lowerTranslate("uiR2EdIsInactive")},

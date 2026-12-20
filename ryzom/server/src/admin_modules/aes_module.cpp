@@ -49,19 +49,43 @@ namespace ADMIN
 	/// If we have more than 5 start of a service in the sampling period, we tag the service as 'chain crashing'
 	const uint32 CRASH_COUNTER_CHAIN_THRESHOLD = 5;
 
+    /// True when arg is a non-empty word of ASCII letters, digits, '_', '.' and '-',
+    /// which a shell passes on as it is (execScript builds a shell command line)
+    static bool isPlainScriptArgAscii(const std::string &arg)
+    {
+	    if (arg.empty())
+		    return false;
+	    for (std::string::size_type i = 0; i < arg.size(); ++i)
+	    {
+		    char c = arg[i];
+		    if (!((c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') || c == '_' || c == '.' || c == '-'))
+			    return false;
+	    }
+	    return true;
+    }
+
 	/** the name of the file written by the patch man to request a global shutdown
 	 *	of all registered the services before switching to a new version.
 	 */
 	CVariable<string> ShutdownRequestFileName("aes","ShutdownRequestFileName", "name of the file to use for shutdown requests", "./global.launch_ctrl", 0, true);
 
-	/** A kind rolling buffer used to count services start from the runner
+    /** A service that exits on its own within RestartBackoffStableRun seconds of its start is
+     *	crashing in a chain: each such exit doubles the delay before it is started again, from
+     *	RestartBackoffBase up to RestartBackoffMax seconds. A longer run, a stop order or a start
+     *	by command reset it.
+     */
+    CVariable<uint32> RestartBackoffStableRun("aes", "RestartBackoffStableRun", "run time in seconds under which an exit counts as a quick exit", 60, 0, true);
+    CVariable<uint32> RestartBackoffBase("aes", "RestartBackoffBase", "delay in seconds before the restart that follows the second quick exit in a row, doubled on each further one", 2, 0, true);
+    CVariable<uint32> RestartBackoffMax("aes", "RestartBackoffMax", "longest delay in seconds between the restarts of a chain crashing service", 5 * 60, 0, true);
+
+    /** A kind rolling buffer used to count services start from the runner
 	 *	script.
 	 */
 	class CRunnerLoopCounter
 	{
 		/// The slot table. Each slot accumulate the service start for a time frame
 		uint32	_Slots[CRASH_COUNTER_SLOT];
-		/** The last value read from the runner script. This is used to compute
+		/** The last value read from the runner script. This is used to compute 
 		 *	the delta value to add to the first slot
 		 */
 		uint32	_LastValueRead;
@@ -159,14 +183,14 @@ namespace ADMIN
 	};
 
 
-	class CAdminExecutorService
+	class CAdminExecutorService 
 		:	/*public CManualSingleton<CAdminExecutorService>,*/
 			public CEmptyModuleServiceBehav<CEmptyModuleCommBehav<CEmptySocketBehav<CModuleBase> > >,
 			public CAdminExecutorServiceSkel,
 			public IModuleTrackerCb
 	{
 	public:
-		enum
+		enum 
 		{
 			SLOW_TO_START_THRESHOLD = 60,		// 1 mn
 			SLOW_TO_STOP_THRESHOLD = 60,		// 1 mn
@@ -174,7 +198,7 @@ namespace ADMIN
 		};
 
 	private:
-
+	
 		typedef CModuleTracker<TModuleClassPred>	TServiceTracker;
 		// tracker for admin executor client modules
 		TServiceTracker		_ServiceTracker;
@@ -197,28 +221,34 @@ namespace ADMIN
 		/// A set of data for each registered or connected service
 		struct TServiceState
 		{
-			string			ShardName;
+			string			ShardName;	
 			bool			DontUseShardOrders;
 			TRunningState	RunningState;
-			set<TRunningTag> RunningTags;
+			set<TRunningTag> RunningTags;	
 			string			LongName;
 			string			ShortName;
 			uint32			PID;
 			string			State;
 			uint32			LastStateDate;
-			uint32			StopRequestDate;
+			uint32			StopRequestDate;	
 			uint32			StartRequestDate;
-			TModuleProxyPtr	ServiceModule;
+		    /// Exits in a row that came within RestartBackoffStableRun of the start
+		    uint32 QuickExits;
+		    /// No automatic start before this date, the backoff of a chain crashing service
+		    uint32 RestartNotBefore;
+		    TModuleProxyPtr	ServiceModule;
 			CRunnerLoopCounter	RunnerLoopCounter;
 
-			TServiceState()
-				:	DontUseShardOrders(false),
-					RunningState(TRunningState::rs_stopped),
-					PID(0),
-					LastStateDate(0),
-					StopRequestDate(0),
-					StartRequestDate(0)
-			{}
+		    TServiceState()
+		        : DontUseShardOrders(false)
+		        , RunningState(TRunningState::rs_stopped)
+		        , PID(0)
+		        , LastStateDate(0)
+		        , StopRequestDate(0)
+		        , StartRequestDate(0)
+		        , QuickExits(0)
+		        , RestartNotBefore(0)
+		    {}
 		};
 
 		typedef map<TAliasName, TServiceState>	TServiceStates;
@@ -232,7 +262,7 @@ namespace ADMIN
 		typedef map<TAliasName, TRunningOrders>	TPersistentServiceOrders;
 		/// Persistent service state, i.e state that are restored after a stop/start of the aes
 		TPersistentServiceOrders	_PersistentServiceOrders;
-
+		
 		typedef map<TShardName, TShardOrders>	TShardsOrders;
 		/// Shard orders (set by AS)
 		TShardsOrders				_ShardOrders;
@@ -292,7 +322,7 @@ namespace ADMIN
 
 		}
 
-		bool initModule(const TParsedCommandLine &pcl)
+		bool initModule(const TParsedCommandLine &pcl) NL_OVERRIDE
 		{
 			CModuleBase::initModule(pcl);
 
@@ -337,7 +367,7 @@ namespace ADMIN
 			return true;
 		}
 
-		void onModuleUp(IModuleProxy *proxy)
+		void onModuleUp(IModuleProxy *proxy) NL_OVERRIDE
 		{
 			if (proxy->getModuleClassName() == "AdminService")
 			{
@@ -388,7 +418,7 @@ namespace ADMIN
 
 						removeList.erase(removeList.begin());
 					}
-
+					
 				}
 				// send the current status
 				sendUpServiceUpdate();
@@ -418,7 +448,7 @@ namespace ADMIN
 			}
 		}
 
-		void onModuleDown(IModuleProxy *proxy)
+		void onModuleDown(IModuleProxy *proxy) NL_OVERRIDE
 		{
 			if (proxy == _AdminService)
 			{
@@ -428,7 +458,7 @@ namespace ADMIN
 			}
 		}
 
-		void onModuleUpdate()
+		void onModuleUpdate() NL_OVERRIDE
 		{
 			H_AUTO(CAdminExecutorService_onModuleUpdate);
 
@@ -482,7 +512,29 @@ namespace ADMIN
 						}
 						else
 						{
-							// the service is stopped
+						    if (ss.RunningState != TRunningState::rs_stopped)
+						    {
+							    // the service just exited; one nobody asked for that came quickly after the start counts
+							    // towards the restart backoff, a stop order or a long run resets it
+							    if (ss.StopRequestDate != 0 || _ShutdownForPatch || now - ss.StartRequestDate >= RestartBackoffStableRun.get())
+							    {
+								    ss.QuickExits = 0;
+								    ss.RestartNotBefore = 0;
+							    }
+							    else
+							    {
+								    ++ss.QuickExits;
+								    if (ss.QuickExits > 1)
+								    {
+									    uint32 delay = RestartBackoffBase.get() << std::min(ss.QuickExits - 2, 16u);
+									    delay = std::min(delay, std::max(RestartBackoffMax.get(), RestartBackoffBase.get()));
+									    ss.RestartNotBefore = now + delay;
+									    nlwarning("Service '%s' exited %u times in a row within %u s of its start, next start in %u s", aliasName.c_str(), ss.QuickExits, RestartBackoffStableRun.get(), delay);
+								    }
+							    }
+						    }
+
+						    // the service is stopped
 							ss.RunningState = TRunningState::rs_stopped;
 							ss.RunningTags.erase(TRunningTag::rt_locally_started);
 							ss.RunningTags.erase(TRunningTag::rt_externaly_started);
@@ -504,13 +556,14 @@ namespace ADMIN
 						TRunningOrders serviceOrders = _PersistentServiceOrders[aliasName];
 
 						// look if service need to be started
-						if (ss.RunningState == TRunningState::rs_stopped		// its stopped
-							&& serviceOrders == TRunningOrders::ro_activated	// and activated
-							&& shardOrders == TShardOrders::so_autostart_on		// and shard is autostart on
-							&& !ss.DontUseShardOrders							// and this service follow its shard orders
-							&& !_ShutdownForPatch								// and no patch pending
-							)
-						{
+					    if (ss.RunningState == TRunningState::rs_stopped // its stopped
+					        && serviceOrders == TRunningOrders::ro_activated // and activated
+					        && shardOrders == TShardOrders::so_autostart_on // and shard is autostart on
+					        && !ss.DontUseShardOrders // and this service follow its shard orders
+					        && !_ShutdownForPatch // and no patch pending
+					        && now >= ss.RestartNotBefore // and its restart backoff passed
+					    )
+					    {
 							// we must start this service !
 							startService(aliasName);
 						}
@@ -543,7 +596,7 @@ namespace ADMIN
 						// update the crash counter
 						ss.RunnerLoopCounter.updateCounter(getServiceStartLoopCounter(aliasName));
 					}
-
+				
 
 
 				}
@@ -611,7 +664,7 @@ namespace ADMIN
 					_LastNagiosReport = now;
 				}
 
-
+					
 				// update the last report date
 				_LastStateReport = now;
 			}
@@ -643,7 +696,7 @@ namespace ADMIN
 						{
 							line << "ShardOrders "<<first->first<<" "<<first->second.toString()<<"\n";
 						}
-
+						
 						fputs(line.c_str(), fp);
 					}
 
@@ -755,7 +808,7 @@ namespace ADMIN
 			for (uint i=0; i<_StopingShards.size(); ++i)
 			{
 				const TStopingShardInfo &stopShardInfo = _StopingShards[i];
-
+				
 				bool timeToStop = stopShardInfo.BeginDate + stopShardInfo.Delay <= now;
 				uint32 timeLeft = (stopShardInfo.BeginDate + stopShardInfo.Delay) - now;
 				// check every service
@@ -788,7 +841,7 @@ namespace ADMIN
 				if (timeToStop)
 				{
 					nlinfo("All local service for shard %s are stopped", stopShardInfo.ShardName.c_str());
-					// shard stopped, erase this entry
+					// shard stopped, erase this entry 
 					_StopingShards.erase(_StopingShards.begin()+i);
 					--i;
 				}
@@ -820,7 +873,7 @@ namespace ADMIN
 			return txt;
 		}
 
-
+		
 		// the following routine reads the text string contained in the "pid.state" file for this service
 		// it's used to provide a early pid information to the AES (before the service is connected)
 		uint32 getOfflineServicePID(const std::string& serviceAlias)
@@ -855,7 +908,7 @@ namespace ADMIN
 		{
 			// open the file for reading
 			FILE* f= nlfopen(getServiceLoopCounterFileName(serviceAlias), "rt");
-			if (f==NULL)
+			if (f==NULL) 
 				return 0;
 
 			// setup a buffer to hold the text read from the file
@@ -893,7 +946,7 @@ namespace ADMIN
 			return true;
 		}
 
-
+		
 		std::string getServiceStateFileName(const std::string& serviceAlias)
 		{
 			string servicePath;
@@ -1022,7 +1075,7 @@ namespace ADMIN
 		//// Virtuals from IModuleTrackerCb
 		///////////////////////////////////////////////////////////////////////
 
-		virtual void onTrackedModuleUp(IModuleProxy *moduleProxy)
+		virtual void onTrackedModuleUp(IModuleProxy *moduleProxy) NL_OVERRIDE
 		{
 			nldebug("Service module '%s' UP", moduleProxy->getModuleName().c_str());
 
@@ -1090,7 +1143,7 @@ namespace ADMIN
 //					ss.RunningTags.insert(TRunningTag::rt_locally_started);
 //					_NeedToWriteStateFile = true;
 //				}
-//				else if (_ShardOrders.find(ss.ShardName) != _ShardOrders.end()
+//				else if (_ShardOrders.find(ss.ShardName) != _ShardOrders.end() 
 //					&& _ShardOrders[ss.ShardName] == TRunningOrders::ro_stopped)
 //				{
 //					// the shard is stopped, flag the service as started
@@ -1100,9 +1153,9 @@ namespace ADMIN
 //				}
 //			}
 
-			sendUpServiceUpdate();
+			sendUpServiceUpdate();			
 		}
-		virtual void onTrackedModuleDown(IModuleProxy *moduleProxy)
+		virtual void onTrackedModuleDown(IModuleProxy *moduleProxy) NL_OVERRIDE
 		{
 			nldebug("Service module '%s' DOWN", moduleProxy->getModuleName().c_str());
 
@@ -1169,7 +1222,7 @@ retry_pending_command_loop:
 			}
 
 
-			sendUpServiceUpdate();
+			sendUpServiceUpdate();			
 		}
 
 		///////////////////////////////////////////////////////////////////////
@@ -1177,7 +1230,7 @@ retry_pending_command_loop:
 		///////////////////////////////////////////////////////////////////////
 
 		// AS send orders for a shard
-		virtual void setShardOrders(NLNET::IModuleProxy *sender, const std::string &shardName, const TShardOrders &shardOrders)
+		virtual void setShardOrders(NLNET::IModuleProxy *sender, const std::string &shardName, const TShardOrders &shardOrders) NL_OVERRIDE
 		{
 			nlinfo("AS setShardOrders for shard '%s' to '%s'", shardName.c_str(), shardOrders.toString().c_str());
 
@@ -1195,7 +1248,7 @@ retry_pending_command_loop:
 		}
 
 		// AS send a command to shutdown a shard with a delay
-		virtual void shutdownShard(NLNET::IModuleProxy *sender, const std::string &shardName, uint32 delay)
+		virtual void shutdownShard(NLNET::IModuleProxy *sender, const std::string &shardName, uint32 delay) NL_OVERRIDE
 		{
 			TStopingShardInfo ssi;
 			ssi.ShardName = shardName;
@@ -1212,13 +1265,13 @@ retry_pending_command_loop:
 		}
 
 		// AS send a control command to this AES
-		virtual void controlCmd(NLNET::IModuleProxy *sender, uint32 commandId, const std::string &serviceAlias, const std::string &command)
+		virtual void controlCmd(NLNET::IModuleProxy *sender, uint32 commandId, const std::string &serviceAlias, const std::string &command) NL_OVERRIDE
 		{
 			// create a displayer to gather the output of the command
 			class CStringDisplayer: public IDisplayer
 			{
 			public:
-				virtual void doDisplay( const CLog::TDisplayInfo& args, const char *message)
+				virtual void doDisplay( const CLog::TDisplayInfo& args, const char *message) NL_OVERRIDE
 				{
 					_Data += message;
 				}
@@ -1226,7 +1279,7 @@ retry_pending_command_loop:
 				std::string _Data;
 			};
 
-			nldebug("Control command from '%s' : '%s' '%s'",
+			nldebug("Control command from '%s' : '%s' '%s'", 
 				sender->getModuleName().c_str(),
 				serviceAlias.c_str(),
 				command.c_str());
@@ -1239,7 +1292,7 @@ retry_pending_command_loop:
 				as.commandResult(this, commandId, serviceAlias, "ERROR : AES : service not found will dispatching the control command");
 				return;
 			}
-
+			
 			// ok, we can execute the command concerning the service.
 			CStringDisplayer stringDisplayer;
 			IService::getInstance()->CommandLog.addDisplayer(&stringDisplayer);
@@ -1262,7 +1315,7 @@ retry_pending_command_loop:
 		}
 
 		//The return is sent back by another message
-		virtual void serviceCmd(NLNET::IModuleProxy *sender, uint32 commandId, const std::string &serviceAlias, const std::string &command)
+		virtual void serviceCmd(NLNET::IModuleProxy *sender, uint32 commandId, const std::string &serviceAlias, const std::string &command) NL_OVERRIDE
 		{
 			// look in the list of service for a matching one
 			IModuleProxy *proxy = findOnlineService(serviceAlias);
@@ -1286,7 +1339,7 @@ retry_pending_command_loop:
 		}
 
 		// AES client send back the result of execution of a command
-		virtual void commandResult(NLNET::IModuleProxy *sender, uint32 commandId, const std::string &serviceAlias, const std::string &result)
+		virtual void commandResult(NLNET::IModuleProxy *sender, uint32 commandId, const std::string &serviceAlias, const std::string &result) NL_OVERRIDE
 		{
 			// check for waiting commands
 			TPendingWebCommands::iterator it(_PendingWebCommands.find(commandId));
@@ -1313,17 +1366,17 @@ retry_pending_command_loop:
 
 
 		// An AES send graph data update
-		virtual void graphUpdate(NLNET::IModuleProxy *sender, const TGraphDatas &graphDatas)
+		virtual void graphUpdate(NLNET::IModuleProxy *sender, const TGraphDatas &graphDatas) NL_OVERRIDE
 		{
 			if (_AdminService != NULL)
-			{
+			{ 
 				CAdminServiceProxy as(_AdminService);
 				as.graphUpdate(this, graphDatas);
 			}
 		}
 
 		// A service high rez graph data update
-		virtual void highRezGraphUpdate(NLNET::IModuleProxy *sender, const THighRezDatas &graphDatas)
+		virtual void highRezGraphUpdate(NLNET::IModuleProxy *sender, const THighRezDatas &graphDatas) NL_OVERRIDE
 		{
 			if (_AdminService != NULL)
 			{
@@ -1333,7 +1386,7 @@ retry_pending_command_loop:
 		}
 
 		// A service send an update of of it's status string
-		virtual void serviceStatusUpdate(NLNET::IModuleProxy *sender, const std::string &status)
+		virtual void serviceStatusUpdate(NLNET::IModuleProxy *sender, const std::string &status) NL_OVERRIDE
 		{
 			TConnectedServiceIndex::iterator it(_ConnectedServiceIndex.find(sender));
 			if (it == _ConnectedServiceIndex.end())
@@ -1401,23 +1454,29 @@ retry_pending_command_loop:
 			for (; first != last; ++first)
 			{
 				TServiceState &ss = first->second;
-
+				
 				ss.RunnerLoopCounter.resetCounter();
 			}
 
 			return true;
 		}
 
-
+		
 		NLMISC_CLASS_COMMAND_DECL(execScript)
 		{
 			string cmdLine("/home/nevrax/patchman/aes_runnable_script.sh");
 
-			// add parameters
-			for (uint i=0; i<args.size(); ++i)
-			{
-				cmdLine += " "+args[i];
-			}
+		    // add parameters: the command line goes to a shell, so each one must
+		    // be a plain word that the shell passes on as it is
+		    for (uint i = 0; i < args.size(); ++i)
+		    {
+			    if (!isPlainScriptArgAscii(args[i]))
+			    {
+				    log.displayNL("execScript: argument %u refused, the script takes words of letters, digits, '_', '.' and '-' only: '%s'", i + 1, args[i].c_str());
+				    return true;
+			    }
+			    cmdLine += " " + args[i];
+		    }
 
 			// add redirection
 			string logFile = CPath::getTemporaryDirectory() + "aes_command_output.log";
@@ -1686,7 +1745,9 @@ retry_pending_command_loop:
 				}
 			}
 
-			if (!startService(serviceAlias))
+		    ss.QuickExits = 0;
+		    ss.RestartNotBefore = 0;
+		    if (!startService(serviceAlias))
 				log.displayNL("Failed to start service '%s'", serviceAlias.c_str());
 			else
 				log.displayNL("Service '%s' start command written", serviceAlias.c_str());
@@ -1718,7 +1779,7 @@ retry_pending_command_loop:
 			}
 			else
 			{
-				// just update some data related the registered service
+				// just update some data related the registered service				
 				ss.ShardName = "";
 				ss.RunningTags.erase(TRunningTag::rt_locally_started);
 				ss.RunningTags.erase(TRunningTag::rt_chain_crashing);
@@ -1795,7 +1856,7 @@ retry_pending_command_loop:
 
 					bool registered = _RegisteredServices.find(aliasName) != _RegisteredServices.end();
 
-					log.displayNL("    + Service alias='%s' (%s) ShardName = '%s' RunningState='%s' RunningTag='%s'",
+					log.displayNL("    + Service alias='%s' (%s) ShardName = '%s' RunningState='%s' RunningTag='%s'", 
 						aliasName.c_str(),
 						registered ? "REGISTERED" : "NOT REGISTERED",
 						ss.ShardName.c_str(),

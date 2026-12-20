@@ -351,7 +351,7 @@ void	NLPACS::CGlobalRetriever::getBorders(const CAABBox &sbox, std::vector<std::
 		}
 		// Bind edges for exterior mesh
 		const CExteriorMesh &em = retriever.getExteriorMesh();
-		const CExteriorMesh::CEdge *previousEdge = NULL;
+		const CExteriorMesh::CEdge *previousEdge = nullptr;
 		for(uint k = 0; k < em.getEdges().size(); ++k)
 		{
 			if (previousEdge)
@@ -360,7 +360,7 @@ void	NLPACS::CGlobalRetriever::getBorders(const CAABBox &sbox, std::vector<std::
 				edges.back().first.V0 = previousEdge->Start + origin;
 				edges.back().first.V1 = em.getEdges()[k].Start + origin;
 			}
-			previousEdge = em.getEdges()[k].Link != -2 ? &em.getEdges()[k] : NULL;
+			previousEdge = em.getEdges()[k].Link != -2 ? &em.getEdges()[k] : nullptr;
 		}
 	}
 }
@@ -1169,12 +1169,12 @@ const NLPACS::CRetrievableSurface	*NLPACS::CGlobalRetriever::getSurfaceById(cons
 		sint32	locRetId= this->getInstance(surfId.RetrieverInstanceId).getRetrieverId();
 		const CLocalRetriever		&retr = _RetrieverBank->getRetriever(locRetId);
 		if (!retr.isLoaded() || surfId.SurfaceId >= (sint)retr.getSurfaces().size())
-			return NULL;
+			return nullptr;
 		const CRetrievableSurface	&surf= retr.getSurface(surfId.SurfaceId);
 		return &surf;
 	}
 	else
-		return NULL;
+		return nullptr;
 }
 
 
@@ -1904,7 +1904,7 @@ const	NLPACS::TCollisionSurfaceDescVector
 		//nlassertonce (0);
 
 		// Return NULL when lost
-		return NULL;
+		return nullptr;
 	}
 	// store this request in cst.
 	cst.PrecStartSurface= startSurface;
@@ -1978,7 +1978,7 @@ const	NLPACS::TCollisionSurfaceDescVector
 		//nlassertonce (0);
 
 		// Return NULL when lost
-		return NULL;
+		return nullptr;
 	}
 
 	// store this request in cst.
@@ -2425,7 +2425,7 @@ NLPACS::UGlobalRetriever *NLPACS::UGlobalRetriever::createGlobalRetriever (const
 		return static_cast<UGlobalRetriever *>(retriever);
 	}
 	else
-		return NULL;
+		return nullptr;
 }
 
 // ***************************************************************************
@@ -2604,17 +2604,14 @@ void	NLPACS::CGlobalRetriever::waitEndOfAsyncLoading()
 			// Finished loaded a lr, stream it into rbank
 			if (ite->Finished)
 			{
+				// a loader whose file was not found has an empty buffer (see CLrLoader::run, which warns about it):
+				// there is nothing to load from it, reading it would throw
 				if (ite->Successful)
 				{
 					if (!ite->_Buffer.isReading())
 						ite->_Buffer.invert();
 
 					const_cast<CRetrieverBank*>(_RetrieverBank)->loadRetriever(ite->LrId, ite->_Buffer);
-				}
-				else
-				{
-					// the file could not be read (missing), the buffer is empty: loading it would throw EStreamOverflow
-					nlwarning("Retriever '%s' not loaded, file not found", ite->LoadFile.c_str());
 				}
 
 				ite->_Buffer.clear();
@@ -2672,7 +2669,7 @@ void	NLPACS::CGlobalRetriever::refreshLrAroundNow(const CVector &position, float
 		CIFile		f;
 		if (!f.open(CPath::lookup(fname, false)))
 		{
-			nlwarning("Couldn't find file '%s' to load, retriever loading aborted", fname.c_str());
+			nlwarning("ASSET ERROR: local retriever file '%s' not found, its area has no collision data", fname.c_str());
 			continue;
 		}
 
@@ -2692,7 +2689,7 @@ void	NLPACS::CGlobalRetriever::CLrLoader::run()
 
 	if (!f.open(CPath::lookup(LoadFile, false)))
 	{
-		nlwarning("Couldn't find file '%s' to load, retriever loading aborted", LoadFile.c_str());
+		nlwarning("ASSET ERROR: local retriever file '%s' not found, its area has no collision data", LoadFile.c_str());
 		CPath::requestFileCheck(LoadFile);
 		_Buffer.clear();
 		Finished = true;

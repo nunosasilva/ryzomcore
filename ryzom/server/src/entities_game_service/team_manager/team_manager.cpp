@@ -50,6 +50,13 @@ extern CPlayerManager				PlayerManager;
 extern uint8						TeamMembersStatusMaxValue;
 extern CGenericXmlMsgHeaderManager	GenericMsgManager;
 
+#ifdef RYZOM_FORGE
+// No limit by default: the msg.xml of that game has no TEAM:CANCEL_INVITATION to close the window of the invited player
+CVariable<NLMISC::TGameCycle> TeamInvitationDuration("egs", "TeamInvitationDuration", "duration in ticks of an invitation to join a team (0: no limit)", 0, 0, true);
+#else
+CVariable<NLMISC::TGameCycle> TeamInvitationDuration("egs", "TeamInvitationDuration", "duration in ticks of an invitation to join a team (0: no limit)", 1200, 0, true);
+#endif
+
 //---------------------------------------------------
 // addAllTeamsToChatGroup :
 //---------------------------------------------------
@@ -93,11 +100,11 @@ void CTeamManager::joinLeagueProposal( CCharacter * leader, const CEntityId &tar
 		CCharacter::sendDynamicSystemMessage( leader->getId(),"INVALID_LEAGUE_TARGET" );
 		return;
 	}
-
+	
 	// god player are forbidden to team
 	if (leader->godMode() || invitedPlayer->godMode())
 	{
-		nlwarning("<CTeamManager joinLeagueProposal> Player %s invited %s, but at least on of them is god, forbidden",
+		nlwarning("<CTeamManager joinLeagueProposal> Player %s invited %s, but at least on of them is god, forbidden", 
 			leaderId.toString().c_str(),
 			targetId.toString().c_str());
 		CCharacter::sendDynamicSystemMessage( leader->getId(),"TEAM_GOD_FORBIDDEN" );
@@ -143,12 +150,12 @@ void CTeamManager::joinLeagueProposal( CCharacter * leader, const CEntityId &tar
 	invitedPlayer->setLeagueInvitor(leaderId);
 
 	CEntityId msgTargetEId = targetId;
-
+	
 	//send the appropriate string to the client
 	SM_STATIC_PARAMS_1(params, STRING_MANAGER::player);
 	params[0].setEIdAIAlias( leaderId, CAIAliasTranslator::getInstance()->getAIAlias(leaderId) );
 	uint32 txt = STRING_MANAGER::sendStringToClient(TheDataset.getDataSetRow(targetId), "LEAGUE_PROPOSAL", params );
-
+	
 	CMessage msgout( "IMPULSION_ID" );
 	msgout.serial( const_cast<CEntityId&>(msgTargetEId) );
 	CBitMemStream bms;
@@ -159,8 +166,8 @@ void CTeamManager::joinLeagueProposal( CCharacter * leader, const CEntityId &tar
 
 	params[0].setEIdAIAlias( targetId, CAIAliasTranslator::getInstance()->getAIAlias( targetId ) );
 	PHRASE_UTILITIES::sendDynamicSystemMessage(leader->getEntityRowId(), "LEAGUE_INVITE", params);
-
-	leader->updateTarget();
+	
+	leader->updateTarget();	
 }
 
 //---------------------------------------------------
@@ -182,10 +189,10 @@ void CTeamManager::joinLeagueDecline( const NLMISC::CEntityId &charId)
 	}
 
 	//inform both players
-	SM_STATIC_PARAMS_1(params, STRING_MANAGER::player);
+	SM_STATIC_PARAMS_1(params, STRING_MANAGER::player);	
 	params[0].setEIdAIAlias( charId, CAIAliasTranslator::getInstance()->getAIAlias( charId) );
 	PHRASE_UTILITIES::sendDynamicSystemMessage(TheDataset.getDataSetRow(invited->getLeagueInvitor()), "LEAGUE_DECLINE", params);
-
+	
 	params[0].setEIdAIAlias( invited->getLeagueInvitor(), CAIAliasTranslator::getInstance()->getAIAlias( invited->getLeagueInvitor() ) );
 	PHRASE_UTILITIES::sendDynamicSystemMessage(invited->getEntityRowId(), "LEAGUE_YOU_DECLINE", params);
 
@@ -223,7 +230,7 @@ void CTeamManager::joinLeagueAccept( const NLMISC::CEntityId &charId)
 		return;
 	}
 	invitor->setAfkState(false);
-
+	
 	//cancel the proposal
 	invited->setLeagueInvitor( CEntityId::Unknown );
 
@@ -232,20 +239,20 @@ void CTeamManager::joinLeagueAccept( const NLMISC::CEntityId &charId)
 	//if the invited player had a fake team, remove it
 	teamInvited = getRealTeam(invited->getTeamId());
 	teamInvitor = getRealTeam(invitor->getTeamId());
-
+	
 	if ( !teamInvitor )
 	{
 		nlwarning("<CTeamManager joinLeagueAccept>character %s, invitor id %s, the invited or invitor player is not in a valid team. ",charId.toString().c_str(),invitor->getId().toString().c_str() );
 		return;
 	}
-
-
+	
+	
 	// check that the invitor team have league else create them
 	if (teamInvitor->getLeagueId() == DYN_CHAT_INVALID_CHAN )
 	{
 		teamInvitor->setLeague("League");
 	}
-
+	
 	if (teamInvited) {
 		const string playerName = CEntityIdTranslator::getInstance()->getByEntity(invited->getId()).toString();
 		CPVPManager2::getInstance()->broadcastMessage(teamInvitor->getLeagueId(), string("<TEAM>"), "<-- "+playerName);
@@ -256,7 +263,7 @@ void CTeamManager::joinLeagueAccept( const NLMISC::CEntityId &charId)
 		CPVPManager2::getInstance()->broadcastMessage(teamInvitor->getLeagueId(), string("<PLAYER>"), "<-- "+playerName);
 		invited->setLeagueId(teamInvitor->getLeagueId(), true);
 	}
-
+	
 } // joinLeagueAccept //
 
 
@@ -282,11 +289,11 @@ void CTeamManager::joinProposal( CCharacter * leader, const CEntityId &targetId)
 		CCharacter::sendDynamicSystemMessage( leader->getId(),"INVALID_LEAGUE_TARGET" );
 		return;
 	}
-
+	
 	// god player are forbidden to team
 	if (leader->godMode() || invitedPlayer->godMode())
 	{
-		nlwarning("<CTeamManager joinProposal> Player %s invited %s, but at least on of them is god, forbidden",
+		nlwarning("<CTeamManager joinProposal> Player %s invited %s, but at least on of them is god, forbidden", 
 			leaderId.toString().c_str(),
 			targetId.toString().c_str());
 		CCharacter::sendDynamicSystemMessage( leader->getId(),"TEAM_GOD_FORBIDDEN" );
@@ -329,6 +336,12 @@ void CTeamManager::joinProposal( CCharacter * leader, const CEntityId &targetId)
 	//set the target's invitor
 	invitedPlayer->setTeamInvitor(leaderId);
 
+	// the invitation ends in update() when it gets no answer
+	CTeamInvitation invitation;
+	invitation.Invited = targetId;
+	invitation.Invitor = leaderId;
+	invitation.Date = CTickEventHandler::getGameCycle();
+	m_Invitations.push_back(invitation);
 
 	//send the appropriate string to the client
 	SM_STATIC_PARAMS_1(params, STRING_MANAGER::player);
@@ -353,11 +366,11 @@ void CTeamManager::joinProposal( CCharacter * leader, const CEntityId &targetId)
 //	TVectorParamCheck params;
 //	params.resize(1);
 
-	// inform the team leader
-//	params[0].Type = STRING_MANAGER::player;
+	// inform the team leader	
+//	params[0].Type = STRING_MANAGER::player;	
 	params[0].setEIdAIAlias( targetId, CAIAliasTranslator::getInstance()->getAIAlias( targetId ) );
 	PHRASE_UTILITIES::sendDynamicSystemMessage(leader->getEntityRowId(), "TEAM_INVITE", params);
-
+	
 	leader->updateTarget();
 } // joinProposal //
 
@@ -380,15 +393,15 @@ void CTeamManager::joinDecline( const NLMISC::CEntityId &charId)
 	}
 
 	//inform both players
-	SM_STATIC_PARAMS_1(params, STRING_MANAGER::player);
+	SM_STATIC_PARAMS_1(params, STRING_MANAGER::player);	
 	params[0].setEIdAIAlias( charId, CAIAliasTranslator::getInstance()->getAIAlias( charId) );
 	PHRASE_UTILITIES::sendDynamicSystemMessage(TheDataset.getDataSetRow(invited->getTeamInvitor()), "TEAM_DECLINE", params);
-
+	
 	params[0].setEIdAIAlias( invited->getTeamInvitor(), CAIAliasTranslator::getInstance()->getAIAlias( invited->getTeamInvitor() ) );
 	PHRASE_UTILITIES::sendDynamicSystemMessage(invited->getEntityRowId(), "TEAM_YOU_DECLINE", params);
 
 	//cancel the proposal
-	invited->setTeamInvitor( CEntityId::Unknown );
+	removeInvitation( invited );
 } // joinDecline //
 
 //---------------------------------------------------
@@ -417,50 +430,43 @@ void CTeamManager::joinAccept( const NLMISC::CEntityId &charId)
 	if ( invitor == NULL  )
 	{
 		nlwarning("<CTeamManager joinAccept>character %s, Invalid invitor id %s",charId.toString().c_str(),invitorId.toString().c_str());
-		invited->setTeamInvitor( CEntityId::Unknown );
+		removeInvitation( invited );
 		return;
 	}
 	invitor->setAfkState(false);
-
-	CTeam * team = getTeam(invitor->getTeamId());
-
-	if (team)
+	// the invitation was issued while the invitor was alone or a team leader (isInvitableBy); if the invitor
+	// has since joined a team led by someone else, that leader never invited anyone, the invitation is void
+	CTeam *invitorTeam = getTeam( invitor->getTeamId() );
+	if ( invitorTeam && invitorTeam->getLeader() != invitorId )
 	{
-		CCharacter *leader = PlayerManager.getOnlineChar( team->getLeader() );
-		if (!leader)
-		{
-			nlwarning("<CTeamManager joinAccept>character %s, Invalid team leader id %s",charId.toString().c_str(),team->getLeader().toString().c_str());
-			return;
-		}
-
-		if (team->getLeader() != invitorId) {
-			//cancel the proposal
-			invited->setTeamInvitor( CEntityId::Unknown );
-			return;
-		}
+		nlwarning("<CTeamManager joinAccept>character %s accepted an invitation from %s, who is no longer the leader of team %u", charId.toString().c_str(), invitorId.toString().c_str(), invitor->getTeamId());
+		removeInvitation( invited );
+		return;
 	}
 
 	//cancel the proposal
-	invited->setTeamInvitor( CEntityId::Unknown );
+	removeInvitation( invited );
 
+	CTeam *team;
 	//if the invited player had a fake team, remove it
-	CTeam *teamInvited = getTeam( invited->getTeamId() );
-
-	if ( teamInvited )
+	team = getTeam( invited->getTeamId() );
+	
+	if ( team )
 	{
 		// if the team is not fake, there is a problem...
-		if ( !teamInvited->isFake() )
+		if ( !team->isFake() )
 		{
 			nlwarning("<CTeamManager joinAccept>character %s, invitor id %s, the invited player is in a valid team. ",charId.toString().c_str(),invitor->getId().toString().c_str() );
 			return ;
 		}
 		else
 		{
-			teamInvited->release();
+			team->release();
 			removeTeam( invited->getTeamId() );
 		}
 	}
 
+	team = getTeam(invitor->getTeamId());
 	//  create the team if it does not exist
 	if ( !team )
 	{
@@ -505,6 +511,95 @@ void CTeamManager::joinAccept( const NLMISC::CEntityId &charId)
 } // joinAccept //
 
 //---------------------------------------------------
+// removeInvitation :
+//---------------------------------------------------
+void CTeamManager::removeInvitation( CCharacter * invited )
+{
+	nlassert(invited);
+
+	invited->setTeamInvitor( CEntityId::Unknown );
+
+	// a character has one invitation at most (isInvitableBy)
+	for ( std::list<CTeamInvitation>::iterator it = m_Invitations.begin(); it != m_Invitations.end(); ++it )
+	{
+		if ( (*it).Invited == invited->getId() )
+		{
+			m_Invitations.erase(it);
+			return;
+		}
+	}
+} // removeInvitation //
+
+//---------------------------------------------------
+// endInvitation :
+//---------------------------------------------------
+void CTeamManager::endInvitation( const CTeamInvitation &invitation, const char *invitedPhrase, const char *invitorPhrase )
+{
+	CCharacter * invited = PlayerManager.getOnlineChar( invitation.Invited );
+	if ( invited == NULL || invited->getTeamInvitor() != invitation.Invitor )
+	{
+		// joinDecline, joinAccept and playerDisconnects remove the invitation with its answer
+		nlwarning("<CTeamManager endInvitation> the invitation of %s by %s is no longer the one this character waits on", invitation.Invited.toString().c_str(), invitation.Invitor.toString().c_str());
+		return;
+	}
+	invited->setTeamInvitor( CEntityId::Unknown );
+
+	// close the invitation window of the invited character
+	CMessage msgout( "IMPULSION_ID" );
+	CBitMemStream bms;
+	CEntityId invitedIdToSerial = invitation.Invited;
+	msgout.serial( invitedIdToSerial );
+	if ( GenericMsgManager.pushNameToStream( "TEAM:CANCEL_INVITATION", bms) )
+	{
+		msgout.serialBufferWithSize((uint8*)bms.buffer(), bms.length());
+		sendMessageViaMirror( NLNET::TServiceId(invitation.Invited.getDynamicId()), msgout );
+	}
+	else
+	{
+		nlwarning("<CTeamManager endInvitation> Msg name TEAM:CANCEL_INVITATION not found");
+	}
+
+	// inform both players
+	SM_STATIC_PARAMS_1(params, STRING_MANAGER::player);
+	params[0].setEIdAIAlias( invitation.Invitor, CAIAliasTranslator::getInstance()->getAIAlias( invitation.Invitor ) );
+	PHRASE_UTILITIES::sendDynamicSystemMessage(invited->getEntityRowId(), invitedPhrase, params);
+
+	CCharacter * invitor = PlayerManager.getOnlineChar( invitation.Invitor );
+	if ( invitorPhrase != NULL && invitor != NULL )
+	{
+		params[0].setEIdAIAlias( invitation.Invited, CAIAliasTranslator::getInstance()->getAIAlias( invitation.Invited ) );
+		PHRASE_UTILITIES::sendDynamicSystemMessage(invitor->getEntityRowId(), invitorPhrase, params);
+	}
+} // endInvitation //
+
+//---------------------------------------------------
+// playerDisconnects :
+//---------------------------------------------------
+void CTeamManager::playerDisconnects( CCharacter * user )
+{
+	nlassert(user);
+
+	const CEntityId &userId = user->getId();
+	for ( std::list<CTeamInvitation>::iterator it = m_Invitations.begin(); it != m_Invitations.end(); )
+	{
+		std::list<CTeamInvitation>::iterator itErase = it;
+		++it;
+		if ( (*itErase).Invitor == userId )
+		{
+			// nobody is left to accept for: the invited character is free for other invitations
+			const CTeamInvitation invitation = (*itErase);
+			m_Invitations.erase(itErase);
+			endInvitation( invitation, "TEAM_PROPOSAL_WITHDRAWN", NULL );
+		}
+		else if ( (*itErase).Invited == userId )
+		{
+			user->setTeamInvitor( CEntityId::Unknown );
+			m_Invitations.erase(itErase);
+		}
+	}
+} // playerDisconnects //
+
+//---------------------------------------------------
 // quitTeam :
 //---------------------------------------------------
 void CTeamManager::quitTeam( const NLMISC::CEntityId &charId )
@@ -521,9 +616,9 @@ void CTeamManager::kickCharacter( CCharacter * leader, uint8 memberIndex )
 	// check must be done before
 	nlassert(leader);
 	const NLMISC::CEntityId & leaderId = leader->getId();
-
+	
 	// get the leader's team
-	CTeam * team = getRealTeam( leader->getTeamId() );
+	CTeam * team = getRealTeam( leader->getTeamId() );	
 	if ( team == NULL )
 	{
 		nlwarning("<CTeamManager kickCharacter> Player %s has an invalid team id %d", leaderId.toString().c_str(), leader->getTeamId() );
@@ -565,17 +660,17 @@ void CTeamManager::kickCharacter( CCharacter * leader, uint8 memberIndex )
 
 
 	// inform the kicked player
-	SM_STATIC_PARAMS_1(params, STRING_MANAGER::player);
+	SM_STATIC_PARAMS_1(params, STRING_MANAGER::player);	
 	params[0].setEIdAIAlias( leaderId, CAIAliasTranslator::getInstance()->getAIAlias( leaderId ) );
 	PHRASE_UTILITIES::sendDynamicSystemMessage(TheDataset.getDataSetRow(*it), "TEAM_KICKED_YOU", params);
-
+	
 	// inform other team members
 	params[0].setEIdAIAlias( *it, CAIAliasTranslator::getInstance()->getAIAlias( *it ) );
 	set<CEntityId> exclude;
 	exclude.insert(*it);
 	team->sendDynamicMessageToMembers("TEAM_KICKED", params, exclude);
 
-	//  remove the kicked player from team
+	//  remove the kicked player from team	
 	team->removeCharacter( kickedChar );
 
 	leader->updateTarget();
@@ -593,7 +688,7 @@ void CTeamManager::kickCharacter( CCharacter * leader, uint8 memberIndex )
 	*/
 
 	CMissionManager::getInstance()->updateEscortTeam( kickedChar->getId() );
-
+	
 }// kickCharacter
 
 //---------------------------------------------------
@@ -608,7 +703,7 @@ void CTeamManager::removeCharacter( const CEntityId &charId )
 		return;
 	}
 	player->setAfkState(false);
-	CTeam * team = getRealTeam( player->getTeamId() );
+	CTeam * team = getRealTeam( player->getTeamId() );	
 	if ( team == NULL )
 	{
 		nlwarning("<CTeamManager removeCharacter> Player %s has an invalid team id %d", charId.toString().c_str(), player->getTeamId() );
@@ -628,7 +723,7 @@ void CTeamManager::removeCharacter( const CEntityId &charId )
 		else
 		{
 			const list<CEntityId> &members = team->getTeamMembers();
-
+			
 			CEntityId eId(team->getSuccessor());
 			params[0].setEIdAIAlias( eId, CAIAliasTranslator::getInstance()->getAIAlias(eId) );
 			PHRASE_UTILITIES::sendDynamicSystemMessage(TheDataset.getDataSetRow(charId), "TEAM_YOU_LEAVE_LEADER", params);
@@ -679,7 +774,7 @@ void CTeamManager::addFakeTeam(CCharacter * player)
 			{
 				_Teams[i].setNextFreeId( i + 1 );
 			}
-		}
+		}	
 		_Teams[_FirstFreeTeamId].setAsFake();
 		// update the new leader
 		player->setTeamId(_FirstFreeTeamId);
@@ -700,7 +795,7 @@ void CTeamManager::removeFakeTeam(CCharacter * player)
 	{
 		if ( _Teams[player->getTeamId()].isFake() )
 		{
-			_Teams[_FirstFreeTeamId].release();
+			_Teams[player->getTeamId()].release();
 			removeTeam( player->getTeamId() );
 			player->setTeamId( CTEAM::InvalidTeamId );
 		}
@@ -722,23 +817,23 @@ CTeamManager::TInviteRetCode CTeamManager::isLeagueInvitableBy(CCharacter * invi
 
 	if ( !TheDataset.isAccessible(invited->getEntityRowId()) || !TheDataset.isAccessible(invitor->getEntityRowId()))
 		return CantInvite;
-
+	
 	// check that the invitor is in team
 	CTeam * team = getRealTeam( invitor->getTeamId() );
 	if (!team)
 		return CantInvite;
-
+	
 	// check that the invitor is the leader
 	if (team->getLeader() != invitor->getId() )
 		return CantInvite;
-
+		
 	// check that the invited don't have league
 	if (invited->getLeagueId() !=  DYN_CHAT_INVALID_CHAN)
 		return AlreadyInLeague;
-
+	  
 	// check if target is not already invited
 	if( invited->getLeagueInvitor() != CEntityId::Unknown )
-		return AlreadyInvited;
+		return AlreadyInvited;	
 
 	// get the target team
 	team = getRealTeam( invited->getTeamId() );
@@ -774,10 +869,10 @@ CTeamManager::TInviteRetCode CTeamManager::isInvitableBy(CCharacter * invited, C
 	{
 		return AlreadyInTeam;
 	}
-
+	
 	// check that the invitor is alone or a group leader
 	team = getRealTeam( invitor->getTeamId() );
-
+	
 	if (team && team->getLeader()!= invitor->getId())
 	{
 		return CantInvite;
@@ -814,21 +909,21 @@ void CTeamManager::pvpAttackOccursInTeam( CCharacter * actor, CCharacter * targe
 				if( CPVPManager2::getInstance()->factionWarOccurs( actor->getAllegiance(), target->getAllegiance() ) )
 				{
 					// attack is made in PvP faction context, kick aggressor
-
+			
 					// inform the kicked player
-					SM_STATIC_PARAMS_1(params, STRING_MANAGER::player);
+					SM_STATIC_PARAMS_1(params, STRING_MANAGER::player);	
 					params[0].setEIdAIAlias( actor->getId(), CAIAliasTranslator::getInstance()->getAIAlias( actor->getId() ) );
 					PHRASE_UTILITIES::sendDynamicSystemMessage(actor->getEntityRowId(), "TEAM_PVP_ATTACKER_KICKED_YOU", params);
-
+					
 					// inform other team members
-					SM_STATIC_PARAMS_2(params2, STRING_MANAGER::player, STRING_MANAGER::player);
+					SM_STATIC_PARAMS_2(params2, STRING_MANAGER::player, STRING_MANAGER::player);	
 					params2[0].setEIdAIAlias( actor->getId(), CAIAliasTranslator::getInstance()->getAIAlias( actor->getId() ) );
 					params2[1].setEIdAIAlias( target->getId(), CAIAliasTranslator::getInstance()->getAIAlias( target->getId() ) );
 					set<CEntityId> exclude;
 					exclude.insert( actor->getId() );
 					team->sendDynamicMessageToMembers("TEAM_PVP_ATTACKER_KICKED", params2, exclude);
 
-					//  remove the kicked player from team
+					//  remove the kicked player from team	
 					removeCharacter( actor->getId() );
 				}
 			}
@@ -856,21 +951,21 @@ void CTeamManager::pvpHelpOccursInTeam( CCharacter * actor, CCharacter * target 
 				if( CPVPManager2::getInstance()->isFactionInWar( actor->getAllegiance().first ) || CPVPManager2::getInstance()->isFactionInWar( actor->getAllegiance().second ) )
 				{
 					// help is made in PvP faction context, on an external character of team
-
+			
 					// inform the kicked player
-					SM_STATIC_PARAMS_1(params, STRING_MANAGER::player);
+					SM_STATIC_PARAMS_1(params, STRING_MANAGER::player);	
 					params[0].setEIdAIAlias( actor->getId(), CAIAliasTranslator::getInstance()->getAIAlias( actor->getId() ) );
 					PHRASE_UTILITIES::sendDynamicSystemMessage(actor->getEntityRowId(), "TEAM_PVP_HELPER_KICKED_YOU", params);
-
+					
 					// inform other team members
-					SM_STATIC_PARAMS_2(params2, STRING_MANAGER::player, STRING_MANAGER::player);
+					SM_STATIC_PARAMS_2(params2, STRING_MANAGER::player, STRING_MANAGER::player);	
 					params2[0].setEIdAIAlias( actor->getId(), CAIAliasTranslator::getInstance()->getAIAlias( actor->getId() ) );
 					params2[1].setEIdAIAlias( target->getId(), CAIAliasTranslator::getInstance()->getAIAlias( target->getId() ) );
 					set<CEntityId> exclude;
 					exclude.insert( actor->getId() );
 					team->sendDynamicMessageToMembers("TEAM_PVP_HELPER_KICKED", params2, exclude);
 
-					//  remove the kicked player from team
+					//  remove the kicked player from team	
 					removeCharacter( actor->getId() );
 				}
 			}
@@ -884,6 +979,16 @@ void CTeamManager::pvpHelpOccursInTeam( CCharacter * actor, CCharacter * target 
 void CTeamManager::update()
 {
 	const TGameCycle time = CTickEventHandler::getGameCycle();
+
+	// end the invitations that got no answer in time (they are in the order they were sent in, so the oldest is the
+	// only one looked at)
+	const TGameCycle invitationDuration = TeamInvitationDuration.get();
+	while ( invitationDuration != 0 && !m_Invitations.empty() && time - m_Invitations.front().Date >= invitationDuration )
+	{
+		const CTeamInvitation invitation = m_Invitations.front();
+		m_Invitations.pop_front();
+		endInvitation( invitation, "TEAM_PROPOSAL_EXPIRED", "TEAM_INVITE_EXPIRED" );
+	}
 
 	// update team members position every 5s
 	const uint size = (uint)_Teams.size();
@@ -901,7 +1006,7 @@ void CTeamManager::removeTeam( uint16 teamId )
 {
 	BOMB_IF(teamId==CTEAM::InvalidTeamId,"removeTeam(): Invalid team Id",return);
 	BOMB_IF(teamId>=_Teams.size(),"removeTeam(): Invalid team Id",return);
-
+	
 	_Teams[teamId].setNextFreeId( _FirstFreeTeamId );
 	_FirstFreeTeamId = teamId;
 }// removeTeam

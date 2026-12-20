@@ -49,6 +49,16 @@ namespace NL3D
 
 // ***************************************************************************
 
+// A level that blends shows something at this global alpha: the alpha the meshes blend it with (CMeshGeom::render,
+// CMeshMRMGeom::render, CMeshBlender) is above 0. A level at 0 is not drawn, by any driver: it would show nothing, and
+// the first level, which keeps its depth writes while it blends, would still write its depth.
+static inline bool blendShows(float alpha)
+{
+	return (uint8)OptFastFloor(alpha * 255) != 0;
+}
+
+// ***************************************************************************
+
 void CMeshMultiLod::build(CMeshMultiLodBuild &mbuild)
 {
 	// Clear the mesh
@@ -105,10 +115,10 @@ void CMeshMultiLod::build(CMeshMultiLodBuild &mbuild)
 		if (_MeshVector[slot].Flags&CMeshSlot::CoarseMesh)
 		{
 			// If it is a coarse mesh, it must be a CMeshGeom.
-			if (dynamic_cast<CMeshGeom*>(mbuild.LodMeshes[slot].MeshGeom)==NULL)
+			if (dynamic_cast<CMeshGeom*>(mbuild.LodMeshes[slot].MeshGeom) == nullptr)
 			{
 				// If it is a coarse mesh, it must be a CMeshGeom.
-				_MeshVector[slot].MeshGeom = NULL;
+				_MeshVector[slot].MeshGeom = nullptr;
 				delete mbuild.LodMeshes[slot].MeshGeom;
 			}
 			else
@@ -131,7 +141,7 @@ void CMeshMultiLod::build(CMeshMultiLodBuild &mbuild)
 			CMeshSlot tmp=_MeshVector[j];
 			_MeshVector[j]=_MeshVector[j+1];
 			_MeshVector[j+1]=tmp;
-			tmp.MeshGeom=NULL;
+			tmp.MeshGeom = nullptr;
 		}
 	}
 
@@ -240,8 +250,8 @@ void CMeshMultiLod::render(IDriver *drv, CTransformShape *trans, bool passOpaque
 
 	// *** Render Lods
 
-	// Second lod ?
-	if ( (instance->Lod1!=0xffffffff) && (passOpaque==false) )
+	// Second lod ? (not drawn at an alpha of 0)
+	if ((instance->Lod1 != 0xffffffff) && (passOpaque == false) && blendShows(1.f - instance->BlendFactor))
 	{
 		// build rdrFlags to rdr both transparent and opaque materials,
 		// use globalAlphaBlend, and disable ZWrite for Lod1
@@ -251,12 +261,15 @@ void CMeshMultiLod::render(IDriver *drv, CTransformShape *trans, bool passOpaque
 		renderMeshGeom (instance->Lod1, drv, instance, instance->PolygonCountLod1, rdrFlags, 1.f-instance->BlendFactor, manager);
 	}
 
+	// The slot of the first lod has no mesh: there is nothing to draw of it
+	if (instance->Lod0 == 0xffffffff)
+		return;
 
 	// Have an opaque pass ?
 	if ( (instance->Flags&CMeshMultiLodInstance::Lod0Blend) == 0)
 	{
-		// Is this slot a CoarseMesh?
-		if ( _MeshVector[instance->Lod0].Flags&CMeshSlot::CoarseMesh )
+		// Is this slot a CoarseMesh? (an instance may ask for it as a mesh)
+		if ((_MeshVector[instance->Lod0].Flags & CMeshSlot::CoarseMesh) && !instance->getCoarseMeshAsMesh())
 		{
 			// render as a CoarseMesh the lod 0, only in opaque pass
 			if(passOpaque)
@@ -274,10 +287,11 @@ void CMeshMultiLod::render(IDriver *drv, CTransformShape *trans, bool passOpaque
 			renderMeshGeom (instance->Lod0, drv, instance, instance->PolygonCountLod0, rdrFlags, 1, manager);
 		}
 	}
-	else
+	else if (!passOpaque && blendShows(instance->BlendFactor))
 	{
-		// Should not be in opaque
-		nlassert (passOpaque==false);
+		// The first lod blends: it is drawn whole in the transparent pass alone, as the second lod, and the opaque pass
+		// draws nothing of it. The LOD code keeps such an instance out of the opaque pass; an instance whose passes the
+		// user keeps (CTransform::getBypassLODOpacityFlag) may be in it. At an alpha of 0 it is not drawn.
 
 		// build rdrFlags to rdr both transparent and opaque materials,
 		// use globalAlphaBlend, BUT Don't disable ZWrite for Lod0
@@ -352,8 +366,11 @@ float CMeshMultiLod::getNumTrianglesWithCoarsestDist(float distance, float coars
 		// Is mesh present ?
 		if (slot.MeshGeom)
 		{
-			// Get the polygon count with the distance
+			// Get the polygon count with the distance. The count of the last slot falls on past the end of its range: from
+			// where it reaches zero, it is zero, a count is never below zero
 			float polyCount=slot.A * distance + slot.B;
+			if (polyCount < 0)
+				polyCount = 0;
 
 			/*// Get the perfect polygon count in this slot for the asked distance
 			float goodPolyCount=slot.MeshGeom->getNumTriangles (distance);
@@ -430,7 +447,7 @@ void CMeshMultiLod::CMeshSlot::serial(NLMISC::IStream &f)
 
 CMeshMultiLod::CMeshSlot::CMeshSlot ()
 {
-	MeshGeom=NULL;
+	MeshGeom = nullptr;
 	CoarseNumTris= 0;
 }
 
@@ -453,7 +470,8 @@ void CMeshMultiLod::renderMeshGeom (uint slot, IDriver *drv, CMeshMultiLodInstan
 	if (slotRef.MeshGeom)
 	{
 		// NB Here, the meshGeom may still be a coarseMesh, but rendered through CMeshGeom
-		if(slotRef.Flags&CMeshSlot::CoarseMesh)
+		// (an instance may ask for it as a mesh, with its own materials)
+		if ((slotRef.Flags & CMeshSlot::CoarseMesh) && !trans->getCoarseMeshAsMesh())
 		{
 			// Render only for opaque material
 			if(manager && (rdrFlags & IMeshGeom::RenderOpaqueMaterial) )
@@ -477,7 +495,7 @@ void CMeshMultiLod::renderMeshGeom (uint slot, IDriver *drv, CMeshMultiLodInstan
 				CMeshGeom *meshGeom= safe_cast<CMeshGeom*>(slotRef.MeshGeom);
 
 				// Force corse mesh vertex buffer in system memory
-				const_cast<CVertexBuffer&>(meshGeom->getVertexBuffer ()).setPreferredMemory (CVertexBuffer::RAMPreferred, false);
+				const_cast<CVertexBuffer&>(meshGeom->getVertexBuffer ()).setBufferUsage (CVertexBuffer::CpuReadWrite, false);
 
 				meshGeom->renderSimpleWithMaterial(drv, trans->getWorldMatrix(), material);
 
@@ -501,7 +519,7 @@ void CMeshMultiLod::renderMeshGeom (uint slot, IDriver *drv, CMeshMultiLodInstan
 void CMeshMultiLod::renderCoarseMesh (uint slot, IDriver *drv, CMeshMultiLodInstance *trans, CCoarseMeshManager *manager)
 {
 	// if the manager is NULL, quit.
-	if(manager==NULL)
+	if(manager == nullptr)
 		return;
 
 	// get the scene
@@ -529,7 +547,7 @@ void CMeshMultiLod::renderCoarseMesh (uint slot, IDriver *drv, CMeshMultiLodInst
 		uint	numTris= slotRef.CoarseNumTris;
 		// If empty meshGeom, erase cache (each frame, ugly but error mgt here...)
 		if( numTris==0 || numVerts==0 )
-			trans->_LastCoarseMesh= NULL;
+			trans->_LastCoarseMesh = nullptr;
 		else
 		{
 			// Cache
@@ -620,12 +638,12 @@ void			CMeshMultiLod::changeMRMDistanceSetup(float distanceFinest, float distanc
 		return;
 
 	// If not NULL
-	if(_MeshVector[0].MeshGeom==NULL)
+	if(_MeshVector[0].MeshGeom == nullptr)
 		return;
 
 	// verify it is a CMeshMRMGeom. else no-op.
 	CMeshMRMGeom	*mgeom= dynamic_cast<CMeshMRMGeom*>(_MeshVector[0].MeshGeom);
-	if(mgeom==NULL)
+	if(mgeom == nullptr)
 		return;
 
 	// ok, setup.
@@ -636,13 +654,13 @@ void			CMeshMultiLod::changeMRMDistanceSetup(float distanceFinest, float distanc
 // ***************************************************************************
 IMeshGeom		*CMeshMultiLod::supportMeshBlockRendering (CTransformShape *trans, float &polygonCount ) const
 {
-	IMeshGeom	*ret= NULL;
+	IMeshGeom	*ret = nullptr;
 
 	// get the instance
 	CMeshMultiLodInstance *instance=safe_cast<CMeshMultiLodInstance*>(trans);
 
-	// Must not be in blend transition.
-	if ( (instance->Flags&CMeshMultiLodInstance::Lod0Blend) == 0)
+	// Must not be in blend transition, and the slot must have a mesh (0xffffffff: there is nothing to draw of it)
+	if ((instance->Flags & CMeshMultiLodInstance::Lod0Blend) == 0 && instance->Lod0 != 0xffffffff)
 	{
 		uint	slot= instance->Lod0;
 		// The slot must not be a CoarseMesh
@@ -660,7 +678,7 @@ IMeshGeom		*CMeshMultiLod::supportMeshBlockRendering (CTransformShape *trans, fl
 		return ret;
 	}
 	else
-		return NULL;
+		return nullptr;
 }
 
 
@@ -674,7 +692,7 @@ void	CMeshMultiLod::profileMeshGeom (uint slot, CRenderTrav *rdrTrav, CMeshMulti
 	if (slotRef.MeshGeom)
 	{
 		// NB Here, the meshGeom may still be a coarseMesh, but rendered through CMeshGeom
-		if(slotRef.Flags&CMeshSlot::CoarseMesh)
+		if ((slotRef.Flags & CMeshSlot::CoarseMesh) && !trans->getCoarseMeshAsMesh())
 		{
 			// Render only for opaque material
 			if(rdrFlags & IMeshGeom::RenderOpaqueMaterial)
@@ -697,8 +715,8 @@ void	CMeshMultiLod::profileSceneRender(CRenderTrav *rdrTrav, CTransformShape *tr
 	CMeshMultiLodInstance *instance=safe_cast<CMeshMultiLodInstance*>(trans);
 
 
-	// Second lod ?
-	if ( (instance->Lod1!=0xffffffff) && (passOpaque==false) )
+	// Second lod ? (not drawn at an alpha of 0, as in render())
+	if ((instance->Lod1 != 0xffffffff) && (passOpaque == false) && blendShows(1.f - instance->BlendFactor))
 	{
 		// build rdrFlags to rdr both transparent and opaque materials,
 		// use globalAlphaBlend, and disable ZWrite for Lod1
@@ -708,12 +726,15 @@ void	CMeshMultiLod::profileSceneRender(CRenderTrav *rdrTrav, CTransformShape *tr
 		profileMeshGeom (instance->Lod1, rdrTrav, instance, instance->PolygonCountLod1, rdrFlags);
 	}
 
+	// The slot of the first lod has no mesh: there is nothing to draw of it
+	if (instance->Lod0 == 0xffffffff)
+		return;
 
 	// Have an opaque pass ?
 	if ( (instance->Flags&CMeshMultiLodInstance::Lod0Blend) == 0)
 	{
 		// Is this slot a CoarseMesh?
-		if ( _MeshVector[instance->Lod0].Flags&CMeshSlot::CoarseMesh )
+		if ((_MeshVector[instance->Lod0].Flags & CMeshSlot::CoarseMesh) && !instance->getCoarseMeshAsMesh())
 		{
 		}
 		else
@@ -728,10 +749,9 @@ void	CMeshMultiLod::profileSceneRender(CRenderTrav *rdrTrav, CTransformShape *tr
 			profileMeshGeom (instance->Lod0, rdrTrav, instance, instance->PolygonCountLod0, rdrFlags);
 		}
 	}
-	else
+	else if (!passOpaque && blendShows(instance->BlendFactor))
 	{
-		// Should not be in opaque
-		nlassert (passOpaque==false);
+		// The first lod blends: in the transparent pass alone, and not at an alpha of 0, as in render()
 
 		// build rdrFlags to rdr both transparent and opaque materials,
 		// use globalAlphaBlend, BUT Don't disable ZWrite for Lod0
@@ -872,7 +892,7 @@ void	CMeshMultiLod::compileRunTime()
 	if(_VisualCollisionMesh)
 	{
 		delete _VisualCollisionMesh;
-		_VisualCollisionMesh= NULL;
+		_VisualCollisionMesh = nullptr;
 	}
 	// build only if wanted
 	if( (_CollisionMeshGeneration==AutoCameraCol && !_LightInfos.empty()) ||
@@ -895,7 +915,7 @@ void	CMeshMultiLod::compileRunTime()
 					{
 						// delete
 						delete _VisualCollisionMesh;
-						_VisualCollisionMesh= NULL;
+						_VisualCollisionMesh = nullptr;
 					}
 				}
 			}

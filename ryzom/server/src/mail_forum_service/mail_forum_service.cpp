@@ -2,7 +2,7 @@
 // Copyright (C) 2010  Winch Gate Property Limited
 //
 // This source file has been modified by the following contributors:
-// Copyright (C) 2014-2020  Jan BOON (Kaetemi) <jan.boon@kaetemi.be>
+// Copyright (C) 2014-2021  Jan BOON (Kaetemi) <jan.boon@kaetemi.be>
 //
 // This program is free software: you can redistribute it and/or modify
 // it under the terms of the GNU Affero General Public License as
@@ -65,7 +65,7 @@ public:
 	/** 
 	 * init the service
 	 */
-	void init()
+	void init() NL_OVERRIDE
 	{
 		LastCheckMail = 0;
 		MailFile = NULL;
@@ -75,7 +75,7 @@ public:
 	/**
 	 * main loop
 	 */
-	bool update()
+	bool update() NL_OVERRIDE
 	{
 		checkMail();
 		CHoFGenerator::getInstance()->serviceUpdate();
@@ -86,7 +86,7 @@ public:
 	/**
 	 * release
 	 */
-	void release()
+	void release() NL_OVERRIDE
 	{
 	}
 
@@ -166,7 +166,10 @@ void	CMailForumService::checkFile(const std::string& file)
 	if (fsz == 0)
 		return;
 
-	vector<uint8>	buffer(fsz);
+	// the file is still being written by the web side until the "$$$$" marker
+	// lands; terminate the buffer so the marker scan cannot run off the end of
+	// a half-written file
+	vector<uint8>	buffer(fsz + 1, 0);
 
 	CIFile	fi;
 	if (!fi.open(file))
@@ -190,7 +193,12 @@ void	CMailForumService::checkFile(const std::string& file)
 		char	to_username[256];
 		char	from_username[256];
 
-		int		scanned = sscanf(pb, "shard=%d to=%s from=%s", &shard_id, to_username, from_username);
+		int		scanned = sscanf(pb, "shard=%d to=%255s from=%255s", &shard_id, to_username, from_username);
+		if (scanned != 3)
+		{
+			nlwarning("MAIL: malformed incoming mail file '%s', notification dropped", file.c_str());
+			return;
+		}
 
 		CMessage	msgout("MAIL_NOTIF");
 
@@ -272,12 +280,49 @@ void	CMailForumService::changeUserName(uint32 shardid, const string& oldName, co
 	string	olddir = getUserDirectory(shardid, oldName);
 	string	newdir = getUserDirectory(shardid, newName);
 
+	// one folder (a name that differs in case only): nothing moves
+	if (olddir == newdir)
+		return;
+
 	std::vector<std::string>	files;
 	CPath::getPathContent(olddir, false, false, true, files);
 
 	uint	i;
 	for (i=0; i<files.size(); ++i)
-		CFile::moveFile(newdir+CFile::getFilename(files[i]), files[i]);
+	{
+		// a file of the new folder is the new name's own: it is kept, and the file of the old name stays where it is
+		const std::string dest = newdir + CFile::getFilename(files[i]);
+		if (CFile::fileExists(dest))
+		{
+			nlwarning("MFS: renaming '%s' to '%s' in shard %u: '%s' is in the folder of the new name already, the one of the old name stays in '%s'",
+			    oldName.c_str(), newName.c_str(), shardid, CFile::getFilename(files[i]).c_str(), olddir.c_str());
+			continue;
+		}
+		if (!CFile::moveFile(dest, files[i]))
+			nlwarning("MFS: renaming '%s' to '%s' in shard %u: '%s' could not be moved to '%s'", oldName.c_str(), newName.c_str(), shardid, files[i].c_str(), dest.c_str());
+	}
+
+	// what stayed behind goes aside as the folder of a removed user does: the next character to take the
+	// old name starts with an empty folder
+	files.clear();
+	CPath::getPathContent(olddir, false, true, true, files);
+	if (!files.empty())
+	{
+		string oldDirName = olddir.substr(0, olddir.size() - 1);
+		string asideDir;
+		uint32 n = 0;
+		do
+		{
+			asideDir = oldDirName + ".renamed." + toString("%05d", n);
+			++n;
+		} while (CFile::isExists(asideDir));
+		if (CFile::moveFile(asideDir, oldDirName))
+			nlwarning("MFS: renaming '%s' to '%s' in shard %u: %u files stayed in the folder of the old name, moved to '%s'",
+			    oldName.c_str(), newName.c_str(), shardid, (uint)files.size(), asideDir.c_str());
+		else
+			nlwarning("MFS: renaming '%s' to '%s' in shard %u: %u files stayed in '%s', which could not be moved to '%s': the next character of the old name reads them",
+			    oldName.c_str(), newName.c_str(), shardid, (uint)files.size(), olddir.c_str(), asideDir.c_str());
+	}
 }
 
 

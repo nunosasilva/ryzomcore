@@ -26,6 +26,7 @@
 #include "nel/gui/group_list.h"
 #include "nel/gui/view_bitmap.h"
 #include "interface_manager.h"
+#include "../client_ctrl.h"
 #include "nel/gui/action_handler.h"
 #include "nel/gui/group_editbox.h"
 #include "../client_chat_manager.h"
@@ -51,21 +52,8 @@ extern CClientChatManager   ChatMngr;
 /////////////////////
 
 //==================================================================
-static void attachPeopleContainer(CGroupContainer *parent, CGroupContainer *child)
-{
-	CGroupList *list = parent->getList();
-	if (list != NULL)
-	{
-		// Contacts and group headers must not evict existing entries from the list.
-		const uint needed = list->getNumChildren() + 1;
-		if (needed > list->getMaxElements())
-			list->setProperty("maxelements", toString(needed));
-	}
-	parent->attachContainer(child);
-}
-
-//==================================================================
-CPeopleList::CPeopleList() : _ChatWindow(NULL),
+CPeopleList::CPeopleList() : _ChatWindow(nullptr)
+    ,
 			     _ContactType(CPeopleListDesc::Unknown),
 			     _CurrPeopleID(0),
 			     _Savable(false)
@@ -80,7 +68,7 @@ bool CPeopleList::create(const CPeopleListDesc &desc, const CChatWindowDesc *cha
 	reset();
 	// get father group
 	CInterfaceManager *im = CInterfaceManager::getInstance();
-	CGroupContainer *fatherContainer = NULL;
+	CGroupContainer *fatherContainer = nullptr;
 	if (!desc.FatherContainer.empty())
 	{
 		fatherContainer = dynamic_cast<CGroupContainer *>(CWidgetManager::getInstance()->getElementFromId(desc.FatherContainer));
@@ -95,7 +83,7 @@ bool CPeopleList::create(const CPeopleListDesc &desc, const CChatWindowDesc *cha
 	vector< pair<string, string> > baseContainerParams;
 	baseContainerParams.push_back(pair<string, string>("id", desc.Id));
 	std::string baseId;
-	if (fatherContainer == NULL)
+	if (fatherContainer == nullptr)
 	{
 		baseContainerParams.push_back(pair<string, string>("movable","true"));
 		baseContainerParams.push_back(pair<string, string>("active","false"));
@@ -110,7 +98,10 @@ bool CPeopleList::create(const CPeopleListDesc &desc, const CChatWindowDesc *cha
 	// must attach group to hierarchy before we can use it
 	CGroupContainer *gc = dynamic_cast<CGroupContainer  *>(mainIg);
 	if (!gc) return false;
-	if (fatherContainer != NULL)
+	// a contact list keeps every entry: the list's element limit (1024 by default) evicts the oldest ones
+	if (gc->getList())
+		gc->getList()->setProperty("maxelements", "-1");
+	if (fatherContainer != nullptr)
 	{
 		fatherContainer->attachContainer(gc, desc.InsertPosition);
 		fatherContainer->setup();
@@ -145,9 +136,9 @@ bool CPeopleList::create(const CPeopleListDesc &desc, const CChatWindowDesc *cha
 	_BaseContainer->setLocalize(desc.Localize);
 	_BaseContainer->setTitle(desc.PeopleListTitle);
 	if (_BaseContainer->getTitleOpenedViewText() != NULL)
-		_BaseContainer->getTitleOpenedViewText()->setTextLocalized(_BaseContainer->getTitleOpenedViewText()->getText() + " (" + std::to_string(_Peoples.size()) + ")", true);
+		_BaseContainer->getTitleOpenedViewText()->setTextLocalized(_BaseContainer->getTitleOpenedViewText()->getText() + " (" + NLMISC::toString(_Peoples.size()) + ")", true);
 	if (_BaseContainer->getTitleClosedViewText() != NULL)
-		_BaseContainer->getTitleClosedViewText()->setTextLocalized(_BaseContainer->getTitleClosedViewText()->getText() + " (" + std::to_string(_Peoples.size()) + ")", true);
+		_BaseContainer->getTitleClosedViewText()->setTextLocalized(_BaseContainer->getTitleClosedViewText()->getText() + " (" + NLMISC::toString(_Peoples.size()) + ")", true);
 	//_BaseContainer->setId("ui:interface:" + desc.Id);
 
 	// create the chat window if there's one
@@ -209,22 +200,21 @@ sint CPeopleList::getIndexFromContainerID(const std::string &id) const
 //==================================================================
 bool CPeopleList::sortExByContactId(const CPeople& a, const CPeople& b)
 {
-	return (a.ContactId < b.ContactId);
+		return (a.ContactId < b.ContactId);
 }
 
 //==================================================================
 bool CPeopleList::sortExByName(const CPeople& a, const CPeople& b)
 {
-	// Compare folded strings because compareCaseInsensitive mishandles name prefixes.
-	return NLMISC::toCaseInsensitive(a.getName()) < NLMISC::toCaseInsensitive(b.getName()); // FIXME: Locale-dependent sort
+	return NLMISC::compareCaseInsensitive(a.getName(), b.getName()) < 0; // FIXME: Locale-dependent sort
 }
 
 //==================================================================
 bool CPeopleList::sortExByOnline(const CPeople& a, const CPeople& b)
 {
-	// We want order: online/alpha, offworld/alpha, offline/alpha
-	if (a.Online == b.Online)
-	{
+		// We want order: online/alpha, offworld/alpha, offline/alpha
+		if (a.Online == b.Online)
+		{
 		return sortExByName(a, b);
 	}
 	else
@@ -260,7 +250,7 @@ void CPeopleList::sortEx(TSortOrder order)
 	{
 		CGroupContainer *parentContainer = _Peoples[k].Container->getProprietaryContainer();
 		if (parentContainer != NULL)
-			parentContainer->detachContainer(_Peoples[k].Container);
+		parentContainer->detachContainer(_Peoples[k].Container);
 	}
 	// Destroy group containers
 	for (k = 0; k < _GroupContainers.size(); ++k)
@@ -292,14 +282,14 @@ void CPeopleList::sortEx(TSortOrder order)
 	{
 		if (_Peoples[k].Group != "")
 			severalGroups = true;
-	}
+		}
 
 	if (severalGroups)
-	{
+		{
 		for(cptContainers = 0; cptContainers < _GroupContainers.size(); ++cptContainers)
 		{
 			group = _GroupContainers[cptContainers].second;
-			attachPeopleContainer(_BaseContainer, group);
+			_BaseContainer->attachContainer(group);
 		}
 	}
 	
@@ -319,7 +309,7 @@ void CPeopleList::sortEx(TSortOrder order)
 			}
 		}
 		
-		attachPeopleContainer(group, _Peoples[k].Container);
+		group->attachContainer(_Peoples[k].Container);
 	}
 }
 
@@ -336,7 +326,7 @@ void CPeopleList::sort()
 	std::sort(_Peoples.begin(), _Peoples.end());
 	for(k = 0; k < _Peoples.size(); ++k)
 	{
-		attachPeopleContainer(_BaseContainer, _Peoples[k].Container);
+		_BaseContainer->attachContainer(_Peoples[k].Container);
 	}
 }
 
@@ -348,7 +338,27 @@ bool CPeopleList::isPeopleChatVisible(uint index) const
 		nlwarning("Bad index");
 		return false;
 	}
-	return (_Peoples[index].Chat != NULL);
+	return isChatOfPeople(index);
+}
+
+//==================================================================
+bool CPeopleList::isChatOfPeople(uint index) const
+{
+	const CPeople &people = _Peoples[index];
+	if (people.Chat == NULL || people.Container == NULL)
+		return false;
+	// The chat is the window of the name the entry had when it was opened. A team slot gets the name of another team
+	// mate when the team changes: the window then still belongs to the former one, who may be reached through it.
+	CChatGroupWindow *pCGW = PeopleInterraction.getChatGroupWindow();
+	return pCGW != NULL && pCGW->findFreeTeller(people.getName()) == people.Chat;
+}
+
+//==================================================================
+CGroupContainer *CPeopleList::getValidChat(uint index)
+{
+	if (!isChatOfPeople(index))
+		_Peoples[index].Chat = NULL;
+	return _Peoples[index].Chat;
 }
 /*
   bool CPeopleList::isPeopleWindowVisible(uint index) const
@@ -436,7 +446,7 @@ sint CPeopleList::addPeople(const string &name, uint teamMateIndex /*= 0*/)
 	  }
 	  else*/
 	{
-		attachPeopleContainer(_BaseContainer, gc);
+		_BaseContainer->attachContainer(gc);
 	}
 
 	CInterfaceGroup *pRoot = dynamic_cast<CInterfaceGroup*>(CWidgetManager::getInstance()->getElementFromId("ui:interface"));
@@ -453,9 +463,9 @@ sint CPeopleList::addPeople(const string &name, uint teamMateIndex /*= 0*/)
 	if (_ContactType != CPeopleListDesc::Team)
 	{
 		if (_BaseContainer->getTitleOpenedViewText() != NULL)
-			_BaseContainer->getTitleOpenedViewText()->setTextLocalized(_BaseContainer->getTitleOpenedViewText()->getText() + " (" + std::to_string(_Peoples.size()) + ")", true);
+			_BaseContainer->getTitleOpenedViewText()->setTextLocalized(_BaseContainer->getTitleOpenedViewText()->getText() + " (" + NLMISC::toString(_Peoples.size()) + ")", true);
 		if (_BaseContainer->getTitleClosedViewText() != NULL)
-			_BaseContainer->getTitleClosedViewText()->setTextLocalized(_BaseContainer->getTitleClosedViewText()->getText() + " (" + std::to_string(_Peoples.size()) + ")", true);
+			_BaseContainer->getTitleClosedViewText()->setTextLocalized(_BaseContainer->getTitleClosedViewText()->getText() + " (" + NLMISC::toString(_Peoples.size()) + ")", true);
 	}
 
 	return (sint) _Peoples.size() - 1;
@@ -490,9 +500,9 @@ void CPeopleList::removePeople(uint index)
 	if (_ContactType != CPeopleListDesc::Team)
 	{
 		if (_BaseContainer->getTitleOpenedViewText() != NULL)
-			_BaseContainer->getTitleOpenedViewText()->setTextLocalized(_BaseContainer->getTitleOpenedViewText()->getText() + " (" + std::to_string(_Peoples.size()) + ")", true);
+			_BaseContainer->getTitleOpenedViewText()->setTextLocalized(_BaseContainer->getTitleOpenedViewText()->getText() + " (" + NLMISC::toString(_Peoples.size()) + ")", true);
 		if (_BaseContainer->getTitleClosedViewText() != NULL)
-			_BaseContainer->getTitleClosedViewText()->setTextLocalized(_BaseContainer->getTitleClosedViewText()->getText() + " (" + std::to_string(_Peoples.size()) + ")", true);
+			_BaseContainer->getTitleClosedViewText()->setTextLocalized(_BaseContainer->getTitleClosedViewText()->getText() + " (" + NLMISC::toString(_Peoples.size()) + ")", true);
 	}
 }
 
@@ -521,7 +531,7 @@ void CPeopleList::setContactId(uint index, uint32 contactId)
 //==================================================================
 void CPeopleList::changeGroup(uint index, const std::string &groupName)
 {
-    if (index >= _Peoples.size())
+        if (index >= _Peoples.size())
 	{
 		nlwarning("<CPeopleList::changeGroup> bad index.");
 		return;
@@ -554,7 +564,7 @@ void CPeopleList::changeGroup(uint index, const std::string &groupName)
 
 	CInterfaceGroup *pRoot = dynamic_cast<CInterfaceGroup*>(CWidgetManager::getInstance()->getElementFromId("ui:interface"));
 	pRoot->addGroup (gc);
-	attachPeopleContainer(_BaseContainer, gc);
+	_BaseContainer->attachContainer(gc);
 	
 	_GroupContainers.push_back(make_pair(group, gc));
 	
@@ -573,12 +583,12 @@ void CPeopleList::readContactGroups()
 	properties.push_back(make_pair(string("title"), "General"));
 	CInterfaceGroup *group = CWidgetManager::getInstance()->getParser()->createGroupInstance("people_list_group_header", "ui:interface", properties, false);
 	CGroupContainer *gc = dynamic_cast<CGroupContainer *>(group);
-	gc->setUCTitle(ucstring("General"));
+	gc->setTitle("General");
 	gc->setSavable(false);
 	
 	CInterfaceGroup *pRoot = dynamic_cast<CInterfaceGroup*>(CWidgetManager::getInstance()->getElementFromId("ui:interface"));
 	pRoot->addGroup (gc);
-	attachPeopleContainer(_BaseContainer, gc);
+	_BaseContainer->attachContainer(gc);
 	
 	_GroupContainers.push_back(make_pair("", gc));
 	
@@ -629,14 +639,14 @@ void CPeopleList::readContactGroups()
 							CInterfaceGroup *group = CWidgetManager::getInstance()->getParser()->createGroupInstance("people_list_group_header", "ui:interface", properties, false);
 							CGroupContainer *gc = dynamic_cast<CGroupContainer *>(group);
 							if (propGroup == "")
-								gc->setUCTitle(ucstring("General"));
+								gc->setTitle("General");
 							else
-								gc->setUCTitle(propGroup);
+								gc->setTitle(propGroup);
 							gc->setSavable(false);
 
 							CInterfaceGroup *pRoot = dynamic_cast<CInterfaceGroup*>(CWidgetManager::getInstance()->getElementFromId("ui:interface"));
 							pRoot->addGroup (gc);
-							attachPeopleContainer(_BaseContainer, gc);
+							_BaseContainer->attachContainer(gc);
 
 							_GroupContainers.push_back(make_pair(propGroup, gc));
 						}
@@ -658,7 +668,7 @@ void CPeopleList::readContactGroups()
 //==================================================================
 void CPeopleList::saveContactGroups()
 {
-    const std::string filename = CInterfaceManager::getInstance()->getSaveFileName("contactgroups", "xml");
+        const std::string filename = CInterfaceManager::getInstance()->getSaveFileName("contactgroups", "xml");
 	try
 	{
 		COFile fd;
@@ -703,8 +713,8 @@ void CPeopleList::displayLocalPlayerTell(const string &receiver, uint index, con
 		return;
 	}
 	// get the chat box inside the container
-	CGroupContainer *gc = _Peoples[index].Chat;
-	if (gc == NULL)
+	CGroupContainer *gc = getValidChat(index);
+	if (gc == nullptr)
 		return;
 	CGroupList *gl = dynamic_cast<CGroupList *>(gc->getGroup("text_list"));
 	if (!gl)
@@ -755,22 +765,22 @@ void CPeopleList::displayMessage(uint index, const string &msg, NLMISC::CRGBA co
 		nlwarning("<CPeopleList::displayMessage> bad index.");
 		return;
 	}
-	// get the chat box inside the container
-	CGroupContainer *gcChat = _Peoples[index].Chat;
+	// get the chat box inside the container (the one of the name the entry has now)
+	CGroupContainer *gcChat = getValidChat(index);
 	CGroupContainer *gcName = _Peoples[index].Container;
-	if (gcName == NULL)
+	if (gcName == nullptr)
 	{
 		nlwarning("<CPeopleList::displayMessage> can't get group list.");
 		return;
 	}
 
 	// if the group is closed, open it
-	if (gcChat == NULL)
+	if (gcChat == nullptr)
 	{
 		openCloseChat(index, true);
 		gcChat = _Peoples[index].Chat;
 	}
-	if (gcChat == NULL)
+	if (gcChat == nullptr)
 	{
 		nlwarning("<CPeopleList::displayMessage> cannot open chat.");
 		return;
@@ -781,7 +791,7 @@ void CPeopleList::displayMessage(uint index, const string &msg, NLMISC::CRGBA co
 	CWidgetManager::getInstance()->setTopWindow(gcChat);
 
 	CGroupList *gl = dynamic_cast<CGroupList *>(gcChat->getGroup("text_list"));
-	if (gl == NULL)
+	if (gl == nullptr)
 	{
 		nlwarning("<CPeopleList::displayMessage> can't get text_list.");
 		return;
@@ -821,12 +831,12 @@ void CPeopleList::reset()
 	if (_ChatWindow)
 	{
 		getChatWndMgr().removeChatWindow(_ChatWindow);
-		_ChatWindow = NULL;
+		_ChatWindow = nullptr;
 	}
 	if (_BaseContainer)
 	{
 		removeAllPeoples();
-		_BaseContainer->setContent(NULL);
+		_BaseContainer->setContent(nullptr);
 
 		CGroupContainer *father = static_cast<CGroupContainer *>(_BaseContainer->getParent()->getEnclosingContainer());
 		if (father)
@@ -1005,10 +1015,10 @@ void CPeopleList::setOnline(uint index, TCharConnectionState online)
 	if (!gc) return;
 
 	CInterfaceGroup *hc = gc->getHeaderClosed();
-	if (hc != NULL)
+	if (hc != nullptr)
 	{
 		CViewBitmap *onlineView = dynamic_cast<CViewBitmap*>(hc->getView("online"));
-		if (onlineView != NULL)
+		if (onlineView != nullptr)
 		{
 			CCtrlBase *toolTip = hc->getCtrl("tt_online");
 
@@ -1033,11 +1043,11 @@ void CPeopleList::setOnline(uint index, TCharConnectionState online)
 		}
 
 		CCtrlBase *chatButton = hc->getCtrl("chat_button");
-		if (chatButton != NULL)
+		if (chatButton != nullptr)
 			chatButton->setActive(online != ccs_offline);
 
 		CCtrlBase *inviteButton = hc->getCtrl("invite_button");
-		if (inviteButton != NULL)
+		if (inviteButton != nullptr)
 			inviteButton->setActive(online != ccs_offline);
 	}
 
@@ -1122,7 +1132,7 @@ void CPeopleList::openCloseChat(sint index, bool bOpen)
 	else
 		_Peoples[index].Chat = pCGW->createFreeTeller(_Peoples[index].getName(), "UI:SAVE:WIN:COLORS:COM");
 
-	if (_Peoples[index].Chat == NULL)
+	if (_Peoples[index].Chat == nullptr)
 		return;
 	_Peoples[index].Chat->setActive(bOpen);
 }
@@ -1130,10 +1140,10 @@ void CPeopleList::openCloseChat(sint index, bool bOpen)
 //==================================================================
 class CHandlerContactEntry : public IActionHandler
 {
-	void execute (CCtrlBase *pCaller, const std::string &/* sParams */)
+	void execute (CCtrlBase *pCaller, const std::string &/* sParams */) NL_OVERRIDE
 	{
 		CGroupEditBox *pEB = dynamic_cast<CGroupEditBox*>(pCaller);
-		if (pEB == NULL) return;
+		if (pEB == nullptr) return;
 		string text = pEB->getInputString();
 		// If the line is empty, do nothing
 		if(text.empty())
@@ -1154,7 +1164,7 @@ class CHandlerContactEntry : public IActionHandler
 			{
 				if (linkRequest.References[0].Start != 0)
 				{
-					CChatWindow::_ChatWindowLaunchingCommand = NULL;
+					CChatWindow::_ChatWindowLaunchingCommand = nullptr;
 					CHAT_SHARE::executeCommand(linkRequest, pEB);
 					return;
 				}
@@ -1167,21 +1177,18 @@ class CHandlerContactEntry : public IActionHandler
 			}
 		}
 
-		// Parse any tokens in the text
-		if (!hasLinks && !CInterfaceManager::parseTokens(text))
-		{
-			if (getChatTextMngr().getQuoteMessageId(pEB).empty())
-				pEB->setInputString (std::string());
-			return;
-		}
-
+		// A command with a quote. A chat command takes the quote with it: its request carries the text, so the tokens
+		// are replaced in the text here. Another command leaves the quote for the next line.
 		if (!hasLinks && text[0] == '/' && !getChatTextMngr().getQuoteMessageId(pEB).empty())
 		{
-			linkRequest.Text = CUtfStringView(text).toUtf16();
+			string commandText = text;
+			if (!CInterfaceManager::parseTokens(commandText))
+				return;
+			linkRequest.Text = CUtfStringView(commandText).toUtf16();
 			string commandName;
 			if (CHAT_SHARE::isChatCommand(linkRequest, commandName))
 			{
-				CChatWindow::_ChatWindowLaunchingCommand = NULL;
+				CChatWindow::_ChatWindowLaunchingCommand = nullptr;
 				CHAT_SHARE::executeCommand(linkRequest, pEB);
 				return;
 			}
@@ -1194,17 +1201,35 @@ class CHandlerContactEntry : public IActionHandler
 		// is it a command ?
 		if(text[0] == '/')
 		{
-			CChatWindow::_ChatWindowLaunchingCommand = NULL; // no CChatWindow instance there ..
+			CChatWindow::_ChatWindowLaunchingCommand = nullptr; // no CChatWindow instance there ..
 			std::string str = text.substr(1);
-			NLMISC::ICommand::execute( str, g_log );
-			if (keepQuote && quoteEditBox == NULL)
+			if (!ClientCtrl::refuseTypedCommand(str))
+			{
+				// The line is split into its commands first; the values of the tokens go into the split commands
+				std::vector<NLMISC::CParsedCommand> commands;
+				if (CInterfaceManager::parseCommandLineWithTokens(str, commands, g_log))
+				{
+					for (uint i = 0; i < commands.size(); ++i)
+						NLMISC::ICommand::executeParsed(commands[i], g_log);
+				}
+			}
+			if (keepQuote && quoteEditBox == nullptr)
 				return;
 			pEB->setInputString (std::string());
 			if (!keepQuote)
 				getChatTextMngr().clearQuote(pEB);
 			return;
 		}
-		if (getChatTextMngr().sendQuote(pEB, text, hasLinks ? &linkRequest : NULL))
+
+		// Parse any tokens in the text
+		if (!hasLinks && !CInterfaceManager::parseTokens(text))
+		{
+			if (getChatTextMngr().getQuoteMessageId(pEB).empty())
+				pEB->setInputString(std::string());
+			return;
+		}
+
+		if (getChatTextMngr().sendQuote(pEB, text, hasLinks ? &linkRequest : nullptr))
 			return;
 		// Well, we could have used CChatWindow class to handle this, but CPeopleList was written earlier, so for now
 		// it is simpler to keep it as it and to just use this action handler to manage user input.

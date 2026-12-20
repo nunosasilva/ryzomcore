@@ -2,7 +2,7 @@
 // Copyright (C) 2010  Winch Gate Property Limited
 //
 // This source file has been modified by the following contributors:
-// Copyright (C) 2019-2020  Jan BOON (Kaetemi) <jan.boon@kaetemi.be>
+// Copyright (C) 2019-2023  Jan BOON (Kaetemi) <jan.boon@kaetemi.be>
 //
 // This program is free software: you can redistribute it and/or modify
 // it under the terms of the GNU Affero General Public License as
@@ -132,7 +132,7 @@ std::string winWideToCp(const wchar_t *str, size_t len, UINT cp)
 		return std::string();
 	}
 
-	std::string res = tmp;
+	std::string res(tmp, (size_t)tmpLen - 1);
 	_freea(tmp);
 	return res;
 }
@@ -183,7 +183,7 @@ std::wstring winCpToWide(const char *str, size_t len, UINT cp)
 		return std::wstring();
 	}
 
-	std::wstring res = tmp;
+	std::wstring res(tmp, (size_t)tmpLen - 1);
 	_freea(tmp);
 	return res;
 }
@@ -199,10 +199,10 @@ std::string mbcsToUtf8(const char *str, size_t len)
 	UINT codePage = GetACP();
 	// Windows 10 allows setting the local codepage to UTF-8
 	if (codePage == CP_UTF8) /* 65001 */
-		return str;
+		return len ? std::string(str, len) : str;
 	return winCpToCp(str, len, CP_ACP, CP_UTF8);
 #else
-	return str; /* no-op */
+	return len ? std::string(str, len) : str;
 #endif
 }
 
@@ -229,7 +229,8 @@ std::string wideToUtf8(const wchar_t *str, size_t len)
 #if defined(NL_OS_WINDOWS)
 	return winWideToCp(str, len, CP_UTF8);
 #else
-	return CUtfStringView(str, len).toUtf8();
+	// a length of 0 is a NUL-terminated string, as on Windows
+	return len ? CUtfStringView(str, len).toUtf8() : CUtfStringView(str).toUtf8();
 #endif
 }
 
@@ -244,7 +245,7 @@ std::wstring utf8ToWide(const char *str, size_t len)
 #if defined(NL_OS_WINDOWS)
 	return winCpToWide(str, len, CP_UTF8); // UTF-16
 #else
-	return CUtfStringView(str, len).toWide(); // UTF-32
+	return len ? CUtfStringView(str, len).toWide() : CUtfStringView(str).toWide(); // UTF-32
 #endif
 }
 
@@ -260,10 +261,10 @@ std::string utf8ToMbcs(const char *str, size_t len)
 	UINT codePage = GetACP();
 	// Windows 10 allows setting the local codepage to UTF-8
 	if (codePage == CP_UTF8) /* 65001 */
-		return str;
+		return len ? std::string(str, len) : str;
 	return winCpToCp(str, len, CP_UTF8, CP_ACP);
 #else
-	return str; /* no-op */
+	return len ? std::string(str, len) : str;
 #endif
 }
 

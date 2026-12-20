@@ -1,42 +1,20 @@
+FIND_PACKAGE(Boost REQUIRED)
 
-FIND_PACKAGE(LIBGSF)
+ADD_EXECUTABLE(pipeline_max_rewrite_assets)
 
-IF (NOT (LIBGSF_INCLUDE_DIR AND LIBGSF_LIBRARIES))
-	MESSAGE(FATAL_ERROR "LIBGSF not found!")
-ENDIF (NOT (LIBGSF_INCLUDE_DIR AND LIBGSF_LIBRARIES))
-
-FIND_PACKAGE(GOBJECT2)
-
-if (NOT GOBJECT2_FOUND)
-	MESSAGE(FATAL_ERROR "GOBJECT2 not found!")
-ENDIF (NOT GOBJECT2_FOUND)
-
-FIND_PACKAGE(GLIB2)
-
-if (NOT GLIB2_FOUND)
-	MESSAGE(FATAL_ERROR "GLIB2 not found!")
-ENDIF (NOT GLIB2_FOUND)
-
-INCLUDE_DIRECTORIES(${GLIB2_INCLUDE_DIRS})
-INCLUDE_DIRECTORIES(${LIBGSF_INCLUDE_DIR})
-
-FILE(GLOB SRCS *.cpp)
-FILE(GLOB HDRS *.h)
-
-ADD_EXECUTABLE(pipeline_max_rewrite_assets
-	${SRCS}
-	${HDRS}
-	)
-
-TARGET_LINK_LIBRARIES(pipeline_max_rewrite_assets
-	${LIBGSF_LIBRARIES}
-	${GLIB2_LIBRARIES}
-	${GOBJECT2_LIBRARIES}
-	pipeline_max
-	nelmisc
+target_sources(pipeline_max_rewrite_assets
+		PRIVATE
+		main.cpp
 )
 
-NL_DEFAULT_PROPS(pipeline_max_dump "NeL, Tools, 3D: Pipeline Max Rewrite Assets")
+TARGET_LINK_LIBRARIES(pipeline_max_rewrite_assets
+	PRIVATE
+	pipeline_max
+	NeL::misc
+	Boost::boost
+)
+
+NL_DEFAULT_PROPS(pipeline_max_rewrite_assets "NeL, Tools, 3D: Pipeline Max Rewrite Assets")
 NL_ADD_RUNTIME_FLAGS(pipeline_max_rewrite_assets)
 
 INSTALL(TARGETS pipeline_max_rewrite_assets RUNTIME DESTINATION bin COMPONENT toolsmisc)

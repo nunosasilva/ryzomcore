@@ -1,9 +1,9 @@
 // Ryzom - MMORPG Framework <http://dev.ryzom.com/projects/ryzom/>
-// Copyright (C) 2010-2020  Winch Gate Property Limited
+// Copyright (C) 2010-2022  Winch Gate Property Limited
 //
 // This source file has been modified by the following contributors:
 // Copyright (C) 2010  Robert TIMM (rti) <mail@rtti.de>
-// Copyright (C) 2010-2020  Jan BOON (Kaetemi) <jan.boon@kaetemi.be>
+// Copyright (C) 2010-2021  Jan BOON (Kaetemi) <jan.boon@kaetemi.be>
 // Copyright (C) 2013  Laszlo KIS-ADAM (dfighter) <dfighter1985@gmail.com>
 //
 // This program is free software: you can redistribute it and/or modify
@@ -22,6 +22,9 @@
 
 
 #include "stdpch.h"
+#ifdef HAVE_CONFIG_H
+#include "config.h"
+#endif
 
 
 //////////////
@@ -41,6 +44,7 @@
 #include "nel/misc/system_utils.h"
 #include "nel/misc/streamed_package_manager.h"
 #include "nel/web/http_package_provider.h"
+#include "nel/web/curl_certificates.h"
 #include "nel/misc/cmd_args.h"
 // 3D Interface.
 #include "nel/3d/bloom_effect.h"
@@ -48,6 +52,7 @@
 #include "nel/3d/u_text_context.h"
 #include "nel/3d/u_shape_bank.h"
 #include "nel/3d/stereo_hmd.h"
+#include "nel/3d/stereo_passthrough.h"
 // Net.
 #include "nel/net/email.h"
 // Ligo.
@@ -55,9 +60,11 @@
 
 // Client
 #include "init.h"
+#include "release.h"
 #include "input.h"
 #include "client_cfg.h"			// Configuration of the client.
 #include "login_patch.h"
+#include "global.h"				// ClientInstanceSuffix
 #include "actions_client.h"
 #include "color_slot_manager.h"
 #include "movie_shooter.h"
@@ -81,7 +88,6 @@
 //
 #include "gabarit.h"
 #include "hair_set.h"
-//#include "starting_roles.h"
 
 #include "init_main_loop.h"
 
@@ -102,6 +108,8 @@
 #include "login_progress_post_thread.h"
 
 #include "browse_faq.h"
+#include "client_ctrl.h"
+#include "window_desktop.h"
 
 // XMLLib
 #include <libxml/xmlmemory.h>
@@ -140,13 +148,13 @@ using namespace std;
 #define NVIDIA_RECOMMANDED_DRIVERS_STRING_TEST "nvidia"
 #define NVIDIA_RECOMMANDED_DRIVERS_STRING_NTEST "go"
 #define NVIDIA_RECOMMANDED_DRIVERS_VENDOR "NVIDIA"
-#define NVIDIA_RECOMMANDED_DRIVERS_URL "http://www.nvidia.com/drivers"
+#define NVIDIA_RECOMMANDED_DRIVERS_URL "https://www.nvidia.com/drivers/"
 
 // ATI recommanded drivers
 #define ATI_RECOMMANDED_DRIVERS UINT64_CONSTANT(0x0006000e000a191e)
 #define ATI_RECOMMANDED_DRIVERS_STRING_TEST "radeon"
 #define ATI_RECOMMANDED_DRIVERS_VENDOR "ATI Technologies Inc."
-#define ATI_RECOMMANDED_DRIVERS_URL "http://www.ati.com/support/driver.html"
+#define ATI_RECOMMANDED_DRIVERS_URL "https://www.amd.com/en/support/download/drivers.html"
 
 // ProgressBar steps in init / connection phase
 #define BAR_STEP_INIT_CONNECTION 17
@@ -306,8 +314,9 @@ static INT_PTR CALLBACK ExitClientErrorDialogProc(HWND hwndDlg, UINT uMsg, WPARA
 				{
 					if (Driver)
 					{
+						// on another virtual desktop the next window is not activated either (WindowDesktop)
 						HWND wnd = Driver->getDisplay();
-						ShowWindow(wnd, SW_MINIMIZE);
+						ShowWindow(wnd, WindowDesktop::isRequested() ? SW_SHOWMINNOACTIVE : SW_MINIMIZE);
 					}
 					browseFAQ(ClientCfg.ConfigFile);
 					EndDialog(hwndDlg, IDOK);
@@ -330,7 +339,8 @@ static INT_PTR CALLBACK ExitClientErrorDialogProc(HWND hwndDlg, UINT uMsg, WPARA
 void ExitClientError (const char *format, ...)
 {
 	char *str;
-	NLMISC_CONVERT_VARGS (str, format, 256/*NLMISC::MaxCStringSize*/);
+	NLMISC_CONVERT_VARGS (str, format, NLMISC::MaxCStringSize);
+	ClientCtrl::setExitReason(std::string("an error the client stops for: ") + str);
 
 	// Driver ?
 	if (Driver)
@@ -340,12 +350,29 @@ void ExitClientError (const char *format, ...)
 
 #ifdef NL_OS_WINDOWS
 	CurrentErrorMessage = NLMISC::utf8ToWide(str);
-	DialogBox(HInstance, MAKEINTRESOURCE(IDD_ERROR_HELP_MESSAGE_BOX), NULL, ExitClientErrorDialogProc);
+	// on another virtual desktop the dialog would show on the desktop shown: the log has the message (WindowDesktop)
+	if (WindowDesktop::isRequested())
+		nlwarning("The client stops for an error, not shown in a dialog on the desktop shown: %s", str);
+	else
+	{
+		// a control tool sees the dialog in the state of the client while it waits for the user
+		ClientCtrl::CDialogScope dialog(str);
+		DialogBox(HInstance, MAKEINTRESOURCE(IDD_ERROR_HELP_MESSAGE_BOX), NULL, ExitClientErrorDialogProc);
+	}
 	/*
 		MessageBoxW (NULL, nlUtf8ToWide(str.c_str()), nlUtf8ToWide(CI18N::get("TheSagaOfRyzom").c_str()), MB_OK|MB_ICONERROR);
 	*/
 #else
 	fprintf (stderr, "%s\n", str);
+
+	// A client started from a desktop launcher has no terminal to print to: the message is also shown in a
+	// window, by the crash report tool, as NeL shows its own reports. The tool is not waited for. As in the
+	// dialog on Windows, the title is the name of the game once the translations are loaded; before that the
+	// window keeps its own title.
+	std::string title;
+	if (CI18N::hasTranslation("TheSagaOfRyzom"))
+		title = CI18N::get("TheSagaOfRyzom");
+	NLMISC::report(title, std::string(), str, false, false, NLMISC::ReportAbort);
 #endif
 	// Exit
 	extern void quitCrashReport ();
@@ -355,10 +382,60 @@ void ExitClientError (const char *format, ...)
 	exit (EXIT_FAILURE);
 }
 
+// OpenGL3 cannot be used (not in this build, or no display with it: no OpenGL 3.3). Auto goes on with the classic
+// OpenGL driver without a word. A configuration that asks for OpenGL3 itself is set back to Auto, so that the next
+// start works, and the client stops with an error that says so: the player does not try again and again
+static void fallBackFromOpenGL3(const char *reason)
+{
+	if (ClientCfg.Driver3D != CClientConfig::OpenGL3)
+	{
+		nlwarning("3D: OpenGL3 cannot be used (%s), the classic OpenGL driver is used", reason);
+		return;
+	}
+
+	nlwarning("3D: OpenGL3 cannot be used (%s), Driver3D is set back to Auto", reason);
+	ClientCfg.Driver3D = CClientConfig::DrvAuto;
+	ClientCfg.writeString("Driver3D", "Auto", true);
+	ClientCfg.saveConfigFile();
+
+	std::string msg;
+	if (CI18N::hasTranslation("uiOpenGL3Failed"))
+		msg = CI18N::get("uiOpenGL3Failed");
+	else
+		msg = "OpenGL3 cannot be used on this computer. The 3D driver was set back to Auto: please start the game again.";
+	ExitClientError("%s", msg.c_str());
+}
+
+// The options of the configuration for a 3D driver, before its display is set up
+static void setupDriverOptions()
+{
+	// Disable Hardware Vertex Program.
+	if(ClientCfg.DisableVtxProgram)
+		Driver->disableHardwareVertexProgram();
+	// Disable Hardware Vertex AGP.
+	if(ClientCfg.DisableVtxAGP)
+		Driver->disableHardwareVertexArrayAGP();
+	// Disable Hardware Texture Shader.
+	if(ClientCfg.DisableTextureShdr)
+		Driver->disableHardwareTextureShader();
+
+	// a client on another virtual desktop (--desktop) never activates its window, as that would switch the screen
+	// to that desktop
+	if (WindowDesktop::isRequested())
+		Driver->setWindowActivation(false);
+}
+
 // Use this function to return an information to the final user
 void ClientInfo (const std::string &message)
 {
 #ifdef NL_OS_WINDOWS
+	// on another virtual desktop the box would show on the desktop shown: the log has the message (WindowDesktop)
+	if (WindowDesktop::isRequested())
+	{
+		nlwarning("A message for the user, not shown on the desktop shown: %s", message.c_str());
+		return;
+	}
+	ClientCtrl::CDialogScope dialog(message);
 	MessageBoxW(NULL, nlUtf8ToWide(message.c_str()), nlUtf8ToWide(CI18N::get("TheSagaOfRyzom").c_str()), MB_OK|MB_ICONINFORMATION);
 #endif
 }
@@ -367,6 +444,14 @@ void ClientInfo (const std::string &message)
 bool ClientQuestion (const std::string &message)
 {
 #ifdef NL_OS_WINDOWS
+	// on another virtual desktop the box would show on the desktop shown: the log has the question, answered no
+	// (WindowDesktop)
+	if (WindowDesktop::isRequested())
+	{
+		nlwarning("A question for the user, not shown on the desktop shown, answered no: %s", message.c_str());
+		return false;
+	}
+	ClientCtrl::CDialogScope dialog(message);
 	return MessageBoxW(NULL, nlUtf8ToWide(message.c_str()), nlUtf8ToWide(CI18N::get("TheSagaOfRyzom").c_str()), MB_YESNO|MB_ICONQUESTION) != IDNO;
 #else
 	return false;
@@ -519,7 +604,7 @@ void checkDriverVersion()
 		static const char *driversNTest[]=
 		{
 			NVIDIA_RECOMMANDED_DRIVERS_STRING_NTEST,
-			NULL
+			nullptr
 		};
 		static const char *driversURL[]=
 		{
@@ -536,7 +621,7 @@ void checkDriverVersion()
 		for (i=0; i< sizeofarray(driversVersion); i++)
 		{
 			string lwr = toLowerAscii(deviceName);
-			if ((lwr.find (driversTest[i])!=string::npos) && (driversNTest[i]==NULL || lwr.find (driversNTest[i])==string::npos))
+			if ((lwr.find (driversTest[i])!=string::npos) && (driversNTest[i] == nullptr || lwr.find (driversNTest[i])==string::npos))
 			{
 				if (driverVersion < driversVersion[i])
 				{
@@ -549,6 +634,7 @@ void checkDriverVersion()
 					if (ClientQuestion (message))
 					{
 						openURL(driversURL[i]);
+						ClientCtrl::setExitReason("the display driver is too old, and the user chose to update it");
 						extern void quitCrashReport ();
 						quitCrashReport ();
 						exit (EXIT_FAILURE);
@@ -557,8 +643,8 @@ void checkDriverVersion()
 				break;
 			}
 		}
-		if (i==sizeof (driversVersion)/sizeof(uint))
-			nlwarning ("Unknown video card : %s", deviceName.c_str());
+		if (i == sizeofarray(driversVersion))
+			nldebug("Unknown video card : %s", deviceName.c_str());
 	}
 	else
 		nlwarning ("Can't check video driver version");
@@ -571,7 +657,11 @@ void checkDriverDepth ()
 	{
 		nlassert (Driver);
 		UDriver::CMode mode;
-		Driver->getCurrentScreenMode(mode);
+
+		// a driver that cannot tell the mode of the screen has no display to check (no X server): the display
+		// setup that follows says so
+		if (!Driver->getCurrentScreenMode(mode))
+			return;
 #ifdef NL_OS_WINDOWS
 		if (mode.Depth != 32)
 #else
@@ -619,7 +709,7 @@ void initStereoDisplayDevice()
 		nldebug("VR [C]: Enabled");
 		std::vector<NL3D::CStereoDeviceInfo> devices;
 		listStereoDisplayDevices(devices);
-		CStereoDeviceInfo *deviceInfo = NULL;
+		CStereoDeviceInfo *deviceInfo = nullptr;
 		if (ClientCfg.VRDisplayDevice == std::string("Auto"))
 		{
 			for (std::vector<NL3D::CStereoDeviceInfo>::iterator it(devices.begin()), end(devices.end()); it != end; ++it)
@@ -665,6 +755,13 @@ void initStereoDisplayDevice()
 		nldebug("VR [C]: NOT Enabled");
 	}
 	IStereoDisplay::releaseUnusedLibraries();
+	// Always ensure StereoDisplay is non-null
+	if (!StereoDisplay)
+	{
+		StereoDisplay = new NL3D::CStereoPassthrough();
+		if (Driver)
+			StereoDisplay->setDriver(Driver);
+	}
 }
 
 // we want to get executable directory
@@ -849,9 +946,14 @@ void initLog()
 	// Add a displayer for Debug Infos.
 	createDebug();
 
-	// Client.Log displayer
+	// Client.Log displayer: client.log for the first client of the directory, clientb.log and on for the others
+	// (ClientInstanceSuffix); the start erases the logs a log of this name grew into (client000.log, clientb000.log ...)
+	std::string clientLogFileName = getLogDirectory() + "client" + ClientInstanceSuffix + ".log";
 	nlassert( !ErrorLog->getDisplayer("CLIENT.LOG") );
-	CFileDisplayer *ClientLogDisplayer = new CFileDisplayer(getLogDirectory() + "client.log", true, "CLIENT.LOG");
+	CFileDisplayer *ClientLogDisplayer = new CFileDisplayer(clientLogFileName, true, "CLIENT.LOG");
+
+	// the log a crash report ends with: there is no log.log
+	setCrashReportLogFile(clientLogFileName);
 	DebugLog->addDisplayer (ClientLogDisplayer);
 	InfoLog->addDisplayer (ClientLogDisplayer);
 	WarningLog->addDisplayer (ClientLogDisplayer);
@@ -861,6 +963,8 @@ void initLog()
 	// Display the client version.
 	nlinfo("Log Directory: %s", getLogDirectory().c_str());
 	nlinfo("RYZOM VERSION: %s", getDebugVersion().c_str());
+	if (!ClientInstanceSuffix.empty())
+		nlinfo("Another client runs from this directory: this one holds client%s.lock and logs to %s", ClientInstanceSuffix.c_str(), clientLogFileName.c_str());
 	nlinfo("Memory: %s/%s", bytesToHumanReadable(CSystemInfo::availablePhysicalMemory()).c_str(), bytesToHumanReadable(CSystemInfo::totalPhysicalMemory()).c_str());
 	nlinfo("OS: %s", CSystemInfo::getOS().c_str());
 	nlinfo("Processor: %s", CSystemInfo::getProc().c_str());
@@ -874,7 +978,7 @@ void initLog()
 
 	rlp2.rlim_cur = std::min(value, rlp.rlim_max);
 	rlp2.rlim_max = rlp.rlim_max;
-
+	
 	if (setrlimit(RLIMIT_NOFILE, &rlp2))
 	{
 		if (errno == EINVAL)
@@ -901,6 +1005,67 @@ void initLog()
 		CLibrary::addLibPath(getAppBundlePath() + "/Contents/PlugIns/nel/");
 	}
 #endif
+}
+
+// The scale of the display, 1 at 96 dpi. On Windows this is the system dpi, the client being dpi aware
+// (dpiaware.manifest); elsewhere 1.
+static float getDisplayScale()
+{
+#ifdef NL_OS_WINDOWS
+	HDC hdc = GetDC(NULL);
+	if (hdc)
+	{
+		int dpi = GetDeviceCaps(hdc, LOGPIXELSX);
+		ReleaseDC(NULL, hdc);
+		if (dpi > 0)
+			return (float)dpi / 96.f;
+	}
+#endif
+	return 1.f;
+}
+
+// The default window size (the client area), 1024x768 scaled for the display, shrunk to the room a window has:
+// on Windows the work area (the screen without the taskbar) less the frame the driver adds around the client area,
+// elsewhere the screen
+void getDefaultWindowSize(UDriver *driver, uint16 &width, uint16 &height)
+{
+	float scale = getDisplayScale();
+	float w = 1024.f * scale;
+	float h = 768.f * scale;
+	float roomWidth = 0.f;
+	float roomHeight = 0.f;
+#ifdef NL_OS_WINDOWS
+	RECT workArea;
+	if (SystemParametersInfoW(SPI_GETWORKAREA, 0, &workArea, 0))
+	{
+		// the frame of the window style of the driver (WS_OVERLAPPEDWINDOW), as it adds it in setWindowSize
+		RECT frame;
+		SetRect(&frame, 0, 0, 0, 0);
+		AdjustWindowRectEx(&frame, WS_OVERLAPPEDWINDOW, FALSE, 0);
+		roomWidth = (float)((workArea.right - workArea.left) - (frame.right - frame.left));
+		roomHeight = (float)((workArea.bottom - workArea.top) - (frame.bottom - frame.top));
+	}
+#endif
+	if (roomWidth <= 0.f || roomHeight <= 0.f)
+	{
+		UDriver::CMode screen;
+		if (driver->getCurrentScreenMode(screen) && screen.Width > 0 && screen.Height > 0)
+		{
+			roomWidth = (float)screen.Width;
+			roomHeight = (float)screen.Height;
+		}
+	}
+	if (roomWidth > 0.f && roomHeight > 0.f)
+	{
+		float fit = std::min(roomWidth / w, roomHeight / h);
+		if (fit < 1.f)
+		{
+			w *= fit;
+			h *= fit;
+		}
+	}
+	width = (uint16)(w + 0.5f);
+	height = (uint16)(h + 0.5f);
 }
 
 //---------------------------------------------------
@@ -1015,6 +1180,12 @@ void prelogInit()
 		initStreamedPackageManager(ProgressBar);
 		addPreDataPaths(ProgressBar);
 
+		// The certificates that https servers are verified with, the hosts of the streamed packages among
+		// them. The bundle is looked up in the data paths just added, and loaded here once, on this thread,
+		// before a streamed file is asked for.
+		if (!ClientCfg.CurlCABundle.empty())
+			NLWEB::CCurlCertificates::addCertificateFile(ClientCfg.CurlCABundle);
+
 		FPU_CHECKER_ONCE
 		{
 			H_AUTO(InitRZUIStr)
@@ -1025,10 +1196,22 @@ void prelogInit()
 			ProgressBar.newMessage ( nmsg );
 
 			FPU_CHECKER_ONCE
+			// The language of a new configuration file is the one of the system (client_cfg.cpp), which the data may
+			// not have texts in (the classic data has no Japanese): the client is then in English, as it was before
+			// the language was known, and says so. The language of client.cfg stays (it is used again when the data
+			// has the texts).
+			if (ClientCfg.LanguageCode != "en" && CPath::lookup(ClientCfg.LanguageCode + ".uxt", false, false).empty())
+			{
+				nlwarning("The data has no texts in the language '%s' (%s.uxt is missing), the client is in English",
+				    ClientCfg.LanguageCode.c_str(), ClientCfg.LanguageCode.c_str());
+				ClientCfg.LanguageWithoutTexts = ClientCfg.LanguageCode;
+				ClientCfg.LanguageCode = "en";
+			}
+
 			STRING_MANAGER::CLoadProxy loadProxy;
 			CI18N::setLoadProxy(&loadProxy);
 			CI18N::load(ClientCfg.LanguageCode);
-			CI18N::setLoadProxy(NULL);
+			CI18N::setLoadProxy(nullptr);
 			FPU_CHECKER_ONCE
 
 			// Yoyo: Append the skills and Bricks to the I18N
@@ -1058,27 +1241,52 @@ void prelogInit()
 		uintptr_t icon = 0;
 #endif // NL_OS_WINDOWS
 
+		// clang-format off
 		switch(ClientCfg.Driver3D)
 		{
+			case CClientConfig::DrvAuto:
+// (not on macOS: OpenGL 4.1 at most has no buffer storage, and the OpenGL3 driver is slower there than the classic one)
+#if INTPTR_MAX == INT64_MAX && defined(NL_OPENGL3_AVAILABLE) && !defined(NL_OS_MAC)
+				driver = UDriver::OpenGl3;
+#elif defined(NL_OS_WINDOWS) && defined(NL_DIRECT3D_AVAILABLE)
+				driver = UDriver::Direct3d;
+#else
+				driver = UDriver::OpenGl;
+#endif
+			break;
 #ifdef NL_OS_WINDOWS
 			case CClientConfig::Direct3D:
 				driver = UDriver::Direct3d;
 			break;
 #endif // NL_OS_WINDOWS
-			case CClientConfig::DrvAuto:
 			case CClientConfig::OpenGL:
 				driver = UDriver::OpenGl;
 			break;
 			case CClientConfig::OpenGLES:
 				driver = UDriver::OpenGlEs;
 			break;
+			case CClientConfig::OpenGL3:
+				driver = UDriver::OpenGl3;
+			break;
+			case CClientConfig::OpenGLES3:
+				driver = UDriver::OpenGlEs3;
+			break;
 			default:
 			break;
 		}
+		// clang-format on
 
 		Driver = UDriver::createDriver(icon, driver);
 
-		if(Driver == NULL)
+		// OpenGL3 not in this build: Auto takes the classic OpenGL driver, a configuration asking for it stops
+		if (Driver == nullptr && driver == UDriver::OpenGl3)
+		{
+			fallBackFromOpenGL3("it is not in this build");
+			driver = UDriver::OpenGl;
+			Driver = UDriver::createDriver(icon, driver);
+		}
+
+		if(Driver == nullptr)
 		{
 			ExitClientError (CI18N::get ("Can_t_load_the_display_driver").c_str ());
 			// ExitClientError() call exit() so the code after is never called
@@ -1086,10 +1294,17 @@ void prelogInit()
 		}
 
 		UDriver::CMode mode;
+		bool saveDetectedMode = false;
 		// first run (no client.cfg)
 		if (ClientCfg.Width == 0  || ClientCfg.Height == 0)
 		{
-			if (Driver->getCurrentScreenMode(mode))
+			if (ClientCfg.Windowed)
+			{
+				// a configuration that asks for a window (FullScreen = 0, like the development client of the
+				// quick start) keeps it, at the default window size
+				getDefaultWindowSize(Driver, ClientCfg.Width, ClientCfg.Height);
+			}
+			else if (Driver->getCurrentScreenMode(mode))
 			{
 				// fullscreen, using monitor resolution
 				mode.Windowed = false;
@@ -1105,8 +1320,7 @@ void prelogInit()
 			{
 				// fallback
 				ClientCfg.Windowed = true;
-				ClientCfg.Width = 1024;
-				ClientCfg.Height = 768;
+				getDefaultWindowSize(Driver, ClientCfg.Width, ClientCfg.Height);
 			}
 
 			// update client.cfg with detected resolution
@@ -1120,17 +1334,17 @@ void prelogInit()
 			// enable auto UI scale for new install
 			ClientCfg.writeBool("InterfaceScaleAuto", true, true);
 
-			ClientCfg.ConfigFile.save();
+			// saved once the display is set up with it: a mode guessed without a display is not kept
+			saveDetectedMode = true;
 		}
-		else
-		{
-			mode.DisplayDevice = ClientCfg.MonitorName;
-			mode.Windowed = ClientCfg.Windowed;
-			mode.Width = ClientCfg.Width;
-			mode.Height = ClientCfg.Height;
-			mode.Depth = ClientCfg.Depth;
-			mode.Frequency = ClientCfg.Frequency;
-		}
+
+		// the mode of the configuration, as detected above on a first run
+		mode.DisplayDevice = ClientCfg.MonitorName;
+		mode.Windowed = ClientCfg.Windowed;
+		mode.Width = ClientCfg.Width;
+		mode.Height = ClientCfg.Height;
+		mode.Depth = ClientCfg.Depth;
+		mode.Frequency = ClientCfg.Frequency;
 
 		CLoginProgressPostThread::getInstance().step(CLoginStep(LoginStep_VideoModeSetup, "login_step_video_mode_setup"));
 
@@ -1139,23 +1353,51 @@ void prelogInit()
 		// Check the driver is not is 16 bits
 		checkDriverDepth ();
 
-		// Disable Hardware Vertex Program.
-		if(ClientCfg.DisableVtxProgram)
-			Driver->disableHardwareVertexProgram();
-		// Disable Hardware Vertex AGP.
-		if(ClientCfg.DisableVtxAGP)
-			Driver->disableHardwareVertexArrayAGP();
-		// Disable Hardware Texture Shader.
-		if(ClientCfg.DisableTextureShdr)
-			Driver->disableHardwareTextureShader();
+		setupDriverOptions();
 
 		if (StereoDisplay) // VR_CONFIG // VR_DRIVER
 		{
 			// override mode TODO
 		}
 
+		// a client on another virtual desktop (--desktop) never activates its window, as that would switch the screen
+		// to that desktop, and runs in a window: a full screen mode would take the monitor of the desktop shown
+		if (WindowDesktop::isRequested())
+		{
+			if (!mode.Windowed)
+			{
+				nlwarning("The client runs in a window on the virtual desktop '%s' (--desktop): a full screen mode would take the monitor of the desktop shown",
+				    WindowDesktop::getRequested().c_str());
+				// the size of the screen is no size for a window (its frame would be beyond the screen): the window has
+				// the default window size, and the configuration keeps its full screen mode for a start without --desktop
+				mode.Windowed = true;
+				getDefaultWindowSize(Driver, mode.Width, mode.Height);
+			}
+		}
+
 		// Set the mode of the window.
-		if (!Driver->setDisplay (mode, false))
+		bool displaySet = Driver->setDisplay (mode, false);
+
+		// no display with OpenGL3 (no OpenGL 3.3, no context): Auto takes the classic OpenGL driver, a configuration
+		// asking for OpenGL3 stops
+		if (!displaySet && driver == UDriver::OpenGl3)
+		{
+			delete Driver;
+			Driver = nullptr;
+			fallBackFromOpenGL3("no display can be set up with it");
+			driver = UDriver::OpenGl;
+			Driver = UDriver::createDriver(icon, driver);
+			if (Driver == nullptr)
+			{
+				ExitClientError (CI18N::get ("Can_t_load_the_display_driver").c_str ());
+				// ExitClientError() call exit() so the code after is never called
+				return;
+			}
+			setupDriverOptions();
+			displaySet = Driver->setDisplay (mode, false);
+		}
+
+		if (!displaySet)
 		{
 			string msg;
 			if (mode.Windowed)
@@ -1174,6 +1416,14 @@ void prelogInit()
 			return;
 		}
 
+		if (saveDetectedMode)
+			ClientCfg.saveConfigFile();
+
+		// While the window is minimized and the desktop shows a picture of it (the thumbnail of the taskbar, the
+		// full-size preview shown from it), the driver takes that picture from the frames the client draws: every
+		// loop of the client goes on drawing while the window is minimized, at the rate it has then
+		Driver->setMinimizedWindowPictureSupplied(true);
+
 		// Enable or disable VSync
 		if (ClientCfg.WaitVBL)
 			Driver->setSwapVBLInterval(1);
@@ -1183,6 +1433,9 @@ void prelogInit()
 		// initialize system utils class
 		CSystemUtils::init();
 		CSystemUtils::setWindow(Driver->getDisplay());
+
+		// when the system shuts down or the user logs off, the client quits at once
+		CSystemUtils::setEndSessionCallback(quitAtEndOfSession);
 
 		CLoginProgressPostThread::getInstance().step(CLoginStep(LoginStep_VideoModeSetupHighColor, "login_step_video_mode_setup_high_color"));
 
@@ -1266,8 +1519,11 @@ void prelogInit()
 		if (ClientCfg.Windowed)
 			Driver->setWindowPos(ClientCfg.PositionX, ClientCfg.PositionY);
 
-		// Show the window
-		Driver->showWindow();
+		// Show the window, on the virtual desktop of --desktop without being activated (WindowDesktop)
+		if (WindowDesktop::isRequested())
+			WindowDesktop::showWindow(Driver);
+		else
+			Driver->showWindow();
 
 		// for background downloader : store this window handle in shared memory for later access
 		// (we use SendMessage to communicate with the background downloader)
@@ -1286,6 +1542,7 @@ void prelogInit()
 				if (ClientQuestion (CI18N::get ("agp_trouble")))
 				{
 					openDoc ("client_troubles.html");
+					ClientCtrl::setExitReason("a known trouble of the graphics card, and the user chose to read about it");
 					extern void quitCrashReport ();
 					quitCrashReport ();
 					exit (EXIT_FAILURE);
@@ -1296,6 +1553,8 @@ void prelogInit()
 		FPU_CHECKER_ONCE
 
 		// Set the monitor color properties
+		if (ClientCfg.MonitorColorControls && Driver->supportMonitorColorProperties())
+		{
 		CMonitorColorProperties monitorColor;
 		for (uint i=0; i<3; i++)
 		{
@@ -1306,6 +1565,7 @@ void prelogInit()
 		if (!Driver->setMonitorColorProperties (monitorColor))
 		{
 			nlwarning("init : setMonitorColorProperties fails");
+			}
 		}
 
 		// The client require at least 2 textures.
@@ -1422,7 +1682,7 @@ void prelogInit()
 				{
 					nlwarning("init : Error when creating 'SoundMngr' : %s", e.what());
 					delete SoundMngr;
-					SoundMngr = NULL;
+					SoundMngr = nullptr;
 				}
 
 				// Play Music just after the SoundMngr is inited
@@ -1455,7 +1715,7 @@ void stopSoundMngr()
 	if (SoundMngr)
 	{
 		delete SoundMngr;
-		SoundMngr = NULL;
+		SoundMngr = nullptr;
 	}
 }
 
@@ -1533,6 +1793,7 @@ void	initBotObjectSelection()
 void postlogInit()
 {
 	Driver->clearBuffers(CRGBA::Black);
+	ClientCtrl::beforeSwap();
 	Driver->swapBuffers();
 	CNiceInputAuto niceInputs;
 	string nmsg;
@@ -1578,7 +1839,8 @@ void postlogInit()
 			nmsg = "Initializing primitive classes...";
 			ProgressBar.newMessage ( ClientCfg.buildLoadingString(nmsg) );
 
-			if (!LigoConfig.readPrimitiveClass (ClientCfg.LigoPrimitiveClass.c_str(), false))
+			// Empty means no primitive classes: FINAL_VERSION does not read the variable (READ_STRING_DEV)
+			if (!ClientCfg.LigoPrimitiveClass.empty() && !LigoConfig.readPrimitiveClass(ClientCfg.LigoPrimitiveClass.c_str(), false))
 			{
 				nlwarning ("Can't load primitive class file %s", ClientCfg.LigoPrimitiveClass.c_str());
 			}
@@ -1610,7 +1872,7 @@ void postlogInit()
 					{
 						nlwarning("init : Error when creating 'SoundMngr' : %s", e.what());
 						delete SoundMngr;
-						SoundMngr = NULL;
+						SoundMngr = nullptr;
 					}
 
 					if (SoundMngr)
@@ -1738,7 +2000,7 @@ void postlogInit()
 
 			// Call the user commands from the config file if any
 			CConfigFile::CVar *var;
-			if ((var = ClientCfg.ConfigFile.getVarPtr ("StartCommands")) != NULL)
+			if ((var = ClientCfg.ConfigFile.getVarPtr ("StartCommands")) != nullptr)
 			{
 				for (uint i = 0; i < var->size(); i++)
 				{

@@ -56,6 +56,8 @@ JPEG_VERSION=3.0.4
 GIFLIB_VERSION=5.2.2
 OGG_VERSION=v1.3.5
 VORBIS_VERSION=v1.3.7
+# Same version as core4 (CMakeModules/HunterConfig.cmake, vcpkg.json).
+OPENAL_SOFT_VERSION=1.24.3
 BREAKPAD_COMMIT=b988fa74ec18de6214b18f723e48331d9a7802ae
 
 mkdir -p "${EXTERNAL_PATH}/include" "${EXTERNAL_PATH}/lib" "${EXTERNAL_PATH}/bin" "${BUILD_TMP}"
@@ -75,6 +77,21 @@ is_built()
 {
 	local name="$1"
 	[ -f "${EXTERNAL_PATH}/.built/${name}" ]
+}
+
+# True when version $1 >= $2 (numeric major.minor[.patch]). sort -V is not
+# available on older macOS (the 10.14 build VM).
+version_ge()
+{
+	local IFS=.
+	local a=($1) b=($2) i x y
+	for i in 0 1 2; do
+		x="${a[$i]:-0}"
+		y="${b[$i]:-0}"
+		[ "$x" -gt "$y" ] && return 0
+		[ "$x" -lt "$y" ] && return 1
+	done
+	return 0
 }
 
 fetch_src()
@@ -367,6 +384,66 @@ if ! is_built vorbis; then
 	mark_built vorbis
 fi
 
+# --- OpenAL Soft ----------------------------------------------------------
+# core4's OpenAL driver always includes OpenAL Soft's <efx.h>, which Apple's
+# OpenAL.framework does not ship. OpenAL Soft 1.24 uses C++17 parts of libc++
+# that macOS only has in its system libc++ from 10.14 on (std::variant and
+# std::optional exceptions, aligned operator new); libc++ cannot be linked
+# statically on macOS, so below that deployment target a static OpenAL Soft
+# would keep the whole client from starting. There only its headers are
+# installed, and the client keeps Apple's OpenAL at run time (no EFX, as
+# before). From 10.14 on the library is built statically, with the CoreAudio
+# backend only (the others could pick up MacPorts/Homebrew libs), once per
+# arch (its SSE/NEON checks are per compiler pass) and merged with lipo.
+# build.sh decides which of the two the client links (see there).
+if version_ge "${MACOSX_DEPLOYMENT_TARGET}" 10.14; then
+	if ! is_built openal-soft; then
+		fetch_src https://github.com/kcat/openal-soft.git "${OPENAL_SOFT_VERSION}" "${BUILD_TMP}/openal-soft"
+		OPENAL_LIPO_INPUTS=()
+		for arch in ${OSX_ARCHITECTURES//;/ }; do
+			cmake -S "${BUILD_TMP}/openal-soft" -B "${BUILD_TMP}/openal-soft/build-${arch}" \
+				-DCMAKE_BUILD_TYPE=Release \
+				-DCMAKE_OSX_ARCHITECTURES="${arch}" \
+				-DCMAKE_INSTALL_PREFIX="${BUILD_TMP}/openal-soft/install-${arch}" \
+				-DCMAKE_SYSTEM_IGNORE_PATH="/opt/local;/opt/local/include;/opt/local/lib;/usr/local;/usr/local/include;/usr/local/lib;/sw;/opt" \
+				-DLIBTYPE=STATIC \
+				-DALSOFT_UTILS=OFF \
+				-DALSOFT_EXAMPLES=OFF \
+				-DALSOFT_TESTS=OFF \
+				-DALSOFT_INSTALL_CONFIG=OFF \
+				-DALSOFT_INSTALL_HRTF_DATA=OFF \
+				-DALSOFT_INSTALL_AMBDEC_PRESETS=OFF \
+				-DALSOFT_UPDATE_BUILD_VERSION=OFF \
+				-DALSOFT_RTKIT=OFF \
+				-DALSOFT_REQUIRE_COREAUDIO=ON \
+				-DALSOFT_BACKEND_PIPEWIRE=OFF \
+				-DALSOFT_BACKEND_PULSEAUDIO=OFF \
+				-DALSOFT_BACKEND_ALSA=OFF \
+				-DALSOFT_BACKEND_OSS=OFF \
+				-DALSOFT_BACKEND_SNDIO=OFF \
+				-DALSOFT_BACKEND_JACK=OFF \
+				-DALSOFT_BACKEND_PORTAUDIO=OFF \
+				-DALSOFT_BACKEND_SDL2=OFF \
+				-DALSOFT_BACKEND_SDL3=OFF \
+				-DALSOFT_BACKEND_WAVE=OFF
+			cmake --build "${BUILD_TMP}/openal-soft/build-${arch}" -j"${JOBS}"
+			cmake --install "${BUILD_TMP}/openal-soft/build-${arch}"
+			OPENAL_LIPO_INPUTS+=("${BUILD_TMP}/openal-soft/install-${arch}/lib/libopenal.a")
+		done
+		lipo -create "${OPENAL_LIPO_INPUTS[@]}" -output "${EXTERNAL_PATH}/lib/libopenal.a"
+		mkdir -p "${EXTERNAL_PATH}/include/AL"
+		cp "${BUILD_TMP}/openal-soft/install-${OSX_ARCHITECTURES%%;*}/include/AL/"*.h "${EXTERNAL_PATH}/include/AL/"
+		mark_built openal-soft
+	fi
+else
+	if ! is_built openal-headers; then
+		fetch_src https://github.com/kcat/openal-soft.git "${OPENAL_SOFT_VERSION}" "${BUILD_TMP}/openal-soft"
+		mkdir -p "${EXTERNAL_PATH}/include/AL"
+		cp "${BUILD_TMP}/openal-soft/include/AL/"*.h "${EXTERNAL_PATH}/include/AL/"
+		mark_built openal-headers
+	fi
+fi
+
 # --- Google Breakpad ------------------------------------------------------
 # Not currently linked by the macOS build (see nel/src/misc/debug.cpp and
 # nel/src/misc/CMakeLists.txt's empty IF(APPLE) branch) — compiled anyway in
@@ -423,6 +500,113 @@ if ! is_built breakpad; then
 	lipo -create "${BREAKPAD_LIPO_INPUTS[@]}" -output "${EXTERNAL_PATH}/lib/libbreakpad.a"
 	cp -r "${BUILD_TMP}/breakpad-install-${OSX_ARCHITECTURES%%;*}/include/." "${EXTERNAL_PATH}/include/"
 	mark_built breakpad
+fi
+
+# --- Qt 6 (the configuration tool) ---------------------------------------
+# The configuration tool of the client (ryzom/tools/client/client_config_qt)
+# goes into the bundle as Contents/MacOS/RyzomConfiguration, which Ryztart
+# starts; build.sh builds it when this Qt is there. Qt 6.8 LTS (the last
+# open-source release of 6.8), static, universal2, from its own sources:
+# Qt 6.5 (macOS 11) does not build with the SDK of Xcode 26 any more
+# (CGDisplayCreateImageForRect is gone from the SDK of macOS 15), Qt 6.8 runs
+# from macOS 12 on, so the tool needs macOS 12 where the client needs 11
+# (build.sh tells CMake). Not built for an older deployment target (the
+# old-arch VM): no tool there.
+# Only qtbase, and only what the tool uses: no OpenGL, D-Bus, ICU, OpenSSL,
+# SQL, JPEG; zlib, libpng and FreeType are the ones of these externals, also
+# linked by NeL (a bundled copy in Qt would collide with them at the link of
+# the tool). lrelease (qttools) and qttranslations give the translations of
+# the texts of Qt itself (qtbase_*.qm), which the tool puts into its
+# resources.
+# Ninja: Qt 6 builds with it; the release binary (universal) goes into
+# EXTERNAL_PATH/bin, which survives between the jobs as the rest of the
+# externals.
+QT6_VERSION=6.8.3
+QT6_MACOS_MIN=12.0
+QT6_SHA256_QTBASE=56001b905601bb9023d399f3ba780d7fa940f3e4861e496a7c490331f49e0b80
+QT6_SHA256_QTTOOLS=02a4e219248b94f1333df843d25763f35251c1074cdc4fb5bda67d340f8c8b3a
+QT6_SHA256_QTTRANSLATIONS=c3c61d79c3d8fe316a20b3617c64673ce5b5519b2e45535f49bee313152fa531
+NINJA_VERSION=1.13.2
+NINJA_SHA256=c99048673aa765960a99cf10c6ddb9f1fad506099ff0a0e137ad8960a88f321b
+
+# fetch_checked <url> <sha256> <file>: downloads and checks a source archive
+fetch_checked()
+{
+	local url="$1" sha="$2" file="$3"
+	curl -sfL "$url" -o "$file"
+	echo "${sha}  ${file}" | shasum -a 256 -c -
+}
+
+if version_ge "${MACOSX_DEPLOYMENT_TARGET}" 11.0; then
+	if [ ! -x "${EXTERNAL_PATH}/bin/ninja" ]; then
+		fetch_checked "https://github.com/ninja-build/ninja/releases/download/v${NINJA_VERSION}/ninja-mac.zip" \
+			"${NINJA_SHA256}" "${BUILD_TMP}/ninja-mac.zip"
+		unzip -o -q "${BUILD_TMP}/ninja-mac.zip" -d "${EXTERNAL_PATH}/bin"
+		chmod +x "${EXTERNAL_PATH}/bin/ninja"
+	fi
+
+	if ! is_built qt6; then
+		QT6_URL="https://download.qt.io/archive/qt/${QT6_VERSION%.*}/${QT6_VERSION}/submodules"
+		QT6_PREFIX="${EXTERNAL_PATH}/qt6"
+		rm -rf "${QT6_PREFIX}"
+		for m in qtbase qttools qttranslations; do
+			case "$m" in
+				qtbase) sha="${QT6_SHA256_QTBASE}" ;;
+				qttools) sha="${QT6_SHA256_QTTOOLS}" ;;
+				qttranslations) sha="${QT6_SHA256_QTTRANSLATIONS}" ;;
+			esac
+			fetch_checked "${QT6_URL}/${m}-everywhere-src-${QT6_VERSION}.tar.xz" "${sha}" \
+				"${BUILD_TMP}/${m}.tar.xz"
+			rm -rf "${BUILD_TMP}/${m}-everywhere-src-${QT6_VERSION}"
+			tar xf "${BUILD_TMP}/${m}.tar.xz" -C "${BUILD_TMP}"
+		done
+
+		mkdir -p "${BUILD_TMP}/qtbase-build"
+		(
+			cd "${BUILD_TMP}/qtbase-build"
+			PATH="${EXTERNAL_PATH}/bin:${PATH}" "${BUILD_TMP}/qtbase-everywhere-src-${QT6_VERSION}/configure" \
+				-prefix "${QT6_PREFIX}" -static -release \
+				-cmake-generator Ninja \
+				-nomake examples -nomake tests \
+				-no-opengl -no-dbus -no-icu -no-openssl -no-feature-sql -no-libjpeg \
+				-system-zlib -system-libpng -system-freetype -no-fontconfig \
+				-qt-harfbuzz -qt-pcre \
+				-- \
+				-DCMAKE_OSX_ARCHITECTURES="${OSX_ARCHITECTURES}" \
+				-DCMAKE_OSX_DEPLOYMENT_TARGET="${QT6_MACOS_MIN}" \
+				-DCMAKE_SYSTEM_IGNORE_PATH="/opt/local;/opt/local/include;/opt/local/lib;/usr/local;/usr/local/include;/usr/local/lib;/sw;/opt" \
+				-DZLIB_LIBRARY="${EXTERNAL_PATH}/lib/libz.a" \
+				-DZLIB_INCLUDE_DIR="${EXTERNAL_PATH}/include" \
+				-DPNG_LIBRARY="${EXTERNAL_PATH}/lib/libpng16.a" \
+				-DPNG_PNG_INCLUDE_DIR="${EXTERNAL_PATH}/include" \
+				-DFREETYPE_LIBRARY="${EXTERNAL_PATH}/lib/libfreetype.a" \
+				-DFREETYPE_INCLUDE_DIRS="${EXTERNAL_PATH}/include/freetype2"
+			PATH="${EXTERNAL_PATH}/bin:${PATH}" cmake --build . --parallel "${JOBS}"
+			cmake --install .
+		)
+
+		# lrelease only, for the host (it runs here, at the build of the tool)
+		mkdir -p "${BUILD_TMP}/qttools-build"
+		(
+			cd "${BUILD_TMP}/qttools-build"
+			PATH="${EXTERNAL_PATH}/bin:${PATH}" "${QT6_PREFIX}/bin/qt-configure-module" \
+				"${BUILD_TMP}/qttools-everywhere-src-${QT6_VERSION}" \
+				-no-feature-assistant -no-feature-designer -no-feature-distancefieldgenerator \
+				-no-feature-pixeltool -no-feature-qdoc -no-feature-qtattributionsscanner \
+				-no-feature-qtdiag -no-feature-qtplugininfo -no-feature-clang
+			PATH="${EXTERNAL_PATH}/bin:${PATH}" cmake --build . --parallel "${JOBS}" --target lrelease
+			cp "$(find . -type f -name lrelease -perm -u+x | head -1)" "${QT6_PREFIX}/bin/lrelease"
+		)
+
+		mkdir -p "${QT6_PREFIX}/translations"
+		for lang in en fr de ru es ja; do
+			ts="${BUILD_TMP}/qttranslations-everywhere-src-${QT6_VERSION}/translations/qtbase_${lang}.ts"
+			if [ -f "${ts}" ]; then
+				"${QT6_PREFIX}/bin/lrelease" "${ts}" -qm "${QT6_PREFIX}/translations/qtbase_${lang}.qm"
+			fi
+		done
+		mark_built qt6
+	fi
 fi
 
 rm -rf "${BUILD_TMP}"

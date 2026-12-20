@@ -1,5 +1,5 @@
 // Ryzom - MMORPG Framework <http://dev.ryzom.com/projects/ryzom/>
-// Copyright (C) 2010  Winch Gate Property Limited
+// Copyright (C) 2010-2022  Winch Gate Property Limited
 //
 // This source file has been modified by the following contributors:
 // Copyright (C) 2019  Jan BOON (Kaetemi) <jan.boon@kaetemi.be>
@@ -46,6 +46,7 @@
 #include "egs_globals.h"
 #include "stat_db.h"
 #include "admin.h"
+#include "server_share/client_refusal.h"
 
 using namespace std;
 using namespace NLMISC;
@@ -502,7 +503,9 @@ void CPVPManager2::addFactionChannelToCharacter(TChanID channel, CCharacter * us
 					(*it).second.push_back(user->getId());
 				}
 
+
 				broadcastMessage(channel, string("<INFO>"), "<-- "+playerName.toUtf8());
+
 				sendChannelUsers(channel, user);
 			}
 		}
@@ -515,12 +518,14 @@ void CPVPManager2::removeFactionChannelForCharacter(TChanID channel, CCharacter 
 	ucstring playerName = CEntityIdTranslator::getInstance()->getByEntity(user->getId());
 	CEntityIdTranslator::removeShardFromName(playerName);
 	std::vector<TChanID> currentChannels;
+
+
 	if (channel == DYN_CHAT_INVALID_CHAN) // Send leaves message to all user channels
 	{
 		currentChannels = getCharacterUserChannels(user);
 		for (uint i = 0; i < currentChannels.size(); i++)
 			broadcastMessage(currentChannels[i], string("<INFO>"), playerName.toUtf8()+" -->[]");
-	}
+		}
 
 	if (userChannel)
 		broadcastMessage(channel, string("<INFO>"), playerName.toUtf8()+" -->[]");
@@ -827,9 +832,9 @@ PVP_RELATION::TPVPRelation CPVPManager2::getPVPRelation( CCharacter * actor, CEn
 		}
 		////////////////////////////////////////////////////////
 	}
-
 	bool is_ennemy = false;
 	bool is_neutral_op = false;
+
 	uint i;
 	for( i=0; i<_PVPInterface.size(); ++i )
 	{
@@ -855,10 +860,9 @@ PVP_RELATION::TPVPRelation CPVPManager2::getPVPRelation( CCharacter * actor, CEn
 		if (relationTmp == PVP_RELATION::Ally && relation != PVP_RELATION::NeutralPVP)
 			relation = PVP_RELATION::Ally;
 	}
-
 	if (is_neutral_op)
 		return PVP_RELATION::NeutralPVP;
-
+	
 	if (is_ennemy)
 		return PVP_RELATION::Ennemy;
 
@@ -1187,6 +1191,7 @@ bool CPVPManager2::addFactionWar( PVP_CLAN::TPVPClan clan1, PVP_CLAN::TPVPClan c
 /// create the faction chat channel when IOS mirror ready
 void CPVPManager2::onIOSMirrorUp()
 {
+
 	createExtraFactionChannel("marauders");
 	createExtraFactionChannel("ranger");
 
@@ -1196,13 +1201,13 @@ void CPVPManager2::onIOSMirrorUp()
 	createExtraFactionChannel("de", true);
 	createExtraFactionChannel("ru", true);
 	createExtraFactionChannel("es", true);
+
 	createExtraFactionChannel("rf", true);
 
 	for (uint i = PVP_CLAN::BeginClans; i <= PVP_CLAN::EndClans; i++)
 	{
 		createFactionChannel((PVP_CLAN::TPVPClan)i);
 	}
-
 #ifdef HAVE_MEMCACHED
 	CMemC:init();
 	string nbr_usrchannels = CMemC::get("Shard-UserChannels-Nbr");
@@ -1305,7 +1310,6 @@ TChanID CPVPManager2::createUserChannel(const std::string & channelName, const s
 		TChanID factionChannelId = DynChatEGS.addChan(channelName, channelTitle);
 		if (factionChannelId != DYN_CHAT_INVALID_CHAN)
 		{
-
 #ifdef HAVE_MEMCACHED
 			nlinfo("createUserChannel");
 			if (cacheIndex == 0)
@@ -1335,7 +1339,6 @@ void CPVPManager2::deleteUserChannel(const std::string & channelName)
 			CMemC::set(toString("Shard-UserChannel-%s", channelId.c_str()), "");
 			CMemC::set(toString("Shard-UserChannelId-%s", channelName.c_str()), "", 1);
 #endif
-
 		DynChatEGS.removeChan( (*it).second );
 		TMAPPassChannel::iterator it2 = _PassChannels.find((*it).second);
 		if( it2 != _PassChannels.end() )
@@ -1438,6 +1441,23 @@ void CPVPManager2::askForDuel( const NLMISC::CEntityId & userId )
 		return;
 	}
 
+	// the client offers no duel with the player's own character (canDuel)
+	if (target == user)
+	{
+		nlwarning("HACK: <CPVPManager2::askForDuel> '%s' asks itself for a duel, refused", userId.toString().c_str());
+		reportRefusedClientMessage(userId);
+		return;
+	}
+	// The client hides the duel entry while USER:IN_DUEL is set, which comes a database update after the duel starts.
+	// A second duel would leave the first opponent pointing at this character.
+	if (user->getDuelOpponent() != NULL)
+	{
+		nldebug("<CPVPManager2::askForDuel> '%s' asks '%s' for a duel while in a duel with '%s', refused", userId.toString().c_str(), target->getId().toString().c_str(), user->getDuelOpponent()->getId().toString().c_str());
+		params[0].setEIdAIAlias(target->getId(), CAIAliasTranslator::getInstance()->getAIAlias(target->getId()));
+		CCharacter::sendDynamicSystemMessage(userId, "DUEL_YOU_ALREADY_IN_PVP", params);
+		return;
+	}
+
 	// test if duel is allowed in this place
 	CMirrorPropValueRO<TYPE_CELL> mirrorCell( TheDataset, user->getEntityRowId(), DSPropertyCELL );
 	sint32 cell1 = mirrorCell;
@@ -1454,7 +1474,7 @@ void CPVPManager2::askForDuel( const NLMISC::CEntityId & userId )
 	if ( target->getDuelOpponent() != NULL )
 	{
 		params[0].setEIdAIAlias( target->getId(), CAIAliasTranslator::getInstance()->getAIAlias(target->getId()) );
-		CCharacter::sendDynamicSystemMessage( userId, "DUEL_TARGET_ALREADY_INVITED",params);
+		CCharacter::sendDynamicSystemMessage(userId, "DUEL_TARGET_ALREADY_IN_PVP", params);
 		return;
 	}
 
@@ -1536,7 +1556,7 @@ void CPVPManager2::askForDuel( const NLMISC::CEntityId & userId )
 	duelAsked.Invitor = user->getEntityRowId();
 	duelAsked.Invited = target->getEntityRowId();
 	duelAsked.ExpirationDate = CTickEventHandler::getGameCycle() + DuelQueryDuration;
-	_DuelsAsked.push_front( duelAsked );
+	_DuelsAsked.push_back(duelAsked); // tickUpdate expires them from the front, the oldest first
 
 	// tell invited player
 	params[0].setEIdAIAlias( userId, CAIAliasTranslator::getInstance()->getAIAlias(userId) );
@@ -1548,6 +1568,10 @@ void CPVPManager2::askForDuel( const NLMISC::CEntityId & userId )
 	bms.serial( txt );
 	msgout.serialBufferWithSize((uint8*)bms.buffer(), bms.length());
 	sendMessageViaMirror( NLNET::TServiceId(target->getId().getDynamicId()), msgout );
+
+	// tell the invitor that the invitation went out
+	params[0].setEIdAIAlias(target->getId(), CAIAliasTranslator::getInstance()->getAIAlias(target->getId()));
+	CCharacter::sendDynamicSystemMessage(userId, "DUEL_YOU_INVITE", params);
 
 } // askForDuel //
 
@@ -1615,6 +1639,18 @@ void CPVPManager2::acceptDuel( const NLMISC::CEntityId & userId )
 				nlwarning("<PVP>invalid invitor %s", getEntityIdFromRow( (*it).Invitor ).toString().c_str() );
 				_DuelsAsked.erase(it);
 				return;
+			}
+
+			// a pending invitation keeps both from any other duel (askForDuel), so this means the bookkeeping broke
+			if (invitor->getDuelOpponent() != NULL || invited->getDuelOpponent() != NULL)
+			{
+				nlwarning("<PVP> '%s' accepts the duel of '%s', but one of them is already in a duel, refused", userId.toString().c_str(), invitor->getId().toString().c_str());
+				params[0].setEIdAIAlias(invitor->getId(), CAIAliasTranslator::getInstance()->getAIAlias(invitor->getId()));
+				CCharacter::sendDynamicSystemMessage(userId, invited->getDuelOpponent() != NULL ? "DUEL_YOU_ALREADY_IN_PVP" : "DUEL_TARGET_ALREADY_IN_PVP", params);
+				std::list<CDuelAsked>::iterator itErase = it;
+				++it;
+				_DuelsAsked.erase(itErase);
+				continue;
 			}
 
 			params[0].setEIdAIAlias( userId, CAIAliasTranslator::getInstance()->getAIAlias(userId) );
@@ -1695,14 +1731,24 @@ void CPVPManager2::endDuel( CCharacter * user, const string& userTxt, const stri
 	{
 		if( !userTxt.empty() )
 			CCharacter::sendDynamicSystemMessage( user->getEntityRowId(), userTxt );
-		if( !opponentTxt.empty() )
-			CCharacter::sendDynamicSystemMessage( duelOpponent->getEntityRowId(), opponentTxt );
 
-//		duelOpponent->_PropertyDatabase.setProp("USER:IN_DUEL",false );
-		CBankAccessor_PLR::getUSER().setIN_DUEL(duelOpponent->_PropertyDatabase, false );
-	//	duelOpponent->removeAllSpells();  //< Spells should not be removed
-	//	duelOpponent->stopAllLinks(1.0f); //< Offensive links are automatically broken when PvP state change
-		duelOpponent->setDuelOpponent( NULL );
+		// the opponent's own duel is ended only when it is this one
+		if (duelOpponent->getDuelOpponent() == user)
+		{
+			if (!opponentTxt.empty())
+				CCharacter::sendDynamicSystemMessage(duelOpponent->getEntityRowId(), opponentTxt);
+
+			//			duelOpponent->_PropertyDatabase.setProp("USER:IN_DUEL",false );
+			CBankAccessor_PLR::getUSER().setIN_DUEL(duelOpponent->_PropertyDatabase, false);
+			//	duelOpponent->removeAllSpells();  //< Spells should not be removed
+			//	duelOpponent->stopAllLinks(1.0f); //< Offensive links are automatically broken when PvP state change
+			duelOpponent->setDuelOpponent(NULL);
+			CPVPManager2::getInstance()->setPVPModeInMirror(duelOpponent);
+		}
+		else
+		{
+			nlwarning("<CPVPManager2::endDuel> '%s' was in a duel with '%s', who is not in a duel with them", user->getId().toString().c_str(), duelOpponent->getId().toString().c_str());
+		}
 
 //		user->_PropertyDatabase.setProp("USER:IN_DUEL",false );
 		CBankAccessor_PLR::getUSER().setIN_DUEL(user->_PropertyDatabase, false );
@@ -1710,7 +1756,6 @@ void CPVPManager2::endDuel( CCharacter * user, const string& userTxt, const stri
 	//	user->stopAllLinks(1.0f); //< Offensive links are automatically broken when PvP state change
 		user->setDuelOpponent( NULL );
 
-		CPVPManager2::getInstance()->setPVPModeInMirror( duelOpponent );
 		CPVPManager2::getInstance()->setPVPModeInMirror( user );
 	}
 

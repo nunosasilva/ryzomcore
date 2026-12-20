@@ -69,8 +69,29 @@ NLMISC_COMMAND(smReloadEventFactions, "reload event factions", "[<filename>]")
 	return true;
 }
 
-NLMISC_COMMAND(smClearCache, "clear the string cache in string manager", "")
+NLMISC_COMMAND(smClearCache, "clear the string cache in string manager, only on an IOS started without the rest of the shard", "")
 {
+	// Nothing tells the shard that the cleared cache gives the ids it gave out to other strings: the services remap them
+	// only when the IOS itself comes up, the frontends' clients only get a new cache timestamp at login, and the mirror
+	// keeps the name ids. So no service may be known (registered on the naming service or added by address, connected or
+	// not) but the admin executor, through which the command may come, and the shard unifier, which every configured IOS
+	// keeps in its list and which only relays names and text between shards.
+	std::string connected;
+	const std::vector<TServiceId> &connections = CUnifiedNetwork::getInstance()->getConnectionList();
+	for (uint i = 0; i < connections.size(); ++i)
+	{
+		if (connections[i] == IService::getInstance()->getServiceId())
+			continue;
+		const std::string name = CUnifiedNetwork::getInstance()->getServiceName(connections[i]);
+		if (name != "AES" && name != "ShardUnifier")
+			connected += " " + CUnifiedNetwork::getInstance()->getServiceUnifiedName(connections[i]);
+	}
+	if (!connected.empty())
+	{
+		log.displayNL("The string cache is not cleared while the IOS knows other services:%s. Stop the shard, delete the IOS's ios.string_cache and start the shard again instead (the services and the clients only pick up a new cache when they reconnect).", connected.c_str());
+		return true;
+	}
+
 	SM->clearCache(&log);
 	return true;
 }
@@ -721,7 +742,6 @@ NLMISC_COMMAND(chat, "send message chat", "<char_name> <chat_group> <message> [<
 	ucstring ucstr;
 	ucstr.fromUtf8(args[2]);
 	TDataSetRow rowId = ci->DataSetIndex;
-
 	try
 	{
 		CChatGroup::TGroupType oldMode = IOS->getChatManager().getClient(rowId).getChatMode();
@@ -736,7 +756,6 @@ NLMISC_COMMAND(chat, "send message chat", "<char_name> <chat_group> <message> [<
 
 		if (mode == CChatGroup::guild)
 			IOS->getChatManager().getClient(rowId).setGuildChatGroup(groupId);
-
 		if (mode == CChatGroup::team)
 			IOS->getChatManager().getClient(rowId).setTeamChatGroup(groupId);
 
@@ -848,6 +867,37 @@ NLMISC_COMMAND(bridgeReaction, "send a reaction from the chat bridge",
 	if (base64::encode(sender) != args[0] || base64::encode(emoji) != args[2])
 		return false;
 	return IOS->getChatManager().bridgeReaction(sender, args[1], emoji, args[3] == "remove");
+}
+
+//-----------------------------------------------
+//	'bridgeEdit'
+//
+//-----------------------------------------------
+NLMISC_COMMAND(bridgeEdit, "replace the text of a bridge chat message, or the translation of the new text",
+	"<message_id> <target_lang|-> <text64>")
+{
+	const std::string messageArg = args.empty() ? "-" : args[0];
+	if (args.size() != 3 || args[2].size() > 4 * ((CHAT_MESSAGE::MaxSerializedSize + 2) / 3))
+		return rejectBridgeChat(log, "-", messageArg);
+	const std::string decoded = base64::decode(args[2]);
+	ucstring content;
+	content.fromUtf8(decoded);
+	if (base64::encode(decoded) != args[2] || content.toUtf8() != decoded ||
+		!IOS->getChatManager().bridgeRevision(args[0], false, args[1] == "-" ? std::string() : args[1], content))
+		return rejectBridgeChat(log, "-", messageArg);
+	return true;
+}
+
+//-----------------------------------------------
+//	'bridgeDelete'
+//
+//-----------------------------------------------
+NLMISC_COMMAND(bridgeDelete, "remove a bridge chat message from the chat of its receivers",
+	"<message_id>")
+{
+	if (args.size() != 1 || !IOS->getChatManager().bridgeRevision(args[0], true, std::string(), ucstring()))
+		return rejectBridgeChat(log, "-", args.empty() ? "-" : args[0]);
+	return true;
 }
 
 NLMISC_COMMAND(getRealName, "getRealName", "<char_name>")

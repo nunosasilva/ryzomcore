@@ -1,5 +1,5 @@
 // Ryzom - MMORPG Framework <http://dev.ryzom.com/projects/ryzom/>
-// Copyright (C) 2010-2020  Winch Gate Property Limited
+// Copyright (C) 2010-2022  Winch Gate Property Limited
 //
 // This source file has been modified by the following contributors:
 // Copyright (C) 2013  Laszlo KIS-ADAM (dfighter) <dfighter1985@gmail.com>
@@ -58,7 +58,7 @@ namespace NLGUI
 		_CallingAH = false;
 		_Cancelable = false;
 		_Keyboard = false;
-		_Target = NULL;
+		_Target = nullptr;
 		_Inverted = false;
 		_IsDBLink = false;
 		_LastTargetHReal = 0;
@@ -200,7 +200,7 @@ namespace NLGUI
 		else
 		if( name == "target" )
 		{
-			if( _Target != NULL )
+			if( _Target != nullptr)
 				return _Target->getId();
 			else
 				return "";
@@ -433,8 +433,8 @@ namespace NLGUI
 	xmlNodePtr CCtrlScroll::serialize( xmlNodePtr parentNode, const char *type ) const
 	{
 		xmlNodePtr node = CCtrlBase::serialize( parentNode, type );
-		if( node == NULL )
-			return NULL;
+		if( node == nullptr)
+			return nullptr;
 
 		xmlSetProp( node, BAD_CAST "type", BAD_CAST "scroll" );
 		xmlSetProp( node, BAD_CAST "tx_bottomleft", BAD_CAST getTextureBottomOrLeft().c_str() );
@@ -479,7 +479,7 @@ namespace NLGUI
 		xmlSetProp( node, BAD_CAST "onscrollcancel", BAD_CAST _AHOnScrollCancel.c_str() );
 		xmlSetProp( node, BAD_CAST "cancel_params", BAD_CAST _AHOnScrollCancelParams.c_str() );
 
-		if( _Target != NULL )
+		if( _Target != nullptr)
 			xmlSetProp( node, BAD_CAST "target", BAD_CAST _Target->getId().c_str() );
 		else
 			xmlSetProp( node, BAD_CAST "target", BAD_CAST "" );
@@ -581,10 +581,10 @@ namespace NLGUI
 		if (prop)
 		{
 			CInterfaceGroup	*group = dynamic_cast<CInterfaceGroup*>(CWidgetManager::getInstance()->getElementFromId(prop.str()));
-			if(group == NULL)
+			if(group == nullptr)
 				group = dynamic_cast<CInterfaceGroup*>(CWidgetManager::getInstance()->getElementFromId(this->getId(), prop.str()));
 
-			if(group != NULL)
+			if(group != nullptr)
 				setTarget (group);
 		}
 
@@ -626,7 +626,7 @@ namespace NLGUI
 		std::string targetId = ls.toString(1);
 
 		CInterfaceGroup	*group = dynamic_cast<CInterfaceGroup*>(CWidgetManager::getInstance()->getElementFromId(targetId));
-		if(group != NULL)
+		if(group != nullptr)
 		{
 			setTarget (group);
 		}
@@ -1434,6 +1434,8 @@ namespace NLGUI
 		childElement->getCorner(childX, childY, childHotSpot);
 		if (_Vertical)
 		{
+			// remove previous scroll offset from child
+			childY -= _Target->getOfsY();
 			sint32	maxHReal= _Target->getMaxHReal();
 			sint32	hReal=	  _Target->getHReal();
 			if(hReal > maxHReal)
@@ -1475,6 +1477,8 @@ namespace NLGUI
 		}
 		else
 		{
+			// remove previous scroll offset from child
+			childX -= _Target->getOfsX();
 			sint32	maxWReal= _Target->getMaxWReal();
 			sint32	wReal=	  _Target->getWReal();
 			if(wReal > maxWReal)

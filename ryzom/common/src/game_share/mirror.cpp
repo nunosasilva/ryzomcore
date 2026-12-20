@@ -3,7 +3,7 @@
 //
 // This source file has been modified by the following contributors:
 // Copyright (C) 2010  Matt RAYKOWSKI (sfb) <matt.raykowski@gmail.com>
-// Copyright (C) 2014  Jan BOON (Kaetemi) <jan.boon@kaetemi.be>
+// Copyright (C) 2014-2023  Jan BOON (Kaetemi) <jan.boon@kaetemi.be>
 //
 // This program is free software: you can redistribute it and/or modify
 // it under the terms of the GNU Affero General Public License as
@@ -44,7 +44,7 @@ using namespace std;
 
 const string MirrorVersion = string("1.10-")+string(ListRowSizeString); // ADDED: Unidirectional Mode (don't wait for delta)
 
-CMirror *MirrorInstance = NULL;
+CMirror *MirrorInstance = nullptr;
 
 extern NLMISC::TTime TimeBeforeTickUpdate;
 
@@ -82,8 +82,8 @@ static std::string *mWatchStrings[]=
 };
 static CEntityAndPropName *WatchedPropValues[sizeof(mWatchStrings)/sizeof(mWatchStrings[0])]=
 {
-	NULL, NULL, NULL, NULL, NULL,
-	NULL, NULL, NULL, NULL, NULL
+	nullptr, nullptr, nullptr, nullptr, nullptr,
+	nullptr, nullptr, nullptr, nullptr, nullptr
 };
 
 NLMISC_CATEGORISED_VARIABLE(mirror, string, MWATCH0, "watch string 0");
@@ -103,7 +103,7 @@ NLMISC_CATEGORISED_VARIABLE(mirror, string, MWATCH9, "watch string 9");
  */
 void cbMSUpDn( const string& /* serviceName */, TServiceId serviceId, void *upOrDn )
 {
-	MirrorInstance->detectLocalMS( serviceId, (bool)(upOrDn!=NULL) );
+	MirrorInstance->detectLocalMS( serviceId, (bool)(upOrDn != nullptr) );
 }
 
 
@@ -114,7 +114,7 @@ void cbAnyServiceUpDn( const string& serviceName, TServiceId serviceId, void *vE
 {
 	// here we have an integer value stored in the 'void*' vEventType and we need to convert back to an integer
 	// for this we use pointer arithmetic with char* pointers in order to avoid compiler warnings
-	MirrorInstance->processServiceEvent( serviceName, serviceId, (CMirror::TServiceEventType)((char*)vEventType-(char*)NULL) );
+	MirrorInstance->processServiceEvent( serviceName, serviceId, (CMirror::TServiceEventType)((char*)vEventType-(char*)nullptr) );
 }
 
 
@@ -517,7 +517,7 @@ void				CMirror::applyListOfOtherProperties( CMessage& msgin, uint nbProps, cons
 		if ( isd != _SDataSets.end() )
 		{
 			// Set pointers from smid if the property is not already subscribed
-			if ( GET_SDATASET(isd)._PropertyContainer.PropertyValueArrays[propIndex].Values == NULL )
+			if ( GET_SDATASET(isd)._PropertyContainer.PropertyValueArrays[propIndex].Values == nullptr)
 			{
 				void *segmentPt = _PropAllocator.accessOtherPropertySegment( smid );
 				string emptyPropName;
@@ -1064,7 +1064,7 @@ void cbAllMirrorsOnline( NLNET::CMessage& msgin, const std::string &/* serviceNa
  */
 void cbRecvServiceHasMirrorReadyBroadcast( NLNET::CMessage& msgin, const std::string &serviceName, TServiceId serviceId )
 {
-	cbServiceMirrorUpForSMIRUB( serviceName, serviceId, 0 );
+	cbServiceMirrorUpForSMIRUB( serviceName, serviceId, nullptr );
 
 	MirrorInstance->receiveServiceHasMirrorReady( serviceName, serviceId, msgin );
 }
@@ -1255,7 +1255,7 @@ void	CMirror::processServiceEvent( const std::string &serviceName, TServiceId se
 		}
 		else
 		{
-			if ( cbItem.Cb != NULL )
+			if ( cbItem.Cb )
 				cbItem.Cb( serviceName, serviceId, cbItem.Arg );
 		}
 	}
@@ -1491,9 +1491,12 @@ void CMirror::changeValue( const NLMISC::CEntityId& entityId, const std::string&
  */
 CMirror::CMirror() :
 	_PendingEntityTypesRanges(0),
-	_ReadyL1Callback(NULL),
-	_NotificationCallback(NULL),
-	_UserSyncCallback(NULL),
+	_ReadyL1Callback(nullptr)
+    ,
+	_NotificationCallback(nullptr)
+    ,
+	_UserSyncCallback(nullptr)
+    ,
 	_MirrorAllReady(false),	
 	_MirrorGotReadyLevel1(false),
 	_MirrorGotReadyLevel2(false),
@@ -1695,7 +1698,10 @@ void CMirror::release()
 #ifdef NL_DEBUG
 
 // Helper functor for testMirrorReadyStatus
-class PropIndexIs : public binary_function< CChangeTrackerClientProp, TPropertyIndex, bool >
+class PropIndexIs 
+#ifndef NL_CPP17
+	: public binary_function< CChangeTrackerClientProp, TPropertyIndex, bool >
+#endif
 {
 public:
 	bool	operator() ( const CChangeTrackerClientProp& tracker, TPropertyIndex propIndex ) const
@@ -1789,7 +1795,13 @@ void	CMirror::testMirrorReadyStatus()
 			if ( propinfo.flagNotifyChanges() && (!propinfo.flagGroupNotifiedByOtherProp()) )
 			{
 				nlassert( propinfo.DataSet );
-				TSelfPropTrackers::iterator ipt = find_if( propinfo.DataSet->_SelfPropTrackers.begin(), propinfo.DataSet->_SelfPropTrackers.end(), bind2nd( PropIndexIs(), propinfo.PropertyIndex ) );
+				TSelfPropTrackers::iterator ipt = find_if(propinfo.DataSet->_SelfPropTrackers.begin(), propinfo.DataSet->_SelfPropTrackers.end(), 
+#ifndef NL_CPP17
+					bind2nd( PropIndexIs(), propinfo.PropertyIndex ) 
+#else
+				    std::bind(PropIndexIs(), std::placeholders::_1, propinfo.PropertyIndex)
+#endif
+				);
 				if ( ipt == propinfo.DataSet->_SelfPropTrackers.end() )
 				{
 					nlwarning( "MIRROR: Property %s/%hd with notification of changes: selfprop tracker not received", propinfo.DataSet->name().c_str(), propinfo.PropertyIndex );
@@ -1858,7 +1870,7 @@ void CMirror::executeMirrorReady2CallbacksAndStartCommands()
 	for (uint i=0; i<posts.size(); ++i)
 	{
 		string varName = cmdRoot + posts[i];
-		if ((var = IService::getInstance()->ConfigFile.getVarPtr (varName)) != NULL)
+		if ((var = IService::getInstance()->ConfigFile.getVarPtr (varName)) != nullptr)
 		{
 			MIRROR_INFO( "MIRROR: Executing '%s'...", varName.c_str() );
 			for (uint i = 0; i < var->size(); i++)
@@ -1892,7 +1904,7 @@ void CMirror::executeMirrorReleaseCommands()
 	for (uint i=0; i<posts.size(); ++i)
 	{
 		string varName = cmdRoot + posts[i];
-		if ((var = IService::getInstance()->ConfigFile.getVarPtr (varName)) != NULL)
+		if ((var = IService::getInstance()->ConfigFile.getVarPtr (varName)) != nullptr)
 		{
 			MIRROR_INFO( "MIRROR: Executing '%s'...", varName.c_str() );
 			for (uint i = 0; i < var->size(); i++)
@@ -2151,7 +2163,7 @@ void	CMirror::updateMirrorAndReceiveMessages( CMessage& msgin )
 				it = timers.find(callbackName);
 				if(it == timers.end())
 				{
-					it = timers.insert(make_pair(callbackName, CHTimer(NULL))).first;
+					it = timers.insert(make_pair(callbackName, CHTimer(nullptr))).first;
 					(*it).second.setName((*it).first.c_str());
 				}
 			}
@@ -2316,15 +2328,15 @@ void	CMirror::init( std::vector<std::string>& dataSetsToLoad,
 
     // in both of the following lines we have an integer value which we want to pass in the 'void*' third parameter to SetService....Callback
     // for this we use pointer arithmetic with char* pointers in order to avoid compiler warnings
- 	CUnifiedNetwork::getInstance()->setServiceUpCallback( "*", cbAnyServiceUpDn, (void*)((char*)NULL+ETServiceUp) );
-	CUnifiedNetwork::getInstance()->setServiceDownCallback( "*", cbAnyServiceUpDn, (void*)((char*)NULL+ETServiceDn) );
+ 	CUnifiedNetwork::getInstance()->setServiceUpCallback( "*", cbAnyServiceUpDn, (void*)((char*)nullptr + ETServiceUp) );
+	CUnifiedNetwork::getInstance()->setServiceDownCallback( "*", cbAnyServiceUpDn, (void*)((char*)nullptr + ETServiceDn) );
 
 	// Init mirror callbacks
 	CUnifiedNetwork::getInstance()->addCallbackArray( MirrorCbArray, NB_MIRROR_CALLBACKS );
 
 	// Load the sheets of the datasets
 	// if the 'GeorgePaths' config file var exists then we try to perform a mini-scan for sheet files
-	if (IService::isServiceInitialized() && (IService::getInstance()->ConfigFile.getVarPtr(std::string("GeorgePaths"))!=NULL))
+	if (IService::isServiceInitialized() && (IService::getInstance()->ConfigFile.getVarPtr(std::string("GeorgePaths")) != nullptr))
 	{
 		loadForm("dataset", IService::getInstance()->WriteFilesDirectory.toString()+"datasets.packed_sheets", _SDataSetSheets, false, false);
 	}
@@ -2362,7 +2374,7 @@ void	CMirror::init( std::vector<std::string>& dataSetsToLoad,
 bool	CMirror::requestClosure()
 {
 	_ClosureRequested = true;
-	return (_TickReleaseFunc == NULL); // quit immediately if there is no tick release callback
+	return (_TickReleaseFunc == nullptr); // quit immediately if there is no tick release callback
 }
 
 
@@ -2475,10 +2487,26 @@ void	sendMessageViaMirrorToAll( NLNET::CMessage& msgout )
 
 
 /*
+ * For the commands below. They are also registered in a service that links game_share without creating a CMirror
+ * (the mirror service in a shared library build): false, with a message for the user, in such a service.
+ */
+static bool hasMirrorInstance(NLMISC::CLog &log)
+{
+	if (MirrorInstance != nullptr)
+		return true;
+	log.displayNL("This service has no mirror");
+	return false;
+}
+
+
+/*
  * displayMirrorRow command
  */
 NLMISC_CATEGORISED_COMMAND(mirror, displayMirrorRow, "Display the contents of the mirror for an entity (all datasets)", "[<CEntityId> | <dataset> <entityIndex>]" )
 {
+	if (!hasMirrorInstance(log))
+		return true;
+
 	CEntityId id;
 	switch( args.size() )
 	{
@@ -2522,6 +2550,9 @@ NLMISC_CATEGORISED_COMMAND(mirror, displayMirrorRow, "Display the contents of th
  */
 NLMISC_CATEGORISED_COMMAND(mirror, setMirrorValue, "Change a value in the mirror", "[<CEntityId>] <propName> <value>" )
 {
+	if (!hasMirrorInstance(log))
+		return true;
+
 	CEntityId id;
 	switch( args.size() )
 	{
@@ -2565,6 +2596,9 @@ NLMISC_CATEGORISED_COMMAND(mirror, setMirrorValue, "Change a value in the mirror
  */
 NLMISC_CATEGORISED_COMMAND(mirror, addMirrorWatch, "Watch a value of a property of an entity", "[<CEntityId>] <propName>" )
 {
+	if (!hasMirrorInstance(log))
+		return true;
+
 	if ( args.size() < 1 )
 		return false;
 	CEntityId id;
@@ -2604,6 +2638,9 @@ NLMISC_CATEGORISED_COMMAND(mirror, addMirrorWatch, "Watch a value of a property 
  */
 NLMISC_CATEGORISED_COMMAND(mirror, setMirrorWatch, "Set a particular watch of a property value", "watchNb [<CEntityId>] <propName>" )
 {
+	if (!hasMirrorInstance(log))
+		return true;
+
 	if ( args.size() < 2 )
 		return false;
 	CEntityId id;
@@ -2640,7 +2677,7 @@ NLMISC_CATEGORISED_COMMAND(mirror, removeMirrorWatch, "Remove a particular watch
 	if ( WatchedPropValues[i] )
 	{
 		delete WatchedPropValues[i];
-		WatchedPropValues[i] = NULL;
+		WatchedPropValues[i] = nullptr;
 		mWatchStrings[i]->clear();
 		log.displayNL( "Watch %u removed", i );
 	}
@@ -2655,6 +2692,9 @@ NLMISC_CATEGORISED_COMMAND(mirror, removeMirrorWatch, "Remove a particular watch
  */
 NLMISC_CATEGORISED_COMMAND(mirror, displayMirrorProperties, "Display the properties allocated in the mirror", "" )
 {
+	if (!hasMirrorInstance(log))
+		return true;
+
 	MirrorInstance->displayProperties( log );
 	return true;
 }
@@ -2665,7 +2705,10 @@ NLMISC_CATEGORISED_COMMAND(mirror, displayMirrorProperties, "Display the propert
  */
 NLMISC_CATEGORISED_COMMAND(mirror, displayMirrorEntities, "Display all of part of the entities known in a dataset (255=all)", "[<dataset> [<sortByDataSetRow=0> [<onlyEntityType=255> [<onlyCreatorId=255> [<onlyDynamicId=255>]]]]]" )
 {
-	CMirroredDataSet *dataset = NULL;
+	if (!hasMirrorInstance(log))
+		return true;
+
+	CMirroredDataSet *dataset = nullptr;
 	bool sortByDataSetRow = false;
 	uint8 onlyEntityType = 0xFF;
 	uint8 onlyCreatorId = 0xFF;
@@ -2713,6 +2756,9 @@ NLMISC_CATEGORISED_COMMAND(mirror, displayMirrorEntities, "Display all of part o
  */
 NLMISC_COMMAND( lookForMirrorValue, "Look for values with criteria (Value can be * for any value, or a value in the format displayed in displayMirrorRow)", "<dataset> <propName> <valueString> [<onlyEntityType=255> [<onlyCreatorId=255> [<onlyDynamicId=255>]]]" )
 {
+	if (!hasMirrorInstance(log))
+		return true;
+
 	if ( args.size() > 2 )
 	{
 		try
@@ -2759,6 +2805,9 @@ NLMISC_COMMAND( lookForMirrorValue, "Look for values with criteria (Value can be
  */
 NLMISC_CATEGORISED_COMMAND(mirror, displayMirrorTrackers, "Display the trackers for a dataset", "<dataset>" )
 {
+	if (!hasMirrorInstance(log))
+		return true;
+
 	if ( args.size() == 1 )
 	{
 		try
@@ -2780,6 +2829,9 @@ NLMISC_CATEGORISED_COMMAND(mirror, displayMirrorTrackers, "Display the trackers 
  */
 NLMISC_CATEGORISED_COMMAND(mirror, displayMirrorDatasets, "Display the datasets loaded and some stats", "" )
 {
+	if (!hasMirrorInstance(log))
+		return true;
+
 	TNDataSets::iterator ids;
 	for ( ids=MirrorInstance->dsBegin(); ids!=MirrorInstance->dsEnd(); ++ids )
 	{
@@ -2794,6 +2846,9 @@ NLMISC_CATEGORISED_COMMAND(mirror, displayMirrorDatasets, "Display the datasets 
  */
 NLMISC_CATEGORISED_COMMAND(mirror, displayMirrorEntityTypesOwned, "Display the entity types owned by the service and related info", "" )
 {
+	if (!hasMirrorInstance(log))
+		return true;
+
 	MirrorInstance->displayEntityTypesOwned( log );
 	return true;
 }
@@ -2804,6 +2859,9 @@ NLMISC_CATEGORISED_COMMAND(mirror, displayMirrorEntityTypesOwned, "Display the e
  */
 NLMISC_CATEGORISED_COMMAND(mirror, rescanExistingEntities, "Scan the entities to find if some are missing and add them (debug feature)", "<dataset>" )
 {
+	if (!hasMirrorInstance(log))
+		return true;
+
 	if ( args.empty() )
 		return false;
 
@@ -2825,6 +2883,9 @@ NLMISC_CATEGORISED_COMMAND(mirror, rescanExistingEntities, "Scan the entities to
  */
 NLMISC_CATEGORISED_COMMAND(mirror, displayUnknownOnlineEntities, "Scan the entities to find the online entities of which this service is not aware", "<dataset>" )
 {
+	if (!hasMirrorInstance(log))
+		return true;
+
 	if ( args.empty() )
 		return false;
 
@@ -2846,6 +2907,9 @@ NLMISC_CATEGORISED_COMMAND(mirror, displayUnknownOnlineEntities, "Scan the entit
  */
 NLMISC_CATEGORISED_COMMAND(mirror, monitorMirrorEntity, "Set/unset an entity for mirror commands when no argument provided", "[<CEntityId> | <dataset> <entityIndex>]" )
 {
+	if (!hasMirrorInstance(log))
+		return true;
+
 	switch( args.size() )
 	{
 	case 0: MirrorInstance->MonitoredEntity = CEntityId::Unknown; break;
@@ -2930,6 +2994,9 @@ namespace NLNET
 
 NLMISC_CATEGORISED_COMMAND(mirror, msgoutViaMirror, "Send a message to a specified service, via mirror (ex: msgoutViaMirror 131 REGISTER u32 10 b 1 f 1.5)", "msgout <ServiceName>|<ServiceId> <MessageName> [<ParamType> <Param>]*" )
 {
+	if (!hasMirrorInstance(log))
+		return true;
+
 	if(args.size() < 2) return false;
 
 	if (!MirrorInstance->mirrorIsReady())

@@ -224,6 +224,10 @@ public:
 	  * the corresponding flags for this transform (thus, setTransparency / setOpacity have no effect on multi-lod)
 	  * unless this is set)
 	  */
+	// While it is set, the LOD code never changes the opacity or the transparency of the instance: the flags the user
+	// set say which passes the instance is drawn in.
+	// A level that blends with the next is drawn whole in the transparent pass alone, and the opaque pass draws nothing
+	// of it: an instance kept out of the transparent pass shows nothing of a level while it blends.
 	void			setBypassLODOpacityFlag(bool bypass);
 
 	/** Set priority for transparency ordering
@@ -284,14 +288,18 @@ public:
 	/// Proxy interface
 
 	/// Constructors
-	UTransform() { _Object = NULL; }
+	UTransform() { _Object = nullptr; }
+#ifdef NL_NO_NULLPTR_TYPE
+	/// Init from the emulated nullptr (the implicit two-step conversion chain needs C++11's real nullptr).
+	UTransform(::CNullPtrT) { _Object = NULL; }
+#endif
 	UTransform(class CTransform *object) { _Object = (ITransformable*)object; };
 	/// Attach an object to this proxy
 	void			attach(class CTransform *object) { _Object = (ITransformable*)object; }
 	/// Detach the object
-	void			detach() { _Object = NULL; }
+	void			detach() { _Object = nullptr; }
 	/// Return true if the proxy is empty() (not attached)
-	bool			empty() const {return _Object==NULL;}
+	bool			empty() const {return _Object == nullptr; }
 	/// For advanced usage, get the internal object ptr
 	class CTransform	*getObjectPtr() const {return (CTransform*)(_Object);}
 };

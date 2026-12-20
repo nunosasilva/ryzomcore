@@ -1,5 +1,5 @@
 // Ryzom - MMORPG Framework <http://dev.ryzom.com/projects/ryzom/>
-// Copyright (C) 2010-2019  Winch Gate Property Limited
+// Copyright (C) 2010-2021  Winch Gate Property Limited
 //
 // This source file has been modified by the following contributors:
 // Copyright (C) 2013-2014  Laszlo KIS-ADAM (dfighter) <dfighter1985@gmail.com>
@@ -54,31 +54,31 @@ namespace NLGUI
 		CViewText (const std::string& id, const std::string Text="", sint FontSize=12,
 					NLMISC::CRGBA Color=NLMISC::CRGBA(255,255,255), bool Shadow=false, bool ShadowOutline=false);
 
-		virtual ~CViewText();
+		virtual ~CViewText() NL_OVERRIDE;
 
 		CViewText &operator=(const CViewText &vt);
 
-		std::string getProperty( const std::string &name ) const;
+		std::string getProperty( const std::string &name ) const NL_OVERRIDE;
 		std::string getTextProperty( const std::string &name ) const;
-		void setProperty( const std::string &name, const std::string &value );
+		void setProperty( const std::string &name, const std::string &value ) NL_OVERRIDE;
 		bool setTextProperty( const std::string &name, const std::string &value );
 		bool serializeTextOptions( xmlNodePtr node ) const;
-		xmlNodePtr serialize( xmlNodePtr parentNode, const char *type ) const;
+		xmlNodePtr serialize( xmlNodePtr parentNode, const char *type ) const NL_OVERRIDE;
 		void parseTextOptions (xmlNodePtr cur);
-		bool parse (xmlNodePtr cur, CInterfaceGroup * parentGroup);
-		virtual uint32 getMemory() { return (uint32)(sizeof(*this)+_Id.size()); }
+		bool parse (xmlNodePtr cur, CInterfaceGroup * parentGroup) NL_OVERRIDE;
+		virtual uint32 getMemory() NL_OVERRIDE { return (uint32)(sizeof(*this)+_Id.size()); }
 
 		/// Updating
-		virtual void draw ();
+		virtual void draw () NL_OVERRIDE;
 		void updateTextContext ();
-		virtual void checkCoords();
-		virtual void updateCoords();
-		virtual	void onAddToGroup();
-		virtual void onInterfaceScaleChanged();
+		virtual void checkCoords() NL_OVERRIDE;
+		virtual void updateCoords() NL_OVERRIDE;
+		virtual	void onAddToGroup() NL_OVERRIDE;
+		virtual void onInterfaceScaleChanged() NL_OVERRIDE;
 
 		/// From CInterfaceElement
-		sint32	getMaxUsedW() const;
-		sint32	getMinUsedW() const;
+		sint32	getMaxUsedW() const NL_OVERRIDE;
+		sint32	getMinUsedW() const NL_OVERRIDE;
 
 		/// Accessors
 
@@ -86,9 +86,6 @@ namespace NLGUI
 
 		void setText(const std::string &text);
 		void setTextLocalized(const std::string &text, bool localized);
-#ifdef RYZOM_LUA_UCSTRING
-		void setTextAsUtf16 (const ucstring &text); // Compatibility
-#endif
 		void setLocalized(bool localized);
 		void setFontName (const std::string &name);
 		void setFontSize (sint nFontSize, bool coef = true);
@@ -101,9 +98,6 @@ namespace NLGUI
 		void setShadowOffset (sint x, sint y);
 		void setLineMaxW (sint nMaxW, bool invalidate=true);
 		void setOverflowText(const std::string &text) { _OverflowText = text; }
-#ifdef RYZOM_LUA_UCSTRING
-		void setOverflowTextAsUtf16(const ucstring &text) { _OverflowText = text.toUtf8(); } // Compatibility
-#endif
 		void setMultiLine (bool bMultiLine);
 		void setMultiLineSpace (sint nMultiLineSpace);
 		void setMultiLineMaxWOnly (bool state);
@@ -118,13 +112,11 @@ namespace NLGUI
 		// Force only a subset of letter to be displayed. Default is 0/0xFFFFFFFF
 		void enableStringSelection(uint start, uint end);
 		void disableStringSelection();
+		void setShadowInSelection(bool s) { m_DisableShadowInSelection = !s; }
+		bool getShadowInSelection() const { return !m_DisableShadowInSelection; }
 
 		/// Get displayed text
 		std::string		getText() const { return _Text; }
-#ifdef RYZOM_LUA_UCSTRING
-		ucstring		getTextAsUtf16() const; // Compatibility
-		ucstring		getHardTextAsUtf16() const; // Compatibility
-#endif
 		bool			isLocalized() const { return _Localized;  }
 		sint			getFontSize() const;
 		std::string		getFontName() const { return _FontName; }
@@ -136,9 +128,6 @@ namespace NLGUI
 		NLMISC::CRGBA	getShadowColor()	{ return _ShadowColor; }
 		void			getShadowOffset(sint &x, sint &y) { x = _ShadowX; y = _ShadowY; }
 		sint			getLineMaxW()		const { return _LineMaxW; }
-#ifdef RYZOM_LUA_UCSTRING
-		ucstring		getOverflowTextAsUtf16()	const { return _OverflowText; } // Compatibility
-#endif
 		bool			getMultiLine() const		{ return _MultiLine; }
 		sint			getMultiLineSpace()	const	{ return _MultiLineSpace; }
 		bool			getMultiLineMaxWOnly()	const	{ return _MultiLineMaxWOnly; }
@@ -191,9 +180,6 @@ namespace NLGUI
 		/// If localized, return localization key (ie "uiLanguage"), else return displayed text.
 		std::string getHardText() const { return _HardText.empty() ? _Text : _HardText; }
 		void        setHardText (const std::string &ht); //< Localizes strings starting with "ui"
-#ifdef RYZOM_LUA_UCSTRING
-		void		setHardTextAsUtf16(const ucstring &ht); // Compatibility
-#endif
 
 		std::string getColorAsString() const;
 		void        setColorAsString(const std::string &ht);
@@ -201,8 +187,8 @@ namespace NLGUI
 		NLMISC::CRGBA getColorRGBA() const;
 		void        setColorRGBA(NLMISC::CRGBA col);
 
-		virtual sint32 getAlpha() const { return _Color.A; }
-		virtual void setAlpha (sint32 a) { _ShadowColor.A = _Color.A = (uint8)a; }
+		virtual sint32 getAlpha() const NL_OVERRIDE { return _Color.A; }
+		virtual void setAlpha (sint32 a) NL_OVERRIDE { _ShadowColor.A = _Color.A = (uint8)a; }
 
 		/** Setup a Text with Format Tags. Text is store without color/format tags, and special array is allocated for Format association
 		 */
@@ -212,14 +198,8 @@ namespace NLGUI
 		static uint			getFormatTagLength(const std::string &text, uint index);
 		/// Color and tooltip tags in effect at pos, to render text.substr(pos) alone. Empty for untagged text.
 		static std::string	getFormatTagPrefixAt(const std::string &text, uint pos);
-#ifdef RYZOM_LUA_UCSTRING
-		void	setTextFormatTagedAsUtf16(const ucstring &text); // Compatibility
-#endif
 
 		void	setSingleLineTextFormatTaged(const std::string &text);
-#ifdef RYZOM_LUA_UCSTRING
-		void	setSingleLineTextFormatTagedAsUtf16(const ucstring &text); // Compatibility
-#endif
 
 		// Remove end space
 		void removeEndSpaces();
@@ -251,10 +231,9 @@ namespace NLGUI
 			REFLECT_STRING("text_format", getText, setTextFormatTaged);
 			REFLECT_STRING("text_single_line_format", getText, setSingleLineTextFormatTaged);
 #ifdef RYZOM_LUA_UCSTRING
-			// REFLECT_UCSTRING("uc_text", getTextAsUtf16, setTextAsUtf16); // Deprecate uc_ functions
-			REFLECT_UCSTRING("uc_hardtext", getHardTextAsUtf16, setHardTextAsUtf16); // Compatibility
-			REFLECT_UCSTRING("uc_hardtext_format", getTextAsUtf16, setTextFormatTagedAsUtf16); // Compatibility
-			REFLECT_UCSTRING("uc_hardtext_single_line_format", getTextAsUtf16, setSingleLineTextFormatTagedAsUtf16); // Compatibility
+			REFLECT_UCSTRING("uc_hardtext", getHardText, setHardText); // Compatibility
+			REFLECT_UCSTRING("uc_hardtext_format", getText, setTextFormatTaged); // Compatibility
+			REFLECT_UCSTRING("uc_hardtext_single_line_format", getText, setSingleLineTextFormatTaged); // Compatibility
 #endif
 			REFLECT_STRING ("color", getColorAsString, setColorAsString);
 			REFLECT_RGBA ("color_rgba", getColorRGBA, setColorRGBA);
@@ -264,7 +243,7 @@ namespace NLGUI
 			REFLECT_LUA_METHOD("setLineMaxW", luaSetLineMaxW);
 		REFLECT_EXPORT_END
 
-		virtual void serial(NLMISC::IStream &f);
+		virtual void serial(NLMISC::IStream &f) NL_OVERRIDE;
 
 		// Sets the parent element
 		// See the comment at the field
@@ -288,7 +267,7 @@ namespace NLGUI
 		bool	_FontSizeCoef;
 		bool	_Embolden;
 		bool	_Oblique;
-		// width of the font in pixel. 
+		// width of the font in pixel
 		float	_FontWidth;
 		// width of tabs
 		float	_TabWidth;
@@ -456,6 +435,7 @@ namespace NLGUI
 		bool	_StrikeThrough : 1;
 		bool    _ContinuousUpdate : 1;
 		bool	_Setuped : 1;
+		bool	m_DisableShadowInSelection : 1;
 
 		uint	_TextSelectionStart;
 		uint	_TextSelectionEnd;
@@ -481,7 +461,7 @@ namespace NLGUI
 	//	void pushString(const ucstring &str, bool deleteSpaceAtStart = false); // OLD
 
 		/// \from CInterfaceElement
-		void onInvalidateContent();
+		void onInvalidateContent() NL_OVERRIDE;
 
 		// may append a new line, and append a word to the last line (no spaces)
 		void flushWordInLine(std::string &ucCurrentWord, bool &linePushed, const CFormatInfo &wordFormat);

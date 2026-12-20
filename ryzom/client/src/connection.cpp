@@ -1,5 +1,5 @@
 // Ryzom - MMORPG Framework <http://dev.ryzom.com/projects/ryzom/>
-// Copyright (C) 2010-2021  Winch Gate Property Limited
+// Copyright (C) 2010-2022  Winch Gate Property Limited
 //
 // This source file has been modified by the following contributors:
 // Copyright (C) 2012  Matt RAYKOWSKI (sfb) <matt.raykowski@gmail.com>
@@ -88,6 +88,8 @@
 #include "main_loop.h"
 
 #include "misc.h"
+#include "client_ctrl.h"
+#include "window_desktop.h"
 
 
 ////////////////
@@ -176,6 +178,10 @@ bool PatchBegun = false;
 
 // \todo GUIGUI : USE TRANSPORT CLASS.
 //	SVersionAnswer versionAnswer;
+#if !FINAL_VERSION
+static bool DebugOutgameUI = false;
+static bool DebugOutgameReloadUI = false;
+#endif
 
 
 // Finite State Machine : all the states before entering the game
@@ -198,15 +204,12 @@ bool hasPrivilegeTESTER() { return (UserPrivileges.find(":TESTER:") != std::stri
 // Restore the video mode (fullscreen for example) after the connection (done in a window)
 void connectionRestoreVideoMode ()
 {
-	if (StereoDisplay)
-		StereoDisplayAttached = StereoDisplay->attachToDisplay();
+	StereoDisplayAttached = StereoDisplay->attachToDisplay();
 
 	// And setup hardware mouse if we have to
+	ResetMouseCaptureState();
 	InitMouseWithCursor (ClientCfg.HardwareCursor && !StereoDisplayAttached);
-	SetMouseFreeLook ();
-	SetMouseCursor ();
-	SetMouseSpeed (ClientCfg.CursorSpeed);
-	SetMouseAcceleration (ClientCfg.CursorAcceleration);
+	ResetMouseCursor();
 
 	// Restore user UI scaling
 	CInterfaceManager::getInstance()->setInterfaceScale(ClientCfg.InterfaceScale, ClientCfg.InterfaceScaleAuto);
@@ -220,7 +223,7 @@ void connectionRestoreVideoMode ()
 // Called to reload the start test page in test browser mode
 class CAHOnReloadTestPage: public IActionHandler
 {
-	virtual void execute (CCtrlBase * /* pCaller */, const string &/* Params */)
+	virtual void execute (CCtrlBase * /* pCaller */, const string &/* Params */) NL_OVERRIDE
 	{
 		CInterfaceManager *pIM = CInterfaceManager::getInstance();
 		// need to reset password and current screen
@@ -296,14 +299,14 @@ void	CSoundGlobalMenu::updateSound()
 		{
 			_MusicPlayed= _MusicWanted;
 			// play the music
-			if (SoundMngr != NULL)
+			if (SoundMngr != nullptr)
 				SoundMngr->playMusic(_MusicPlayed, 500, _MusicWantedAsync, true, true);
 		}
 	}
 
 
 	// **** update mngr
-	if (SoundMngr != NULL)
+	if (SoundMngr != nullptr)
 		SoundMngr->update();
 }
 
@@ -324,6 +327,7 @@ static	CSoundGlobalMenu	SoundGlobalMenu;
 // ------------------------------------------------------------------------------------------------
 bool connection (const string &cookie, const string &fsaddr)
 {
+	ClientCtrl::setPhase("connecting");
 
 	NLMISC::TTime connStart = ryzomGetLocalTime();
 	NLMISC::TTime connLast = connStart;
@@ -349,6 +353,7 @@ bool connection (const string &cookie, const string &fsaddr)
 	{
 		// it means that we have a nel_launcher values, so we are online
 		ClientCfg.Local = 0;
+		nlinfo ("Using the nel launcher parameters for '%s'", fsaddr.c_str ()); // not the cookie: a credential
 	}
 
 	CInterfaceManager *pIM = CInterfaceManager::getInstance();
@@ -426,8 +431,6 @@ bool connection (const string &cookie, const string &fsaddr)
 		// no ui init if character selection is automatic
 		//SetMouseFreeLook ();
 		//SetMouseCursor ();
-		SetMouseSpeed (ClientCfg.CursorSpeed);
-		SetMouseAcceleration (ClientCfg.CursorAcceleration);
 
 		NLGUI::CDBManager::getInstance()->getDbProp("UI:SELECTED_SLOT")->setValue32(ClientCfg.SelectedSlot);
 		PlayerSelectedSlot = ClientCfg.SelectedSlot;
@@ -458,6 +461,7 @@ bool connection (const string &cookie, const string &fsaddr)
 		switch (InterfaceState)
 		{
 			case AUTO_LOGIN:
+				ClientCtrl::setPhase("connecting");
 				InterfaceState = autoLogin (cookie, fsaddr, firstConnection);
 				break;
 
@@ -478,6 +482,8 @@ bool connection (const string &cookie, const string &fsaddr)
 		}
 	}
 
+	if (InterfaceState == GOGOGO_IN_THE_GAME)
+		ClientCtrl::setPhase("entering_game");
 	firstConnection = false;
 
 	// Restore user UI scaling
@@ -512,6 +518,7 @@ bool connection (const string &cookie, const string &fsaddr)
 // ------------------------------------------------------------------------------------------------
 bool reconnection()
 {
+	ClientCtrl::setPhase("connecting");
 
 	game_exit = false;
 
@@ -528,6 +535,7 @@ bool reconnection()
 	{
 		// it means that we have a nel_launcher values, so we are online
 		ClientCfg.Local = 0;
+		nlinfo ("Using the nel launcher parameters for '%s'", fsaddr.c_str ()); // not the cookie: a credential
 	}
 
 	// If the Client is in in Local Mode -> init the Time and return.
@@ -590,13 +598,11 @@ bool reconnection()
 	{
 		// Re-initialise the mouse (will be now in hardware mode, if required)
 		SetMousePosFirstTime = true;
+		ResetMouseCaptureState();
 		InitMouseWithCursor (ClientCfg.HardwareCursor && !StereoDisplayAttached); // the return value of enableLowLevelMouse() has already been tested at startup
 
 		// no ui init if character selection is automatic
-		SetMouseFreeLook ();
-		SetMouseCursor ();
-		SetMouseSpeed (ClientCfg.CursorSpeed);
-		SetMouseAcceleration (ClientCfg.CursorAcceleration);
+		ResetMouseCursor();
 		NLGUI::CDBManager::getInstance()->getDbProp("UI:SELECTED_SLOT")->setValue32(ClientCfg.SelectedSlot);
 		PlayerSelectedSlot = ClientCfg.SelectedSlot;
 	}
@@ -620,6 +626,8 @@ bool reconnection()
 		}
 		InterfaceState = globalMenu();
 	}
+	if (InterfaceState == GOGOGO_IN_THE_GAME)
+		ClientCtrl::setPhase("entering_game");
 
 	// Restore user UI scaling
 	CInterfaceManager::getInstance()->setInterfaceScale(ClientCfg.InterfaceScale, ClientCfg.InterfaceScaleAuto);
@@ -686,7 +694,10 @@ TInterfaceState autoLogin (const string &cookie, const string &fsaddr, bool firs
 
 			if (!result.empty())
 			{
-				nlerror ("connection : %s.", result.c_str());
+				// nlerror exits through the crash handler without showing
+				// the reason (e.g. the frontend address failed to resolve)
+				nlwarning ("connection : %s.", result.c_str());
+				Driver->systemMessageBox(("Unable to connect to the shard: " + result).c_str(), "Connection error", UDriver::okType, UDriver::exclamationIcon);
 				return QUIT_THE_GAME;
 			}
 
@@ -730,6 +741,64 @@ TInterfaceState autoLogin (const string &cookie, const string &fsaddr, bool firs
 	WaitServerAnswer = true;
 
 	return GLOBAL_MENU;
+}
+
+// ------------------------------------------------------------------------------------------------
+// Show why the connection failed, under the first line of the connection failure screen
+static void setConnectionFailureReason(const std::string &reason, const std::string &hint)
+{
+	CViewText *line2 = dynamic_cast<CViewText*>(CWidgetManager::getInstance()->getElementFromId("ui:outgame:crashing:title2"));
+	CViewText *line3 = dynamic_cast<CViewText*>(CWidgetManager::getInstance()->getElementFromId("ui:outgame:crashing:title3"));
+	if (line2 != nullptr && line3 != nullptr)
+	{
+		line2->setTextLocalized(reason, false);
+		line3->setTextLocalized(hint, false);
+		return;
+	}
+
+	// Older layout, with a single title
+	CViewText *title = dynamic_cast<CViewText*>(CWidgetManager::getInstance()->getElementFromId("ui:outgame:crashing:title"));
+	if (title != nullptr)
+	{
+		title->setMultiLine(true);
+		title->setTextLocalized(CI18N::get("uiFirewallFail") + ".\n" + reason + (hint.empty() ? std::string() : "\n" + hint), false);
+	}
+}
+
+// Show why the secure (QUIC) connection to the frontend could not be established
+static void setQuicConnectionFailureReason(const CQuicConnection &quic)
+{
+	std::string reason, hint;
+	switch (quic.failure())
+	{
+	case CQuicConnection::NoResponse:
+		reason = CI18N::get("uiQuicNoResponse");
+		hint = CI18N::get("uiQuicHintNetwork");
+		break;
+	case CQuicConnection::Unreachable:
+		reason = CI18N::get("uiQuicUnreachable");
+		hint = CI18N::get("uiQuicHintNetwork");
+		break;
+	case CQuicConnection::Refused:
+		reason = CI18N::get("uiQuicRefused");
+		hint = CI18N::get("uiQuicHintLater");
+		break;
+	case CQuicConnection::CertificateRejected:
+		reason = CI18N::get("uiQuicCertificate");
+		hint = CI18N::get("uiQuicHintCertificate");
+		break;
+	case CQuicConnection::ProtocolMismatch:
+		reason = CI18N::get("uiQuicProtocol");
+		hint = CI18N::get("uiQuicHintUpdate");
+		break;
+	default:
+		reason = CI18N::get("uiQuicFailed");
+		hint = CI18N::get("uiQuicHintLater");
+		break;
+	}
+	strFindReplace(reason, "%port", toString(quic.address().port()));
+	strFindReplace(reason, "%status", quic.failureText());
+	setConnectionFailureReason(reason, hint);
 }
 
 // ------------------------------------------------------------------------------------------------
@@ -782,6 +851,169 @@ std::string	buildPlayerNameForSaveFile(const std::string &playerNameIn)
 			ret[i]= '_';
 	}
 	return ret;
+}
+
+// ------------------------------------------------------------------------------------------------
+std::string buildCharacterFileName(const std::string &playerNameIn, TSessionId homeSessionId)
+{
+#ifdef RYZOM_FORGE
+	// One shard, ever: the files keep the name they always had there, without the home mainland. The client of
+	// that game keeps more files of a character by that name than this one knows.
+	nlunreferenced(homeSessionId);
+	return buildPlayerNameForSaveFile(playerNameIn);
+#else
+	return buildPlayerNameForSaveFile(playerNameIn) + "_" + NLMISC::toString(homeSessionId.asInt());
+#endif
+}
+
+// ------------------------------------------------------------------------------------------------
+// The files a character keeps in save/, %s standing for its file name (buildCharacterFileName): its keys, the
+// layouts of the game and of the Ring editor (the editor's in animation play has no prefix), its landmarks, its item
+// groups and their backup, its chat channels, its contact groups, and last its chat log, which is the player's record
+// and stays when the character is deleted.
+static const char *const CharacterFilePatterns[] = {
+	"save/keys_%s.xml", "save/keys_r2ed_%s.xml", "save/interface_%s.icfg", "save/r2ed_interface_%s.icfg",
+	"save/%s.icfg", "save/landmarks_%s.xml", "save/groups_%s.xml", "save/groups_%s_backup.xml",
+	"save/channels_%s.xml", "save/contactgroups_%s.xml", "save/log_%s.txt" };
+static const uint CharacterFilePatternCount = sizeof(CharacterFilePatterns) / sizeof(CharacterFilePatterns[0]);
+
+// The new names (buildCharacterFileName) that had their copy of the files of the old name, one per line. The copy
+// is made once: a file the player deletes or moves away does not come back from the old name, and a new character
+// of the name of a deleted one starts without them.
+static const char *const CharacterFilesCopiedList = "save/character_files_copied.txt";
+
+static bool characterFilesCopied(const std::string &newName)
+{
+	CIFile in;
+	if (!CFile::fileExists(CharacterFilesCopiedList) || !in.open(CharacterFilesCopiedList))
+		return false;
+	std::string content;
+	content.resize(in.getFileSize());
+	if (!content.empty())
+		in.serialBuffer((uint8 *)&content[0], (uint)content.size());
+	std::vector<std::string> names;
+	NLMISC::explode(content, std::string("\n"), names, true);
+	for (uint i = 0; i < names.size(); ++i)
+	{
+		std::string name = names[i];
+		if (!name.empty() && name[name.size() - 1] == '\r')
+			name.resize(name.size() - 1);
+		if (name == newName)
+			return true;
+	}
+	return false;
+}
+
+static void recordCharacterFilesCopied(const std::string &newName)
+{
+	COFile out;
+	if (!out.open(CharacterFilesCopiedList, true))
+	{
+		nlwarning("The list %s could not be written: the files of the old name of %s may be copied again", CharacterFilesCopiedList, newName.c_str());
+		return;
+	}
+	std::string line = newName + "\n";
+	out.serialBuffer((uint8 *)&line[0], (uint)line.size());
+}
+
+// The files of a character were named after the character alone before the name of their home mainland was
+// part of the name (buildCharacterFileName). The files of the old name are copied to the new name once
+// (CharacterFilesCopiedList), and left where they are: two characters of the same name on two mainlands, or of two
+// accounts that use this folder, used the same files, and each gets a copy.
+static void copyCharacterFilesOfOldName(const std::string &oldName, const std::string &newName)
+{
+	// the same name (RYZOM_FORGE keeps the name without the mainland): nothing to copy, and no list to keep
+	if (oldName == newName)
+		return;
+	if (characterFilesCopied(newName))
+		return;
+	for (uint i = 0; i < CharacterFilePatternCount; ++i)
+	{
+		std::string oldFile = NLMISC::toString(CharacterFilePatterns[i], oldName.c_str());
+		std::string newFile = NLMISC::toString(CharacterFilePatterns[i], newName.c_str());
+		if (CFile::fileExists(newFile) || !CFile::fileExists(oldFile))
+			continue;
+		if (CFile::copyFile(newFile, oldFile))
+			nlinfo("The file %s of the character is copied to %s, the name with its home mainland", oldFile.c_str(), newFile.c_str());
+		else
+			nlwarning("The file %s of the character could not be copied to %s, the name with its home mainland: the character starts without it", oldFile.c_str(), newFile.c_str());
+	}
+	recordCharacterFilesCopied(newName);
+}
+
+// Deletes the files of a deleted character, but its chat log (the last of CharacterFilePatterns): a new character
+// of the same name starts with none of them
+static void deleteCharacterFiles(const std::string &fileName)
+{
+	for (uint i = 0; i + 1 < CharacterFilePatternCount; ++i)
+	{
+		std::string file = NLMISC::toString(CharacterFilePatterns[i], fileName.c_str());
+		if (CFile::fileExists(file) && !CFile::deleteFile(file))
+			nlwarning("The file %s of the deleted character could not be deleted", file.c_str());
+	}
+}
+
+// Copies the files of the character played to the name it was renamed to (Lua renameCharacterFiles, for the web
+// pages: a release client has no Lua io). Only the files of CharacterFilePatterns in save/: both names go through
+// buildCharacterFileName, which keeps only [a-z0-9_], so no path can be passed. Only the character played, so a
+// page cannot touch the files of another character. Copied, not moved: if the rename fails on the shard, the
+// character logs in again under its old name and finds its files. A file the new name already has is kept.
+bool renamePlayedCharacterFiles(const std::string &oldName, const std::string &newName)
+{
+	if (buildPlayerNameForSaveFile(oldName).empty() || buildPlayerNameForSaveFile(newName).empty())
+	{
+		nlwarning("renameCharacterFiles: an empty name ('%s' to '%s')", oldName.c_str(), newName.c_str());
+		return false;
+	}
+	const std::string oldFileName = buildCharacterFileName(oldName, PlayerSelectedMainland);
+	const std::string newFileName = buildCharacterFileName(newName, PlayerSelectedMainland);
+	if (oldFileName != PlayerSelectedFileName)
+	{
+		nlwarning("renameCharacterFiles: '%s' is not the character played, its files are not copied", oldName.c_str());
+		return false;
+	}
+	// only the case or a special character changed: the files already have the right name
+	if (oldFileName == newFileName)
+		return true;
+
+	bool allCopied = true;
+	for (uint i = 0; i < CharacterFilePatternCount; ++i)
+	{
+		std::string oldFile = NLMISC::toString(CharacterFilePatterns[i], oldFileName.c_str());
+		std::string newFile = NLMISC::toString(CharacterFilePatterns[i], newFileName.c_str());
+		if (!CFile::fileExists(oldFile))
+			continue;
+		if (CFile::fileExists(newFile))
+		{
+			nlwarning("renameCharacterFiles: %s already exists, it is kept", newFile.c_str());
+			allCopied = false;
+			continue;
+		}
+		if (CFile::copyFile(newFile, oldFile, true))
+		{
+			nlinfo("renameCharacterFiles: %s copied to %s", oldFile.c_str(), newFile.c_str());
+		}
+		else
+		{
+			nlwarning("renameCharacterFiles: %s could not be copied to %s", oldFile.c_str(), newFile.c_str());
+			allCopied = false;
+		}
+	}
+	// what the client saves from now on (layout, keys, landmarks at the exit) goes to the new name
+	PlayerSelectedFileName = newFileName;
+	return allCopied;
+}
+
+// The display name of a mainland, or its session id when the shard names have none for it
+static std::string getMainlandDisplayName(TSessionId mainland)
+{
+	const std::vector<CShardNames::TSessionName> &sessionNames = CShardNames::getInstance().getSessionNames();
+	for (uint i = 0; i < sessionNames.size(); ++i)
+	{
+		if (sessionNames[i].SessionId == mainland)
+			return sessionNames[i].DisplayName;
+	}
+	return NLMISC::toString(mainland.asInt());
 }
 
 
@@ -916,6 +1148,7 @@ void updatePatcherPriorityBasedOnCharacters()
 // ------------------------------------------------------------------------------------------------
 TInterfaceState globalMenu()
 {
+	ClientCtrl::setPhase("character_selection");
 	CLoginProgressPostThread::getInstance().step(CLoginStep(LoginStep_CharacterSelection, "login_step_character_selection"));
 
 #ifdef RYZOM_BG_DOWNLOADER
@@ -949,7 +1182,7 @@ TInterfaceState globalMenu()
 	if (ClientCfg.SkipIntro)
 	{
 		CCDBNodeLeaf *pNL = NLGUI::CDBManager::getInstance()->getDbProp("UI:TEMP:SKIP_INTRO", false);
-		if (pNL != NULL)
+		if (pNL != nullptr)
 			pNL->setValue64(1);
 	}
 
@@ -962,10 +1195,10 @@ TInterfaceState globalMenu()
 	while (PlayerWantToGoInGame == false)
 	{
 
-		#if defined(NL_OS_WINDOWS) && defined(NL_DEBUG) && 0
-			// tmp for debug
-			if (::GetAsyncKeyState(VK_SPACE))
+#if !FINAL_VERSION
+		if (DebugOutgameReloadUI)
 			{
+			DebugOutgameReloadUI = false;
 				pIM->uninitOutGame();
 				pIM->initOutGame();
 				CWidgetManager::getInstance()->activateMasterGroup ("ui:outgame", true);
@@ -977,7 +1210,9 @@ TInterfaceState globalMenu()
 				// Active inputs
 				Actions.enable(true);
 				EditActions.enable(true);
+#ifdef RYZOM_BG_DOWNLOADER
 				LuaBGDSuccessFlag = true;
+#endif
 				CWidgetManager::getInstance()->getParser()->reloadAllLuaFileScripts();
 			}
 		#endif
@@ -1002,7 +1237,7 @@ TInterfaceState globalMenu()
 			{
 				// Display the firewall alert string
 				CViewText *pVT = dynamic_cast<CViewText*>(CWidgetManager::getInstance()->getElementFromId("ui:outgame:connecting:title"));
-				if (pVT != NULL)
+				if (pVT != nullptr)
 					pVT->setTextLocalized("uiFirewallAlert", true);
 
 				// The mouse and fullscreen mode should be unlocked for the user to set the firewall permission
@@ -1012,6 +1247,9 @@ TInterfaceState globalMenu()
 		}
 		IngameDbMngr.flushObserverCalls();
 		NLGUI::CDBManager::getInstance()->flushObserverCalls();
+
+		// A Server Hop from here that failed leaves nothing to go back to
+		FarTP.exitIfFailed();
 
 		// check if we can send another dated block
 		if (NetMngr.getCurrentServerTick() != serverTick)
@@ -1036,7 +1274,7 @@ TInterfaceState globalMenu()
 
 		// Interface handling & displaying (processes clicks...)
 		pIM->updateFrameEvents();
-		pIM->updateFrameViews(NULL);
+		pIM->updateFrameViews(nullptr);
 		IngameDbMngr.flushObserverCalls();
 		NLGUI::CDBManager::getInstance()->flushObserverCalls();
 
@@ -1049,8 +1287,8 @@ TInterfaceState globalMenu()
 			nlSleep(ClientCfg.Sleep);
 		}
 
-		#if defined(NL_OS_WINDOWS) && defined(NL_DEBUG) && 0
-			if (::GetAsyncKeyState(VK_CONTROL))
+#if !FINAL_VERSION
+		if (DebugOutgameUI)
 			{
 				pIM->displayUIViewBBoxs("");
 				pIM->displayUICtrlBBoxs("");
@@ -1060,7 +1298,11 @@ TInterfaceState globalMenu()
 		#endif
 
 		// Display
+		ClientCtrl::beforeSwap();
 		Driver->swapBuffers();
+
+		// This screen needs no more frames than a display shows
+		limitOutgameFrameRate();
 
 		// SERVER INTERACTIONS WITH INTERFACE
 		if (WaitServerAnswer)
@@ -1108,7 +1350,7 @@ TInterfaceState globalMenu()
 					if (charSelect == -1 || FarTP.isReselectingChar())
 					{
 						CCDBNodeLeaf *pNL = NLGUI::CDBManager::getInstance()->getDbProp("UI:SERVER_RECEIVED_CHARS", false);
-						if (pNL != NULL)
+						if (pNL != nullptr)
 						{
 							pNL->setValue64 (1); // Send impulse to interface observers
 							IngameDbMngr.flushObserverCalls();
@@ -1133,19 +1375,26 @@ TInterfaceState globalMenu()
 							if (i == CharacterSummaries.size())
 							{
 								Driver->systemMessageBox("You have no character for the current user.\nClient will exit.", "Char loading error", UDriver::okType, UDriver::exclamationIcon);
+								ClientCtrl::setExitReason("the account has no character, and the client was started to play one");
 								exit(-1);
 							}
 							else
 							{
 								UDriver::TMessageBoxId ret = Driver->systemMessageBox("The pre-selected character doesn't exist.\nDo you want to use the first available character instead ?", "Char loading error", UDriver::yesNoType, UDriver::warningIcon);
 								if (ret == UDriver::noId)
+								{
+									// on another virtual desktop nobody was asked: the question went to the log (WindowDesktop)
+									ClientCtrl::setExitReason(WindowDesktop::isRequested()
+									        ? "the character the client was started to play does not exist (on another virtual desktop the client asks nobody to take another one)"
+									        : "the character the client was started to play does not exist, and the user chose to quit");
 									exit(-1);
+								}
 								else
 									charSelect = i;
 							}
 						}
 						// Auto-selection for fast launching (dev only)
-						CAHManager::getInstance()->runActionHandler("launch_game", NULL, toString("slot=%d|edit_mode=0", charSelect));
+						CAHManager::getInstance()->runActionHandler("launch_game", nullptr, toString("slot=%d|edit_mode=0", charSelect));
 
 						if (LoginCharsel == -1)
 							ClientCfg.SelectCharacter = charSelect;
@@ -1166,7 +1415,7 @@ TInterfaceState globalMenu()
 				{
 					CCDBNodeLeaf *pNL;
 					pNL = NLGUI::CDBManager::getInstance()->getDbProp(CharNameValidDBLink,false);
-					if (pNL != NULL)
+					if (pNL != nullptr)
 					{
 						if (CharNameValid)
 							pNL->setValue64(1);
@@ -1175,7 +1424,7 @@ TInterfaceState globalMenu()
 					}
 
 					pNL = NLGUI::CDBManager::getInstance()->getDbProp("UI:SERVER_RECEIVED_VALID", false);
-					if (pNL != NULL)
+					if (pNL != nullptr)
 					{
 						pNL->setValue64 (1); // Send impulse to interface observers
 						IngameDbMngr.flushObserverCalls();
@@ -1210,19 +1459,18 @@ TInterfaceState globalMenu()
 			{
 				// Display the connection failure screen
 				CCDBNodeLeaf *pNL = NLGUI::CDBManager::getInstance()->getDbProp("UI:CURRENT_SCREEN", false);
-				if (pNL != NULL)
+				if (pNL != nullptr)
 					pNL->setValue64 (nScreenServerCrashed);
 
 				if ( firewallTimeout )
 				{
 					// Display the firewall error string instead of the normal failure string
-					CViewText *pVT = dynamic_cast<CViewText*>(CWidgetManager::getInstance()->getElementFromId("ui:outgame:crashing:title"));
-					if (pVT != NULL)
-					{
-						pVT->setMultiLine( true );
-						pVT->setTextLocalized(CI18N::get("uiFirewallFail")+".\n"+
-									  CI18N::get("uiFirewallAlert")+".", false);
-					}
+					setConnectionFailureReason(CI18N::get("uiFirewallAlert") + ".", std::string());
+				}
+				else if (NetMngr.getQuicConnection().failure() != CQuicConnection::NoFailure)
+				{
+					// The secure connection could not be established, the normal failure string is about something else
+					setQuicConnectionFailureReason(NetMngr.getQuicConnection());
 				}
 			}
 		}
@@ -1242,7 +1490,8 @@ TInterfaceState globalMenu()
 
 	//  Init the current Player Name (for interface.cfg and sentence.name save). Make a good File Name.
 	string playerName = CharacterSummaries[PlayerSelectedSlot].Name.toUtf8();
-	PlayerSelectedFileName = buildPlayerNameForSaveFile(playerName);
+	PlayerSelectedFileName = buildCharacterFileName(playerName, CharacterSummaries[PlayerSelectedSlot].Mainland);
+	copyCharacterFilesOfOldName(buildPlayerNameForSaveFile(playerName), PlayerSelectedFileName);
 
 	// Init the current Player Home shard Id and name
 	CharacterHomeSessionId = CharacterSummaries[PlayerSelectedSlot].Mainland;
@@ -1270,6 +1519,26 @@ TInterfaceState globalMenu()
 	//	return SELECT_CHARACTER;
 	return GOGOGO_IN_THE_GAME;
 }
+#if !FINAL_VERSION
+// ***************************************************************************
+class CAHDebugOutgameDebugUI : public IActionHandler
+{
+	virtual void execute (CCtrlBase * /* pCaller */, const string &/* Params */)
+	{
+		DebugOutgameUI = !DebugOutgameUI;
+	}
+};
+REGISTER_ACTION_HANDLER (CAHDebugOutgameDebugUI, "debug_outgame_ui");
+// ***************************************************************************
+class CAHDebugOutgameReloadUI : public IActionHandler
+{
+	virtual void execute (CCtrlBase * /* pCaller */, const string &/* Params */)
+	{
+		DebugOutgameReloadUI = !DebugOutgameReloadUI;
+	}
+};
+REGISTER_ACTION_HANDLER (CAHDebugOutgameReloadUI, "debug_outgame_reload_ui");
+#endif
 
 
 // Init the character selection slot texts from the character summaries
@@ -1277,7 +1546,7 @@ TInterfaceState globalMenu()
 class CAHNetInitCharSel : public IActionHandler
 {
 public:
-	virtual void execute (CCtrlBase * /* pCaller */, const string &Params)
+	virtual void execute (CCtrlBase * /* pCaller */, const string &Params) NL_OVERRIDE
 	{
 		string sPath = getParam(Params, "slottexts");
 		CInterfaceManager *pIM = CInterfaceManager::getInstance();
@@ -1287,7 +1556,7 @@ public:
 			CCharacterSummary &rCS = CharacterSummaries[i];
 			CInterfaceElement *pIE = CWidgetManager::getInstance()->getElementFromId(sPath+":text"+NLMISC::toString(i));
 			CViewText *pVT = dynamic_cast<CViewText*>(pIE);
-			if (pVT == NULL) return;
+			if (pVT == nullptr) return;
 
 			if (rCS.Name.empty())
 				pVT->setTextLocalized("uiEmptySlot", true);
@@ -1298,7 +1567,7 @@ public:
 		for (; i < 5; ++i)
 		{
 			CViewText *pVT = dynamic_cast<CViewText*>(CWidgetManager::getInstance()->getElementFromId(sPath+":text"+NLMISC::toString(i)));
-			if (pVT == NULL) return;
+			if (pVT == nullptr) return;
 			pVT->setTextLocalized("uiEmptySlot", true);
 		}
 	}
@@ -1311,11 +1580,11 @@ void setTarget(CCtrlBase *ctrl, const string &targetName, std::string &value)
 	std::vector<CInterfaceLink::CTargetInfo> targets;
 	// find first enclosing group
 	CCtrlBase *currCtrl = ctrl;
-	CInterfaceGroup *ig = NULL;
+	CInterfaceGroup *ig = nullptr;
 	while (currCtrl)
 	{
 		ig = dynamic_cast<CInterfaceGroup *>(currCtrl);
-		if (ig != NULL) break;
+		if (ig != nullptr) break;
 		currCtrl = currCtrl->getParent();
 	}
 	if (ig)
@@ -1337,11 +1606,11 @@ void setTarget(CCtrlBase *ctrl, const string &targetName, uint32 value)
 	std::vector<CInterfaceLink::CTargetInfo> targets;
 	// find first enclosing group
 	CCtrlBase *currCtrl = ctrl;
-	CInterfaceGroup *ig = NULL;
+	CInterfaceGroup *ig = nullptr;
 	while (currCtrl)
 	{
 		ig = dynamic_cast<CInterfaceGroup *>(currCtrl);
-		if (ig != NULL) break;
+		if (ig != nullptr) break;
 		currCtrl = currCtrl->getParent();
 	}
 	if (ig)
@@ -1361,7 +1630,7 @@ void setTarget(CCtrlBase *ctrl, const string &targetName, uint32 value)
 class CAHGetSlot: public IActionHandler
 {
 public:
-	virtual void execute (CCtrlBase *pCaller, const string &Params)
+	virtual void execute (CCtrlBase *pCaller, const string &Params) NL_OVERRIDE
 	{
 		string sProp = getParam(Params, "prop");
 		string sTarget = getParam(Params, "target");
@@ -1451,7 +1720,7 @@ REGISTER_ACTION_HANDLER (CAHGetSlot, "get_slot");
 class CAHSetDBFromSlot : public IActionHandler
 {
 public:
-	virtual void execute (CCtrlBase * /* pCaller */, const string &Params)
+	virtual void execute (CCtrlBase * /* pCaller */, const string &Params) NL_OVERRIDE
 	{
 		string sDBLink = getParam(Params, "dblink");
 		string sSlot = getParam(Params, "slot");
@@ -1481,13 +1750,13 @@ REGISTER_ACTION_HANDLER (CAHSetDBFromSlot, "set_db_from_slot");
 class CAHResetPushed: public IActionHandler
 {
 public:
-	virtual void execute (CCtrlBase *pCaller, const string &Params)
+	virtual void execute (CCtrlBase *pCaller, const string &Params) NL_OVERRIDE
 	{
 		string sDBLink = getParam(Params, "dblink");
 		CInterfaceManager *pIM = CInterfaceManager::getInstance();
 		CInterfaceElement *pIE = CWidgetManager::getInstance()->getElementFromId(pCaller->getId(), sDBLink);
 		CInterfaceGroup *pIG = dynamic_cast<CInterfaceGroup*>(pIE);
-		if (pIG == NULL) return;
+		if (pIG == nullptr) return;
 
 		const vector<CCtrlBase*> vCB = pIG->getControls();
 		for (uint i = 0; i < vCB.size(); ++i)
@@ -1506,12 +1775,27 @@ REGISTER_ACTION_HANDLER (CAHResetPushed, "reset_pushed");
 
 
 
+// A launch from character selection that stops before its far TP: the outro has made the screen black and the
+// buttons were hidden for the launch (proc_charsel_play2). They come back, as after a far TP that fails
+// (CFarTP::requestFarTPToSession), so that the player can retry or choose another character.
+static void showCharSelAfterStoppedLaunch()
+{
+	CViewBase *blackScreen = dynamic_cast<CViewBase *>(CWidgetManager::getInstance()->getElementFromId("ui:outgame:charsel:black_screen"));
+	if (blackScreen)
+		blackScreen->setAlpha(0);
+	CAHManager::getInstance()->runActionHandler("proc", nullptr, "charsel_enable_buttons");
+	CAHManager::getInstance()->runActionHandler("set", nullptr, "target_property=ui:outgame:charsel:create_new_but:active|value=0");
+	CInterfaceGroup *charselGroup = dynamic_cast<CInterfaceGroup *>(CWidgetManager::getInstance()->getElementFromId("ui:outgame:charsel"));
+	if (charselGroup)
+		CAHManager::getInstance()->runActionHandler("proc", charselGroup, "charsel_init_buttons");
+}
+
 // Launch the game given a slot (slot is reference to the character summaries
 // ------------------------------------------------------------------------------------------------
 class CAHLaunchGame : public IActionHandler
 {
 public:
-	virtual void execute (CCtrlBase * /* pCaller */, const string &Params)
+	virtual void execute (CCtrlBase * /* pCaller */, const string &Params) NL_OVERRIDE
 	{
 		// Get the edit/play mode
 		string sEditMode = getParam(Params, "edit_mode");
@@ -1538,6 +1822,7 @@ public:
 				else
 				{
 					im->messageBoxWithHelp(CI18N::get("uiBGD_FullPatchNeeded"), "ui:outgame");
+					showCharSelAfterStoppedLaunch();
 				}
 				return;
 			}
@@ -1556,8 +1841,10 @@ public:
 
 			ClientCfg.writeInt("SelectedSlot",PlayerSelectedSlot);
 			if (ClientCfg.SaveConfig)
-				ClientCfg.ConfigFile.save();
+				ClientCfg.saveConfigFile();
 		}
+		if (PlayerSelectedSlot < CharacterSummaries.size())
+			ClientCtrl::setIdentity("character", CharacterSummaries[PlayerSelectedSlot].Name.toUtf8());
 
 
 		/*
@@ -1584,9 +1871,21 @@ public:
 			if (wantsNewScenario)
 			{
 				CSessionBrowserImpl	&sb = CSessionBrowserImpl::getInstance();
-				sb.init(NULL);
+				sb.init(nullptr);
 				sb.closeEditSession(sb.getCharId());
-				sb.waitOneMessage(CSessionBrowserImpl::getMessageName("on_invokeResult"));
+				// Without an answer, or with a failure of the session manager (2, 3, 5), the session may still be
+				// open: the new scenario does not start in it. 4: the character has no edit session to close.
+				bool answered = sb.waitOneMessage(CSessionBrowserImpl::getMessageName("on_invokeResult"));
+				if (!answered || (sb._LastInvokeResult != 0 && sb._LastInvokeResult != 4))
+				{
+					if (answered)
+						nlwarning("The session manager did not close the edit session of char %u: result %u, '%s'", sb.getCharId(), sb._LastInvokeResult, sb._LastInvokeResultMsg.c_str());
+					else
+						nlwarning("The session browser did not answer the request to close the edit session of char %u", sb.getCharId());
+					CInterfaceManager::getInstance()->messageBoxWithHelp(CI18N::get("uiCharSel_CloseSessionFailed"), "ui:outgame");
+					showCharSelAfterStoppedLaunch();
+					return;
+				}
 			}
 			if (FarTP.requestFarTPToSession( (TSessionId)0, PlayerSelectedSlot, CFarTP::LaunchEditor, false ))
 			{
@@ -1633,13 +1932,66 @@ public:
 };
 REGISTER_ACTION_HANDLER (CAHLaunchGame, "launch_game");
 
+// Close the animation session that the character of a slot launched and left running (the slot offers to resume it)
+// ------------------------------------------------------------------------------------------------
+class CAHCloseRingSession : public IActionHandler
+{
+public:
+	virtual void execute(CCtrlBase * /* pCaller */, const string &Params) NL_OVERRIDE
+	{
+		// Get the selected slot
+		string sSlot = getParam(Params, "slot");
+		CInterfaceExprValue result;
+		if (!CInterfaceExpr::eval(sSlot, result))
+			return;
+		sint64 slot = result.getInteger();
+		if (slot < 0 || slot >= (sint64)CharacterSummaries.size())
+			return;
+		if (ClientCfg.Local || !CharacterSummaries[(uint)slot].InRingSession)
+			return;
+
+		// The request names the character and no session: the session browser checks the character against the
+		// account of the connection, and the session manager closes the open animation sessions that the
+		// character owns, and nothing else. It answers 3 when there is none: the session is closed already, which
+		// is what the player asked for.
+		uint32 charId = (NetMngr.getLoginCookie().getUserId() << 4) + (uint32)slot;
+		CSessionBrowserImpl &sb = CSessionBrowserImpl::getInstance();
+		sb.init(NULL);
+		sb.closeAnimSessions(charId);
+		bool answered = sb.waitOneMessage(CSessionBrowserImpl::getMessageName("on_invokeResult"));
+		if (!answered || (sb._LastInvokeResult != 0 && sb._LastInvokeResult != 3))
+		{
+			if (answered)
+				nlwarning("The session manager did not close the Ring session of char %u: result %u, '%s'", charId, sb._LastInvokeResult, sb._LastInvokeResultMsg.c_str());
+			else
+				nlwarning("The session browser did not answer the request to close the Ring session of char %u", charId);
+			CInterfaceManager::getInstance()->messageBoxWithHelp(CI18N::get("uiCharSel_CloseSessionFailed"), "ui:outgame");
+			return;
+		}
+
+		// The character summaries are only sent when the account connects. The session is closed, or about to be,
+		// which is what the next summary will say: the slot stops offering to resume it.
+		CharacterSummaries[(uint)slot].InRingSession = false;
+
+		// The buttons of the slot follow the selected slot: select it again
+		CCDBNodeLeaf *selectedSlot = NLGUI::CDBManager::getInstance()->getDbProp("UI:TEMP:CHARSELSLOT", false);
+		if (selectedSlot != NULL)
+		{
+			sint64 selected = selectedSlot->getValue64();
+			selectedSlot->setValue64(-1);
+			selectedSlot->setValue64(selected);
+		}
+	}
+};
+REGISTER_ACTION_HANDLER(CAHCloseRingSession, "close_ring_session");
+
 
 // Ask the server to create a character
 // ------------------------------------------------------------------------------------------------
 class CAHAskCreateChar : public IActionHandler
 {
 public:
-	virtual void execute (CCtrlBase * /* pCaller */, const string &Params)
+	virtual void execute (CCtrlBase * /* pCaller */, const string &Params) NL_OVERRIDE
 	{
 		CInterfaceManager *pIM = CInterfaceManager::getInstance();
 
@@ -1656,7 +2008,7 @@ public:
 		string sFirstName = "NotSet";
 		string sSurName = "NotSet";
 		CGroupEditBox *pGEB = dynamic_cast<CGroupEditBox*>(CWidgetManager::getInstance()->getElementFromId(sEditBoxPath));
-		if (pGEB != NULL)
+		if (pGEB != nullptr)
 			sFirstName = pGEB->getInputString();
 		else
 			nlwarning ("can't get edit box name : %s",sEditBoxPath.c_str());
@@ -1700,10 +2052,10 @@ public:
 			CreateCharMsg.StartPoint = RYZOM_STARTING_POINT::borea;
 
 			CCDBNodeLeaf *pNL = NLGUI::CDBManager::getInstance()->getDbProp (sLocationPath, false);
-			if (pNL != NULL)
+			if (pNL != nullptr)
 				CreateCharMsg.StartPoint = (RYZOM_STARTING_POINT::TStartPoint)(pNL->getValue64());
 			else
-				nlwarning(("Can't read starting point from the database : " + sLocationPath).c_str());
+				nlwarning("%s", ("Can't read starting point from the database : " + sLocationPath).c_str());
 
 			if (CS.People == EGSPD::CPeople::Fyros)
 				CreateCharMsg.StartPoint= (RYZOM_STARTING_POINT::TStartPoint)(((uint8)CreateCharMsg.StartPoint) + ((uint8)RYZOM_STARTING_POINT::fyros_start));
@@ -1746,7 +2098,7 @@ REGISTER_ACTION_HANDLER (CAHAskCreateChar, "ask_create_char");
 class CAHAskDeleteChar : public IActionHandler
 {
 public:
-	virtual void execute (CCtrlBase * /* pCaller */, const string &Params)
+	virtual void execute (CCtrlBase * /* pCaller */, const string &Params) NL_OVERRIDE
 	{
 		// Create the message for the server to create the character.
 		CBitMemStream out;
@@ -1757,8 +2109,6 @@ public:
 		}
 
 		// Get the selected slot
-		CInterfaceManager *pIM = CInterfaceManager::getInstance();
-
 		string sSlot = getParam(Params, "slot");
 
 		CInterfaceExprValue result;
@@ -1773,10 +2123,15 @@ public:
 
 		// Yoyo: delete the Local files. To avoid problem if recreate a character with same name.
 		string playerName = CharacterSummaries[nSelectedSlot].Name.toUtf8();
-		string playerDeletedFileName = buildPlayerNameForSaveFile(playerName);
-		// Delete the 2 Local files
-		pIM->deletePlayerConfig(playerDeletedFileName);
-		pIM->deletePlayerKeys(playerDeletedFileName);
+		// The files of the old name, without the home mainland, stay: a character of that name on another mainland,
+		// or of another account that uses this folder, may not have had its copy yet. A new character of this name
+		// and mainland does not get them (copyCharacterFilesOfOldName), even when this one was never selected.
+		// (Where the name carries no mainland, with RYZOM_FORGE, the files deleted are those of the name itself
+		// and there is no copy to remember.)
+		string fileName = buildCharacterFileName(playerName, CharacterSummaries[nSelectedSlot].Mainland);
+		deleteCharacterFiles(fileName);
+		if (fileName != buildPlayerNameForSaveFile(playerName) && !characterFilesCopied(fileName))
+			recordCharacterFilesCopied(fileName);
 
 		// Send the message to the server
 		if (!ClientCfg.Local/*ace!ClientCfg.Light*/)
@@ -1806,7 +2161,7 @@ string getTarget(CCtrlBase * /* ctrl */, const string &targetName)
 {
 	string sTmp = targetName;
 	std::vector<CInterfaceLink::CTargetInfo> targetsVector;
-	CInterfaceLink::splitLinkTargets(sTmp, NULL, targetsVector);
+	CInterfaceLink::splitLinkTargets(sTmp, nullptr, targetsVector);
 
 	CInterfaceLink::CTargetInfo &rTI = targetsVector[0];
 
@@ -1820,32 +2175,12 @@ string getTarget(CCtrlBase * /* ctrl */, const string &targetName)
 
 	if (pRP->Type == CReflectedProperty::String)
 		return ((elem->*(pRP->GetMethod.GetString))());
+#ifdef RYZOM_LUA_UCSTRING
+	if (pRP->Type == CReflectedProperty::UCString) // Compatibility
+		return ((elem->*(pRP->GetMethod.GetString))());
+#endif
 	return "";
 }
-
-#ifdef RYZOM_LUA_UCSTRING
-// ------------------------------------------------------------------------------------------------
-ucstring getUCTarget(CCtrlBase * /* ctrl */, const string &targetName)
-{
-	string sTmp = targetName;
-	std::vector<CInterfaceLink::CTargetInfo> targetsVector;
-	CInterfaceLink::splitLinkTargets(sTmp, NULL, targetsVector);
-
-	CInterfaceLink::CTargetInfo &rTI = targetsVector[0];
-
-	CInterfaceElement *elem = rTI.Elem;
-	if (!elem)
-	{
-		nlwarning("<CInterfaceExpr::getprop> : Element is NULL");
-		return ucstring(""); // TODO: UTF-8 Lua
-	}
-	const CReflectedProperty *pRP = elem->getReflectedProperty(rTI.PropertyName);
-
-	if (pRP->Type == CReflectedProperty::UCString)
-		return ((elem->*(pRP->GetMethod.GetUCString))());
-	return ucstring(""); // TODO: UTF-8 Lua
-}
-#endif
 
 /*// Ask the server to rename a character
 // ------------------------------------------------------------------------------------------------
@@ -1911,17 +2246,13 @@ REGISTER_ACTION_HANDLER (CAHAskRenameChar, "ask_rename_char");
 class CAHAskValidName : public IActionHandler
 {
 public:
-	virtual void execute (CCtrlBase * /* pCaller */, const string &Params)
+	virtual void execute (CCtrlBase * /* pCaller */, const string &Params) NL_OVERRIDE
 	{
 		string sTarget = getParam(Params, "target");
 		string sDBLink = getParam(Params, "dblink");
 		CharNameValidDBLink = sDBLink;
 
-#ifdef RYZOM_LUA_UCSTRING
-		string sName = getUCTarget(NULL,sTarget).toUtf8(); // TODO: UTF-8 Lua
-#else
-		string sName = getTarget(NULL, sTarget);
-#endif
+		string sName = getTarget(nullptr, sTarget);
 
 		CInterfaceManager *pIM = CInterfaceManager::getInstance();
 		if (sName.empty())
@@ -2011,11 +2342,11 @@ REGISTER_ACTION_HANDLER (CAHAskValidName, "ask_valid_name");
 class CAHPlaySound : public IActionHandler
 {
 public:
-	virtual void execute (CCtrlBase * /* pCaller */, const string &Params)
+	virtual void execute (CCtrlBase * /* pCaller */, const string &Params) NL_OVERRIDE
 	{
 		string sName = getParam(Params, "name");
 		TStringId id = CStringMapper::map(sName);
-		if (SoundMngr != NULL)
+		if (SoundMngr != nullptr)
 			SoundMngr->spawnSource(id,CVector(0,0,0));
 	}
 };
@@ -2025,7 +2356,7 @@ REGISTER_ACTION_HANDLER (CAHPlaySound, "play_sound");
 class CAHPlayMusicOutgame : public IActionHandler
 {
 public:
-	virtual void execute (CCtrlBase * /* pCaller */, const string &Params)
+	virtual void execute (CCtrlBase * /* pCaller */, const string &Params) NL_OVERRIDE
 	{
 		// get the name of the wanted music
 		string	sName = getParam(Params, "name");
@@ -2046,7 +2377,7 @@ REGISTER_ACTION_HANDLER (CAHPlayMusicOutgame, "play_music_outgame");
 class CAHRepeatUntil : public IActionHandler
 {
 public:
-	virtual void execute (CCtrlBase *pCaller, const string &Params)
+	virtual void execute (CCtrlBase *pCaller, const string &Params) NL_OVERRIDE
 	{
 		string sProc = getParam(Params, "proc");
 		string sCond = getParam(Params, "cond");
@@ -2079,7 +2410,7 @@ REGISTER_ACTION_HANDLER (CAHRepeatUntil, "repeatuntil");
 class CAHDispInfo : public IActionHandler
 {
 public:
-	virtual void execute (CCtrlBase * /* pCaller */, const string &Params)
+	virtual void execute (CCtrlBase * /* pCaller */, const string &Params) NL_OVERRIDE
 	{
 		string sStr = getParam(Params, "str");
 		string sVal = getParam(Params, "val");
@@ -2102,7 +2433,7 @@ public:
 			}
 		}
 
-		nlinfo(res.c_str());
+		nlinfo("%s", res.c_str());
 	}
 };
 REGISTER_ACTION_HANDLER (CAHDispInfo, "disp_info");
@@ -2113,18 +2444,18 @@ class CAHInitMainlandList : public IActionHandler
 {
 public:
 
-	virtual void execute (CCtrlBase * /* pCaller */, const string &/* Params */)
+	virtual void execute (CCtrlBase * /* pCaller */, const string &/* Params */) NL_OVERRIDE
 	{
 		//CInterfaceManager *pIM = CInterfaceManager::getInstance();
 
 		CInterfaceGroup *pList = dynamic_cast<CInterfaceGroup*>(CWidgetManager::getInstance()->getElementFromId(GROUP_LIST_MAINLAND));
-		if (pList == NULL)
+		if (pList == nullptr)
 		{
 			nlwarning("element " GROUP_LIST_MAINLAND " not found probably bad outgame.xml");
 			return;
 		}
 
-		CInterfaceGroup *pPrevLine = NULL;
+		CInterfaceGroup *pPrevLine = nullptr;
 		for(uint i = 0; i < Mainlands.size(); i++)
 		{
 			vector< pair < string, string > > params;
@@ -2134,18 +2465,18 @@ public:
 				params.push_back(pair<string,string>("posref", "BL TL"));
 
 			CInterfaceGroup *pNewLine = CWidgetManager::getInstance()->getParser()->createGroupInstance("t_mainland", GROUP_LIST_MAINLAND, params);
-			if (pNewLine != NULL)
+			if (pNewLine != nullptr)
 			{
 				CViewBase *pVBon = pNewLine->getView("online");
 				CViewBase *pVBoff = pNewLine->getView("offline");
-				if ((pVBon != NULL) && (pVBoff != NULL))
+				if ((pVBon != nullptr) && (pVBoff != nullptr))
 				{
 					pVBon->setActive(Mainlands[i].Online);
 					pVBoff->setActive(!Mainlands[i].Online);
 				}
 
 				CViewText *pVT = dynamic_cast<CViewText*>(pNewLine->getView("name"));
-				if (pVT != NULL)
+				if (pVT != nullptr)
 				{
 					std::string str = Mainlands[i].Name.toUtf8() + " " + Mainlands[i].Description.toUtf8();
 					pVT->setTextLocalized(str, false);
@@ -2175,7 +2506,7 @@ public:
 			}
 
 			CCtrlButton *pCB = dynamic_cast<CCtrlButton*>(CWidgetManager::getInstance()->getElementFromId(GROUP_LIST_MAINLAND ":"+toString(Mainlands[defaultMainland].Id)+":but"));
-			if (pCB != NULL)
+			if (pCB != nullptr)
 			{
 				pCB->setPushed(true);
 				CAHManager::getInstance()->runActionHandler (pCB->getActionOnLeftClick(), pCB, pCB->getParamsOnLeftClick());
@@ -2192,7 +2523,7 @@ class CAHResetMainlandList : public IActionHandler
 {
 public:
 
-	virtual void execute (CCtrlBase * /* pCaller */, const string &/* Params */)
+	virtual void execute (CCtrlBase * /* pCaller */, const string &/* Params */) NL_OVERRIDE
 	{
 		//CInterfaceManager *pIM = CInterfaceManager::getInstance();
 		CInterfaceGroup *pList = dynamic_cast<CInterfaceGroup*>(CWidgetManager::getInstance()->getElementFromId(GROUP_LIST_MAINLAND));
@@ -2205,7 +2536,7 @@ REGISTER_ACTION_HANDLER (CAHResetMainlandList, "reset_mainland_list");
 // ***************************************************************************
 class CAHMainlandSelect : public IActionHandler
 {
-	virtual void execute (CCtrlBase *pCaller, const std::string &Params)
+	virtual void execute (CCtrlBase *pCaller, const std::string &Params) NL_OVERRIDE
 	{
 		//nlinfo("CAHMainlandSelect called");
 		struct CUnpush : public CInterfaceElementVisitor
@@ -2307,16 +2638,16 @@ public:
 	{
 		nlassert(List);
 		CInterfaceGroup *pNewLine = buildTemplate("t_keyset", toString(filename));
-		if (pNewLine != NULL)
+		if (pNewLine != nullptr)
 		{
 			CViewText *pVT = dynamic_cast<CViewText*>(pNewLine->getView("name"));
-			if (pVT != NULL)
+			if (pVT != nullptr)
 			{
 				pVT->setTextLocalized(name, false);
 			}
 
 			CCtrlBase *pBut = pNewLine->getCtrl("but");
-			if (pBut != NULL)
+			if (pBut != nullptr)
 			{
 				pBut->setDefaultContextHelp(tooltip);
 			}
@@ -2324,18 +2655,18 @@ public:
 		}
 	}
 
-	virtual void execute (CCtrlBase * /* pCaller */, const string &/* Params */)
+	virtual void execute (CCtrlBase * /* pCaller */, const string &/* Params */) NL_OVERRIDE
 	{
 		NewKeysCharNameWanted.clear();
 		NewKeysCharNameValidated.clear();
 		GameKeySet = "keys.xml";
 		RingEditorKeySet = "keys_r2ed.xml";
 		First = true;
-		PrevLine = NULL;
+		PrevLine = nullptr;
 		CInterfaceManager *pIM = CInterfaceManager::getInstance();
 
 		List = dynamic_cast<CInterfaceGroup *>(CWidgetManager::getInstance()->getElementFromId(GROUP_LIST_KEYSET));
-		if (List == NULL)
+		if (List == nullptr)
 		{
 			nlwarning("element " GROUP_LIST_KEYSET " not found probably bad outgame.xml");
 			return;
@@ -2402,12 +2733,22 @@ public:
 				}
 				else
 				{
-					// search matching utf-8 string name from character summaries
-					for (uint k = 0; k < CharacterSummaries.size(); ++k)
+					// The character of the account whose keys these are. Its file carries its home mainland
+					// (buildCharacterFileName); a character not selected since has its file of the old name, of its name
+					// alone, offered while it has none of the new name. The entry shows the name with the mainland, as two
+					// characters on two mainlands may have the same name (the name of a summary carries its mainland in
+					// parentheses, as at the character selection; one that has none gets it here).
+					for (uint k = 0; k < CharacterSummaries.size() && name.empty(); ++k)
 					{
-						if (it->first == buildPlayerNameForSaveFile(CharacterSummaries[k].Name.toUtf8()))
+						std::string summaryName = CharacterSummaries[k].Name.toUtf8();
+						if (summaryName.empty())
+							continue;
+						std::string newFileName = buildCharacterFileName(summaryName, CharacterSummaries[k].Mainland);
+						if (it->first == newFileName || (it->first == buildPlayerNameForSaveFile(summaryName) && !keySetFiles.count(newFileName)))
 						{
-							name = CharacterSummaries[k].Name.toUtf8();
+							name = summaryName;
+							if (summaryName.find('(') == std::string::npos)
+								name += " (" + getMainlandDisplayName(CharacterSummaries[k].Mainland) + ")";
 						}
 					}
 				}
@@ -2418,7 +2759,7 @@ public:
 						addSeparator();
 						separatorAdded = true;
 					}
-					addKeySet(it->first, it->first, CI18N::get(std::string("uiCP_KeysetImport") + (it->second & GameKeys ? "_Game" : "")
+					addKeySet(it->first, name, CI18N::get(std::string("uiCP_KeysetImport") + (it->second & GameKeys ? "_Game" : "")
 																						  + (it->second & EditorKeys ? "_Editor" : "")));
 				}
 			}
@@ -2439,7 +2780,7 @@ public:
 			if (gr)
 			{
 				CCtrlButton *pCB = dynamic_cast<CCtrlButton*>(gr->getCtrl("but"));
-				if (pCB != NULL)
+				if (pCB != nullptr)
 				{
 					pCB->setPushed(true);
 					CAHManager::getInstance()->runActionHandler (pCB->getActionOnLeftClick(), pCB, pCB->getParamsOnLeftClick());
@@ -2457,7 +2798,7 @@ class CAHResetKeysetList : public IActionHandler
 {
 public:
 
-	virtual void execute (CCtrlBase * /* pCaller */, const string &/* Params */)
+	virtual void execute (CCtrlBase * /* pCaller */, const string &/* Params */) NL_OVERRIDE
 	{
 		//CInterfaceManager *pIM = CInterfaceManager::getInstance();
 		CInterfaceGroup *pList = dynamic_cast<CInterfaceGroup*>(CWidgetManager::getInstance()->getElementFromId(GROUP_LIST_KEYSET));
@@ -2479,13 +2820,13 @@ class CAHResetKeysetSelect : public IActionHandler
 		return "";
 	}
 
-	virtual void execute(CCtrlBase *pCaller, const std::string &Params)
+	virtual void execute(CCtrlBase *pCaller, const std::string &Params) NL_OVERRIDE
 	{
 		// 'unpush' all groups but the caller
 		struct CUnpush : public CInterfaceElementVisitor
 		{
 			CCtrlBase *Ref;
-			virtual void visitCtrl(CCtrlBase *ctrl)
+			virtual void visitCtrl(CCtrlBase *ctrl) NL_OVERRIDE
 			{
 				if (ctrl == Ref) return;
 				CCtrlBaseButton *but = dynamic_cast<CCtrlBaseButton*>(ctrl);
@@ -2577,47 +2918,74 @@ static void setTextField(CInterfaceGroup* scenarioWnd, const std::string &uiName
 {
 	setTextField(scenarioWnd, uiName, text.toUtf8());
 }
-// helper function for "setScenarioInformation"
-static std::string fieldLookup(const vector< pair< string, string > > &values, const std::string &id)
+// helper function for "setScenarioInformation": the value of a field of the header, or 'missing' when the header has
+// no such field (a scenario without a header has none)
+static std::string fieldLookup(const vector< pair< string, string > > &values, const std::string &id, const std::string &missing = "--")
 {
 	for(uint i=0; i<values.size(); i++)
 	{
 		if (values[i].first == id) return values[i].second;
 	}
-	return "--";
+	return missing;
 }
+
+// The Rules of a header, "Mastered" or "Masterless" in every language (also from the words older clients wrote,
+// see CScenarioValidator::normalizeRules), in the language of this client. Another text as it is.
+static std::string rulesText(const std::string &rules)
+{
+	std::string word = R2::CScenarioValidator::normalizeRules(rules);
+	if (word == "Mastered")
+		return CI18N::get("uiR2EDstrict");
+	if (word == "Masterless")
+		return CI18N::get("uiR2EDliberal");
+	return rules;
+}
+
 //
 static void setScenarioInformation(CInterfaceGroup* scenarioWnd, const string scenarioName)
 {
 	vector< pair< string, string > > values;
-	if(R2::getEditor().isInitialized())
+	if (R2::getEditor().getMode() == R2::CEditor::EditionMode)
 	{
+		// the scenario the editor shows, with the changes made since it was loaded or started (the header the
+		// session keeps is the one of then): the header a save of it would write, as a test sends it
+		if (!R2::getEditor().getDMC().getEditionModule().makeCurrentScenarioHeader(values))
+			nlwarning("The header of the scenario of the editor could not be made: the window shows none");
+	}
+	else if (R2::getEditor().isInitialized())
+	{
+		// a test or an animation: the header of the scenario it runs
 		values = R2::getEditor().getDMC().getEditionModule().getScenarioHeader();
 	}
-	else
+	else if (!scenarioName.empty())
 	{
 		R2::CScenarioValidator sv;
 		std::string md5, signature;
-		sv.setScenarioToLoad(scenarioName, values, md5, signature, false);
+		// a header without Rules (or no header): those of the body, as the launch takes them (load_scenario)
+		if (sv.setScenarioToLoad(scenarioName, values, md5, signature, false) && fieldLookup(values, "Rules", "").empty())
+			values.push_back(std::make_pair(std::string("Rules"), sv.getRulesOfBody()));
 	}
+	// (without a name no file is chosen yet: the window of the Ring terminal has just been opened, and its
+	// fields get what a file without a header gives)
 	//
-	setTextField(scenarioWnd, "rules_value_text",			fieldLookup(values, "Rules"));
-	uint levelRange = 0;
+	setTextField(scenarioWnd, "rules_value_text",			rulesText(fieldLookup(values, "Rules")));
+	// the level the session is listed with: the one the launch sends (the "load_scenario" handler) and the
+	// scenario service makes from the same header when the scenario starts
 	uint32 nLevel;
 	fromString(fieldLookup(values, "Level"), nLevel);
-	switch(nLevel)
-	{
-		case 20:  levelRange = 0; break;
-		case 50:  levelRange = 1; break;
-		case 100: levelRange = 2; break;
-		case 150: levelRange = 3; break;
-		case 200: levelRange = 4; break;
-		case 250: levelRange = 5; break;
-	}
-	setTextField(scenarioWnd, "level_value_text",			CI18N::get("uiRAP_Level" + toString(levelRange)));
-	setTextField(scenarioWnd, "language_value_text",		CI18N::get("uiR2ED" + fieldLookup(values, "Language")));
-	setTextField(scenarioWnd, "type_value_text",			CI18N::get("uiR2ED" + fieldLookup(values, "Type")));
-	setTextField(scenarioWnd, "edit_small_description",		fieldLookup(values, "ShortDescription"));
+	R2::TSessionLevel sessionLevel;
+	sessionLevel.fromCharacterLevel(nLevel);
+	setTextField(scenarioWnd, "level_value_text",			CI18N::get("uiRAP_Level" + toString(sessionLevel.asIndex())));
+	// a session of a header without a language is listed in English (the "load_scenario" handler), and one without a
+	// type as other (the default orientation of the ring database)
+	std::string language = fieldLookup(values, "Language", "");
+	if (language.empty()) language = "en";
+	std::string type = fieldLookup(values, "Type", "");
+	if (type.empty()) type = "so_other";
+	setTextField(scenarioWnd, "language_value_text",		CI18N::get("uiR2ED" + language));
+	setTextField(scenarioWnd, "type_value_text",			CI18N::get("uiR2ED" + type));
+	// the text of this box becomes the description of the session, so no placeholder goes in it
+	setTextField(scenarioWnd, "edit_small_description",		fieldLookup(values, "ShortDescription", ""));
 	if(R2::getEditor().isInitialized())
 	{
 		setTextField(scenarioWnd, "scenario_value_text",		"'" + fieldLookup(values, "Title") + "'");
@@ -2656,7 +3024,7 @@ inline void setToggleButton(CInterfaceGroup* scenarioWnd, const string & buttonN
 
 class CAHScenarioControl : public IActionHandler
 {
-	virtual void execute (CCtrlBase * /* pCaller */, const string &/* Params */)
+	virtual void execute (CCtrlBase * /* pCaller */, const string &/* Params */) NL_OVERRIDE
 	{
 		nlinfo("CAHScenarioControl called");
 
@@ -2775,7 +3143,9 @@ class CAHScenarioControl : public IActionHandler
 			CSessionBrowserImpl & sessionBrowser = CSessionBrowserImpl::getInstance();
 			sessionBrowser.getSessionInfo(sessionBrowser.getCharId(), R2::getEditor().getDMC().getEditionModule().getCurrentAdventureId());
 
-			if(sessionBrowser.waitOneMessage(sessionBrowser.getMessageName("on_sessionInfoResult")))
+			// (an answer for session 0 has no info: the session is unknown, or not open to the character)
+			if (sessionBrowser.waitOneMessage(sessionBrowser.getMessageName("on_sessionInfoResult"))
+			    && sessionBrowser._LastSessionInfoSessionId.asInt() != 0)
 			{
 				TRaceFilter & raceFilter = sessionBrowser._LastRaceFilter;
 				setToggleButton(scenarioWnd, "fyros", raceFilter.checkEnumValue(TRaceFilterEnum::rf_fyros));
@@ -2836,7 +3206,11 @@ class CAHScenarioControl : public IActionHandler
 			}
 			else
 			{
-				nlwarning("getSessionInfo callback return false");
+				// the buttons would show the filters of no session, and an update would send them: the window closes
+				nlwarning("getSessionInfo callback return false, or no info for session %u", R2::getEditor().getDMC().getEditionModule().getCurrentAdventureId().asInt());
+				pIM->messageBoxWithHelp(CI18N::get("uiRingUpdateScenarioFiltersError"));
+				scenarioWnd->setActive(false);
+				return;
 			}
 		}
 		else
@@ -2867,7 +3241,7 @@ REGISTER_ACTION_HANDLER (CAHScenarioControl, "init_scenario_control");
 // ***************************************************************************
 class CAHScenarioInformation : public IActionHandler
 {
-	virtual void execute (CCtrlBase * /* pCaller */, const string &Params)
+	virtual void execute (CCtrlBase * /* pCaller */, const string &Params) NL_OVERRIDE
 	{
 		nlinfo("CAHScenarioDescription called");
 
@@ -2911,7 +3285,7 @@ REGISTER_ACTION_HANDLER (CAHScenarioInformation, "scenario_information");
 // ***************************************************************************
 class CAHHideCharsFilters : public IActionHandler
 {
-	virtual void execute (CCtrlBase * /* pCaller */, const string &/* Params */)
+	virtual void execute (CCtrlBase * /* pCaller */, const string &/* Params */) NL_OVERRIDE
 	{
 		nlinfo("CAHHideCharsFilters called");
 
@@ -2958,7 +3332,7 @@ REGISTER_ACTION_HANDLER (CAHHideCharsFilters, "hide_chars_filters");
 // ***************************************************************************
 class CAHLoadScenario : public IActionHandler
 {
-	virtual void execute (CCtrlBase *pCaller, const string &/* Params */)
+	virtual void execute (CCtrlBase *pCaller, const string &/* Params */) NL_OVERRIDE
 	{
 		nlinfo("CAHLoadScenario called");
 
@@ -2966,7 +3340,7 @@ class CAHLoadScenario : public IActionHandler
 		CInterfaceGroup* scenarioWnd = dynamic_cast<CInterfaceGroup*>(CWidgetManager::getInstance()->getElementFromId("ui:interface:r2ed_scenario_control"));
 		if(!scenarioWnd) return;
 
-		CInterfaceElement *result = NULL;
+		CInterfaceElement *result = nullptr;
 
 		// load scenario
 		if(!R2::getEditor().isInitialized())
@@ -3134,7 +3508,17 @@ class CAHLoadScenario : public IActionHandler
 		bool launchScenarioFromRingAccessPoint = false;
 
 		vector< pair< string, string > > values;
-		if(R2::getEditor().isInitialized())
+		if (R2::getEditor().getMode() == R2::CEditor::EditionMode)
+		{
+			// the session is listed with the scenario the editor shows, as it is now (see setScenarioInformation)
+			if (!R2::getEditor().getDMC().getEditionModule().makeCurrentScenarioHeader(values))
+			{
+				nlwarning("The header of the scenario of the editor could not be made: no session is scheduled");
+				pIM->messageBoxWithHelp(CI18N::get("uiRingLaunchScenarioError"));
+				return;
+			}
+		}
+		else if (R2::getEditor().isInitialized())
 		{
 			values = R2::getEditor().getDMC().getEditionModule().getScenarioHeader();
 		}
@@ -3142,7 +3526,11 @@ class CAHLoadScenario : public IActionHandler
 		{
 			R2::CScenarioValidator sv;
 			std::string md5, signature;
-			sv.setScenarioToLoad(ScenarioFileName, values, md5, signature, false);
+			// A header without Rules (or no header, as for the files of the first editors): those of the body. The
+			// scenario service takes the header of the start, which r2.Version.save makes from the body as well.
+			// (setScenarioToLoad gives a Rules that is there as "Mastered" or "Masterless", never empty.)
+			if (sv.setScenarioToLoad(ScenarioFileName, values, md5, signature, false) && fieldLookup(values, "Rules", "").empty())
+				values.push_back(std::make_pair(std::string("Rules"), sv.getRulesOfBody()));
 			launchScenarioFromRingAccessPoint = true;
 		}
 
@@ -3169,17 +3557,31 @@ class CAHLoadScenario : public IActionHandler
 			else if(pair.first == "TrialAllowed")	trialAllowed = pair.second;
 		}
 
-		uint nLevel;
+		// The level of the session, made from the level of the header as the scenario service makes it when the
+		// scenario starts: a header whose level is none of those the editor writes still gives a session level.
+		uint32 nLevel;
 		fromString(level, nLevel);
-		R2::TSessionLevel sessionLevel = R2::TSessionLevel::TValues(nLevel/50 + 1);
+		R2::TSessionLevel sessionLevel;
+		sessionLevel.fromCharacterLevel(nLevel);
 
 		// ---- fix for old scenarii
+		// They name the language (the former ScenarioLanguages were French, Deutsch, English and Other). A scenario
+		// of today has one of the codes of ScenarioLanguages (fr, de, en, es, ru, ja, other_lang), which is sent as it
+		// is, and a header without a language has the default of the Scenario class, en. Any other value is sent as
+		// other_lang: the session manager takes a language code only (letters, digits, '_' and '-', 11 at most).
 		if (lang == "French")
 			lang = "fr";
 		else if (lang == "German" || lang == "Deutsch")
 			lang = "de";
-		else //if (lang == "English")
+		else if (lang == "English" || lang.empty())
 			lang = "en";
+		else if (lang == "Other")
+			lang = "other_lang";
+		else if (std::find(ClientCfg.ScenarioLanguages.begin(), ClientCfg.ScenarioLanguages.end(), lang) == ClientCfg.ScenarioLanguages.end())
+		{
+			nlwarning("The language '%s' of the scenario is not one of ScenarioLanguages, the session is listed as other_lang", NLMISC::textForLog(lang).c_str());
+			lang = "other_lang";
+		}
 
 		if (nlstricmp(scenarioType, "Roleplay") == 0 || nlstricmp(scenarioType, "Role play") == 0)
 			scenarioType = "so_story_telling";
@@ -3187,19 +3589,12 @@ class CAHLoadScenario : public IActionHandler
 			scenarioType = "so_hack_slash";
 		// --------------------------
 
-		TRuleType ruleType(TRuleType::rt_strict);
-		if(rules==CI18N::get("uiR2EDliberal"))
-			ruleType = TRuleType(TRuleType::rt_liberal);
-		else if(rules == CI18N::get("uiR2EDstrict"))
+		// "Mastered" or "Masterless" whatever the language of the client that saved the file (a header the server
+		// sent may come from an older client). Only "Mastered" is mastered: an empty or other text is masterless,
+		// as the scenario service records the session (TRunningScenarioInfo::setDMLess) and as the editor shows it
+		TRuleType ruleType(TRuleType::rt_liberal);
+		if (R2::CScenarioValidator::normalizeRules(rules) == "Mastered")
 			ruleType = TRuleType(TRuleType::rt_strict);
-		volatile static bool override = false;
-		if (override)
-		{
-			if(rules== "Masterless")
-				ruleType = TRuleType(TRuleType::rt_liberal);
-			else if(rules == "Mastered")
-				ruleType = TRuleType(TRuleType::rt_strict);
-		}
 
 		TRaceFilter raceFilter;
 		if(races["fyros"])
@@ -3253,7 +3648,7 @@ class CAHLoadScenario : public IActionHandler
 			if (FreeTrial && noob && (nevraxScenario != "1" || trialAllowed != "1"))
 			{
 				CViewText* pVT = dynamic_cast<CViewText*>(CWidgetManager::getInstance()->getElementFromId("ui:interface:warning_free_trial:text"));
-				if (pVT != NULL)
+				if (pVT != nullptr)
 					pVT->setTextLocalized("uiRingWarningFreeTrial", true);
 				CAHManager::getInstance()->runActionHandler("enter_modal", pCaller, "group=ui:interface:warning_free_trial");
 
@@ -3270,7 +3665,10 @@ class CAHLoadScenario : public IActionHandler
 				sessionBrowser.hibernateEditSession(charId);
 				if(!sessionBrowser.waitOneMessage(sessionBrowser.getMessageName("on_invokeResult")))
 				{
+					// without an answer the edit session may still be open: no animation session is scheduled
 					nlwarning("hibernateEditSession callback return false");
+					pIM->messageBoxWithHelp(CI18N::get("uiRingLaunchScenarioError"));
+					return;
 				}
 
 			}
@@ -3315,33 +3713,38 @@ class CAHLoadScenario : public IActionHandler
 							sessionBrowser._LastScheduleSessionCharId,
 							sessionStatus.toString());
 
+						// (a join that is refused has told the player why: the launch itself did not fail)
+						bool joinGranted = false;
 						if(sessionBrowser.waitOneMessage(sessionBrowser.getMessageName("on_invokeResult")))
 						{
 							// request session
-							FarTP.requestFarTPToSession(sessionBrowser._LastScheduleSessionId, PlayerSelectedSlot, CFarTP::JoinSession,
+							joinGranted = FarTP.requestFarTPToSession(sessionBrowser._LastScheduleSessionId, PlayerSelectedSlot, CFarTP::JoinSession,
 								!R2::getEditor().isInitialized());
+
+							if (sessionBrowser._LastInvokeResult != 0)
+							{
+								nlwarning("inviteCharacter callback use error values %d", sessionBrowser._LastInvokeResult);
+							}
+
+							if(sessionBrowser._LastInvokeResult == 14)
+							{
+								CViewText* pVT = dynamic_cast<CViewText*>(CWidgetManager::getInstance()->getElementFromId("ui:interface:warning_free_trial:text"));
+								if (pVT != nullptr)
+									pVT->setTextLocalized("uiRingWarningFreeTrial", true);
+								CAHManager::getInstance()->runActionHandler("enter_modal", pCaller, "group=ui:interface:warning_free_trial");
+							}
 						}
 						else
 						{
+							// _LastInvokeResult is that of an earlier request
 							nlwarning("inviteCharacter callback return false");
-						}
-
-						if (sessionBrowser._LastInvokeResult != 0)
-						{
-							nlwarning("inviteCharacter callback use error values %d", sessionBrowser._LastInvokeResult);
-						}
-
-						if(sessionBrowser._LastInvokeResult == 14)
-						{
-							CViewText* pVT = dynamic_cast<CViewText*>(CWidgetManager::getInstance()->getElementFromId("ui:interface:warning_free_trial:text"));
-							if (pVT != NULL)
-								pVT->setTextLocalized("uiRingWarningFreeTrial", true);
-							CAHManager::getInstance()->runActionHandler("enter_modal", pCaller, "group=ui:interface:warning_free_trial");
+							launchSuccess = false;
 						}
 
 
-						// invite team
-						if(inviteTeam)
+						// invite team, into the session the player enters: the session manager invites into the
+						// session the character is in, which is the new one once the join is granted
+						if(inviteTeam && launchSuccess && joinGranted)
 						{
 							for (uint i = 0 ; i < 8 ; ++i)
 							{
@@ -3353,20 +3756,18 @@ class CAHLoadScenario : public IActionHandler
 									if (pSMC->getString(val,res))
 									{
 										string charName = CEntityCL::removeTitleAndShardFromName(res);
-										sessionBrowser.inviteCharacterByName(sessionBrowser._LastScheduleSessionCharId, charName);
-
-										if(!sessionBrowser.waitOneMessage(sessionBrowser.getMessageName("on_invokeResult")))
+										// The player is told a refusal, with its reason, and a missing answer. The
+										// scenario of the session has not started yet (it starts once this client is
+										// in the session): the session manager takes the invitation all the same,
+										// except that of a free trial player, whose rules it cannot check before.
+										CSessionBrowserImpl::TInviteResult invited = sessionBrowser.inviteCharacterByNameAndTellRefusal(charName, pCaller);
+										if (invited == CSessionBrowserImpl::InviteNoAnswer)
 										{
-											nlwarning("inviteCharacterByName callback return false");
+											// the next ones would wait as long: the team members are not invited
+											break;
 										}
-
-										if(sessionBrowser._LastInvokeResult == 14)
-										{
-											CViewText* pVT = dynamic_cast<CViewText*>(CWidgetManager::getInstance()->getElementFromId("ui:interface:warning_free_trial:text"));
-											if (pVT != NULL)
-												pVT->setTextLocalized("uiRingWarningInviteFreeTrial", true);
-											CAHManager::getInstance()->runActionHandler("enter_modal", pCaller, "group=ui:interface:warning_free_trial");
-										}
+										if (invited == CSessionBrowserImpl::InviteGranted)
+											sessionBrowser.tellCharacterInvited(charName, true);
 									}
 								}
 							}
@@ -3404,8 +3805,9 @@ class CAHLoadScenario : public IActionHandler
 		}
 		else
 		{
-			// update session
-			sessionBrowser.updateSessionInfo(charId, sessionBrowser._LastScheduleSessionId, title, 0, description, sessionLevel,
+			// update the session the DM is in (the one init_scenario_control read the filters of), which this process
+			// did not necessarily schedule
+			sessionBrowser.updateSessionInfo(charId, R2::getEditor().getDMC().getEditionModule().getCurrentAdventureId(), title, 0, description, sessionLevel,
 				/*TAccessType::at_public, */TEstimatedDuration::et_medium, 0, raceFilter, religionFilter,
 				guildFilter, shardFilter, levelFilter, !globalAccess, autoInvite, lang, RSMGR::TSessionOrientation(scenarioType));
 
@@ -3427,7 +3829,7 @@ REGISTER_ACTION_HANDLER (CAHLoadScenario, "load_scenario");
 // ***************************************************************************
 class CAHOpenRingSessions : public IActionHandler
 {
-	virtual void execute (CCtrlBase * /* pCaller */, const string &/* Params */)
+	virtual void execute (CCtrlBase * /* pCaller */, const string &/* Params */) NL_OVERRIDE
 	{
 		if(!R2::getEditor().isInitialized())
 		{
@@ -3443,7 +3845,7 @@ REGISTER_ACTION_HANDLER (CAHOpenRingSessions, "open_ring_sessions");
 // ***************************************************************************
 class CAHInitImportCharacter : public IActionHandler
 {
-	virtual void execute (CCtrlBase * /* pCaller */, const string &/* Params */)
+	virtual void execute (CCtrlBase * /* pCaller */, const string &/* Params */) NL_OVERRIDE
 	{
 		CInterfaceGroup *list = dynamic_cast<CInterfaceGroup*>(CWidgetManager::getInstance()->getElementFromId(GROUP_LIST_CHARACTER));
 		if (!list)
@@ -3457,7 +3859,7 @@ class CAHInitImportCharacter : public IActionHandler
 		CPath::getPathContent("save/", false, false, true, savedCharacters);
 
 		CInterfaceGroup *newLine;
-		CInterfaceGroup *prevLine = NULL;
+		CInterfaceGroup *prevLine = nullptr;
 
 		for (uint i = 0; i < savedCharacters.size(); ++i)
 		{
@@ -3510,7 +3912,7 @@ REGISTER_ACTION_HANDLER( CAHInitImportCharacter, "import_char_init" );
 // ***************************************************************************
 class CAHResetImportCharacter : public IActionHandler
 {
-	virtual void execute (CCtrlBase * /* pCaller */, const string &/* Params */)
+	virtual void execute (CCtrlBase * /* pCaller */, const string &/* Params */) NL_OVERRIDE
 	{
 		CInterfaceGroup *list = dynamic_cast<CInterfaceGroup*>(CWidgetManager::getInstance()->getElementFromId(GROUP_LIST_CHARACTER));
 		if (list)
@@ -3525,12 +3927,12 @@ REGISTER_ACTION_HANDLER( CAHResetImportCharacter, "import_char_reset" );
 // ***************************************************************************
 class CAHSelectImportCharacter : public IActionHandler
 {
-	virtual void execute (CCtrlBase *pCaller, const std::string &Params)
+	virtual void execute (CCtrlBase *pCaller, const std::string &Params) NL_OVERRIDE
 	{
 		struct CUnpush : public CInterfaceElementVisitor
 		{
 			CCtrlBase *Ref;
-			virtual void visitCtrl(CCtrlBase *ctrl)
+			virtual void visitCtrl(CCtrlBase *ctrl) NL_OVERRIDE
 			{
 				if (ctrl == Ref) return;
 				CCtrlBaseButton *but = dynamic_cast<CCtrlBaseButton*>(ctrl);
@@ -3583,7 +3985,7 @@ REGISTER_ACTION_HANDLER( CAHSelectImportCharacter, "import_char_select" );
 // ***************************************************************************
 class CAHImportCharacter : public IActionHandler
 {
-	virtual void execute (CCtrlBase * /* pCaller */, const string &/* Params */)
+	virtual void execute (CCtrlBase * /* pCaller */, const string &/* Params */) NL_OVERRIDE
 	{
 		if (ImportCharacter.empty())
 			return;
@@ -3609,7 +4011,7 @@ class CAHImportCharacter : public IActionHandler
 			}
 			catch (const EStream &e)
 			{
-				nlwarning(e.what());
+				nlwarning("%s", e.what());
 			}
 			fd.close();
 		}
@@ -3620,7 +4022,7 @@ class CAHImportCharacter : public IActionHandler
 		if (!success)
 			CLuaManager::getInstance().executeLuaScript("outgame:procCharselNotifaction(2)");
 		else
-			CAHManager::getInstance()->runActionHandler("proc", NULL, "proc_charsel_create_new");
+			CAHManager::getInstance()->runActionHandler("proc", nullptr, "proc_charsel_create_new");
 	}
 };
 REGISTER_ACTION_HANDLER( CAHImportCharacter, "import_char" );
@@ -3628,7 +4030,7 @@ REGISTER_ACTION_HANDLER( CAHImportCharacter, "import_char" );
 // ***************************************************************************
 class CAHExportCharacter : public IActionHandler
 {
-	virtual void execute (CCtrlBase * /* pCaller */, const std::string &Params)
+	virtual void execute (CCtrlBase * /* pCaller */, const std::string &Params) NL_OVERRIDE
 	{
 		if (Params.empty())
 			return;
@@ -3657,14 +4059,16 @@ class CAHExportCharacter : public IActionHandler
 			{
 				fd.serial(CS);
 				fd.flush();
+				// the temporary file takes the place of the file here, and only when all of it is written:
+				// after a failed write fd is not closed, its destructor deletes the temporary file
+				fd.close();
 				// validate
 				success = true;
 			}
 			catch (const EStream &e)
 			{
-				nlwarning(e.what());
+				nlwarning("%s", e.what());
 			}
-			fd.close();
 		}
 		else
 			nlwarning("Failed to open file: save/character_%s.save", name.c_str());

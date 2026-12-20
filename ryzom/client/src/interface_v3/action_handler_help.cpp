@@ -130,6 +130,38 @@ std::vector<CInterfaceHelp::CInfoWindow>	CInterfaceHelp::_InfoWindows;
 bool										CInterfaceHelp::_InfoWindowInit= false;
 CInterfaceHelp::CFittedWeaponWeightObserver CInterfaceHelp::_FittedWeaponWeightObserver;
 
+// ***************************************************************************
+/** A raw material shows nothing of the item info but a custom text, and only an item of its own can carry one: the
+ *	info is asked for the slots of the inventories that hold such items. Not for the list of a merchant: the goods of
+ *	the NPC itself come from the sheet, and the server builds an item for each info request on them. A raw material a
+ *	player resells there is an item of its own, and its text is not shown in that list. Nor for a sheet outside of
+ *	the inventories (a craft requirement, a mission reward), which has no slot to ask for.
+ */
+static bool isItemInfoAskedForRawMaterial(uint itemSlotId)
+{
+	nlctassert(MAX_INVENTORY_ANIMAL == 7);
+	switch (itemSlotId >> CItemInfos::SlotIdIndexBitSize)
+	{
+	case INVENTORIES::bag:
+	case INVENTORIES::pet_animal1:
+	case INVENTORIES::pet_animal2:
+	case INVENTORIES::pet_animal3:
+	case INVENTORIES::pet_animal4:
+	case INVENTORIES::pet_animal5:
+	case INVENTORIES::pet_animal6:
+	case INVENTORIES::pet_animal7:
+	case INVENTORIES::temporary:
+	case INVENTORIES::exchange:
+	case INVENTORIES::exchange_proposition:
+	case INVENTORIES::reward_sharing:
+	case INVENTORIES::guild:
+	case INVENTORIES::player_room:
+		return true;
+	default:
+		return false;
+	}
+}
+
 
 // ***************************************************************************
 void	CInterfaceHelp::CInfoWindow::infoReceived()
@@ -212,6 +244,9 @@ void	CInterfaceHelp::release()
 		_InfoWindowInit = false;
 		_InfoWindows.clear();
 	}
+	// it indexes _InfoWindows: updateWindowSPhraseTexts, which the next interface's hand and armor links call, would read the
+	// windows of the released interface before initWindows refills the list
+	_ActiveWindows.clear();
 	LinkedPhraseByHelpControl.clear();
 	CHAT_SHARE::releasePreviewSheets();
 	CInterfaceManager	*pIM= CInterfaceManager::getInstance();
@@ -293,7 +328,7 @@ CInterfaceGroup	*CInterfaceHelp::activateNextWindow(CDBCtrlSheet *elt, sint forc
 				{
 					// then don't neet to open a new window, but make the older top.
 					CWidgetManager::getInstance()->setTopWindow(group);
-					return NULL;
+					return nullptr;
 				}
 			}
 		}
@@ -344,7 +379,7 @@ CInterfaceGroup	*CInterfaceHelp::activateNextWindow(CDBCtrlSheet *elt, sint forc
 			}
 			// Fail?
 			if( newIndexWindow==-1 )
-				return NULL;
+				return nullptr;
 			// success to take a "keep" one?
 			if(newIndexWindowKeep!=-1)
 				newIndexWindow= newIndexWindowKeep;
@@ -365,7 +400,7 @@ CInterfaceGroup	*CInterfaceHelp::activateNextWindow(CDBCtrlSheet *elt, sint forc
 					}
 				}
 				if (replacement == _ActiveWindows.end())
-					return NULL;
+					return nullptr;
 			}
 			newIndexWindow = *replacement;
 			_ActiveWindows.erase(replacement);
@@ -401,9 +436,9 @@ CInterfaceGroup	*CInterfaceHelp::activateNextWindow(CDBCtrlSheet *elt, sint forc
 			_InfoWindows[newIndexWindow].ItemSheet= elt->getSheetId();
 			_InfoWindows[newIndexWindow].ItemSlotId= getInventory().getItemSlotId(elt);
 
-			// Add the waiter only if really needed (not for raw materials)
+			// Add the waiter only if really needed (for a raw material: only in the inventories that hold items of their own)
 			const CItemSheet	*itemSheet= elt->asItemSheet();
-			if(itemSheet && itemSheet->Family != ITEMFAMILY::RAW_MATERIAL )
+			if (itemSheet && (itemSheet->Family != ITEMFAMILY::RAW_MATERIAL || isItemInfoAskedForRawMaterial(_InfoWindows[newIndexWindow].ItemSlotId)))
 				getInventory().addItemInfoWaiter(&_InfoWindows[newIndexWindow]);
 		}
 		else if ( elt->getType() == CCtrlSheetInfo::SheetType_Mission )
@@ -642,7 +677,7 @@ void			CInterfaceHelp::updateWindowSPhraseTexts()
  */
 class CHandlerCloseHelp : public IActionHandler
 {
-	void execute (CCtrlBase *pCaller, const string &sParams)
+	void execute (CCtrlBase *pCaller, const string &sParams) NL_OVERRIDE
 	{
 		CInterfaceHelp::closeAll();
 	}
@@ -655,10 +690,10 @@ REGISTER_ACTION_HANDLER( CHandlerCloseHelp, "close_help");
  */
 class CHandlerOpenItemHelp : public IActionHandler
 {
-	void execute (CCtrlBase *pCaller, const string &sParams)
+	void execute (CCtrlBase *pCaller, const string &sParams) NL_OVERRIDE
 	{
 		CDBCtrlSheet *cs = dynamic_cast<CDBCtrlSheet*>(pCaller);
-		if (cs != NULL && cs->getSheetId()!=0 )
+		if (cs != nullptr && cs->getSheetId()!=0 )
 		{
 			// get the forceKeep param (for Building info)
 			sint	forceKeepWindow= -1;
@@ -701,10 +736,10 @@ REGISTER_ACTION_HANDLER( CHandlerOpenItemHelp, "open_item_help");
  */
 class CHandlerOpenPactHelp : public IActionHandler
 {
-	void execute (CCtrlBase *pCaller, const string &sParams)
+	void execute (CCtrlBase *pCaller, const string &sParams) NL_OVERRIDE
 	{
 		CDBCtrlSheet *cs = dynamic_cast<CDBCtrlSheet*>(pCaller);
-		if (cs != NULL && cs->getSheetId()!=0 )
+		if (cs != nullptr && cs->getSheetId()!=0 )
 		{
 			CInterfaceGroup	*group = CInterfaceHelp::activateNextWindow(cs);
 			if (!group) return;
@@ -725,7 +760,7 @@ REGISTER_ACTION_HANDLER( CHandlerOpenPactHelp, "open_pact_help");
  */
 class CHandlerOpenTitleHelp : public IActionHandler
 {
-	void execute (CCtrlBase *pCaller, const string &sParams)
+	void execute (CCtrlBase *pCaller, const string &sParams) NL_OVERRIDE
 	{
 		// display web profile if necessary
 		if (getParam(sParams, "from") == "contact")
@@ -796,16 +831,6 @@ class CHandlerOpenTitleHelp : public IActionHandler
 				return;
 			}
 		}
-
-		CInterfaceGroup	*group = CInterfaceHelp::activateNextWindow(NULL);
-		if (!group) return;
-
-		// prepare the help window
-		CSheetHelpSetup setup;
-		setup.setupDefaultIDs();
-		setup.HelpWindow = group;
-		setup.DestSheet = dynamic_cast<CDBCtrlSheet*>(group->getElement(group->getId()+":content:ctrl_slot"));
-
 		// Get name and title
 		// ------------------
 		string name;
@@ -816,7 +841,7 @@ class CHandlerOpenTitleHelp : public IActionHandler
 		{
 			// Require info on the target
 			CEntityCL *selection = EntitiesMngr.entity(UserEntity->selection());
-			if (selection == NULL) return;
+			if (selection == nullptr) return;
 			name = CEntityCL::removeTitleAndShardFromName(selection->getEntityName());
 			title = selection->getTitle();
 			reservedTitle = selection->hasReservedTitle();
@@ -828,16 +853,30 @@ class CHandlerOpenTitleHelp : public IActionHandler
 			title = UserEntity->getTitle();
 			reservedTitle = UserEntity->hasReservedTitle();
 		}
-		else return;
+		else
+		{
+			nlwarning("open_title_help: from=%s is not supported", sFrom.c_str());
+			return;
+		}
 
 		// Get Title info (bricks and skills needed)
 		// -----------------------------------------
 		CUnblockTitlesSheet *pUTS = dynamic_cast<CUnblockTitlesSheet*>(SheetMngr.get(CSheetId("unblock.titles")));
-		if (pUTS == NULL)
+		if (pUTS == nullptr)
 		{
 			nlwarning("cant find unblock.titles");
 			return;
 		}
+
+		// open the help window only now that there is something to show in it
+		CInterfaceGroup *group = CInterfaceHelp::activateNextWindow(nullptr);
+		if (!group) return;
+
+		// prepare the help window
+		CSheetHelpSetup setup;
+		setup.setupDefaultIDs();
+		setup.HelpWindow = group;
+		setup.DestSheet = dynamic_cast<CDBCtrlSheet *>(group->getElement(group->getId() + ":content:ctrl_slot"));
 
 		// get title id number from the title id
 		uint titleIDnb;
@@ -849,7 +888,7 @@ class CHandlerOpenTitleHelp : public IActionHandler
 		}
 
 		// Retrieve all infos about the title
-		const CUnblockTitlesSheet::STitleUnblock *pTU = NULL;
+		const CUnblockTitlesSheet::STitleUnblock *pTU = nullptr;
 		if (titleIDnb != CHARACTER_TITLE::NB_CHARACTER_TITLE)
 			pTU = &pUTS->TitlesUnblock[titleIDnb];
 
@@ -871,10 +910,10 @@ class CHandlerOpenTitleHelp : public IActionHandler
 
 		// Display all skills needed to obtain this title
 		string sSkillsNeeded;
-		if (!title.empty() && pTU == NULL)
+		if (!title.empty() && pTU == nullptr)
 			sSkillsNeeded = CI18N::get("uiTitleCantObtain");
 
-		if (pTU != NULL)
+		if (pTU != nullptr)
 		{
 			sSkillsNeeded = CI18N::get("uiTitleSkillHeader");
 			if (pTU->SkillsNeeded.empty() || reservedTitle)
@@ -915,7 +954,7 @@ class CHandlerOpenTitleHelp : public IActionHandler
 
 		// Display all bricks needed to obtain this title
 		string sBricksNeeded;
-		if (pTU != NULL)
+		if (pTU != nullptr)
 		{
 			sBricksNeeded = CI18N::get("uiTitleBrickHeader");
 			if (pTU->BricksNeeded.empty() || reservedTitle)
@@ -953,10 +992,10 @@ REGISTER_ACTION_HANDLER( CHandlerOpenTitleHelp, "open_title_help");
  */
 class CHandlerOpenSkillToTradeHelp : public IActionHandler
 {
-	void execute (CCtrlBase *pCaller, const string &sParams)
+	void execute (CCtrlBase *pCaller, const string &sParams) NL_OVERRIDE
 	{
 		CDBCtrlSheet *cs = dynamic_cast<CDBCtrlSheet*>(pCaller);
-		if (cs != NULL)
+		if (cs != nullptr)
 		{
 			CInterfaceGroup	*group = CInterfaceHelp::activateNextWindow(cs);
 			if (!group) return;
@@ -976,7 +1015,7 @@ REGISTER_ACTION_HANDLER( CHandlerOpenSkillToTradeHelp, "open_skill_to_trade_help
  */
 class CHandlerOpenHelpAuto : public IActionHandler
 {
-	void execute (CCtrlBase *pCaller, const string &sParams)
+	void execute (CCtrlBase *pCaller, const string &sParams) NL_OVERRIDE
 	{
 		CDBCtrlSheet *cs = dynamic_cast<CDBCtrlSheet*>(pCaller);
 		if (!cs)
@@ -1006,7 +1045,7 @@ REGISTER_ACTION_HANDLER( CHandlerOpenHelpAuto, "open_help_auto");
  */
 class CHandlerBrowse : public IActionHandler
 {
-	void execute (CCtrlBase *pCaller, const string &sParams)
+	void execute (CCtrlBase *pCaller, const string &sParams) NL_OVERRIDE
 	{
 		string container = getParam (sParams, "name");
 		CInterfaceElement *element = CWidgetManager::getInstance()->getElementFromId(container);
@@ -1125,11 +1164,24 @@ class CHandlerBrowse : public IActionHandler
 					if(localizePage)
 						strFindReplace(urls, "_wk.", string("_")+ClientCfg.getHtmlLanguageCode()+"." );
 
+					// A link of a page (its <a>, an image or a text button) is a control inside the CGroupHTML that
+					// shows the page: the navigation has the trust that page was rendered with, so a page that is not
+					// trusted cannot open a trusted url with the player's credentials. Other callers are the user's
+					// navigation: the address bar, bookmarks, the buttons and links of the interface, and the "ah:"
+					// links above, run with the CGroupHTML itself as caller (a page that is not trusted has no "ah:"
+					// link but the form submit of its <button>, which submitForm gives the trust of the page).
+					const CGroupHTML *linkPage = nullptr;
+					for (const CInterfaceGroup *parent = pCaller ? pCaller->getParent() : nullptr; parent && !linkPage; parent = parent->getParent())
+						linkPage = dynamic_cast<const CGroupHTML *>(parent);
+
 					// Browse the url
-					groupHtml->browse(urls.c_str());
+					if (linkPage)
+						groupHtml->browseFromPage(urls.c_str(), linkPage->isPageTrusted());
+					else
+						groupHtml->browse(urls.c_str());
 					// Set top of the page
 					CCtrlScroll *pScroll = groupHtml->getScrollBar();
-					if (pScroll != NULL)
+					if (pScroll != nullptr)
 						pScroll->moveTrackY(10000);
 				}
 			}
@@ -1144,7 +1196,7 @@ REGISTER_ACTION_HANDLER( CHandlerBrowse, "browse");
 class CHandlerBrowseUndo : public IActionHandler
 {
 public:
-	void execute (CCtrlBase *pCaller, const string &sParams)
+	void execute (CCtrlBase *pCaller, const string &sParams) NL_OVERRIDE
 	{
 		CInterfaceManager	*pIM= CInterfaceManager::getInstance();
 		string container = getParam (sParams, "name");
@@ -1163,7 +1215,7 @@ REGISTER_ACTION_HANDLER( CHandlerBrowseUndo, "browse_undo");
 class CHandlerBrowseRedo : public IActionHandler
 {
 public:
-	void execute (CCtrlBase *pCaller, const string &sParams)
+	void execute (CCtrlBase *pCaller, const string &sParams) NL_OVERRIDE
 	{
 		CInterfaceManager	*pIM= CInterfaceManager::getInstance();
 		string container = getParam (sParams, "name");
@@ -1182,7 +1234,7 @@ REGISTER_ACTION_HANDLER( CHandlerBrowseRedo, "browse_redo");
 class CHandlerBrowseRefresh : public IActionHandler
 {
 public:
-	void execute (CCtrlBase *pCaller, const string &sParams)
+	void execute (CCtrlBase *pCaller, const string &sParams) NL_OVERRIDE
 	{
 		CInterfaceManager	*pIM= CInterfaceManager::getInstance();
 		string container = getParam (sParams, "name");
@@ -1200,7 +1252,7 @@ REGISTER_ACTION_HANDLER( CHandlerBrowseRefresh, "browse_refresh");
 // ***************************************************************************
 class CHandlerHTMLSubmitForm : public IActionHandler
 {
-	void execute (CCtrlBase *pCaller, const string &sParams)
+	void execute (CCtrlBase *pCaller, const string &sParams) NL_OVERRIDE
 	{
 		string container = getParam (sParams, "name");
 
@@ -1943,7 +1995,7 @@ void getArmorBonus(CDBCtrlSheet *item, string &itemText, const CItemSheet*pIS)
 // ***************************************************************************
 void getItemText (CDBCtrlSheet *item, string &itemText, const CItemSheet*pIS)
 {
-	if ((item == NULL) || (pIS == NULL))
+	if ((item == nullptr) || (pIS == nullptr))
 		return;
 
 	// *** Select the correct format according to item family.
@@ -1996,10 +2048,16 @@ void getItemText (CDBCtrlSheet *item, string &itemText, const CItemSheet*pIS)
 		strFindReplace(itemText, "%desc", string() );
 
 	// Custom text
-	const	CClientItemInfo	&itemInfo = getInventory().getItemInfo(getInventory().getItemSlotId(item) );
-	if (pIS->Family != ITEMFAMILY::SCROLL && !itemInfo.CustomText.empty())
+	uint itemSlotId = getInventory().getItemSlotId(item);
+	const	CClientItemInfo	&itemInfo = getInventory().getItemInfo(itemSlotId);
+	// The text is shown when the info held for the slot is this item's, not the one of a former item of the slot: the
+	// refresh that follows the answer of the server shows it. A slot whose info is never asked (a raw material in the
+	// list of a merchant) has no info or never a current one.
+	std::string text;
+	if (getInventory().isItemInfoUpToDate(itemSlotId))
+		text = itemInfo.CustomText.toUtf8();
+	if (pIS->Family != ITEMFAMILY::SCROLL && !text.empty())
 	{
-		std::string text = itemInfo.CustomText.toUtf8();
 		if (text.size() > 3 && text[0]=='@' && ((text[1]=='W' && text[2]=='E' && text[3]=='B') || (text[1]=='L' && text[2]=='U' && text[3]=='A')))
 		{
 			if (text.size() > 5 && text[4]=='-' && text[5]=='-')
@@ -2010,11 +2068,11 @@ void getItemText (CDBCtrlSheet *item, string &itemText, const CItemSheet*pIS)
 				strFindReplace(itemText, "%custom_text", CStringManagerClient::getLocalizedName(luaCode[0]) );
 			}
 			else
-				strFindReplace(itemText, "%custom_text", string() );
+			strFindReplace(itemText, "%custom_text", string() );
 		}
 		else
 		{
-			strFindReplace(itemText, "%custom_text", "\n@{FFFF}" + itemInfo.CustomText.toUtf8() + "\n");
+			strFindReplace(itemText, "%custom_text", "\n@{FFFF}" + text + "\n");
 			string itemMFC = CI18N::get("uiItemTextMessageFromCrafter");
 			strFindReplace(itemText, "%mfc", itemMFC);
 		}
@@ -2457,7 +2515,7 @@ void setupItemPreview(CSheetHelpSetup &setup, CItemSheet *pIS)
 
 
 	CInterfaceElement *elt = setup.HelpWindow->getElement(setup.HelpWindow->getId()+setup.PrefixForExtra+INFO_ITEM_PREVIEW);
-	if (elt == NULL)
+	if (elt == nullptr)
 		return;
 
 	CInterfaceGroup	*ig = dynamic_cast<CInterfaceGroup*>(elt);
@@ -2493,11 +2551,11 @@ void setupItemPreview(CSheetHelpSetup &setup, CItemSheet *pIS)
 		return;
 	}
 
-	CInterface3DCharacter *char3DI = NULL;
+	CInterface3DCharacter *char3DI = nullptr;
 	if (sceneI->getCharacter3DCount() != 0)
 		char3DI = sceneI->getCharacter3D(0);
 
-	if (char3DI == NULL)
+	if (char3DI == nullptr)
 	{
 		nlwarning("Can't retrieve char 3D Interface");
 		ig->setActive(false);
@@ -2505,7 +2563,7 @@ void setupItemPreview(CSheetHelpSetup &setup, CItemSheet *pIS)
 	}
 
 	CInterface3DCamera *camera = sceneI->getCamera(0);
-	if (camera == NULL)
+	if (camera == nullptr)
 	{
 		nlwarning("Can't retrieve camera");
 		ig->setActive(false);
@@ -2594,7 +2652,7 @@ void setupItemPreview(CSheetHelpSetup &setup, CItemSheet *pIS)
 	else
 		nlwarning("<setupItemPreview> Invalid armour or weapon item type '%s'", ITEM_TYPE::toString( pIS->ItemType ).c_str() );
 
-	if (camera == NULL)
+	if (camera == nullptr)
 		return;
 
 	camera->setTgtZ(camHeight);
@@ -2610,7 +2668,7 @@ void refreshItemHelp(CSheetHelpSetup &setup)
 	// **** setup the item Text info
 	string	itemText;
 	CEntitySheet *pES = SheetMngr.get ( CSheetId(setup.SrcSheet->getSheetId()) );
-	if ((pES != NULL) && (pES->type() == CEntitySheet::ITEM))
+	if ((pES != nullptr) && (pES->type() == CEntitySheet::ITEM))
 	{
 		CItemSheet *pIS = (CItemSheet*)pES;
 
@@ -2764,10 +2822,10 @@ static void setupMissionHelp(CSheetHelpSetup &setup)
 	setHelpTextID(setup, detailTextLeaf->getValue32());
 
 	CViewTextID	*viewTextTitleID = dynamic_cast<CViewTextID *>(setup.HelpWindow->getView("text_title_id"));
-	if (viewTextTitleID != NULL)
+	if (viewTextTitleID != nullptr)
 	{
 		CCDBNodeLeaf *titleTextLeaf = dynamic_cast<CCDBNodeLeaf*>(setup.SrcSheet->getRootBranch()->getNode(ICDBNode::CTextId("TEXT")));
-		if (titleTextLeaf == NULL) return;
+		if (titleTextLeaf == nullptr) return;
 		viewTextTitleID->setTextId(titleTextLeaf->getValue32());
 	}
 
@@ -2868,7 +2926,7 @@ void refreshMissionHelp(CSheetHelpSetup &setup, const CPrerequisitInfos &infos)
 // ***************************************************************************
 class CPlayerShardNameRemover : public IOnReceiveTextId
 {
-	virtual	void	onReceiveTextId(std::string &str)
+	virtual	void	onReceiveTextId(std::string &str) NL_OVERRIDE
 	{
 		str= CEntityCL::removeShardFromName(str);
 	}
@@ -2881,7 +2939,7 @@ void setupCreatorName(CSheetHelpSetup &setup)
 	if (!setup.HelpWindow) return;
 	CViewTextID *vtid = dynamic_cast<CViewTextID*>(setup.HelpWindow->getView(setup.CreatorViewTextID));
 	CViewText	*vthd = dynamic_cast<CViewText*>(setup.HelpWindow->getView("creator_header"));
-	if (vtid != NULL)
+	if (vtid != nullptr)
 	{
 		bool bIsRM = false;
 		if (setup.SrcSheet)
@@ -2973,7 +3031,7 @@ void setupOutpostBuildingHelp(CSheetHelpSetup &setup)
 	}
 
 	const COutpostBuildingSheet *pOBS = setup.SrcSheet->asOutpostBuildingSheet();
-	if (pOBS == NULL)
+	if (pOBS == nullptr)
 	{
 		nlwarning("<setupOutpostBuildingHelp> can't get outpost building sheet.");
 		return;
@@ -3471,10 +3529,10 @@ void setupSheetHelp(CSheetHelpSetup &setup)
 class CHandlerOpenPhraseIdHelp : public IActionHandler
 {
 public:
-	virtual void execute (CCtrlBase *pCaller, const string &Params)
+	virtual void execute (CCtrlBase *pCaller, const string &Params) NL_OVERRIDE
 	{
 		CDBCtrlSheet *cs = dynamic_cast<CDBCtrlSheet*>(pCaller);
-		if (cs != NULL && cs->getType()==CCtrlSheetInfo::SheetType_SPhraseId)
+		if (cs != nullptr && cs->getType()==CCtrlSheetInfo::SheetType_SPhraseId)
 		{
 			// Get the CSPhraseCom pointed.
 			sint32	id= cs->getSPhraseId();
@@ -3491,7 +3549,7 @@ public:
 				setupSabrinaPhraseHelp(setup, pPM->getPhrase(id), 0);
 			}
 		}
-		else if (cs != NULL && cs->isSPhrase() && cs->getSheetId() != 0)
+		else if (cs != nullptr && cs->isSPhrase() && cs->getSheetId() != 0)
 		{
 			CSPhraseCom phrase;
 			CSPhraseManager *pPM = CSPhraseManager::getInstance();
@@ -3515,7 +3573,7 @@ REGISTER_ACTION_HANDLER( CHandlerOpenPhraseIdHelp, "open_phraseid_help");
 class CHandlerOpenSBrickHelp : public IActionHandler
 {
 public:
-	virtual void execute (CCtrlBase *pCaller, const string &Params)
+	virtual void execute (CCtrlBase *pCaller, const string &Params) NL_OVERRIDE
 	{
 		CSBrickManager	*pBM= CSBrickManager::getInstance();
 		CDBCtrlSheet	*cs = dynamic_cast<CDBCtrlSheet*>(pCaller);
@@ -3574,7 +3632,7 @@ REGISTER_ACTION_HANDLER( CHandlerOpenSBrickHelp, "open_sbrick_help");
 class CHandlerOnCloseHelp : public IActionHandler
 {
 public:
-	virtual void execute (CCtrlBase *pCaller, const string &Params)
+	virtual void execute (CCtrlBase *pCaller, const string &Params) NL_OVERRIDE
 	{
 		// Remove the waiter for special ItemInfo
 		uint index;
@@ -3592,7 +3650,7 @@ REGISTER_ACTION_HANDLER( CHandlerOnCloseHelp, "on_close_help");
 class CHandlerHelpKeep : public IActionHandler
 {
 public:
-	virtual void execute (CCtrlBase *pCaller, const string &Params)
+	virtual void execute (CCtrlBase *pCaller, const string &Params) NL_OVERRIDE
 	{
 		// flag
 		uint index;
@@ -3607,7 +3665,7 @@ REGISTER_ACTION_HANDLER( CHandlerHelpKeep, "help_keep");
 class CHandlerHelpResetPos : public IActionHandler
 {
 public:
-	virtual void execute(CCtrlBase *pCaller, const string &Params)
+	virtual void execute(CCtrlBase *pCaller, const string &Params) NL_OVERRIDE
 	{
 		sint y;
 		fromString(getParam(Params, "y"), y);
@@ -3629,7 +3687,7 @@ void setConsoModSuccessTooltip( CDBCtrlSheet *cs )
 
 	CInterfaceManager * pIM = CInterfaceManager::getInstance();
 
-	CCDBNodeLeaf * nodeSM = NULL;
+	CCDBNodeLeaf * nodeSM = nullptr;
 	string ustr;
 	if( CSheetId(cs->getSheetId()).toString() == "mod_melee_success.sbrick" )
 	{
@@ -3649,19 +3707,20 @@ void setConsoModSuccessTooltip( CDBCtrlSheet *cs )
 		nodeSM = NLGUI::CDBManager::getInstance()->getDbProp("SERVER:CHARACTER_INFO:SUCCESS_MODIFIER:CRAFT", false);
 	}
 	else
-	if( CSheetId(cs->getSheetId()).toString() == "mod_defense_success.sbrick" )
+	// the defense, dodge and parry modifiers show the sheets of their effect families (effect_families.cpp)
+	if( CSheetId(cs->getSheetId()).toString() == "mod_defense.sbrick" )
 	{
 		ustr = CI18N::get("uittModDefenseSuccess");
 		nodeSM = NLGUI::CDBManager::getInstance()->getDbProp("SERVER:CHARACTER_INFO:SUCCESS_MODIFIER:DODGE", false);
 	}
 	else
-	if( CSheetId(cs->getSheetId()).toString() == "mod_dodge_success.sbrick" )
+	if( CSheetId(cs->getSheetId()).toString() == "mod_dodge.sbrick" )
 	{
 		ustr = CI18N::get("uittModDodgeSuccess");
 		nodeSM = NLGUI::CDBManager::getInstance()->getDbProp("SERVER:CHARACTER_INFO:SUCCESS_MODIFIER:DODGE", false);
 	}
 	else
-	if( CSheetId(cs->getSheetId()).toString() == "mod_parry_success.sbrick" )
+	if( CSheetId(cs->getSheetId()).toString() == "mod_parry.sbrick" )
 	{
 		ustr = CI18N::get("uittModParrySuccess");
 		nodeSM = NLGUI::CDBManager::getInstance()->getDbProp("SERVER:CHARACTER_INFO:SUCCESS_MODIFIER:PARRY", false);
@@ -3720,7 +3779,7 @@ void setConsoModSuccessTooltip( CDBCtrlSheet *cs )
 class CHandlerAuraModifierTooltip : public IActionHandler
 {
 public:
-	virtual void execute(CCtrlBase *pCaller, const string &Params)
+	virtual void execute(CCtrlBase *pCaller, const string &Params) NL_OVERRIDE
 	{
 		CInterfaceManager	*pIM= CInterfaceManager::getInstance();
 		CDBCtrlSheet *cs= dynamic_cast<CDBCtrlSheet*>(pCaller);
@@ -3771,7 +3830,7 @@ REGISTER_ACTION_HANDLER( CHandlerAuraModifierTooltip, "aura_modifier_tooltip");
 class CHandlerUserPaToolTip : public IActionHandler
 {
 public:
-	virtual void execute(CCtrlBase *pCaller, const string &Params)
+	virtual void execute(CCtrlBase *pCaller, const string &Params) NL_OVERRIDE
 	{
 		CInterfaceManager	*pIM= CInterfaceManager::getInstance();
 
@@ -3797,7 +3856,7 @@ REGISTER_ACTION_HANDLER( CHandlerUserPaToolTip, "userpa_name_tooltip");
 class CHandlerAnimalDeadPopupTooltip : public IActionHandler
 {
 public:
-	virtual void execute(CCtrlBase *pCaller, const string &Params)
+	virtual void execute(CCtrlBase *pCaller, const string &Params) NL_OVERRIDE
 	{
 		CInterfaceManager	*pIM= CInterfaceManager::getInstance();
 		// Find the mount's db leaf
@@ -3852,15 +3911,16 @@ REGISTER_ACTION_HANDLER( CHandlerAnimalDeadPopupTooltip, "animal_dead_popup_tool
 #include "../entities.h"
 #include "people_interraction.h"
 #include "../net_manager.h"
+#include "../window_desktop.h"
 
 // ***************************************************************************
 class CAHMilkoKick: public IActionHandler
 {
 public:
-	virtual void execute(CCtrlBase * /* pCaller */, const string &/* Params */)
+	virtual void execute(CCtrlBase * /* pCaller */, const string &/* Params */) NL_OVERRIDE
 	{
 		CEntityCL *selection = EntitiesMngr.entity(UserEntity->selection());
-		if (selection != NULL)
+		if (selection != nullptr)
 		{
 			sint n = PeopleInterraction.TeamList.getIndexFromName(selection->getEntityName());
 			if (n >= 0)
@@ -4011,7 +4071,7 @@ static	void	onMpChangeItemPart(CInterfaceGroup *wnd, uint32 itemSheetId, const s
 class CAHItemHelpMpChangeItemPart : public IActionHandler
 {
 public:
-	virtual void execute(CCtrlBase * /* pCaller */, const string &Params)
+	virtual void execute(CCtrlBase * /* pCaller */, const string &Params) NL_OVERRIDE
 	{
 		// get the info window associated
 		uint infoWindowIndex;
@@ -4024,11 +4084,19 @@ public:
 		CSheetHelpSetup		dummy;
 		dummy.setupDefaultIDs();
 
-		// common method for info and botchat
-		if(infoWindow.CtrlSheet)
+		// The sheet comes from the window's own copy of the item (the icon it displays), not from the slot the window was
+		// opened from: that slot may hold another item or nothing by now, while the window still shows the first one.
+		if (!infoWindow.Window)
+			return;
+		CDBCtrlSheet *ctrlCopy = dynamic_cast<CDBCtrlSheet *>(infoWindow.Window->getElement(infoWindow.Window->getId() + ":content:ctrl_slot"));
+		if (!ctrlCopy)
 		{
-			onMpChangeItemPart(infoWindow.Window, infoWindow.CtrlSheet->getSheetId(), dummy.PrefixForExtra);
+			nlwarning("item_help_mp_change_item_part: the info window '%s' has no 'content:ctrl_slot' sheet", infoWindow.Window->getId().c_str());
+			return;
 		}
+
+		// common method for info and botchat
+		onMpChangeItemPart(infoWindow.Window, ctrlCopy->getSheetId(), dummy.PrefixForExtra);
 	}
 };
 REGISTER_ACTION_HANDLER( CAHItemHelpMpChangeItemPart, "item_help_mp_change_item_part");
@@ -4039,7 +4107,7 @@ REGISTER_ACTION_HANDLER( CAHItemHelpMpChangeItemPart, "item_help_mp_change_item_
 class CAHItemBotChatMpChangeItemPart : public IActionHandler
 {
 public:
-	virtual void execute(CCtrlBase * /* pCaller */, const string &Params)
+	virtual void execute(CCtrlBase * /* pCaller */, const string &Params) NL_OVERRIDE
 	{
 		CInterfaceManager	*pIM= CInterfaceManager::getInstance();
 
@@ -4078,7 +4146,7 @@ void updateStatReport ()
 	if ((ingameTime0 () <= time4StatReport) && (ingameTime1 () > time4StatReport))
 	{
 		CInterfaceManager *pIM = CInterfaceManager::getInstance();
-		CAHManager::getInstance()->runActionHandler ("proc", NULL, "proc_stat_report");
+		CAHManager::getInstance()->runActionHandler ("proc", nullptr, "proc_stat_report");
 	}
 }
 
@@ -4089,7 +4157,7 @@ class CAHSendStatReport : public IActionHandler
 {
 public:
 
-	virtual void execute (CCtrlBase * /* pCaller */, const string &/* Params */)
+	virtual void execute (CCtrlBase * /* pCaller */, const string &/* Params */) NL_OVERRIDE
 	{
 		CInterfaceManager *pIM = CInterfaceManager::getInstance();
 		pIM->displaySystemInfo(CI18N::get ("uiSendingStatReport"));
@@ -4122,7 +4190,7 @@ REGISTER_ACTION_HANDLER (CAHSendStatReport, "send_stat_report");
 class CHandlerMkInMode : public IActionHandler
 {
 public:
-	virtual void execute (CCtrlBase * /* pCaller */, const string &/* Params */)
+	virtual void execute (CCtrlBase * /* pCaller */, const string &/* Params */) NL_OVERRIDE
 	{
 		CInterfaceManager *pIM = CInterfaceManager::getInstance();
 
@@ -4142,14 +4210,15 @@ REGISTER_ACTION_HANDLER( CHandlerMkInMode, "mk_inc_mode");
 class CHandlerBrowseFAQ : public IActionHandler
 {
 public:
-	virtual void execute (CCtrlBase * /* pCaller */, const string &/* Params */)
+	virtual void execute (CCtrlBase * /* pCaller */, const string &/* Params */) NL_OVERRIDE
 	{
 		#ifdef NL_OS_WINDOWS
 			NL3D::UDriver *Driver = CViewRenderer::getInstance()->getDriver();
 			if (Driver)
 			{
+				// on another virtual desktop the next window is not activated either (WindowDesktop)
 				HWND wnd = (HWND) Driver->getDisplay();
-				ShowWindow(wnd, SW_MINIMIZE);
+				ShowWindow(wnd, WindowDesktop::isRequested() ? SW_SHOWMINNOACTIVE : SW_MINIMIZE);
 			}
 		#endif
 		browseFAQ(ClientCfg.ConfigFile);

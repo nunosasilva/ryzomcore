@@ -49,6 +49,7 @@
 #include "../client_sheets/item_sheet.h"
 
 #include "editor.h"
+#include "npc_editor_files.h"
 //
 #include "nel/gui/lua_helper.h"
 #include "nel/gui/group_tree.h"
@@ -67,6 +68,7 @@
 #include "../global.h"
 #include "../connection.h"
 #include "../main_loop.h"
+#include "../misc.h"
 #include "../interface_v3/people_interraction.h"
 #include "../time_client.h"
 #include "../pacs_client.h"
@@ -117,6 +119,7 @@
 #include "../session_browser_impl.h"
 #include "../far_tp.h"
 #include "nel/gui/lua_manager.h"
+#include "../client_ctrl.h"
 
 #ifdef DEBUG_NEW
 #define new DEBUG_NEW
@@ -185,20 +188,20 @@ class CDynamicMapClientEventForwarder : public CDynamicMapClient
 {
 public:
 	CDynamicMapClientEventForwarder(const std::string &eid, NLNET::IModuleSocket * clientGateway, lua_State *luaState);
-	virtual void nodeErased(const std::string& instanceId, const std::string& attrName, sint32 position);
-	virtual void nodeSet(const std::string& instanceId, const std::string& attrName, CObject* value);
+	virtual void nodeErased(const std::string& instanceId, const std::string& attrName, sint32 position) NL_OVERRIDE;
+	virtual void nodeSet(const std::string& instanceId, const std::string& attrName, CObject* value) NL_OVERRIDE;
 	virtual void nodeInserted(const std::string& instanceId, const std::string& attrName, sint32 position,
-							  const std::string& key, CObject* value);
+							  const std::string& key, CObject* value) NL_OVERRIDE;
 	virtual void nodeMoved(const std::string& instanceId, const std::string& attrName, sint32 position,
-							const std::string& destInstanceId, const std::string& destAttrName, sint32 destPosition);
-	virtual void scenarioUpdated(CObject* highLevel, bool willTP, uint32 initialActIndex);
+							const std::string& destInstanceId, const std::string& destAttrName, sint32 destPosition) NL_OVERRIDE;
+	virtual void scenarioUpdated(CObject* highLevel, bool willTP, uint32 initialActIndex) NL_OVERRIDE;
 
-	virtual void onAnimationModeConnected(const CClientMessageAdventureUserConnection& connected);
-	virtual void onEditionModeConnected( uint32 userSlotId, uint32 adventureId, CObject* highLevel, const std::string& versionName, bool willTP, uint32 initialActIndex);
-	virtual void onEditionModeDisconnected();
-	virtual void onResetEditionMode();
-	virtual void onTestModeConnected();
-	virtual void onTestModeDisconnected(TSessionId sessionId, uint32 lasAct, TScenarioSessionType sessionType);
+	virtual void onAnimationModeConnected(const CClientMessageAdventureUserConnection& connected) NL_OVERRIDE;
+	virtual void onEditionModeConnected( uint32 userSlotId, uint32 adventureId, CObject* highLevel, const std::string& versionName, bool willTP, uint32 initialActIndex) NL_OVERRIDE;
+	virtual void onEditionModeDisconnected() NL_OVERRIDE;
+	virtual void onResetEditionMode() NL_OVERRIDE;
+	virtual void onTestModeConnected() NL_OVERRIDE;
+	virtual void onTestModeDisconnected(TSessionId sessionId, uint32 lasAct, TScenarioSessionType sessionType) NL_OVERRIDE;
 };
 
 
@@ -241,6 +244,9 @@ void CDynamicMapClientEventForwarder::nodeInserted(const std::string& instanceId
 		&& getEditor().getMode() != CEditor::AnimationModeLoading /* Loading animation scenario from terminal, ghost nodes created by translator */)
 	{
 		nldebug("Node inserted, but not in edition mode");
+		// the value is given to the scenario, which holds it by reference: a caller that keeps a reference of
+		// its own (an edit of another editor) keeps it alive, a new value is deleted here
+		CObject::TSmartPtr dropped(value);
 		return;
 	}
 	getEditor().nodeInserted(instanceId, attrName, position, key, value);
@@ -314,17 +320,17 @@ void CDynamicMapClientEventForwarder::onAnimationModeConnected(const CClientMess
 CEditor::CEditor()
 {
 	//H_AUTO(R2_CEditor_CEditor)
-	_SelectedInstance = NULL;
-	_FocusedInstance = NULL;
-	_Scenario = NULL;
+	_SelectedInstance = nullptr;
+	_FocusedInstance = nullptr;
+	_Scenario = nullptr;
 	_EnteredInSetSelectedInstance = false;
 	_DecalRefTime = 0;
 	_Initialized = false;
 	//vianney?? _LastUIModificationDate = 0;
 	_InstanceObserverHandleCounter = 0;
 	// module are initialized one time and never reconnected
-	_DMC = NULL;
-	_DMS = NULL;
+	_DMC = nullptr;
+	_DMS = nullptr;
 	_Mode = NotInitialized;
 	_AccessMode = AccessModeUnknown;
 	_SerializeUIConfig = true;
@@ -342,11 +348,12 @@ CEditor::CEditor()
 	_TPReceivedFlag = false;
 	_WaitScenarioScreenWanted = false;
 	_WaitScenarioScreenActive = false;
-	_NewScenario = NULL;
+	m_ModeConfirmed = true;
+	_NewScenario = nullptr;
 	_NewScenarioInitialAct = 0;
 	_EditionModeDisconnectedFlag = true;
 	_PostponeScenarioUpdated = false;
-	_EntitySorter = NULL;
+	_EntitySorter = nullptr;
 	_MaxVisibleEntityExceededFlag = false;
 }
 
@@ -394,6 +401,10 @@ void CEditor::autoConfigInit(bool serverIsRingSession)
 			initialMode = R2::CEditor::EditionMode;
 			initialAccessMode = R2::CEditor::AccessEditor;
 		}
+		// The mode is a guess from the role. The server says next what the session is doing, which sets
+		// the mode again (onEditionModeConnected, onAnimationModeConnected): until then the mode is not
+		// one the editor stays in. A local client has no server to wait for.
+		m_ModeConfirmed = ClientCfg.Local;
 		init(initialMode, initialAccessMode);
 	}
 	else
@@ -422,6 +433,17 @@ void CEditor::autoConfigRelease(bool serverIsRingSession)
 }
 
 // *********************************************************************************************************
+void CEditor::saveConfigWithoutRelease()
+{
+	CHECK_EDITOR
+	// as release(): nothing when the editor is not initialized, or while it is being reset
+	if (_Mode == NotInitialized || !_SerializeUIConfig)
+		return;
+	saveCurrentKeySet();
+	saveUIConfig();
+}
+
+// *********************************************************************************************************
 void CEditor::initModules(bool connectDMC)
 {
 	//H_AUTO(R2_CEditor_initModules)
@@ -446,7 +468,7 @@ void CEditor::initModules(bool connectDMC)
 	}
 	else
 	{
-		_DMS = 0;
+		_DMS = nullptr;
 	}
 	if (connectDMC)
 		_DMC = new CDynamicMapClientEventForwarder("Client0",socketClientGw,  getLua().getStatePointer());
@@ -466,8 +488,8 @@ void CEditor::releaseModules()
 	delete _DMC; // must have a virtual destructor
 	if (ClientCfg.Local)
 		delete _DMS;
-	_DMC = NULL;
-	_DMS = NULL;
+	_DMC = nullptr;
+	_DMS = nullptr;
 
 	IModuleManager &mm = IModuleManager::getInstance();
 	NLNET::IModule*  clientGw = mm.getLocalModule("clientGw");
@@ -511,7 +533,7 @@ void CEditor::requestSetLocalNode(const std::string& instanceId, const std::stri
 	//H_AUTO(R2_CEditor_requestSetLocalNode)
 	CHECK_EDITOR
 
-	CObject* obj = NULL;
+	CObject* obj = nullptr;
 	{
 
 		CObject *src = _DMC->find(instanceId);
@@ -531,8 +553,8 @@ void CEditor::requestSetLocalNode(const std::string& instanceId, const std::stri
 					nlwarning("Can't find attribute %s inside object (or is base) with InstanceId =  %s", attrName.c_str(), instanceId.c_str());
 					return;
 				}
-				CObject *valueClone = valueBase->clone();
-				valueClone->setParent(0);
+				CObject::TSmartPtr valueClone = valueBase->clone();
+				valueClone->setParent(nullptr);
 				src->setObject(attrName, valueClone);
 				subObj = src->getAttr(attrName);
 			}
@@ -583,7 +605,7 @@ void CEditor::requestCommitLocalNode(const std::string& instanceId, const std::s
 		obj->dump();
 		return;
 	}
-	CObject *localValueBackup = localValue->clone();
+	CObject::TSmartPtr localValueBackup = localValue->clone();
 	getDMC().getPropertyAccessor().rollbackValue(obj);
 	getDMC().requestSetNode(instanceId, attrName, localValueBackup);
 
@@ -714,7 +736,7 @@ int CEditor::luaSetSelectedInstanceId(CLuaState &ls)
 	CLuaIHM::checkArgType(ls, "setSelectedInstance", 2, LUA_TSTRING);
 	if (strcmp(ls.toString(2), "") == 0)
 	{
-		getEditor().setSelectedInstance(NULL);
+		getEditor().setSelectedInstance(nullptr);
 		return 0;
 	}
 	CInstance *inst = getEditor().getInstanceFromId(ls.toString(2));
@@ -741,7 +763,7 @@ int CEditor::luaSetCurrentTool(CLuaState &ls)
 	CLuaIHM::checkArgType(ls, "setCurrentTool", 2, LUA_TSTRING);
 	if (ls.strlen(2) ==  0)
 	{
-		getEditor().setCurrentTool(NULL);
+		getEditor().setCurrentTool(nullptr);
 	}
 	else
 	{
@@ -794,7 +816,7 @@ int CEditor::luaGetInstanceFromId(CLuaState &ls)
 	CLuaIHM::checkArgCount(ls, funcName, 2);
 	CLuaIHM::checkArgType(ls, funcName, 2, LUA_TSTRING);
 	CInstance *inst = getEditor().getInstanceFromId(ls.toString(2));
-	if (inst == NULL)
+	if (inst == nullptr)
 	{
 		ls.pushNil();
 		return 1;
@@ -907,7 +929,7 @@ int CEditor::luaSetEntityCustomSelectBox(CLuaState &ls)
 	{
 		for (TEntityCustomSelectBoxMap::const_iterator watchIt = boxMap.begin(); watchIt != boxMap.end(); ++ watchIt)
 		{
-			nlwarning(watchIt->first.c_str());
+			nlwarning("%s", watchIt->first.c_str());
 		}
 	}
 	*/
@@ -1104,13 +1126,12 @@ int CEditor::luaRequestSetLocalNode(CLuaState &ls)
 	CLuaIHM::checkArgCount(ls, funcName, 3);
 	CLuaIHM::checkArgType(ls, funcName, 1, LUA_TSTRING);
 	CLuaIHM::checkArgType(ls, funcName, 2, LUA_TSTRING);
-	CObject *object = CComLuaModule::getObjectFromLua(ls.getStatePointer());
+	CObject::TSmartPtr object = CComLuaModule::getObjectFromLua(ls.getStatePointer());
 	if (!object)
 	{
 		CLuaIHM::fails(ls, "%s : can't read object from parameter 3", funcName);
 	}
 	getEditor().requestSetLocalNode(ls.toString(1), ls.toString(2), object);
-	delete object;
 	return 0;
 }
 
@@ -1193,9 +1214,9 @@ int CEditor::luaGenInstanceName(CLuaState &ls)
 	CLuaIHM::checkArgCount(ls, funcName, 2); // this is a method
 #ifdef RYZOM_LUA_UCSTRING
 	CLuaIHM::checkArgTypeUCString(ls, funcName, 2); // name
-	ucstring baseName;
+	std::string baseName;
 	nlverify(CLuaIHM::getUCStringOnStack(ls, 2, baseName));
-	CLuaIHM::push(ls, getEditor().genInstanceName(baseName));
+	CLuaIHM::pushUCString(ls, getEditor().genInstanceName(ucstring::makeFromUtf8(baseName)).toUtf8()); // FIXME: Ring UTF-8
 #else
 	CLuaIHM::checkArgType(ls, funcName, 2, LUA_TSTRING);
 	ls.push(getEditor().genInstanceName(ucstring::makeFromUtf8(ls.toString(2))).toUtf8()); // FIXME: Ring UTF-8
@@ -1212,9 +1233,9 @@ int CEditor::luaIsPostFixedByNumber(CLuaState &ls)
 	CLuaIHM::checkArgCount(ls, funcName, 2); // this is a method
 #ifdef RYZOM_LUA_UCSTRING
 	CLuaIHM::checkArgTypeUCString(ls, funcName, 2); // name
-	ucstring baseName;
+	std::string baseName;
 	nlverify(CLuaIHM::getUCStringOnStack(ls, 2, baseName));
-	ls.push(getEditor().isPostFixedByNumber(baseName));
+	ls.push(getEditor().isPostFixedByNumber(ucstring::makeFromUtf8(baseName))); // FIXME: Ring UTF-8
 #else
 	CLuaIHM::checkArgType(ls, funcName, 2, LUA_TSTRING);
 	ls.push(getEditor().isPostFixedByNumber(ucstring::makeFromUtf8(ls.toString(2)))); // FIXME: Ring UTF-8
@@ -1293,7 +1314,7 @@ int CEditor::luaSetEditorSeason(CLuaState &ls)
 	else if (strcmp(ls.toString(2), "Summer") == 0) getEditor()._Season = Summer;
 	else if (strcmp(ls.toString(2), "Autumn") == 0) getEditor()._Season = Autumn;
 	else if (strcmp(ls.toString(2), "Winter") == 0) getEditor()._Season = Winter;
-	else CLuaIHM::fails(ls, "%s, invalid season name : %s", ls.toString(2));
+	else CLuaIHM::fails(ls, "%s, invalid season name : %s", funcName, ls.toString(2));
 	// If season is changed while scenario is being received, we do not have received the tp command yet,
 	// so signal the weather system that the season should not be changed for now
 	if ((getEditor()._UpdatingScenario && getEditor()._WillTP)
@@ -1353,9 +1374,13 @@ int CEditor::luaSetPlotItemInfos(CLuaState &ls)
 	R2::TMissionItem mi;
 	mi.SheetId = (uint32) ls.toInteger(2);
 #ifdef RYZOM_LUA_UCSTRING
-	CLuaIHM::getUCStringOnStack(ls, 3, mi.Name);
-	CLuaIHM::getUCStringOnStack(ls, 4, mi.Description);
-	CLuaIHM::getUCStringOnStack(ls, 5, mi.Comment);
+	std::string text;
+	CLuaIHM::getUCStringOnStack(ls, 3, text);
+	mi.Name.fromUtf8(text);
+	CLuaIHM::getUCStringOnStack(ls, 4, text);
+	mi.Description.fromUtf8(text);
+	CLuaIHM::getUCStringOnStack(ls, 5, text);
+	mi.Comment.fromUtf8(text);
 #else
 	mi.Name = ucstring::makeFromUtf8(ls.toString(3));
 	mi.Description = ucstring::makeFromUtf8(ls.toString(4));
@@ -1372,7 +1397,7 @@ int CEditor::luaIsCurrentSelectionPlayer(CLuaState &ls)
 	const char *funcName = "isCurrentSelectionPlayer";
 	CLuaIHM::checkArgCount(ls, funcName, 1); // method with 0 args
 	CPlayerCL *player = dynamic_cast<CPlayerCL *>(EntitiesMngr.entity(UserEntity->getTargetSlotNoLag()));
-	ls.push(player != NULL);
+	ls.push(player != nullptr);
 	return 1;
 }
 
@@ -1417,6 +1442,33 @@ int CEditor::luaIsInIslandRect(CLuaState &ls)
 }
 
 // *********************************************************************************************************
+int CEditor::luaIsValidPos(CLuaState &ls)
+{
+	const char *funcName = "isValidPos";
+	CLuaIHM::checkArgCount(ls, funcName, 3); // method with 2 args
+	CLuaIHM::checkArgType(ls, funcName, 2, LUA_TNUMBER);
+	CLuaIHM::checkArgType(ls, funcName, 3, LUA_TNUMBER);
+	// ground of the island the AI can use, as the palette, drawing and move tools test a position: the tops of root
+	// mounds and pillars, cliffs and the rim of the island are not
+	ls.push(CTool::isValid2DPos(CVector2f((float)ls.toNumber(2), (float)ls.toNumber(3))));
+	return 1;
+}
+
+// *********************************************************************************************************
+int CEditor::luaIsValidPoly(CLuaState &ls)
+{
+	const char *funcName = "isValidPoly";
+	CLuaIHM::checkArgCount(ls, funcName, 2); // method with 1 arg
+	CLuaIHM::checkArgType(ls, funcName, 2, LUA_TTABLE);
+	// a polygon as choosePos takes them (a table of CVector2f): its inside on ground the AI can use, as the palette
+	// tools test the zones of a trigger zone, a bandit camp or a herd (CToolChoosePos)
+	NLMISC::CPolygon2D poly;
+	CLuaIHM::getPoly2DOnStack(ls, 2, poly);
+	ls.push(getEditor().getIslandCollision().isValidPoly(poly));
+	return 1;
+}
+
+// *********************************************************************************************************
 int CEditor::luaGetCurrentIslandName(CLuaState &ls)
 {
 	//H_AUTO(R2_CEditor_luaGetCurrentIslandName)
@@ -1440,7 +1492,10 @@ int CEditor::luaKickCharacter(CLuaState &ls)
 		(uint32)ls.toInteger(2));
 
 	if(!sb.waitOneMessage(sb.getMessageName("on_invokeResult")))
+	{
 		nlwarning("kickCharacter callback return false");
+		getUI().displaySystemInfo(CI18N::get("uiRingRequestNoAnswer"), "BC");
+	}
 
 	return 0;
 }
@@ -1458,7 +1513,10 @@ int CEditor::luaUnkickCharacter(CLuaState &ls)
 		(uint32)ls.toInteger(2));
 
 	if(!sb.waitOneMessage(sb.getMessageName("on_invokeResult")))
+	{
 		nlwarning("unkickCharacter callback return false");
+		getUI().displaySystemInfo(CI18N::get("uiRingRequestNoAnswer"), "BC");
+	}
 
 	return 0;
 }
@@ -1499,6 +1557,31 @@ int CEditor::luaIsScenarioUpdating(CLuaState &ls)
 	CLuaIHM::checkArgCount(ls, funcName, 1); // method with no args
 	ls.push( getEditor()._UpdatingScenario  );
 	return 1;
+}
+
+// *********************************************************************************************************
+int CEditor::luaIsModeSettled(CLuaState &ls)
+{
+	//H_AUTO(R2_CEditor_luaIsModeSettled)
+	const char *funcName = "isModeSettled";
+	CLuaIHM::checkArgCount(ls, funcName, 1); // method with no args
+	ls.push(getEditor().isModeSettled());
+	return 1;
+}
+
+// *********************************************************************************************************
+bool CEditor::isModeSettled() const
+{
+	//H_AUTO(R2_CEditor_isModeSettled)
+	// the server has not said yet what the session is doing: its word sets the mode again
+	if (!m_ModeConfirmed) return false;
+	// the wait screen for a scenario is wanted or shown: it changes the mode when it comes and when it goes
+	if (_WaitScenarioScreenWanted || _WaitScenarioScreenActive) return false;
+	// the start of a test or of an animation is wanted: the next frame asks for it (connect)
+	if (ConnectionWanted) return false;
+	// a teleport: its first frames are drawn and not shown, the loading screen is still on the screen
+	if (FirstFrame || SkipFrame != 0) return false;
+	return true;
 }
 
 
@@ -1617,8 +1700,11 @@ int CEditor::luaEnumInstances(CLuaState &ls)
 	CLuaIHM::checkArgType(ls, funcName, 2, LUA_TSTRING);
 	struct CInstanceEnumerator
 	{
-		CSortedInstances *InstMap;
-		TInstanceByName::iterator Current;
+		// The instances of the class when the enumerator was made, in display name order. The Lua code may
+		// change the scenario between two calls, so no iterator into the editor's lists is kept across calls,
+		// and an instance deleted in the meantime is skipped.
+		std::vector<CInstance::TRefPtr> Instances;
+		uint Current;
 		static int next(CLuaState &ls)
 		{
 			const char *funcName = "InstanceEnumerator:next";
@@ -1626,32 +1712,38 @@ int CEditor::luaEnumInstances(CLuaState &ls)
 			CLuaIHM::checkArgType(ls, funcName, 1, LUA_TUSERDATA);
 			CInstanceEnumerator *ie = (CInstanceEnumerator *) ls.toUserData(1);
 			CEditor &ed = getEditor();
-			while(ie->Current != ie->InstMap->end())
+			while (ie->Current < ie->Instances.size())
 			{
-				CInstance *inst = ie->Current->second;
-				if (!inst->getGhost())
+				CInstance *inst = ie->Instances[ie->Current];
+				++ie->Current;
+				if (inst && !inst->getGhost())
 				{
 					// object must be in current act or base act
 					CInstance *parentAct = inst->getParentAct();
 					if (!parentAct || parentAct == ed.getCurrentAct() || parentAct == ed.getBaseAct())
 					{
 						inst->getLuaProjection().push();
-						++ ie->Current;
 						return 1;
 					}
 				}
-				++ ie->Current;
 			}
+			ie->clear(); // nothing left: do not hold the list until the enumerator is collected
 			return 0;
+		}
+		// Frees the instance list and leaves the enumerator empty and valid, so a second call does no harm
+		void clear()
+		{
+			std::vector<CInstance::TRefPtr>().swap(Instances);
+			Current = 0;
 		}
 		//
 		static int gc(CLuaState &ls)
 		{
-			const char *funcName = "InstanceEnumerator:next";
+			const char *funcName = "InstanceEnumerator.__gc";
 			CLuaIHM::checkArgCount(ls, funcName, 1);
 			CLuaIHM::checkArgType(ls, funcName, 1, LUA_TUSERDATA);
 			CInstanceEnumerator *ie = (CInstanceEnumerator *) ls.toUserData(1);
-			ie->~CInstanceEnumerator(); // no real effect for now...
+			ie->clear();
 			return 0;
 		}
 		static int index(CLuaState &ls)
@@ -1673,6 +1765,11 @@ int CEditor::luaEnumInstances(CLuaState &ls)
 	{
 		CLuaIHM::fails(ls, "Trying to iterate over unknown class : %s", ls.toString(2));
 	}
+	if (classIndex >= (sint)getEditor()._InstancesByDispName.size())
+	{
+		// the editor was released, its class table is still there
+		CLuaIHM::fails(ls, "enumInstances : the editor holds no instances of the class %s", ls.toString(2));
+	}
 	ls.newTable();
 	CLuaObject mt;
 	mt.pop(ls);
@@ -1693,10 +1790,15 @@ int CEditor::luaEnumInstances(CLuaState &ls)
 #define new DEBUG_NEW
 #endif
 
-	ie->InstMap = &getEditor()._InstancesByDispName[classIndex];
-	ie->Current = ie->InstMap->begin();
+	ie->Current = 0;
+	// the metatable first: its __gc frees the list when filling it throws
 	mt.push();
 	ls.setMetaTable(-2);
+	CSortedInstances &instMap = getEditor()._InstancesByDispName[classIndex];
+	for (TInstanceByName::iterator it = instMap.begin(); it != instMap.end(); ++it)
+	{
+		ie->Instances.push_back(it->second);
+	}
 	//
 	return 1;
 }
@@ -1727,8 +1829,8 @@ void CEditor::waitScenarioScreen()
 	//
 	ActionsContext.setContext("waiting_network");
 	TGameCycle serverTick = NetMngr.getCurrentServerTick();
-	CWidgetManager::getInstance()->setCaptureKeyboard(NULL);
-	CWidgetManager::getInstance()->setDefaultCaptureKeyboard(NULL);
+	CWidgetManager::getInstance()->setCaptureKeyboard(nullptr);
+	CWidgetManager::getInstance()->setDefaultCaptureKeyboard(nullptr);
 	loadBackgroundBitmap (StartBackground);
 
 	// patch for the 'sys info that pop' prb (cause unknown for now ...)
@@ -1782,7 +1884,7 @@ void CEditor::waitScenarioScreen()
 			{
 				// Display the firewall alert string
 				CViewText *pVT = dynamic_cast<CViewText*>(CWidgetManager::getInstance()->getElementFromId("ui:interface:r2ed_connecting:title"));
-				if (pVT != NULL)
+				if (pVT != nullptr)
 					pVT->setText(CI18N::get("uiFirewallAlert")+"...");
 
 				// The mouse and fullscreen mode should be unlocked for the user to set the firewall permission
@@ -1835,7 +1937,7 @@ void CEditor::waitScenarioScreen()
 
 		if (sysInfo) sysInfo->setActive(false);
 
-		getUI().updateFrameViews(NULL);
+		getUI().updateFrameViews(nullptr);
 		IngameDbMngr.flushObserverCalls();
 		NLGUI::CDBManager::getInstance()->flushObserverCalls();
 
@@ -1864,7 +1966,10 @@ void CEditor::waitScenarioScreen()
 
 
 		// Display
+		ClientCtrl::beforeSwap();
 		Driver->swapBuffers();
+		// (a screen of the interface alone, as the login and character selection screens: paced as they are)
+		limitOutgameFrameRate();
 		//
 		if (NetMngr.getConnectionState() == CNetManager::Disconnect)
 		{
@@ -1872,7 +1977,7 @@ void CEditor::waitScenarioScreen()
 			{
 				// Display the firewall error string instead of the normal failure string
 				CViewText *pVT = dynamic_cast<CViewText*>(CWidgetManager::getInstance()->getElementFromId("ui:interface:r2ed_connecting:title"));
-				if (pVT != NULL)
+				if (pVT != nullptr)
 				{
 					pVT->setMultiLine( true );
 					pVT->setText(CI18N::get("uiFirewallFail")+".\n"+
@@ -1896,16 +2001,16 @@ class CInstanceObserverLua : public CEditor::IInstanceObserver
 {
 public:
 	CInstanceObserverLua(CLuaObject &receiver);
-	~CInstanceObserverLua();
+	~CInstanceObserverLua() NL_OVERRIDE;
 	CLuaObject &getReceiver() { return _Receiver; }
 	// from IInstanceObserver
-	virtual void onInstanceCreated(CInstance &instance);
-	virtual void onInstanceErased(CInstance &instance);
-	virtual void onInstancePreHrcMove(CInstance &instance);
-	virtual void onInstancePostHrcMove(CInstance &instance);
-	virtual void onPreHrcMove(CInstance &instance);
-	virtual void onPostHrcMove(CInstance &instance);
-	virtual void onAttrModified(CInstance &instance, const std::string &attrName, sint32 attrIndex);
+	virtual void onInstanceCreated(CInstance &instance) NL_OVERRIDE;
+	virtual void onInstanceErased(CInstance &instance) NL_OVERRIDE;
+	virtual void onInstancePreHrcMove(CInstance &instance) NL_OVERRIDE;
+	virtual void onInstancePostHrcMove(CInstance &instance) NL_OVERRIDE;
+	virtual void onPreHrcMove(CInstance &instance) NL_OVERRIDE;
+	virtual void onPostHrcMove(CInstance &instance) NL_OVERRIDE;
+	virtual void onAttrModified(CInstance &instance, const std::string &attrName, sint32 attrIndex) NL_OVERRIDE;
 private:
 	CLuaObject _Receiver; // table that will receive the notifications
 	static uint _Count;
@@ -2018,12 +2123,12 @@ int CEditor::luaRemoveInstanceObserver(CLuaState &ls)
 	CLuaIHM::checkArgCount(ls, funcName, 2); // this is a method (self + 1 params)
 	CLuaIHM::checkArgType(ls, funcName, 2, LUA_TNUMBER); // instance  id
 	IInstanceObserver *observer = getEditor().getInstanceObserver((TInstanceObserverHandle) ls.toInteger(2));
-	if (observer == NULL)
+	if (observer == nullptr)
 	{
 		CLuaIHM::fails(ls, "Instance observer not found for handle = %" NL_I64 "d", ls.toInteger(2));
 	}
 	CInstanceObserverLua *luaObserver = dynamic_cast<CInstanceObserverLua *>(observer);
-	if (luaObserver == NULL)
+	if (luaObserver == nullptr)
 	{
 		CLuaIHM::fails(ls, "Instance observer found for handle %" NL_I64 "d, but has bad type, it wasn't registered from lua.", ls.toInteger(2));
 	}
@@ -2053,7 +2158,7 @@ const CObjectTable *CEditor::getObjectTableFromId(const TInstanceId &id) const
 	CHECK_EDITOR
 	nlassert(_DMC);
 	const CObject *obj = _DMC->find(id);
-	if (!obj) return NULL;
+	if (!obj) return nullptr;
 	nlassert(obj->isTable());
 	return (CObjectTable *) obj;
 }
@@ -2063,13 +2168,13 @@ CInstance *CEditor::getInstanceFromObject(const CObject *obj) const
 {
 	//H_AUTO(R2_CEditor_getInstanceFromObject)
 	CHECK_EDITOR
-	if (!obj->isTable()) return NULL;
+	if (!obj->isTable()) return nullptr;
 	TInstanceMap::const_iterator it = _Instances.find((CObjectTable *) obj);
 	if (it != _Instances.end())
 	{
 		return it->second;
 	}
-	return NULL;
+	return nullptr;
 }
 
 
@@ -2132,9 +2237,12 @@ void CEditor::registerLuaFunc()
 	registerEnvMethod("isCurrentSelectionPlayer", luaIsCurrentSelectionPlayer);
 	registerEnvMethod("findEmptyPlace", luaFindEmptyPlace);
 	registerEnvMethod("isInIslandRect", luaIsInIslandRect);
+	registerEnvMethod("isValidPos", luaIsValidPos);
+	registerEnvMethod("isValidPoly", luaIsValidPoly);
 	registerEnvMethod("getCurrentIslandName", luaGetCurrentIslandName);
 	registerEnvMethod("waitScenarioScreen", luaWaitScenarioScreen);
 	registerEnvMethod("isScenarioUpdating", luaIsScenarioUpdating);
+	registerEnvMethod("isModeSettled", luaIsModeSettled);
 	registerEnvMethod("canUndo", luaCanUndo);
 	registerEnvMethod("canRedo", luaCanRedo);
 	registerEnvMethod("getUserEntityName", luaGetUserEntityName);
@@ -2144,6 +2252,10 @@ void CEditor::registerLuaFunc()
 	registerEnvMethod("teleportToCharacter", luaTeleportToCharacter);
 	registerEnvMethod("enumInstances", luaEnumInstances);
 	registerEnvMethod("isClearingContent", luaIsClearingContent);
+	// the files of the NPC editor: its scripts have no other file access
+	registerEnvMethod("loadNpcNames", CNpcEditorFiles::luaLoadNpcNames);
+	registerEnvMethod("loadNpcPresets", CNpcEditorFiles::luaLoadNpcPresets);
+	registerEnvMethod("saveNpcPresets", CNpcEditorFiles::luaSaveNpcPresets);
 }
 
 /*
@@ -2178,7 +2290,7 @@ void CEditor::loadLanguageFile()
 	CHECK_EDITOR
 	static bool reload = false;
 	CI18N::ILoadProxy *oldLoadProxy = CI18N::getLoadProxy();
-	CI18N::setLoadProxy(NULL);
+	CI18N::setLoadProxy(nullptr);
 	string lc = ClientCfg.LanguageCode;
 	nlinfo("Reloading the r2_%s.uxt", lc.c_str());
 	CI18N::loadFromFilename("r2_"+lc+".uxt", reload);
@@ -2346,7 +2458,7 @@ void CEditor::setMode(TMode mode)
 	if (mode != EditionMode)
 	{
 		delete _EntitySorter;
-		_EntitySorter = NULL;
+		_EntitySorter = nullptr;
 	}
 	//H_AUTO(R2_CEditor_setMode)
 	CHECK_EDITOR
@@ -2425,9 +2537,9 @@ void CEditor::setMode(TMode mode)
 	_Mode = mode;
 	loadKeySet(getKeySetPrefix(_Mode));
 	CWidgetManager::getInstance()->disableModalWindow();
-	CWidgetManager::getInstance()->setCapturePointerLeft(NULL);
-	CWidgetManager::getInstance()->setCapturePointerRight(NULL);
-	CWidgetManager::getInstance()->setCaptureKeyboard(NULL);
+	CWidgetManager::getInstance()->setCapturePointerLeft(nullptr);
+	CWidgetManager::getInstance()->setCapturePointerRight(nullptr);
+	CWidgetManager::getInstance()->setCaptureKeyboard(nullptr);
 	// Season is now unknown, until server force it (in test mode), or first set act set it (in edit mode)
 	_Season = UnknownSeason;
 	//
@@ -2450,7 +2562,7 @@ void CEditor::setMode(TMode mode)
 			  * its sole purpose is to route messages to the current tool
 			  */
 			ContextCur.add(false,	"STAND BY",		DEFAULT_CURSOR,			0.0f,	CEditor::checkCursor,	CEditor::mouseClick);
-			forceSetSelectedInstance(NULL);
+			forceSetSelectedInstance(nullptr);
 			initReferencePlotItems();
 			// force speed to "run" ("walk" not available in edition)
 			if (!UserEntity->running())
@@ -2591,7 +2703,7 @@ void CEditor::setMode(TMode mode)
 	// warn lua that mode has changed
 	callEnvMethod("onModeChanged", 0, 0);
 	//
-	setCurrentTool(NULL);
+	setCurrentTool(nullptr);
 
 	// display the bars over the player (not available during edition, but available at test time)
 	UserEntity->buildInSceneInterface();
@@ -2668,7 +2780,7 @@ void CEditor::hideRingWindows()
 void CEditor::init(TMode initialMode, TAccessMode accessMode)
 {
 	nlwarning("*R2* init");
-	_EntitySorter = NULL;
+	_EntitySorter = nullptr;
 	//H_AUTO(R2_CEditor_init)
 	CNiceInputAuto niceInputs;
 	nlassert((uint) initialMode < ModeCount);
@@ -2741,7 +2853,7 @@ void CEditor::init(TMode initialMode, TAccessMode accessMode)
 	//
 	{
 		CLuaStackChecker lsc4(&getLua());
-		setCurrentTool(NULL); // force the default tool (select / move)
+		setCurrentTool(nullptr); // force the default tool (select / move)
 	}
 
 	initDecals();
@@ -3070,7 +3182,7 @@ void CEditor::addSelectingDecal(const NLMISC::CVector &pos, float scale)
 {
 	//H_AUTO(R2_CEditor_addSelectingDecal)
 	CHECK_EDITOR
-	CSelectingDecal *decal = NULL;
+	CSelectingDecal *decal = nullptr;
 	// see if there's an unused decal in the list
 	for(uint k = 0; k < _SelectingDecals.size(); ++k)
 	{
@@ -3080,7 +3192,7 @@ void CEditor::addSelectingDecal(const NLMISC::CVector &pos, float scale)
 			break;
 		}
 	}
-	if (decal == NULL)
+	if (decal == nullptr)
 	{
 		_SelectingDecals.push_back(new CSelectingDecal);
 		decal = _SelectingDecals.back();
@@ -3142,7 +3254,7 @@ void CEditor::reset()
 	TAccessMode oldAccessMode = _AccessMode;
 	if (_Mode == EditionMode)
 	{
-		R2::getEditor().getLua().executeScriptNoThrow("r2.Version.save(\"save/r2_buffer.dat\")");
+		R2::getEditor().getLua().executeScriptNoThrow(getScenarioBufferSaveScript());
 	}
 	release();
 	clearDebugWindow();
@@ -3153,12 +3265,22 @@ void CEditor::reset()
 		setForceDesktopReset(true); // next changes of desktop should force a reset, since ui has been reloaded
 		ReloadUIFlag = false;
 	}
+	// the editor comes back in the mode it was in, and stays in it unless a reconnection is asked for below
+	m_ModeConfirmed = true;
 	init(oldMode, oldAccessMode);
 
 	if (oldMode == EditionMode)
 	{
 		CVerboseClock clock("Request reconnection ");
 		getLua().executeScriptNoThrow("r2.requestReconnection()");
+		// The request goes out when the server module is there and the session is known
+		// (CClientEditionModule::requestReconnection). The answer sets the edition mode again
+		// (onEditionModeConnected).
+		const CClientEditionModule &editionModule = getDMC().getEditionModule();
+		if (!ClientCfg.Local && editionModule.isServerEditionModuleUp() && editionModule.getCurrentAdventureId().asInt() != 0)
+		{
+			m_ModeConfirmed = false;
+		}
 	}
 	// try to return to the act with the same title
 	_SerializeUIConfig = true;
@@ -3209,7 +3331,7 @@ void CEditor::reloadUI(const char *filename)
 	if (fileDate > lastUIModificationDate || !ClientCfg.R2EDDontReparseUnchangedUIFiles) // TMP (init not complete else ...)
 	{
 		// reload the ui files
-		NLMISC::ICommand::execute(toString("loadui %s", filename).c_str(), g_log);
+		NLMISC::ICommand::executeArgs("loadui", std::vector<std::string>(1, filename), g_log);
 		lastUIModificationDate = fileDate;
 	}
 	else
@@ -3520,7 +3642,7 @@ void CEditor::initObjectProjectionMetatable()
 				if (!checkTag(ls)) return false;
 			#endif
 			CObjectTable::TRefPtrConst &obj= *(CObjectTable::TRefPtrConst *) ls.toUserData(1);
-			if (obj == NULL)
+			if (obj == nullptr)
 			{
 				throw ELuaWrappedFunctionException(&ls, "Trying to set a property in an erased object, returning nil");
 			}
@@ -3619,7 +3741,7 @@ void CEditor::initObjectProjectionMetatable()
 				if (!checkTag(ls)) return false;
 			#endif
 			CObjectTable::TRefPtrConst &obj= *(CObjectTable::TRefPtrConst *) ls.toUserData(1);
-			if (obj == NULL)
+			if (obj == nullptr)
 			{
 				throw ELuaWrappedFunctionException(&ls, "editor object '__next' metatmethod : Attempt to access an erased object");
 			}
@@ -3774,7 +3896,7 @@ void CEditor::setCurrentAct(CInstance *act)
 	//
 	struct CPreActChangedVisitor : public IInstanceVisitor
 	{
-		virtual void visit(CInstance &inst)
+		virtual void visit(CInstance &inst) NL_OVERRIDE
 		{
 			inst.onPreActChanged();
 		}
@@ -3783,7 +3905,7 @@ void CEditor::setCurrentAct(CInstance *act)
 	_ScenarioInstance->visit(preActChangedVisitor);
 	struct CActChangedVisitor : public IInstanceVisitor
 	{
-		virtual void visit(CInstance &inst)
+		virtual void visit(CInstance &inst) NL_OVERRIDE
 		{
 			inst.onActChanged();
 		}
@@ -3814,10 +3936,10 @@ void CEditor::setCurrentAct(CInstance *act)
 
 	callEnvMethod("onActChanged", 2, 0);
 
-	setSelectedInstance(currentActSelected ? _CurrentAct : NULL);
+	setSelectedInstance(currentActSelected ? _CurrentAct : nullptr);
 
 
-	setCurrentTool(NULL);
+	setCurrentTool(nullptr);
 }
 
 // *********************************************************************************************************
@@ -3945,8 +4067,8 @@ void CEditor::clearContent()
 	_ClearingContent = true;
 
 	CHECK_EDITOR
-	setSelectedInstance(NULL);
-	setFocusedInstance(NULL);
+	setSelectedInstance(nullptr);
+	setFocusedInstance(nullptr);
 
 	// backup all "requestCommand"
 
@@ -3954,8 +4076,7 @@ void CEditor::clearContent()
 	if (_CurrentTool) _CurrentTool->cancel();
 	CTool::releaseMouse();
 
-	delete _NewScenario; // will be not NULL only if quit is called during the scenario connection screen
-	_NewScenario = NULL;
+	_NewScenario = nullptr; // will be not NULL only if quit is called during the scenario connection screen
 
 	eraseScenario();
 
@@ -3966,21 +4087,21 @@ void CEditor::clearContent()
 	_Cookies.clear();
 	_LocalGeneratedNames.clear();
 	_Instances.clear();
-	_BaseAct = NULL;
-	_CurrentAct = NULL;
-	_SelectedInstance = NULL;
-	_FocusedInstance = NULL;
-	_ScenarioInstance = NULL;
-	_Scenario = NULL;
+	_BaseAct = nullptr;
+	_CurrentAct = nullptr;
+	_SelectedInstance = nullptr;
+	_FocusedInstance = nullptr;
+	_ScenarioInstance = nullptr;
+	_Scenario = nullptr;
 	_SelectingDecals.clear();
 	_InstanceObservers.clear();
 	_InstanceObserverHandles.clear();
-	_LastInstanceUnderPos = NULL;
-	_CurrentTool = NULL;
+	_LastInstanceUnderPos = nullptr;
+	_CurrentTool = nullptr;
 
 
 	removeAllEntitySlots(); // for safety...
-	_DMC->CDynamicMapClient::scenarioUpdated(NULL, false, 1); // clear scenario for real
+	_DMC->CDynamicMapClient::scenarioUpdated(nullptr, false, 1); // clear scenario for real
 	_ClearingContent = false;
 
 	_PlotItemInfos.clear();
@@ -4002,7 +4123,7 @@ const TMissionItem *CEditor::getPlotItemInfos(uint32 sheetId) const
 {
 	//H_AUTO(R2_CEditor_getPlotItemInfos)
 	std::map<uint32, TMissionItem>::const_iterator it = _PlotItemInfos.find(sheetId);
-	if (it == _PlotItemInfos.end()) return NULL;
+	if (it == _PlotItemInfos.end()) return nullptr;
 	return &it->second;
 }
 
@@ -4039,7 +4160,7 @@ void CEditor::release()
 	if (_CurrentTool)
 	{
 		_CurrentTool->cancel();
-		_CurrentTool = NULL;
+		_CurrentTool = nullptr;
 	}
 
 	// clear the environment
@@ -4082,7 +4203,7 @@ void CEditor::release()
 	_InstancesByDispName.clear();
 	//
 	delete _EntitySorter;
-	_EntitySorter = NULL;
+	_EntitySorter = nullptr;
 }
 
 
@@ -4094,7 +4215,7 @@ void CEditor::removeAllEntitySlots()
 	CHECK_EDITOR
 	for (uint k = 1; k < 255; ++k)
 	{
-		if (EntitiesMngr.entity(k) != NULL)
+		if (EntitiesMngr.entity(k) != nullptr)
 		{
 			EntitiesMngr.remove(k, false);
 		}
@@ -4238,7 +4359,7 @@ bool CEditor::hasInstanceWithId(const TInstanceId &id) const
 {
 	//H_AUTO(R2_CEditor_hasInstanceWithId)
 	CHECK_EDITOR
-	return getInstanceFromId(id) != NULL;
+	return getInstanceFromId(id) != nullptr;
 }
 
 // *********************************************************************************************************
@@ -4247,7 +4368,7 @@ CInstance *CEditor::getInstanceFromId(const TInstanceId &id) const
 	//H_AUTO(R2_CEditor_getInstanceFromId)
 	CHECK_EDITOR
 	const CObjectTable   *objTable = getObjectTableFromId(id);
-	if (!objTable) return NULL;
+	if (!objTable) return nullptr;
 	return getInstanceFromObject(objTable);
 }
 
@@ -4390,7 +4511,7 @@ void CEditor::setCurrentTool(CTool *tool)
 		}
 	}
 	CTool::setContextHelp(ucstring(""));
-	if (tool == NULL)
+	if (tool == nullptr)
 	{
 		if (_Mode == EditionMode)
 		{
@@ -4398,7 +4519,7 @@ void CEditor::setCurrentTool(CTool *tool)
 		}
 		else
 		{
-			_CurrentTool = NULL;
+			_CurrentTool = nullptr;
 			ContextCur.release();
 			::initContextualCursor();
 			ContextCur.context("STAND BY");
@@ -4525,7 +4646,7 @@ bool CEditor::doLuaScript(const char *filename, const char *fileDescText)
 			std::string filename = msg.substr(0, extPos + 4); // extract filename including extension
 			int line;
 			fromString(&*(msg.begin() + extPos + 5), line); // line number follows
-			nlwarning((CLuaIHMRyzom::createGotoFileButtonTag(filename.c_str(), line) + e.what()).c_str());
+			nlwarning("%s", (CLuaIHMRyzom::createGotoFileButtonTag(filename.c_str(), line) + e.what()).c_str());
 		}
 		else
 		{
@@ -4751,7 +4872,7 @@ void CEditor::waitScenario()
 	{
 		scenarioUpdated(_NewScenario, false, _NewScenarioInitialAct);
 		_PostponeScenarioUpdated = false;
-		_NewScenario = NULL;
+		_NewScenario = nullptr;
 	}
 
 
@@ -4807,10 +4928,11 @@ void CEditor::autoSave()
 
 	uint32 i = maxAutoSave -1;
 
+	// the autosaves of the selected character, named as its buffer is (getScenarioBufferFileName)
 	for ( ; i != 0  ; --i )
 	{
-		std::string current = NLMISC::toString("autosave_%02u.r2", i);
-		std::string next = NLMISC::toString("autosave_%02u.r2", i+1);
+		std::string current = NLMISC::toString("autosave_%s_%02u.r2", PlayerSelectedFileName.c_str(), i);
+		std::string next = NLMISC::toString("autosave_%s_%02u.r2", PlayerSelectedFileName.c_str(), i+1);
 
 		if (CFile::fileExists(current))
 		{
@@ -4822,14 +4944,26 @@ void CEditor::autoSave()
 		}
 	}
 
-	if (CFile::fileExists("save/r2_buffer.dat"))
+	if (CFile::fileExists(getScenarioBufferFileName()))
 	{
-		CFile::copyFile("autosave_01.r2", "save/r2_buffer.dat");
+		CFile::copyFile(NLMISC::toString("autosave_%s_01.r2", PlayerSelectedFileName.c_str()), getScenarioBufferFileName());
 	}
 
-	R2::getEditor().getLua().executeScriptNoThrow("r2.Version.save(\"save/r2_buffer.dat\")");
+	R2::getEditor().getLua().executeScriptNoThrow(getScenarioBufferSaveScript());
 
 
+}
+
+// *********************************************************************************************************
+std::string getScenarioBufferFileName()
+{
+	return "save/r2_buffer_" + PlayerSelectedFileName + ".dat";
+}
+
+std::string getScenarioBufferSaveScript()
+{
+	// the character part of the name has letters, digits and '_' only (buildCharacterFileName): no escaping
+	return "r2.Version.save(\"" + getScenarioBufferFileName() + "\")";
 }
 
 // *********************************************************************************************************
@@ -4847,7 +4981,7 @@ bool CEditor::handleEvent (const NLGUI::CEventDescriptor &eventDesc)
 			if (edsf.hasFocus() == false)
 			{
 				// cancel current tool
-				setCurrentTool(NULL);
+				setCurrentTool(nullptr);
 				return true;
 			}
 		}
@@ -4908,7 +5042,7 @@ CEntityCL *CEditor::createEntity(uint slot, const NLMISC::CSheetId &sheetId, con
 {
 	//H_AUTO(R2_CEditor_createEntity)
 	CHECK_EDITOR
-	if (sheetId == NLMISC::CSheetId::Unknown) return NULL;
+	if (sheetId == NLMISC::CSheetId::Unknown) return nullptr;
 	CInterfaceManager *im = CInterfaceManager::getInstance();
 
 	if (EntitiesMngr.entity(slot))
@@ -4922,15 +5056,15 @@ CEntityCL *CEditor::createEntity(uint slot, const NLMISC::CSheetId &sheetId, con
 	if (!entity)
 	{
 		nlwarning("Can't create entity");
-		return NULL;
+		return nullptr;
 	}
 
 	// Set the permanent statut icon
 	entity->setPermanentStatutIcon(permanentStatutIcon);
 
 	// TMP TMP : code taken from /entity command
-	sint64       *prop = 0;
-	CCDBNodeLeaf *node = 0;
+	sint64       *prop = nullptr;
+	CCDBNodeLeaf *node = nullptr;
 	// Set The property 'CLFECOMMON::PROPERTY_POSITION'.
 	node = NLGUI::CDBManager::getInstance()->getDbProp("SERVER:Entities:E" + NLMISC::toString("%d", slot)+":P" + NLMISC::toString("%d", CLFECOMMON::PROPERTY_POSX), false);
 	if(node)
@@ -4980,7 +5114,7 @@ CEntityCL *CEditor::createEntity(uint slot, const NLMISC::CSheetId &sheetId, con
 		// visual property A depends on the type of the entity
 		visualA.PropertySubData.Sex = ClientCfg.Sex;
 	}
-	else if(dynamic_cast<CPlayerR2CL *>(entity) == NULL)
+	else if(dynamic_cast<CPlayerR2CL *>(entity) == nullptr)
 	{
 		// Get the database entry.
 		// Get the old value (not useful since we change the whole property).
@@ -5008,7 +5142,7 @@ CEntityCL *CEditor::createEntity(uint slot, const NLMISC::CSheetId &sheetId, con
 	SPropVisualB visualB;
 	visualB.PropertySubData.LTrail = 1;
 	// fill infos for look
-	sint64       *propB = 0;
+	sint64       *propB = nullptr;
 	propB = (sint64 *)&visualB;
 	// Set the database.
 	NLGUI::CDBManager::getInstance()->getDbProp("SERVER:Entities:E"+toString("%d", slot)+":P"+toString("%d", CLFECOMMON::PROPERTY_VPB))->setValue64(*propB);
@@ -5029,7 +5163,7 @@ CInstance *CEditor::getInstanceFromEntity(CEntityCL *entity) const
 	{
 		if (it->second->getEntity() == entity) return it->second;
 	}
-	return NULL;
+	return nullptr;
 }
 
 // *********************************************************************************************************
@@ -5045,7 +5179,7 @@ void CEditor::displayContextMenu()
 	}
 	if (getCurrentTool() && getCurrentTool()->isCreationTool())
 	{
-		setCurrentTool(NULL);
+		setCurrentTool(nullptr);
 	}
 	// retrieve the context menu depending on the type of the entity
 	CLuaObject classDesc = _SelectedInstance->getClass();
@@ -5119,7 +5253,7 @@ void CEditor::onErase(CObject *root, bool &foundInBase, std::string &nameInParen
 		}
 	}
 	//
-	CObject *parent = NULL;
+	CObject *parent = nullptr;
 	//
 	if (inst)
 	{
@@ -5132,17 +5266,17 @@ void CEditor::onErase(CObject *root, bool &foundInBase, std::string &nameInParen
 		}
 		catch (const ELuaNotATable &e)
 		{
-			nlwarning(e.what());
+			nlwarning("%s", e.what());
 		}
 
 		// if object is selected or focused, then clear these flags
 		if (inst == getSelectedInstance())
 		{
-			setSelectedInstance(NULL);
+			setSelectedInstance(nullptr);
 		}
 		if (inst == getFocusedInstance())
 		{
-			setFocusedInstance(NULL);
+			setFocusedInstance(nullptr);
 		}
 	}
 
@@ -5171,7 +5305,7 @@ void CEditor::onErase(CObject *root, bool &foundInBase, std::string &nameInParen
 		{
 		public:
 			CEraseNotification(CInstance &instance) : Instance(instance) {}
-			virtual void doAction(IInstanceObserver &obs)
+			virtual void doAction(IInstanceObserver &obs) NL_OVERRIDE
 			{
 				obs.onInstanceErased(Instance);
 			}
@@ -5274,6 +5408,9 @@ void CEditor::onEditionModeConnected( uint32 userSlotId, uint32 adventureId, COb
 {
 	//H_AUTO(R2_CEditor_onEditionModeConnected)
 	CHECK_EDITOR
+	// the server has said what the session is doing: the mode set here, or by the wait screen when it goes,
+	// is one the editor stays in (see isModeSettled)
+	m_ModeConfirmed = true;
 	if (!_WaitScenarioScreenActive)
 	{
 		setMode(EditionMode);
@@ -5319,6 +5456,9 @@ void CEditor::onAnimationModeConnected(const CClientMessageAdventureUserConnecti
 	// TMP PATCH
 	// _WillTP = true;
 	CHECK_EDITOR
+	// the server has said what the session is doing (see isModeSettled). The modes that follow the load of
+	// an animation are waits, up to the one the scenario starts in (CClientEditionModule::startScenario).
+	m_ModeConfirmed = true;
 	switch(connected.Mode)
 	{
 		case 0: setMode(AnimationModeLoading); break;
@@ -5346,14 +5486,13 @@ void  CEditor::onEditionModeDisconnected()
 {
 	//H_AUTO(R2_CEditor_onEditionModeDisconnected)
 	_EditionModeDisconnectedFlag = true;
-	delete _NewScenario;
-	_NewScenario = NULL;
+	_NewScenario = nullptr;
 	CHECK_EDITOR
 	// Useful only for the pionner that does not do requestTranslateFeatures()
 	// Because avec using the button the currentScenario = 0
 	try
 	{
-		R2::getEditor().getLua().executeScript("r2.Version.save(\"save/r2_buffer.dat\")");
+		R2::getEditor().getLua().executeScript(getScenarioBufferSaveScript());
 	}
 	catch (const std::exception& e)
 	{
@@ -5368,7 +5507,7 @@ void  CEditor::onTestModeConnected()
 	CHECK_EDITOR
 	// TODO nico : change the name of the function : should rather be 'onAnimationModeConnected'
 	// start as a GM
-	CAHManager::getInstance()->runActionHandler("r2ed_anim_dm_mode", NULL, "");
+	CAHManager::getInstance()->runActionHandler("r2ed_anim_dm_mode", nullptr, "");
 	_DMC->CDynamicMapClient::onTestModeConnected();
 }
 
@@ -5376,6 +5515,14 @@ void  CEditor::onTestModeDisconnected(TSessionId sessionId, uint32 lastAct, TSce
 {
 	//H_AUTO(R2_CEditor_onTestModeDisconnected)
 	CHECK_EDITOR
+	// The test of an edit session is over. The editor that stopped it waits already (GoingToEditionMode);
+	// another editor of the session is still in its test mode. The edition module asks for a reconnection
+	// right after this (CClientEditionModule::onTestModeDisconnected), and the answer sets the edition mode
+	// (onEditionModeConnected): the test mode is not one the editor stays in any more.
+	if (sessionType == st_edit && !ClientCfg.Local)
+	{
+		m_ModeConfirmed = false;
+	}
 	_DMC->CDynamicMapClient::onTestModeDisconnected(sessionId, lastAct, sessionType);
 }
 
@@ -5384,6 +5531,9 @@ void CEditor::nodeInserted(const std::string& instanceId, const std::string& att
 {
 	//H_AUTO(R2_CEditor_nodeInserted)
 	CHECK_EDITOR
+	// the scenario holds the value it inserts by reference, and releases one it refuses: keep it for the
+	// reads below, it is released when this returns if the scenario does not have it
+	CObject::TSmartPtr keep(value);
 	_DMC->CDynamicMapClient::nodeInserted(instanceId, attrName, position, key, value);
 	if (value->isTable())
 	{
@@ -5391,8 +5541,9 @@ void CEditor::nodeInserted(const std::string& instanceId, const std::string& att
  		if (!id.empty())
 		{
 			const CObject *clonedValue = _DMC->find(id);
-			// bad insert
-			if (clonedValue)
+			// the scenario took the value only if its id names it: a refused value is not in the scenario,
+			// and the id may name another node, which has its instance already
+			if (clonedValue == value)
 			{
 				createNewInstanceForObjectTable(clonedValue);
 
@@ -5426,7 +5577,7 @@ void CEditor::notifyInstanceObserversOfCreation(CInstance &inst)
 	{
 	public:
 		CCreationNotification(CInstance &instance) : Instance(instance) {}
-		virtual void doAction(IInstanceObserver &obs)
+		virtual void doAction(IInstanceObserver &obs) NL_OVERRIDE
 		{
 			obs.onInstanceCreated(Instance);
 		}
@@ -5443,7 +5594,7 @@ void CEditor::onPostCreate(const CObject *obj)
 	CHECK_EDITOR
 	struct CPostCreateVisitor : public IObjectVisitor
 	{
-		virtual void visit(CObjectTable &obj)
+		virtual void visit(CObjectTable &obj) NL_OVERRIDE
 		{
 			// if table has a "InstanceId" field there is a matching editor object
 			CInstance *inst = getEditor().getInstanceFromObject(&obj);
@@ -5541,7 +5692,7 @@ void CEditor::createNewInstanceForObjectTableInternal(const CObject *obj)
 	CHECK_EDITOR
 	if (!obj) return;
 	if (!obj->isTable()) return; // not a table ...
-	const CObjectTable *table = (const CObjectTable *) obj;
+	CObjectTable *table = (CObjectTable *) obj;
 	std::string id = getString(obj, "InstanceId");
 	if (!id.empty())
 	{
@@ -5642,7 +5793,7 @@ void CEditor::onAttrModified(CInstance &parentInstance, const std::string &attrN
 	public:
 		CAttrModifiedNotification(CInstance &instance, const std::string &key, sint32 indexInArray)
 			: Instance(instance), Key(key), IndexInArray(indexInArray)  {}
-		virtual void doAction(IInstanceObserver &obs)
+		virtual void doAction(IInstanceObserver &obs) NL_OVERRIDE
 		{
 			obs.onAttrModified(Instance, Key, IndexInArray);
 		}
@@ -5694,6 +5845,8 @@ void CEditor::nodeSet(const std::string& instanceId, const std::string& attrName
 	CHECK_EDITOR
 	CObject *obj = _DMC->find(instanceId);
 	if (!obj) return;
+	// a value that the scenario refuses changes nothing, and the instances of the old one stay
+	if (!_DMC->getCurrentScenario()->canSetNode(instanceId, attrName, value)) return;
 	// erase previous object
 	nlassert(obj->isTable());
 	//
@@ -5717,7 +5870,14 @@ void CEditor::nodeSet(const std::string& instanceId, const std::string& attrName
 		if (!id.empty())
 		{
 			const CObject *clonedValue = _DMC->find(id);
-			if (clonedValue)
+			// the id names the node that took the value, or a node in it (canSetNode), whose instances were erased above
+			const CObject *target = attrName.empty() ? _DMC->find(instanceId) : _DMC->find(instanceId, attrName);
+			const CObject *within = clonedValue;
+			while (within && within != target)
+			{
+				within = within->getParent();
+			}
+			if (clonedValue && within)
 			{
 				createNewInstanceForObjectTable(clonedValue);	// if the created object is a table, warn him that he has been created
 				onAttrModified(clonedValue);
@@ -5741,7 +5901,7 @@ void CEditor::eraseScenario()
 		backupRequestCommands();
 		onErase(_Scenario);
 		restoreRequestCommands();
-		_Scenario = NULL;
+		_Scenario = nullptr;
 	}
 
 }
@@ -5757,7 +5917,7 @@ void CEditor::scenarioUpdated(CObject* highLevel, bool willTP, uint32 initialAct
 	{
 		// defer scenario update to the end of the wait screen
 		nlassert(!_NewScenario);
-		_NewScenario = highLevel ? highLevel->clone() : NULL;
+		_NewScenario = highLevel ? highLevel->clone() : nullptr;
 		_NewScenarioInitialAct = initialActIndex;
 		_PostponeScenarioUpdated = true;
 		return;
@@ -5776,8 +5936,8 @@ void CEditor::scenarioUpdated(CObject* highLevel, bool willTP, uint32 initialAct
 	_UpdatingScenario = true;
 
 
-	_BaseAct = NULL;
-	_CurrentAct = NULL;
+	_BaseAct = nullptr;
+	_CurrentAct = nullptr;
 	CLuaStackRestorer lsc(&getLua(), getLua().getTop());
 	//nlwarning("Scenario updated, start highlevel = ");
 	//highLevel->dump();
@@ -5808,14 +5968,14 @@ void CEditor::scenarioUpdated(CObject* highLevel, bool willTP, uint32 initialAct
 	*/
 	createNewInstanceForObjectTableInternal(_DMC->getHighLevel());
 	nlassert(highLevel->isTable());
-	_Scenario = (CObjectTable *) _DMC->getHighLevel();
+	_Scenario = _DMC->getHighLevel();
 	if (_Scenario->getAttr("InstanceId"))
 	{
 		_ScenarioInstance = getInstanceFromId(_Scenario->getAttr("InstanceId")->toString());
 	}
 	else
 	{
-		_ScenarioInstance = NULL;
+		_ScenarioInstance = nullptr;
 		nlwarning("Can't retrieve scenario (no instance id)");
 		_Scenario->dump();
 	}
@@ -5826,7 +5986,7 @@ void CEditor::scenarioUpdated(CObject* highLevel, bool willTP, uint32 initialAct
 		_Scenario->dump();
 	}
 	//
-	projectInLua(_Scenario); // push on the lua stack
+	projectInLua(static_cast<CObjectTable *>(_Scenario.getPtr())); // push on the lua stack
 	getLua().push(initialActIndex); // example reconnect after test in act4
 	// update value in the framework
 	callEnvFunc("onScenarioUpdated", 2);
@@ -5949,13 +6109,13 @@ CInstance *CEditor::getDefaultFeature(CInstance *act)
 {
 	//H_AUTO(R2_CEditor_getDefaultFeature)
 	CHECK_EDITOR
-	if (!act) return NULL;
+	if (!act) return nullptr;
 	CObject *defaultFeature = act->getObjectTable()->getAttr("Features");
-	if (!defaultFeature) return NULL;
+	if (!defaultFeature) return nullptr;
 	defaultFeature = defaultFeature->getValueAtPos(0);
-	if (!defaultFeature) return NULL; // 0 should be the default feature
+	if (!defaultFeature) return nullptr; // 0 should be the default feature
 	CInstance *result = getInstanceFromId(defaultFeature->toString("InstanceId"));
-	if (!result) return NULL;
+	if (!result) return nullptr;
 	if (!result->isKindOf("DefaultFeature"))
 	{
 		nlwarning("Can't retrieve default feature.");
@@ -5991,7 +6151,7 @@ void CEditor::nodeMoved(const std::string& instanceId, const std::string& attrNa
 		{
 		public:
 			CPreHrcMoveNotification(CInstance &instance) : Instance(instance) {}
-			virtual void doAction(IInstanceObserver &obs)
+			virtual void doAction(IInstanceObserver &obs) NL_OVERRIDE
 			{
 				obs.onPreHrcMove(Instance);
 			}
@@ -6017,7 +6177,7 @@ void CEditor::nodeMoved(const std::string& instanceId, const std::string& attrNa
 		{
 		public:
 			CPostHrcMoveNotification(CInstance &instance) : Instance(instance) {}
-			virtual void doAction(IInstanceObserver &obs)
+			virtual void doAction(IInstanceObserver &obs) NL_OVERRIDE
 			{
 				obs.onPostHrcMove(Instance);
 			}
@@ -6057,13 +6217,13 @@ struct CSortSelectableObject
 class CSelectableUser : public ISelectableObject
 {
 public:
-	virtual bool			isSelectable() const { return true; }
-	virtual bool			getLastClip() const { return UserEntity->getLastClip(); }
-	virtual NLMISC::CAABBox getSelectBox() const
+	virtual bool			isSelectable() const NL_OVERRIDE { return true; }
+	virtual bool			getLastClip() const NL_OVERRIDE { return UserEntity->getLastClip(); }
+	virtual NLMISC::CAABBox getSelectBox() const NL_OVERRIDE
 	{
 		return UserEntity->localSelectBox();
 	}
-	virtual const NLMISC::CMatrix &getInvertedMatrix() const
+	virtual const NLMISC::CMatrix &getInvertedMatrix() const NL_OVERRIDE
 	{
 		static CMatrix invertedMatrix;
 		invertedMatrix = UserEntity->dirMatrix();
@@ -6071,12 +6231,12 @@ public:
 		invertedMatrix.invert();
 		return invertedMatrix;
 	}
-	virtual float			preciseIntersectionTest(const NLMISC::CVector &worldRayStart, const NLMISC::CVector &worldRayDir) const
+	virtual float			preciseIntersectionTest(const NLMISC::CVector &worldRayStart, const NLMISC::CVector &worldRayDir) const NL_OVERRIDE
 	{
 		if (!UserEntity) return FLT_MAX;
 		return CEditor::preciseEntityIntersectionTest(*UserEntity, worldRayStart, worldRayDir);
 	}
-	virtual CInstance		*getInstanceInEditor() const { return NULL; }
+	virtual CInstance		*getInstanceInEditor() const NL_OVERRIDE { return nullptr; }
 };
 
 // ***************************************************************
@@ -6087,7 +6247,7 @@ CInstance *CEditor::getInstanceUnderPos(float x, float y, float distSelection, b
 	static volatile bool ignore = false;
 	if (ignore)
 	{
-		return NULL;
+		return nullptr;
 	}
 	//H_AUTO(R2_CEditor_getInstanceUnderPos)
 	CHECK_EDITOR
@@ -6105,7 +6265,7 @@ CInstance *CEditor::getInstanceUnderPos(float x, float y, float distSelection, b
 
 	// reset result
 	isPlayerUnderCursor= false;
-	_LastInstanceUnderPos = NULL;
+	_LastInstanceUnderPos = nullptr;
 
 
 	// build the ray
@@ -6131,7 +6291,7 @@ CInstance *CEditor::getInstanceUnderPos(float x, float y, float distSelection, b
 	intersectedObjects.clear();
 
 
-	ISelectableObject *precSelectableObject = NULL;
+	ISelectableObject *precSelectableObject = nullptr;
 
 	validObjects.push_back(&SelectableUser); // add fake object for test with user entity
 	for(TInstanceMap::iterator it = _Instances.begin(); it != _Instances.end(); ++it)
@@ -6152,7 +6312,7 @@ CInstance *CEditor::getInstanceUnderPos(float x, float y, float distSelection, b
 	CTool::TRayIntersectionType rayInterType = CTool::computeLandscapeRayIntersection(worldViewRay, sceneInter);
 
 	CSortSelectableObject	selectObj;
-	ISelectableObject *borderSelected = NULL;
+	ISelectableObject *borderSelected = nullptr;
 	for(uint k = 0; k < validObjects.size(); ++k)
 	{
 		ISelectableObject *object = validObjects[k];
@@ -6217,7 +6377,7 @@ CInstance *CEditor::getInstanceUnderPos(float x, float y, float distSelection, b
 
 	// if no intersected entities, quit
 	if(intersectedObjects.empty())
-		return NULL;
+		return nullptr;
 
 	// Compute startDistBox: nearest entity distance, but the user
 	float	startDistBox;
@@ -6228,7 +6388,7 @@ CInstance *CEditor::getInstanceUnderPos(float x, float y, float distSelection, b
 		isPlayerUnderCursor= true;
 		// if only player intersected, return NULL!
 		if(intersectedObjects.size()==1)
-			return NULL;
+			return nullptr;
 		// so take the second for startDistBox
 		startDistBox= intersectedObjects[1].Depth;
 	}
@@ -6244,7 +6404,7 @@ CInstance *CEditor::getInstanceUnderPos(float x, float y, float distSelection, b
 	projectedObjects.clear();*/
 
 	// **** get best entity according to distance face-camera or box-ray if no face intersection
-	ISelectableObject	*objectSelected= NULL;
+	ISelectableObject	*objectSelected = nullptr;
 	float		bestDistBox= FLT_MAX;
 	float		bestDistZ= FLT_MAX;
 	for(i=0;i<intersectedObjects.size();i++)
@@ -6366,7 +6526,7 @@ CInstance *CEditor::getInstanceUnderPos(float x, float y, float distSelection, b
 
 
 	// return the best entity
-	_LastInstanceUnderPos = objectSelected ? objectSelected->getInstanceInEditor() : NULL;
+	_LastInstanceUnderPos = objectSelected ? objectSelected->getInstanceInEditor() : nullptr;
 	return	_LastInstanceUnderPos;
 }// getEntityUnderPos //
 
@@ -6602,7 +6762,7 @@ CEditor::IInstanceObserver *CEditor::removeInstanceObserver(TInstanceObserverHan
 	if (it == _InstanceObserverHandles.end())
 	{
 		nlwarning("removeInstanceObserver : Instance observer handle not found : %d", (int) handle);
-		return NULL;
+		return nullptr;
 	}
 	IInstanceObserver *observer = it->second->second;
 	//nlwarning("#removing instance observer 0x%x", (int) observer);
@@ -6621,7 +6781,7 @@ CEditor::IInstanceObserver *CEditor::getInstanceObserver(TInstanceObserverHandle
 	TInstanceObserverHandleMap::iterator it = _InstanceObserverHandles.find(handle);
 	if (it == _InstanceObserverHandles.end())
 	{
-		return NULL;
+		return nullptr;
 	}
 	return it->second->second;
 }
@@ -6669,7 +6829,7 @@ void CEditor::checkMissingCollisions()
 // move
 class CAHEdContextMenu : public IActionHandler
 {
-	virtual void execute(CCtrlBase * /* pCaller */, const std::string &/* sParams */)
+	virtual void execute(CCtrlBase * /* pCaller */, const std::string &/* sParams */) NL_OVERRIDE
 	{
 		getEditor().displayContextMenu();
 	}
@@ -6691,9 +6851,9 @@ NLMISC::CVectorD getVectorD(const CObject *obj)
 
 
 // *********************************************************************************************************
-CObject *buildVector(const NLMISC::CVectorD &vector, const std::string &instanceId /*= ""*/)
+CObject::TSmartPtr buildVector(const NLMISC::CVectorD &vector, const std::string &instanceId /*= ""*/)
 {
-	CObject *table;
+	CObject::TSmartPtr table;
 	if (instanceId.empty())
 	{
 		table = getEditor().getDMC().newComponent("Position");
@@ -6716,7 +6876,7 @@ CObject *buildVector(const NLMISC::CVectorD &vector, const std::string &instance
 // *********************************************************************************************************
 const CObject *getObject(const CObject *obj,const std::string &attrName)
 {
-	if (!obj) return NULL;
+	if (!obj) return nullptr;
 	return getEditor().getDMC().getPropertyAccessor().getPropertyValue(obj, attrName);
 }
 
@@ -6760,7 +6920,7 @@ void CEditor::onContinentChanged()
 	{
 		struct CContinentChangedVisitor : public IInstanceVisitor
 		{
-			virtual void visit(CInstance &inst)
+			virtual void visit(CInstance &inst) NL_OVERRIDE
 			{
 				inst.onContinentChanged();
 			}
@@ -7055,7 +7215,7 @@ void CEditor::unregisterInstanceDispName(CInstance *inst)
 //
 class CAHCreateEntity : public IActionHandler
 {
-	virtual void execute(CCtrlBase * /* pCaller */, const std::string &sParams)
+	virtual void execute(CCtrlBase * /* pCaller */, const std::string &sParams) NL_OVERRIDE
 	{
 		CHECK_EDITOR
 		if (getEditor().getMode() != CEditor::EditionMode)
@@ -7103,9 +7263,9 @@ class CAHCreateEntity : public IActionHandler
 			nlwarning("Can't get sheet");
 			return;
 		}
-		getEditor().setCurrentTool(NULL); // remove current to avoid to have ghost removed by that tool if it was a "CToolCreateEntity" too.
+		getEditor().setCurrentTool(nullptr); // remove current to avoid to have ghost removed by that tool if it was a "CToolCreateEntity" too.
 		uint ghostSlot = 1; // TMP TMP
-		CEntityCL * entity = NULL;
+		CEntityCL * entity = nullptr;
 		if (!(entity=CEditor::createEntity(ghostSlot, sheetId, CVector::Null, 0.f)))
 		{
 			return;
@@ -7155,7 +7315,7 @@ class CAHCreateEntity : public IActionHandler
 				SPropVisualA vA;
 				SPropVisualB vB;
 				SPropVisualC vC;
-				sint64     *prop = 0;
+				sint64     *prop = nullptr;
 
 				//vA.PropertySubData.Sex = (uint) visualProps["Sex"];
 				const CEntitySheet *entitySheet = SheetMngr.get((CSheetId)sheetId.asInt());
@@ -7388,7 +7548,7 @@ void CEditor::setMaxVisibleEntityExceededFlag(bool on)
 // *********************************************************************************************************
 class CAHGoTest : public IActionHandler
 {
-	virtual void execute(CCtrlBase * /* pCaller */, const std::string &/* sParams */)
+	virtual void execute(CCtrlBase * /* pCaller */, const std::string &/* sParams */) NL_OVERRIDE
 	{
 		CHECK_EDITOR
 		ConnectionWanted = true;
@@ -7399,7 +7559,7 @@ REGISTER_ACTION_HANDLER(CAHGoTest, "r2ed_go_test");
 // *********************************************************************************************************
 class CAHStopTest : public IActionHandler
 {
-	virtual void execute(CCtrlBase * /* pCaller */, const std::string &/* sParams */)
+	virtual void execute(CCtrlBase * /* pCaller */, const std::string &/* sParams */) NL_OVERRIDE
 	{
 		CHECK_EDITOR
 		if (getEditor().getAccessMode() != CEditor::AccessEditor) return;
@@ -7411,7 +7571,7 @@ REGISTER_ACTION_HANDLER(CAHStopTest, "r2ed_stop_test");
 // *********************************************************************************************************
 class CAHOpenScenarioControl : public IActionHandler
 {
-	virtual void execute(CCtrlBase * /* pCaller */, const std::string &sParams)
+	virtual void execute(CCtrlBase * /* pCaller */, const std::string &sParams) NL_OVERRIDE
 	{
 		CHECK_EDITOR
 
@@ -7419,7 +7579,7 @@ class CAHOpenScenarioControl : public IActionHandler
 		bool showHide = (getParam(sParams, "showHide")=="1");
 
 		CInterfaceManager *pIM = CInterfaceManager::getInstance();
-		CInterfaceGroup* wnd = NULL;
+		CInterfaceGroup* wnd = nullptr;
 
 		if(!R2::getEditor().isInitialized())
 			wnd = dynamic_cast<CInterfaceGroup*>(CWidgetManager::getInstance()->getElementFromId("ui:interface:ring_scenario_loading_window"));
@@ -7441,7 +7601,7 @@ REGISTER_ACTION_HANDLER(CAHOpenScenarioControl, "open_scenario_control");
 // *********************************************************************************************************
 class CAHR2StopLive : public IActionHandler
 {
-	virtual void execute(CCtrlBase * /* pCaller */, const std::string &sParams)
+	virtual void execute(CCtrlBase * /* pCaller */, const std::string &sParams) NL_OVERRIDE
 	{
 		CHECK_EDITOR
 
@@ -7455,23 +7615,36 @@ class CAHR2StopLive : public IActionHandler
 		else
 		{
 			CSessionBrowserImpl	&sb = CSessionBrowserImpl::getInstance();
-			sb.closeSession(sb.getCharId(), R2::getEditor().getDMC().getEditionModule().getCurrentAdventureId());
+			CClientEditionModule &editionModule = R2::getEditor().getDMC().getEditionModule();
+			TSessionId editSessionLink = editionModule.getEditSessionLink();
+			if (editSessionLink != 0 && editionModule.isSessionOwner())
+			{
+				// The close makes the DSS send a FAR_TP to the mainland, which is replaced by a Far TP to the
+				// edition session. It is set before the request: a close carried out after the wait has given
+				// up sends the player there as well. Only the owner closes the session (the others are refused).
+				nldebug("Will return to editing session %u", editSessionLink.asInt());
+				FarTP.hookNextFarTPForEditor();
+			}
+			// otherwise, let accomplish the FAR_TP to mainland (returnToPreviousSession)
+			// triggered by the DSS.
+			sb.closeSession(sb.getCharId(), editionModule.getCurrentAdventureId());
 
 			if(sb.waitOneMessage(sb.getMessageName("on_invokeResult")))
 			{
-				if(R2::getEditor().getDMC().getEditionModule().getEditSessionLink()!=0)
+				// refused (1: no such session, 2: not the owner): the session goes on, and no Far TP of its close
+				// follows. 3, the session is no longer open, is the answer to a second stop after a first one
+				// that is carried out late: its Far TP is to come.
+				if (sb._LastInvokeResult == 1 || sb._LastInvokeResult == 2)
 				{
-					// Now we expect to receive an impulsion FAR_TP to mainland, triggered
-					// by the DSS. We'll disobey it by FarTPing to the Edition session instead!
-					nldebug( "Will return to editing session %u", R2::getEditor().getDMC().getEditionModule().getEditSessionLink().asInt() );
-					FarTP.hookNextFarTPForEditor();
+					nlwarning("closeSession refused: %u '%s'", sb._LastInvokeResult, sb._LastInvokeResultMsg.c_str());
+					FarTP.unhookNextFarTPForEditor();
 				}
-				// otherwise, let accomplish the FAR_TP to mainland (returnToPreviousSession)
-				// triggered by the DSS.
 			}
 			else
 			{
+				// without an answer the session may still be live: the player stays in it
 				nlwarning("closeSession callback return false");
+				CInterfaceManager::getInstance()->displaySystemInfo(CI18N::get("uiRingRequestNoAnswer"), "BC");
 			}
 		}
 	}
@@ -7481,11 +7654,10 @@ REGISTER_ACTION_HANDLER(CAHR2StopLive, "r2_stop_live");
 // *********************************************************************************************************
 class CAHInviteCharacter : public IActionHandler
 {
-	virtual void execute(CCtrlBase *pCaller, const std::string &/* sParams */)
+	virtual void execute(CCtrlBase *pCaller, const std::string &/* sParams */) NL_OVERRIDE
 	{
 		CHECK_EDITOR
 
-		CInterfaceManager *pIM = CInterfaceManager::getInstance();
 		CAHManager::getInstance()->runActionHandler("leave_modal", pCaller, "");
 
 		if(pCaller)
@@ -7507,26 +7679,9 @@ class CAHInviteCharacter : public IActionHandler
 				if (geb && !geb->getInputString().empty())
 				{
 					string charName = geb->getInputString();
-					CSessionBrowserImpl & sessionBrowser = CSessionBrowserImpl::getInstance();
-					sessionBrowser.inviteCharacterByName(sessionBrowser.getCharId(), charName);
-
-					if(!sessionBrowser.waitOneMessage(sessionBrowser.getMessageName("on_invokeResult")))
-					{
-						nlwarning("inviteCharacterByName callback return false");
-					}
-
-					if(sessionBrowser._LastInvokeResult == 14)
-					{
-						CViewText* pVT = dynamic_cast<CViewText*>(CWidgetManager::getInstance()->getElementFromId("ui:interface:warning_free_trial:text"));
-						if (pVT != NULL)
-							pVT->setText(CI18N::get("uiRingWarningInviteFreeTrial"));
-
-						CAHManager::getInstance()->runActionHandler("enter_modal", pCaller, "group=ui:interface:warning_free_trial");
-					}
-					else if(sessionBrowser._LastInvokeResult == 12)
-					{
-						CAHManager::getInstance()->runActionHandler("enter_modal", pCaller, "group=ui:interface:warning_newcomer");
-					}
+					// tells the player the answer, or that there is none, and tells the invited player of an
+					// animation session
+					CSessionBrowserImpl::getInstance().inviteCharacterByNameAndWait(charName, pCaller);
 
 					geb->setInputString(std::string());
 				}
@@ -7539,7 +7694,7 @@ REGISTER_ACTION_HANDLER(CAHInviteCharacter, "r2ed_invite_character");
 // *********************************************************************************************************
 class CAHTryGoTest : public IActionHandler
 {
-	virtual void execute(CCtrlBase * /* pCaller */, const std::string &/* sParams */)
+	virtual void execute(CCtrlBase * /* pCaller */, const std::string &/* sParams */) NL_OVERRIDE
 	{
 		CHECK_EDITOR
 		getEditor().callEnvMethod("tryGoTest", 0, 0);
@@ -7550,11 +7705,11 @@ REGISTER_ACTION_HANDLER(CAHTryGoTest, "r2ed_try_go_test");
 // *********************************************************************************************************
 class CAHCancelTool : public IActionHandler
 {
-	virtual void execute(CCtrlBase * /* pCaller */, const std::string &/* sParams */)
+	virtual void execute(CCtrlBase * /* pCaller */, const std::string &/* sParams */) NL_OVERRIDE
 	{
 		if (!ClientCfg.R2EDEnabled || !getEditor().isInitialized()) return;
 		CHECK_EDITOR
-		getEditor().setCurrentTool(NULL);
+		getEditor().setCurrentTool(nullptr);
 	}
 };
 REGISTER_ACTION_HANDLER(CAHCancelTool, "r2ed_cancel_tool");
@@ -7567,7 +7722,7 @@ REGISTER_ACTION_HANDLER(CAHCancelTool, "r2ed_cancel_tool");
 // *********************************************************************************************************
 class CAHAnimTestMode : public IActionHandler
 {
-	virtual void execute(CCtrlBase * /* pCaller */, const std::string &/* sParams */)
+	virtual void execute(CCtrlBase * /* pCaller */, const std::string &/* sParams */) NL_OVERRIDE
 	{
 		CHECK_EDITOR
 		if (getEditor().getAccessMode() == CEditor::AccessDM) return;
@@ -7579,7 +7734,7 @@ REGISTER_ACTION_HANDLER(CAHAnimTestMode, "r2ed_anim_test_mode");
 // *********************************************************************************************************
 class CAHAnimDMMode : public IActionHandler
 {
-	virtual void execute(CCtrlBase * /* pCaller */, const std::string &/* sParams */)
+	virtual void execute(CCtrlBase * /* pCaller */, const std::string &/* sParams */) NL_OVERRIDE
 	{
 		CHECK_EDITOR
 		getEditor().setMode(CEditor::DMMode);
@@ -7591,7 +7746,7 @@ REGISTER_ACTION_HANDLER(CAHAnimDMMode, "r2ed_anim_dm_mode");
 // *********************************************************************************************************
 class CAHR2ContextCommand : public IActionHandler
 {
-	virtual void execute(CCtrlBase * /* pCaller */, const std::string &sParams)
+	virtual void execute(CCtrlBase * /* pCaller */, const std::string &sParams) NL_OVERRIDE
 	{
 		CHECK_EDITOR
 		// forward the call to lua
@@ -7613,7 +7768,7 @@ REGISTER_ACTION_HANDLER(CAHR2ContextCommand, "r2ed_context_command");
 // *********************************************************************************************************
 class CAHR2Teleport : public IActionHandler
 {
-	virtual void execute(CCtrlBase * /* pCaller */, const std::string &/* sParams */)
+	virtual void execute(CCtrlBase * /* pCaller */, const std::string &/* sParams */) NL_OVERRIDE
 	{
 		if (!ClientCfg.R2EDEnabled) return;
 		if (R2::getEditor().getMode() != CEditor::EditionMode &&
@@ -7630,7 +7785,7 @@ REGISTER_ACTION_HANDLER(CAHR2Teleport, "r2ed_teleport");
 // *********************************************************************************************************
 class CAHR2Undo : public IActionHandler
 {
-	virtual void execute(CCtrlBase * /* pCaller */, const std::string &/* sParams */)
+	virtual void execute(CCtrlBase * /* pCaller */, const std::string &/* sParams */) NL_OVERRIDE
 	{
 		// if an edit box currently has focus, then try undo on it first
 		CGroupEditBox *eb = dynamic_cast<CGroupEditBox *>( CWidgetManager::getInstance()->getCaptureKeyboard());
@@ -7641,11 +7796,11 @@ class CAHR2Undo : public IActionHandler
 		CActionHistoric &historic = getEditor().getDMC().getActionHistoric();
 		if (historic.canUndo())
 		{
-			getEditor().setCurrentTool(NULL);
+			getEditor().setCurrentTool(nullptr);
 			const ucstring *actionName = historic.getPreviousActionName();
 			nlassert(actionName);
 #ifdef RYZOM_LUA_UCSTRING
-			CLuaIHM::push(getEditor().getLua(), *actionName);
+			CLuaIHM::pushUCString(getEditor().getLua(), actionName->toUtf8()); // Compatibility
 #else
 			getEditor().getLua().push((*actionName).toUtf8());
 #endif
@@ -7663,7 +7818,7 @@ REGISTER_ACTION_HANDLER(CAHR2Undo, "r2ed_undo");
 // *********************************************************************************************************
 class CAHR2Redo : public IActionHandler
 {
-	virtual void execute(CCtrlBase * /* pCaller */, const std::string &/* sParams */)
+	virtual void execute(CCtrlBase * /* pCaller */, const std::string &/* sParams */) NL_OVERRIDE
 	{
 		// if an edit box currently has focus, then try redo on it first
 		CGroupEditBox *eb = dynamic_cast<CGroupEditBox *>(CWidgetManager::getInstance()->getCaptureKeyboard());
@@ -7674,11 +7829,11 @@ class CAHR2Redo : public IActionHandler
 		CActionHistoric &historic = getEditor().getDMC().getActionHistoric();
 		if (historic.canRedo())
 		{
-			getEditor().setCurrentTool(NULL);
+			getEditor().setCurrentTool(nullptr);
 			const ucstring *actionName = historic.getNextActionName();
 			nlassert(actionName);
 #ifdef RYZOM_LUA_UCSTRING
-			CLuaIHM::push(getEditor().getLua(), *actionName);
+			CLuaIHM::pushUCString(getEditor().getLua(), actionName->toUtf8()); // Compatibility
 #else
 			getEditor().getLua().push((*actionName).toUtf8());
 #endif
@@ -7697,7 +7852,7 @@ REGISTER_ACTION_HANDLER(CAHR2Redo, "r2ed_redo");
 // signal the server that a dm gift has begun, so that the server can take note of the target entity (the current target)
 class CAHR2DMGiftBegin : public IActionHandler
 {
-	virtual void execute(CCtrlBase * /* pCaller */, const std::string &/* sParams */)
+	virtual void execute(CCtrlBase * /* pCaller */, const std::string &/* sParams */) NL_OVERRIDE
 	{
 		CBitMemStream out;
 		if(GenericMsgHeaderMngr.pushNameToStream("DM_GIFT:BEGIN", out))
@@ -7714,7 +7869,7 @@ REGISTER_ACTION_HANDLER(CAHR2DMGiftBegin, "r2ed_dm_gift_begin");
 // signal the server that a dm gift has begun, so that the server can take note of the target entity (the current target)
 class CAHR2DMGiftValidate : public IActionHandler
 {
-	virtual void execute(CCtrlBase * /* pCaller */, const std::string &/* sParams */)
+	virtual void execute(CCtrlBase * /* pCaller */, const std::string &/* sParams */) NL_OVERRIDE
 	{
 		CInterfaceManager *im = CInterfaceManager::getInstance();
 		CBitMemStream out;
@@ -7744,7 +7899,7 @@ REGISTER_ACTION_HANDLER(CAHR2DMGiftValidate, "r2ed_dm_gift_validate");
 // freeze / unfreeze bot objects
 class CAHR2FreezeUnfreezeBotObjects : public IActionHandler
 {
-	virtual void execute(CCtrlBase * /* pCaller */, const std::string &/* sParams */)
+	virtual void execute(CCtrlBase * /* pCaller */, const std::string &/* sParams */) NL_OVERRIDE
 	{
 		CLuaManager::getInstance().executeLuaScript("r2:freezeUnfreezeBotObjects()");
 	}
@@ -7778,6 +7933,47 @@ NLMISC_COMMAND(resetEditorAndReloadUI, "reset R2 editor, reload all scripts & xm
 	return true;
 }
 // *********************************************************************************************************
+// A file name made of a text of the scenario, which its author writes, so that the name is one file of the current
+// folder: the ASCII letters, digits, '-' and '_' of the text are kept, and so are its other characters that a file name
+// may have (CFile::isSafeFilename takes each alone); any other character (a space, a dot, a slash) becomes one '_', as
+// does each byte that starts no UTF-8 character. A Windows device name gets one '_' more.
+static std::string scenarioTextToFileName(const std::string &text)
+{
+	std::string name;
+	std::string::size_type i = 0;
+	while (i < text.size() && name.size() < 64)
+	{
+		const uint8 c = (uint8)text[i];
+		if ((c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') || c == '-' || c == '_')
+		{
+			name += (char)c;
+			++i;
+			continue;
+		}
+		// the bytes of the character that starts here: its lead byte gives their number, and each byte after it must
+		// continue the character
+		std::string::size_type length = 1;
+		if (c >= 0xF0 && c <= 0xF7)
+			length = 4;
+		else if (c >= 0xE0 && c <= 0xEF)
+			length = 3;
+		else if (c >= 0xC0 && c <= 0xDF)
+			length = 2;
+		bool sequence = length > 1 && i + length <= text.size();
+		for (std::string::size_type k = 1; sequence && k < length; ++k)
+			sequence = ((uint8)text[i + k] & 0xC0) == 0x80;
+		if (!sequence)
+			length = 1;
+		const std::string character = text.substr(i, length);
+		name += (length > 1 && CFile::isSafeFilename(character, false)) ? character : std::string("_");
+		i += length;
+	}
+	if (CFile::hasWindowsDeviceName(name))
+		name += '_';
+	return name;
+}
+
+// *********************************************************************************************************
 // write scenario rtdata to a file for debugging or stress testing by simulator_service
 NLMISC_COMMAND(saveScenarioRtData, "save scenario RtData to file", "<filename>")
 {
@@ -7791,12 +7987,12 @@ NLMISC_COMMAND(saveScenarioRtData, "save scenario RtData to file", "<filename>")
 	std::string fileName = "outpout";
 	if( args.empty() )
 	{
-		// try to name file from title, then area+instance
+		// try to name file from title, then area+instance, with the characters of a file name only
 		R2::CObject *description = scenario->findAttr("Description");
 		if( description )
 		{
 			R2::CObject *name = description->findAttr("Name");
-			R2::CObject *title = 0;
+			R2::CObject *title = nullptr;
 			if (name)
 			{
 				title = name;
@@ -7809,25 +8005,27 @@ NLMISC_COMMAND(saveScenarioRtData, "save scenario RtData to file", "<filename>")
 			R2::CObject *instanceId = description->findAttr("InstanceId");
 			if( title )
 			{
-				string sTitle = title->toString();
+				string sTitle = scenarioTextToFileName(title->toString());
 				if( !sTitle.empty() )
 					fileName = sTitle;
 			}
 			else if( locationId && instanceId )
-				fileName = "area" + locationId->toString() + "_" + instanceId->toString();
+				fileName = scenarioTextToFileName("area" + locationId->toString() + "_" + instanceId->toString());
 		}
 	}
 	else	// filename given
 	{
-		fileName = args[0];
+		// one name in the current folder, which gets the extensions .rt.bin and .rt.txt
+		if (!checkCommandFileName("saveScenarioRtData", args[0], false, nullptr, fileName, log))
+			return true;
 	}
 
 	nlinfo("translating current scenario");
-	R2::CObject *pHighLevel = scenario->clone();
+	R2::CObject::TSmartPtr pHighLevel = scenario->clone();
 	nlassert( pHighLevel );
 
-	R2::CObject *pRtData = R2::getEditor().getDMC().translateScenario( pHighLevel );
-	delete pHighLevel;
+	R2::CObject::TSmartPtr pRtData = R2::getEditor().getDMC().translateScenario( pHighLevel );
+	pHighLevel = nullptr;
 	if( !pRtData )
 	{
 		nlwarning("Failed to translate high-level scenario into rtdata");
@@ -7869,9 +8067,12 @@ NLMISC_COMMAND(saveScenarioRtData, "save scenario RtData to file", "<filename>")
 NLMISC_COMMAND(dumpValidPositions, "dump valid position to create objects from the current camera viewpoint", "<filename>")
 {
 	if (args.size() != 1) return false;
+	std::string fileName;
+	// one name in the current folder, of a .tga image (the file is opened, and emptied, first)
+	if (!checkCommandFileName("dumpValidPositions", args[0], false, "tga", fileName, log)) return true;
 	try
 	{
-		COFile output(args[0]);
+		COFile output(fileName);
 		CBitmap result;
 		Driver->getBuffer(result);
 		if (result.getWidth() == 0 || result.getHeight() == 0) return false;

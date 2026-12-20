@@ -1,6 +1,9 @@
 // NeL - MMORPG Framework <http://dev.ryzom.com/projects/nel/>
 // Copyright (C) 2010  Winch Gate Property Limited
 //
+// This source file has been modified by the following contributors:
+// Copyright (C) 2023  Jan BOON (Kaetemi) <jan.boon@kaetemi.be>
+//
 // This program is free software: you can redistribute it and/or modify
 // it under the terms of the GNU Affero General Public License as
 // published by the Free Software Foundation, either version 3 of the
@@ -29,6 +32,38 @@ using namespace NLMISC;
 
 namespace NL3D
 {
+
+// --------------------------------------------------
+
+bool CVertexBuffer::SerialOldPreferredMemory = false;
+
+// --------------------------------------------------
+
+namespace /* anonymous */ {
+
+/** True when the vertices of a vertex buffer are to be read from the driver, and may be:
+ * - The buffer is resident and has no local memory, so that its locks go to the driver.
+ *   The copy of the vertex buffer itself (_NonResidentVertices) is then not the one that
+ *   is read and written, and it is freed for every usage but Immutable (see setLocation).
+ * - The driver side is in RAM, which is what setLocation goes by when it takes the
+ *   vertices back. In the drivers that is memory that holds the vertices and may be
+ *   read: system memory, or the copy that a driver keeps beside its buffer. A buffer
+ *   that is resident in AGP or VRAM is locked through a mapping that is for writing,
+ *   and that may discard what the buffer has: it is not read.
+ * - The usage is not SmallStream or FullStream. Their vertices are good for the frame
+ *   they were written in, wherever a driver has them.
+ * False for a buffer that is not resident, which has its vertices in its own copy.
+ * Where this is false for a resident buffer that has no copy of its own left (a usage
+ * other than Immutable that a driver holds in AGP, or a stream usage), the vertices are
+ * not to be had: what reads them gets the empty copy, as it did.
+ */
+inline bool verticesAreInDriver(const CVertexBuffer &vb)
+{
+	return vb.isResident() && !vb.getKeepLocalMemory() && vb.getLocation() == CVertexBuffer::RAMResident
+	    && vb.getBufferUsage() != CVertexBuffer::SmallStream && vb.getBufferUsage() != CVertexBuffer::FullStream;
+}
+
+} /* anonymous namespace */
 
 // --------------------------------------------------
 
@@ -106,11 +141,12 @@ void CVertexBuffer::construct()
 	_VertexSize = 0;
 	_VertexColorFormat = TRGBA;
 	_LockCounter = 0;
-	_LockedBuffer = NULL;
-	_PreferredMemory = RAMPreferred;
+	_LockedBuffer = nullptr;
+	_BufferUsage = CpuReadWrite;
 	_Location = NotResident;
 	_ResidentSize = 0;
 	_KeepLocalMemory = false;
+	_DirtyTracking = false;
 
 	// Default routing
 	uint i;
@@ -146,11 +182,12 @@ CVertexBuffer::CVertexBuffer(const CVertexBuffer &vb) : CRefCount()
 	_NbVerts = 0;
 	_VertexSize = 0;
 	_LockCounter = 0;
-	_LockedBuffer = NULL;
-	_PreferredMemory = RAMPreferred;
+	_LockedBuffer = nullptr;
+	_BufferUsage = CpuReadWrite;
 	_Location = NotResident;
 	_ResidentSize = 0;
 	_KeepLocalMemory = false;
+	_DirtyTracking = false;
 
 	operator=(vb);
 
@@ -170,7 +207,7 @@ CVertexBuffer::~CVertexBuffer()
 	 * ***********************************************/
 
 	if (DrvInfos)
-		DrvInfos->VertexBufferPtr = NULL;	// Tell the driver info to not restore memory when it will die
+		DrvInfos->VertexBufferPtr = nullptr;	// Tell the driver info to not restore memory when it will die
 
 	// Must kill the drv mirror of this VB.
 	DrvInfos.kill();
@@ -189,13 +226,50 @@ CVertexBuffer	&CVertexBuffer::operator=(const CVertexBuffer &vb)
 	_InternalFlags = vb._InternalFlags;
 	_NbVerts = vb._NbVerts;
 	_Capacity = vb._Capacity;
-	_NonResidentVertices = vb._NonResidentVertices;
+	if (verticesAreInDriver(vb))
+	{
+		// The source has its vertices in the driver: they are read through a lock for
+		// reading, from the first vertex on. The lock is taken over the capacity, which is
+		// what the driver side was made for and holds in every driver, and the capacity is
+		// copied: as from a source that is not resident, and as setLocation takes the
+		// vertices back.
+		_NonResidentVertices.clear();
+		_NonResidentVertices.resize(vb._Capacity * vb._VertexSize, 0);
+		if (vb._Capacity && vb._VertexSize)
+		{
+			CVertexBufferRead vba;
+			vb.lock(vba, 0, vb._Capacity);
+			if (vb._LockedBuffer)
+			{
+				memcpy(&(_NonResidentVertices[0]), vb._LockedBuffer, vb._Capacity * vb._VertexSize);
+			}
+			else
+			{
+				nlwarning("3D: the vertex buffer '%s' is copied without its vertices: the driver gave no lock to read them",
+				    vb._Name.c_str());
+			}
+		}
+	}
+	else
+	{
+		_NonResidentVertices = vb._NonResidentVertices;
+
+		// A resident source that has neither a copy of its own nor vertices that may be read
+		// (it is in AGP or VRAM and not Immutable, or of a stream usage)
+		if (vb.isResident() && !vb._KeepLocalMemory && vb._NbVerts && vb._NonResidentVertices.empty())
+		{
+			nlwarning("3D: the vertex buffer '%s' is copied without its vertices: it is resident, and they are neither in a copy of its own nor in memory of the driver that may be read",
+			    vb._Name.c_str());
+		}
+	}
 	_VertexColorFormat = vb._VertexColorFormat;
-	_PreferredMemory = vb._PreferredMemory;
+	_BufferUsage = vb._BufferUsage;
 	_KeepLocalMemory = vb._KeepLocalMemory;
+	_DirtyTracking = false;
+	_DirtyRanges.clear();
 	uint i;
 	_LockCounter = 0;
-	_LockedBuffer = NULL;
+	_LockedBuffer = nullptr;
 
 	// Arraies
 	for (uint value=0; value<NumValue; value++)
@@ -219,16 +293,14 @@ CVertexBuffer	&CVertexBuffer::operator=(const CVertexBuffer &vb)
 // --------------------------------------------------
 void CVertexBuffer::copyVertices(CVertexBuffer &dest) const
 {
-	nlassert(_PreferredMemory != RAMVolatile);
-	nlassert(_PreferredMemory != AGPVolatile);
-	// copy setup
+	nlassert(_BufferUsage != SmallStream);
+	nlassert(_BufferUsage != FullStream);
+	// The setup and the vertices. The copy operator gives the vertices that this vertex
+	// buffer has itself, or the ones the driver has where they are there and may be read.
+	// They are not read through a lock for writing: for a buffer that a driver holds in
+	// AGP or VRAM that is a mapping that is not for reading.
 	dest = *this;
-	CVertexBufferReadWrite srcDatas;
-	const_cast<CVertexBuffer *>(this)->lock(srcDatas);
 	nlassert(dest.getLocation() == NotResident);
-	CVertexBufferReadWrite destDatas;
-	dest.lock(destDatas); // will be in vram
-	NLMISC::CFastMem::memcpy (destDatas.getVertexCoordPointer(), srcDatas.getVertexCoordPointer(), getVertexSize() * getNumVertices());
 }
 
 // --------------------------------------------------
@@ -401,7 +473,7 @@ void CVertexBuffer::dumpFormat() const
 					result += "???";
 				break;
 			}
-			nlinfo(result.c_str());
+			nlinfo("%s", result.c_str());
 		}
 	}
 }
@@ -421,10 +493,13 @@ void CVertexBuffer::addValueEx (TValue valueId, TType type)
 
 	uint numComp = NumComponentsType[type];
 	// unfortunately, some vertex program implementations don't allow any type for any value
+	// (a normal of four shorts, the fourth unused, keeps the values after it 4-byte aligned: for the vertex programs of
+	// the OpenGL 3 driver; the drivers that take three components alone check it)
+	// clang-format off
 	switch (valueId)
 	{
 		case Position:			nlassert(numComp >= 2); break;
-		case Normal:			nlassert(numComp == 3); break;
+		case Normal:			nlassert(numComp == 3 || type == Short4); break;
 		case PrimaryColor:		nlassert(numComp == 4); break;
 		case SecondaryColor:	nlassert(numComp == 4); break;
 		case Weight:			nlassert(numComp == 4); break;
@@ -432,6 +507,7 @@ void CVertexBuffer::addValueEx (TValue valueId, TType type)
 		case Fog:				nlassert(numComp == 4); break;
 		default: break;
 	}
+	// clang-format on
 }
 
 // --------------------------------------------------
@@ -778,6 +854,8 @@ void		CVertexBuffer::serialHeader(NLMISC::IStream &f)
 	 * ***********************************************/
 
 	/*
+	Version 4:
+		- TBufferUsage replaces TPreferredMemory.
 	Version 3:
 		- Preferred memory.
 	Version 2:
@@ -787,7 +865,7 @@ void		CVertexBuffer::serialHeader(NLMISC::IStream &f)
 	Version 0:
 		- base verison of the header serialisation.
 	*/
-	sint	ver= f.serialVersion(3);	// Hulud
+	sint	ver= f.serialVersion(SerialOldPreferredMemory ? 3 : 4);
 
 	// Serial VBuffers format/size.
 	//=============================
@@ -878,17 +956,57 @@ void		CVertexBuffer::serialHeader(NLMISC::IStream &f)
 	if (ver>=2)
 		f.serial (_VertexColorFormat);
 
-	if (ver>=3)
+	if (ver>=4)
 	{
-		f.serialEnum(_PreferredMemory);
+		f.serialEnum(_BufferUsage);
 		f.serial(_Name);
+	}
+	else if (ver>=3)
+	{
+		// Version 3: old TPreferredMemory enum
+		if (f.isReading())
+		{
+			sint32 oldPref;
+			f.serial(oldPref);
+			// Remap old enum values to new TBufferUsage
+			switch (oldPref)
+			{
+			case 0: _BufferUsage = CpuReadWrite; break;  // RAMPreferred
+			case 1: _BufferUsage = FullRewrite; break;    // AGPPreferred
+			case 2: _BufferUsage = Immutable; break;      // StaticPreferred
+			case 3: _BufferUsage = SmallStream; break;    // RAMVolatile
+			case 4: _BufferUsage = FullStream; break;     // AGPVolatile
+			default: _BufferUsage = CpuReadWrite; break;
+			}
+			f.serial(_Name);
+		}
+		else
+		{
+			// Write the old format (SerialOldPreferredMemory compatibility mode; the version
+			// byte above is 3 in that mode): TBufferUsage mapped back to TPreferredMemory.
+			nlassert(SerialOldPreferredMemory);
+			sint32 oldPref;
+			switch (_BufferUsage)
+			{
+			case CpuReadWrite: oldPref = 0; break;         // RAMPreferred
+			case FullRewrite:
+			case PartialWrite:
+			case UnsynchronizedWrite: oldPref = 1; break;  // AGPPreferred
+			case Immutable: oldPref = 2; break;            // StaticPreferred
+			case SmallStream: oldPref = 3; break;          // RAMVolatile
+			case FullStream: oldPref = 4; break;           // AGPVolatile
+			default: oldPref = 0; break;
+			}
+			f.serial(oldPref);
+			f.serial(_Name);
+		}
 	}
 	else
 	{
-		// Init preferred memory
+		// Init defaults
 		if(f.isReading())
 		{
-			_PreferredMemory = RAMPreferred;
+			_BufferUsage = CpuReadWrite;
 			_Name.clear();
 		}
 	}
@@ -945,6 +1063,32 @@ void		CVertexBuffer::serialSubset(NLMISC::IStream &f, uint vertexStart, uint ver
 	*/
 	sint ver = f.serialVersion(2);
 
+	// A resident vertex buffer that is read into leaves the driver first, which gives it
+	// its own copy back (with the vertices of a buffer in RAM, see setLocation): the
+	// vertices that are read go there. At the end of the read it would take the vertices
+	// that the driver has over the ones read, or have no copy to read into.
+	if (f.isReading() && isResident())
+		restoreNonResidentMemory();
+
+	// The vertices: the copy of this vertex buffer, or, to write a buffer that has them in
+	// the driver, what a lock for reading gives, from the first vertex on
+	CVertexBufferRead vba;
+	uint8 *vertices;
+	if (!f.isReading() && vertexStart < vertexEnd && verticesAreInDriver(*this))
+	{
+		lock(vba);
+		vertices = _LockedBuffer;
+	}
+	else
+	{
+		vertices = _NonResidentVertices.empty() ? nullptr : &(_NonResidentVertices[0]);
+	}
+
+	// No vertices where some are to be read or written: a resident buffer that has neither
+	// a copy of its own nor vertices that may be read (it is in AGP or VRAM and not
+	// Immutable, or of a stream usage), or a lock that the driver did not give
+	nlassertex(vertices || vertexStart >= vertexEnd,
+	    ("The vertex buffer '%s' has no vertices to read or write: they are neither in a copy of its own nor in memory of the driver that may be read", _Name.c_str()));
 
 	// Serial VBuffers components.
 	//============================
@@ -959,7 +1103,7 @@ void		CVertexBuffer::serialSubset(NLMISC::IStream &f, uint vertexStart, uint ver
 			if (_Flags&(1<<value))
 			{
 				// Get the pointer on it
-				void *ptr=(void*)((&(*_NonResidentVertices.begin()))+id*_VertexSize+getValueOffEx ((TValue)value));
+				void *ptr = (void *)(vertices + id * _VertexSize + getValueOffEx((TValue)value));
 				f.serialBuffer ((uint8*)ptr, SizeType[_Type[value]]);
 			}
 		}
@@ -1004,13 +1148,13 @@ bool CVertexBuffer::setVertexColorFormat (TVertexColorType format)
 		if (_Flags & (PrimaryColorFlag|SecondaryColorFlag))
 		{
 			uint i;
-			uint32 *ptr0 = (_Flags&PrimaryColorFlag)?(uint32*)&(_NonResidentVertices[_Offset[PrimaryColor]]):NULL;
-			uint32 *ptr1 = (_Flags&SecondaryColorFlag)?(uint32*)&(_NonResidentVertices[_Offset[SecondaryColor]]):NULL;
+			uint32 *ptr0 = (_Flags&PrimaryColorFlag)?(uint32*)&(_NonResidentVertices[_Offset[PrimaryColor]]) : nullptr;
+			uint32 *ptr1 = (_Flags&SecondaryColorFlag)?(uint32*)&(_NonResidentVertices[_Offset[SecondaryColor]]) : nullptr;
 			for (i=0; i<_NbVerts; i++)
 			{
 				if (ptr0)
 				{
-					const register uint32 value = *ptr0;
+					const NL_REGISTER uint32 value = *ptr0;
 #ifdef NL_LITTLE_ENDIAN
 					*ptr0 = (value&0xff00ff00)|((value&0xff)<<16)|((value&0xff0000)>>16);
 #else // NL_LITTLE_ENDIAN
@@ -1020,7 +1164,7 @@ bool CVertexBuffer::setVertexColorFormat (TVertexColorType format)
 				}
 				if (ptr1)
 				{
-					const register uint32 value = *ptr1;
+					const NL_REGISTER uint32 value = *ptr1;
 #ifdef NL_LITTLE_ENDIAN
 					*ptr1 = (value&0xff00ff00)|((value&0xff)<<16)|((value&0xff0000)>>16);
 #else // NL_LITTLE_ENDIAN
@@ -1040,16 +1184,27 @@ bool CVertexBuffer::setVertexColorFormat (TVertexColorType format)
 
 // --------------------------------------------------
 
-void CVertexBuffer::setPreferredMemory (TPreferredMemory preferredMemory, bool keepLocalMemory)
+void CVertexBuffer::setBufferUsage (TBufferUsage usage, bool keepLocalMemory)
 {
-	if ((_PreferredMemory != preferredMemory) || (_KeepLocalMemory != keepLocalMemory))
+	if ((_BufferUsage != usage) || (_KeepLocalMemory != keepLocalMemory))
 	{
-		_PreferredMemory = preferredMemory;
+		_BufferUsage = usage;
 		_KeepLocalMemory = keepLocalMemory;
 
 		// Force non resident
 		restoreNonResidentMemory();
 	}
+}
+
+// --------------------------------------------------
+
+void CVertexBuffer::invalidateRange(uint first, uint last)
+{
+	if (!_DirtyTracking || first >= last) return;
+	CDirtyRange r;
+	r.Begin = first * _VertexSize;
+	r.End = last * _VertexSize;
+	_DirtyRanges.push_back(r);
 }
 
 // --------------------------------------------------
@@ -1062,7 +1217,7 @@ void CVertexBuffer::setLocation (TLocation newLocation)
 		nlassert (DrvInfos);
 
 		// Current size of the buffer
-		const uint size = ((_PreferredMemory==RAMVolatile)||(_PreferredMemory==AGPVolatile))?_NbVerts*_VertexSize:_Capacity*_VertexSize;
+		const uint size = ((_BufferUsage==SmallStream)||(_BufferUsage==FullStream))?_NbVerts*_VertexSize:_Capacity*_VertexSize;
 
 		// The buffer must not be resident
 		if (_Location != NotResident)
@@ -1074,8 +1229,8 @@ void CVertexBuffer::setLocation (TLocation newLocation)
 		memcpy (dest, &(_NonResidentVertices[0]), size);
 		DrvInfos->unlock(0, 0);
 
-		// Reset the non resident container if not a static preferred memory and not put in RAM
-		if ((_PreferredMemory != StaticPreferred) && (_Location != RAMResident) && !_KeepLocalMemory)
+		// Reset the non resident container if not immutable and not put in RAM
+		if ((_BufferUsage != Immutable) && (_Location != RAMResident) && !_KeepLocalMemory)
 			contReset(_NonResidentVertices);
 
 		// Clear touched flags
@@ -1093,7 +1248,7 @@ void CVertexBuffer::setLocation (TLocation newLocation)
 		_NonResidentVertices.resize (size);
 
 		// If resident in RAM, backup the data in non resident memory
-		if ((_Location == RAMResident) && (_PreferredMemory != RAMVolatile) && (_PreferredMemory != AGPVolatile) && !_KeepLocalMemory)
+		if ((_Location == RAMResident) && (_BufferUsage != SmallStream) && (_BufferUsage != FullStream) && !_KeepLocalMemory)
 		{
 			// The driver must have setuped the driver info
 			nlassert (DrvInfos);
@@ -1118,8 +1273,11 @@ void CVertexBuffer::restoreNonResidentMemory()
 {
 	setLocation (NotResident);
 
+	_DirtyRanges.clear();
+	_DirtyTracking = false;
+
 	if (DrvInfos)
-		DrvInfos->VertexBufferPtr = NULL;	// Tell the driver info to not restore memory when it will die
+		DrvInfos->VertexBufferPtr = nullptr;	// Tell the driver info to not restore memory when it will die
 
 	// Must kill the drv mirror of this VB.
 	DrvInfos.kill();
@@ -1178,7 +1336,7 @@ NLMISC::CVector* CVertexBufferReadWrite::getNormalCoordPointer(uint idx)
 
 	if ( !(_Parent->_Flags & CVertexBuffer::NormalFlag) )
 	{
-		return(NULL);
+		return (nullptr);
 	}
 	ptr=_Parent->_LockedBuffer;
 	ptr+=_Parent->_Offset[CVertexBuffer::Normal];
@@ -1195,7 +1353,7 @@ void* CVertexBufferReadWrite::getColorPointer(uint idx)
 
 	if ( !(_Parent->_Flags & CVertexBuffer::PrimaryColorFlag) )
 	{
-		return(NULL);
+		return (nullptr);
 	}
 	ptr=_Parent->_LockedBuffer;
 	ptr+=_Parent->_Offset[CVertexBuffer::PrimaryColor];
@@ -1212,7 +1370,7 @@ void* CVertexBufferReadWrite::getSpecularPointer(uint idx)
 
 	if ( !(_Parent->_Flags & CVertexBuffer::SecondaryColorFlag) )
 	{
-		return(NULL);
+		return (nullptr);
 	}
 	ptr=_Parent->_LockedBuffer;
 	ptr+=_Parent->_Offset[CVertexBuffer::SecondaryColor];
@@ -1229,7 +1387,7 @@ NLMISC::CUV* CVertexBufferReadWrite::getTexCoordPointer(uint idx, uint8 stage)
 
 	if ( !(_Parent->_Flags & (CVertexBuffer::TexCoord0Flag<<stage)) )
 	{
-		return(NULL);
+		return (nullptr);
 	}
 	ptr=_Parent->_LockedBuffer;
 	ptr+=_Parent->_Offset[CVertexBuffer::TexCoord0+stage];
@@ -1246,7 +1404,7 @@ float* CVertexBufferReadWrite::getWeightPointer(uint idx, uint8 wgt)
 
 	nlassert(wgt<CVertexBuffer::MaxWeight);
 	if( !(_Parent->_Flags & CVertexBuffer::WeightFlag))
-		return NULL;
+		return nullptr;
 
 	ptr=(uint8*)(&_Parent->_LockedBuffer[idx*_Parent->_VertexSize]);
 	ptr+=_Parent->_Offset[CVertexBuffer::Weight]+wgt*sizeof(float);
@@ -1263,7 +1421,7 @@ CPaletteSkin* CVertexBufferReadWrite::getPaletteSkinPointer(uint idx)
 
 	if ( (_Parent->_Flags & CVertexBuffer::PaletteSkinFlag) != CVertexBuffer::PaletteSkinFlag )
 	{
-		return(NULL);
+		return (nullptr);
 	}
 	ptr=_Parent->_LockedBuffer;
 	ptr+=_Parent->_Offset[CVertexBuffer::PaletteSkin];
@@ -1303,7 +1461,7 @@ const NLMISC::CVector* CVertexBufferRead::getNormalCoordPointer(uint idx) const
 
 	if ( !(_Parent->_Flags & CVertexBuffer::NormalFlag) )
 	{
-		return(NULL);
+		return (nullptr);
 	}
 	ptr=_Parent->_LockedBuffer;
 	ptr+=_Parent->_Offset[CVertexBuffer::Normal];
@@ -1320,7 +1478,7 @@ const void* CVertexBufferRead::getColorPointer(uint idx) const
 
 	if ( !(_Parent->_Flags & CVertexBuffer::PrimaryColorFlag) )
 	{
-		return(NULL);
+		return (nullptr);
 	}
 	ptr=_Parent->_LockedBuffer;
 	ptr+=_Parent->_Offset[CVertexBuffer::PrimaryColor];
@@ -1337,7 +1495,7 @@ const void* CVertexBufferRead::getSpecularPointer(uint idx) const
 
 	if ( !(_Parent->_Flags & CVertexBuffer::SecondaryColorFlag) )
 	{
-		return(NULL);
+		return (nullptr);
 	}
 	ptr=_Parent->_LockedBuffer;
 	ptr+=_Parent->_Offset[CVertexBuffer::SecondaryColor];
@@ -1354,7 +1512,7 @@ const NLMISC::CUV* CVertexBufferRead::getTexCoordPointer(uint idx, uint8 stage) 
 
 	if ( !(_Parent->_Flags & (CVertexBuffer::TexCoord0Flag<<stage)) )
 	{
-		return(NULL);
+		return (nullptr);
 	}
 	ptr=_Parent->_LockedBuffer;
 	ptr+=_Parent->_Offset[CVertexBuffer::TexCoord0+stage];
@@ -1371,7 +1529,7 @@ const float* CVertexBufferRead::getWeightPointer(uint idx, uint8 wgt) const
 
 	nlassert(wgt<CVertexBuffer::MaxWeight);
 	if( !(_Parent->_Flags & CVertexBuffer::WeightFlag))
-		return NULL;
+		return nullptr;
 
 	ptr=(uint8*)(&_Parent->_LockedBuffer[idx*_Parent->_VertexSize]);
 	ptr+=_Parent->_Offset[CVertexBuffer::Weight]+wgt*sizeof(float);
@@ -1388,7 +1546,7 @@ const CPaletteSkin* CVertexBufferRead::getPaletteSkinPointer(uint idx) const
 
 	if ( (_Parent->_Flags & CVertexBuffer::PaletteSkinFlag) != CVertexBuffer::PaletteSkinFlag )
 	{
-		return(NULL);
+		return (nullptr);
 	}
 	ptr=_Parent->_LockedBuffer;
 	ptr+=_Parent->_Offset[CVertexBuffer::PaletteSkin];

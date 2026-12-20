@@ -3,6 +3,9 @@
  * \brief CSceneClass
  * \date 2012-08-20 09:07GMT
  * \author Jan Boon (Kaetemi)
+ * \author Claude Opus 4.7
+ * \author Claude Sonnet 5
+ * \author Claude Opus 5.5
  * CSceneClass
  */
 
@@ -61,7 +64,20 @@ namespace MAX {
 ////////////////////////////////////////////////////////////////////////
 ////////////////////////////////////////////////////////////////////////
 
-CSceneClass::CSceneClass(CScene *scene) : m_Scene(scene)
+bool CSceneClass::layoutVersionKnown(std::string &why) const
+{
+	if (!m_Scene) return true;
+	return layoutVersionKnown(m_Scene->version(), why);
+}
+
+bool CSceneClass::layoutVersionKnown(uint16 version, std::string &why)
+{
+	if (version == Version9 || version == Version2010) return true;
+	why = NLMISC::toString("the edits were checked on files of the Scene versions 0x200e and 0x2012, this file is 0x%04x", (uint32)version);
+	return false;
+}
+
+CSceneClass::CSceneClass(CScene *scene) : m_Scene(scene), m_ReadAsLeaf(false)
 {
 
 }
@@ -239,7 +255,11 @@ void CSceneClass::toStringLocal(std::ostream &ostream, const std::string &pad, u
 
 IStorageObject *CSceneClass::getChunk(uint16 id)
 {
-	if (m_OrphanedChunks.begin()->first == id)
+	// Guard the empty-list case: dereferencing begin() of an empty std::list is UB (glibc happens
+	// to read a harmless sentinel and fall through to the loop below; MSVC's checked iterators —
+	// _SECURE_SCL, on by default in VS2008 — raise 0xC0000417 and abort). A class parsing a chunk
+	// after it has already drained all its orphans hits this.
+	if (!m_OrphanedChunks.empty() && m_OrphanedChunks.begin()->first == id)
 	{
 		IStorageObject *result = m_OrphanedChunks.begin()->second;
 		m_OrphanedChunks.pop_front();
@@ -259,7 +279,7 @@ IStorageObject *CSceneClass::getChunk(uint16 id)
 		}
 	}
 	// nldebug("Chunk 0x%x not found, this is allowed, returning NULL", (uint32)id);
-	return NULL;
+	return nullptr;
 }
 
 void CSceneClass::putChunk(uint16 id, IStorageObject *storageObject)
@@ -268,7 +288,71 @@ void CSceneClass::putChunk(uint16 id, IStorageObject *storageObject)
 	{
 		static_cast<CStorageContainer *>(storageObject)->build(VersionUnknown); // FIXME
 	}
-	m_OrphanedChunks.insert(m_PutChunkInsert, TStorageObjectWithId(id, storageObject));
+	// m_PutChunkInsert is a m_Chunks iterator (set by build()); insert into m_Chunks so
+	// m_Chunks.size() stays consistent with the list's actual length (an insert into
+	// m_OrphanedChunks would splice through the iterator's list — same effect on this list,
+	// but leaves the orphan list's size counter wrong).
+	m_Chunks.insert(m_PutChunkInsert, TStorageObjectWithId(id, storageObject));
+}
+
+bool CSceneClass::spliceOrphans(uint pos, uint removeCount, const TStorageObjectContainer &insert)
+{
+	if (m_ChunksOwnsPointers) return false; // not parsed
+	if ((size_t)pos + removeCount > m_OrphanedChunks.size()) return false;
+	TStorageObjectIterator first = m_OrphanedChunks.begin();
+	for (uint i = 0; i < pos; ++i) ++first;
+	TStorageObjectIterator last = first;
+	for (uint i = 0; i < removeCount; ++i) ++last;
+	// The orphan that follows the run anchors the insertion in the parse-time list.
+	IStorageObject *anchor = last != m_OrphanedChunks.end() ? last->second : nullptr;
+	if (!m_Chunks.empty())
+	{
+		for (TStorageObjectIterator it = first; it != last; ++it)
+		{
+			for (TStorageObjectIterator ct = m_Chunks.begin(); ct != m_Chunks.end(); ++ct)
+			{
+				if (ct->second == it->second)
+				{
+					m_Chunks.erase(ct);
+					break;
+				}
+			}
+		}
+		TStorageObjectIterator at = m_Chunks.end();
+		if (anchor)
+		{
+			for (TStorageObjectIterator ct = m_Chunks.begin(); ct != m_Chunks.end(); ++ct)
+			{
+				if (ct->second == anchor)
+				{
+					at = ct;
+					break;
+				}
+			}
+		}
+		m_Chunks.insert(at, insert.begin(), insert.end());
+	}
+	for (TStorageObjectIterator it = first; it != last; ++it)
+		delete it->second;
+	TStorageObjectIterator after = m_OrphanedChunks.erase(first, last);
+	m_OrphanedChunks.insert(after, insert.begin(), insert.end());
+	return true;
+}
+
+CStorageRaw *CSceneClass::findOrphanRaw(uint16 id) const
+{
+	for (TStorageObjectContainer::const_iterator it = m_OrphanedChunks.begin(), end = m_OrphanedChunks.end(); it != end; ++it)
+		if (it->first == id)
+			if (CStorageRaw *raw = dynamic_cast<CStorageRaw *>(it->second)) return raw;
+	return nullptr;
+}
+
+CStorageContainer *CSceneClass::findOrphanContainer(uint16 id) const
+{
+	for (TStorageObjectContainer::const_iterator it = m_OrphanedChunks.begin(), end = m_OrphanedChunks.end(); it != end; ++it)
+		if (it->first == id)
+			if (CStorageContainer *c = dynamic_cast<CStorageContainer *>(it->second)) return c;
+	return nullptr;
 }
 
 uint16 CSceneClass::peekChunk()

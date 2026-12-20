@@ -1,6 +1,9 @@
 // NeL - MMORPG Framework <http://dev.ryzom.com/projects/nel/>
 // Copyright (C) 2010  Winch Gate Property Limited
 //
+// This source file has been modified by the following contributors:
+// Copyright (C) 2020  Jan BOON (Kaetemi) <jan.boon@kaetemi.be>
+//
 // This program is free software: you can redistribute it and/or modify
 // it under the terms of the GNU Affero General Public License as
 // published by the Free Software Foundation, either version 3 of the
@@ -92,6 +95,11 @@ public:
 	/// exchange memory data
 	void swap(CMessage &other);
 
+#ifdef NL_CPP14
+	/// Move operator
+	CMessage &operator=(CMessage &&other) noexcept { swap(other); return *this; }
+#endif
+
 	/// Sets the message type as a string and put it in the buffer if we are in writing mode
 	void setType (const std::string &name, TMessageType type=OneWay);
 
@@ -117,7 +125,7 @@ public:
 	 * otherwise it is the number of bytes that have been written.
 	 * Overloaded because uses a specific version of lengthR().
 	 */
-	virtual uint32	length() const
+	virtual uint32	length() const NL_OVERRIDE
 	{
 		if ( isReading() )
 		{
@@ -129,7 +137,7 @@ public:
 		}
 	}
 
-	virtual uint32			lengthS() const
+	virtual uint32			lengthS() const NL_OVERRIDE
 	{
 		if (!hasLockedSubMessage())
 //			return _BufPos - _Buffer.getPtr();
@@ -146,7 +154,7 @@ public:
 		return _LengthR;
 	}
 
-	virtual sint32	getPos() const
+	virtual sint32	getPos() const NL_OVERRIDE
 	{
 //		return (_BufPos - _Buffer.getPtr()) - _SubMessagePosR;
 		return _Buffer.Pos - _SubMessagePosR;
@@ -219,7 +227,7 @@ public:
 
 	/** If a sub message is locked, return the sub message part
 	*/
-	virtual const uint8		*buffer() const
+	virtual const uint8		*buffer() const NL_OVERRIDE
 	{
 		if (hasLockedSubMessage())
 		{
@@ -249,7 +257,7 @@ public:
 	/**
 	 * Transforms the message from input to output or from output to input
 	 */
-	void invert()
+	void invert() NL_OVERRIDE
 	{
 		nlassertex( (!isReading()) || (!hasLockedSubMessage()), ("Inverting %s", LockedSubMessageError) );
 
@@ -267,7 +275,7 @@ public:
 	}
 
 	// Clear the message. With this function, you can reuse a message to create another message
-	void clear ();
+	void clear () NL_OVERRIDE;
 
 	/** Returns the type name in string if available. Be sure that the message have the name of the message type
 	 * In a callback driven by message name, getName() does not necessarily return the right name.

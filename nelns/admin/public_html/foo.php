@@ -15,13 +15,75 @@
 // You should have received a copy of the GNU Affero General Public License
 // along with this program.  If not, see <http://www.gnu.org/licenses/>.
 
-foreach($HTTP_POST_VARS as $key => $value) {
-	$GLOBALS[$key] = $value;
+/*
+ * The pages of this tool read their parameters as plain globals, and this is
+ * where the request is turned into those globals. Copying every key straight
+ * into $GLOBALS also let the request set variables that are not parameters at
+ * all: $publicAccess, which is the only thing keeping non-root accounts out of
+ * the account administration page; $uid and $group, which are the identity the
+ * rest of the code trusts; and the whole of config.php, which only fills the
+ * settings in when NEL_TOOL_CONFIG_PHP is unset -- so a request carrying
+ * NEL_TOOL_CONFIG_PHP=1 alongside its own dbhost, dblogin and dbpassword would
+ * have pointed the tool at a database of the caller's choosing, and one
+ * carrying userlogpath would have chosen where the login log gets written.
+ *
+ * Names that are decided here, not sent here, are refused.
+ */
+
+// PHP long ago stopped populating $HTTP_*_VARS and bare $REMOTE_ADDR.
+// The rest of this tree still reads those names for parameters, IP allowlists
+// and shard locks; fill them from the real request before anything else runs.
+if (!isset($HTTP_POST_VARS) || !is_array($HTTP_POST_VARS))
+	$HTTP_POST_VARS = $_POST;
+if (!isset($HTTP_GET_VARS) || !is_array($HTTP_GET_VARS))
+	$HTTP_GET_VARS = $_GET;
+if (!isset($HTTP_COOKIE_VARS) || !is_array($HTTP_COOKIE_VARS))
+	$HTTP_COOKIE_VARS = $_COOKIE;
+if (!isset($REMOTE_ADDR) || $REMOTE_ADDR === '')
+	$REMOTE_ADDR = isset($_SERVER['REMOTE_ADDR']) ? (string)$_SERVER['REMOTE_ADDR'] : '';
+if (!isset($HTTP_USER_AGENT))
+	$HTTP_USER_AGENT = isset($_SERVER['HTTP_USER_AGENT']) ? (string)$_SERVER['HTTP_USER_AGENT'] : '';
+if (!isset($HTTP_HOST))
+	$HTTP_HOST = isset($_SERVER['HTTP_HOST']) ? (string)$_SERVER['HTTP_HOST'] : '';
+
+// The import runs in a function, so the list of refused names is a local that
+// the request cannot reach: as a global, a post of nelnsReservedGlobals[]=x
+// replaced the list before the names after it were checked.
+if (!function_exists('nelnsImportRequestGlobals')) {
+	function nelnsImportRequestGlobals($vars)
+	{
+		$reserved = array(
+			// what config.php sets, and the flag that tells it it already ran
+			'NEL_TOOL_CONFIG_PHP', 'dbhost', 'dbname', 'dblogin', 'dbpassword',
+			'allowrootdebug', 'userlogpath', 'rrdrootpath', 'gifoutputpath',
+			'gifhttplocation', 'gifpersistence', 'ASHost', 'ASPort', 'enablelock',
+			'allowDownload', 'allowUpload',
+			// who the caller is, and what they are allowed to open
+			'publicAccess', 'allowNevrax', 'IsNevrax', 'sessionAuth',
+			'uid', 'gid', 'group', 'userData', 'usersData',
+			// what is filled in from the request itself above: the address is
+			// what the IP allowlists and the shard locks compare, and the lists
+			// are where the rest of the tree reads the request
+			'REMOTE_ADDR', 'HTTP_USER_AGENT', 'HTTP_HOST',
+			'HTTP_POST_VARS', 'HTTP_GET_VARS', 'HTTP_COOKIE_VARS', 'HTTP_SERVER_VARS',
+			'HTTP_ENV_VARS', 'HTTP_SESSION_VARS', 'HTTP_POST_FILES',
+			// the name this list had as a global
+			'nelnsReservedGlobals',
+			// the superglobals themselves
+			'GLOBALS', '_GET', '_POST', '_COOKIE', '_SESSION', '_SERVER', '_ENV',
+			'_FILES', '_REQUEST',
+			);
+		foreach ($vars as $key => $value) {
+			// a reserved name is refused whatever it holds, an array (name[]=x)
+			// included; a number names no variable
+			if (!is_string($key) || in_array($key, $reserved, true)) continue;
+			$GLOBALS[$key] = $value;
+		}
+	}
 }
 
-foreach($HTTP_GET_VARS as $key => $value) {
-	$GLOBALS[$key] = $value;
-}
+nelnsImportRequestGlobals($HTTP_POST_VARS);
+nelnsImportRequestGlobals($HTTP_GET_VARS);
 
 
 /*

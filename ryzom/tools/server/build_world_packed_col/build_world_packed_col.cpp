@@ -118,6 +118,7 @@ int main(int argc, char* argv[])
 	CPath::remapExtension("dds", "png", true);
 	//
 	R2::CScenarioEntryPoints &sep = R2::CScenarioEntryPoints::getInstance();
+	sep.setFiles(builderConfig.CompleteIslandsFile, builderConfig.EntryPointsFile);
 	try
 	{
 		sep.loadCompleteIslands();
@@ -396,7 +397,7 @@ int main(int argc, char* argv[])
 						catch(const EStream &e)
 						{
 							e; // avoid compile warning
-							nlwarning(e.what());
+							nlwarning("%s", e.what());
 						}
 					}
 					
@@ -405,7 +406,7 @@ int main(int argc, char* argv[])
 			catch (const Exception &e)
 			{
 				e; // avoid compile warning
-				nlwarning(e.what());
+				nlwarning("%s", e.what());
 			}
 		}
 	}		

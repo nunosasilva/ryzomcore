@@ -2346,7 +2346,7 @@ static const char s_StringToCaseInsensitiveF09EA4[64 * 4] = {
 };
 
 static const char *s_StringToCaseInsensitiveMap[32] = {
-	0, 0,
+	nullptr, nullptr,
 	s_StringToCaseInsensitiveC2,
 	s_StringToCaseInsensitiveC3,
 	s_StringToCaseInsensitiveC4,
@@ -2355,7 +2355,7 @@ static const char *s_StringToCaseInsensitiveMap[32] = {
 	s_StringToCaseInsensitiveC7,
 	s_StringToCaseInsensitiveC8,
 	s_StringToCaseInsensitiveC9,
-	0, 0, 0,
+	nullptr, nullptr, nullptr,
 	s_StringToCaseInsensitiveCD,
 	s_StringToCaseInsensitiveCE,
 	s_StringToCaseInsensitiveCF,
@@ -2365,19 +2365,19 @@ static const char *s_StringToCaseInsensitiveMap[32] = {
 	s_StringToCaseInsensitiveD3,
 	s_StringToCaseInsensitiveD4,
 	s_StringToCaseInsensitiveD5,
-	0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+	nullptr, nullptr, nullptr, nullptr, nullptr, nullptr, nullptr, nullptr, nullptr, nullptr,
 };
 
 static const char *s_StringToCaseInsensitiveMapE1[64] = {
-	0, 0,
+	nullptr, nullptr,
 	s_StringToCaseInsensitiveE182,
 	s_StringToCaseInsensitiveE183,
-	0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+	nullptr, nullptr, nullptr, nullptr, nullptr, nullptr, nullptr, nullptr, nullptr, nullptr,
 	s_StringToCaseInsensitiveE18E,
 	s_StringToCaseInsensitiveE18F,
-	0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+	nullptr, nullptr, nullptr, nullptr, nullptr, nullptr, nullptr, nullptr, nullptr, nullptr, nullptr, nullptr, nullptr, nullptr, nullptr, nullptr, nullptr, nullptr, nullptr, nullptr, nullptr, nullptr, nullptr, nullptr, nullptr, nullptr, nullptr, nullptr, nullptr, nullptr, nullptr, nullptr, nullptr, nullptr,
 	s_StringToCaseInsensitiveE1B2,
-	0, 0, 0, 0, 0,
+	nullptr, nullptr, nullptr, nullptr, nullptr,
 	s_StringToCaseInsensitiveE1B8,
 	s_StringToCaseInsensitiveE1B9,
 	s_StringToCaseInsensitiveE1BA,
@@ -2389,92 +2389,92 @@ static const char *s_StringToCaseInsensitiveMapE1[64] = {
 };
 
 static const char *s_StringToCaseInsensitiveMapE2[64] = {
-	0, 0, 0, 0,
+	nullptr, nullptr, nullptr, nullptr,
 	s_StringToCaseInsensitiveE284,
 	s_StringToCaseInsensitiveE285,
 	s_StringToCaseInsensitiveE286,
-	0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+	nullptr, nullptr, nullptr, nullptr, nullptr, nullptr, nullptr, nullptr, nullptr, nullptr, nullptr,
 	s_StringToCaseInsensitiveE292,
 	s_StringToCaseInsensitiveE293,
-	0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+	nullptr, nullptr, nullptr, nullptr, nullptr, nullptr, nullptr, nullptr, nullptr, nullptr, nullptr, nullptr, nullptr, nullptr, nullptr, nullptr, nullptr, nullptr, nullptr, nullptr, nullptr, nullptr, nullptr, nullptr, nullptr, nullptr, nullptr, nullptr,
 	s_StringToCaseInsensitiveE2B0,
 	s_StringToCaseInsensitiveE2B1,
 	s_StringToCaseInsensitiveE2B2,
 	s_StringToCaseInsensitiveE2B3,
-	0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+	nullptr, nullptr, nullptr, nullptr, nullptr, nullptr, nullptr, nullptr, nullptr, nullptr, nullptr, nullptr,
 };
 
 static const char *s_StringToCaseInsensitiveMapEA[64] = {
-	0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+	nullptr, nullptr, nullptr, nullptr, nullptr, nullptr, nullptr, nullptr, nullptr, nullptr, nullptr, nullptr, nullptr, nullptr, nullptr, nullptr, nullptr, nullptr, nullptr, nullptr, nullptr, nullptr, nullptr, nullptr, nullptr,
 	s_StringToCaseInsensitiveEA99,
 	s_StringToCaseInsensitiveEA9A,
-	0,
+	nullptr,
 	s_StringToCaseInsensitiveEA9C,
 	s_StringToCaseInsensitiveEA9D,
 	s_StringToCaseInsensitiveEA9E,
 	s_StringToCaseInsensitiveEA9F,
-	0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+	nullptr, nullptr, nullptr, nullptr, nullptr, nullptr, nullptr, nullptr, nullptr, nullptr, nullptr, nullptr, nullptr, nullptr, nullptr, nullptr, nullptr, nullptr, nullptr, nullptr, nullptr, nullptr, nullptr, nullptr, nullptr, nullptr, nullptr, nullptr, nullptr, nullptr, nullptr, nullptr,
 };
 
 static const char *s_StringToCaseInsensitiveMapEF[64] = {
-	0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+	nullptr, nullptr, nullptr, nullptr, nullptr, nullptr, nullptr, nullptr, nullptr, nullptr, nullptr, nullptr, nullptr, nullptr, nullptr, nullptr, nullptr, nullptr, nullptr, nullptr, nullptr, nullptr, nullptr, nullptr, nullptr, nullptr, nullptr, nullptr, nullptr, nullptr, nullptr, nullptr, nullptr, nullptr, nullptr, nullptr, nullptr, nullptr, nullptr, nullptr, nullptr, nullptr, nullptr, nullptr, nullptr, nullptr, nullptr, nullptr, nullptr, nullptr, nullptr, nullptr, nullptr, nullptr, nullptr, nullptr, nullptr, nullptr, nullptr, nullptr,
 	s_StringToCaseInsensitiveEFBC,
-	0, 0, 0,
+	nullptr, nullptr, nullptr,
 };
 
 static const char **s_StringToCaseInsensitiveMapMap[16] = {
-	0,
+	nullptr,
 	s_StringToCaseInsensitiveMapE1,
 	s_StringToCaseInsensitiveMapE2,
-	0, 0, 0, 0, 0, 0, 0,
+	nullptr, nullptr, nullptr, nullptr, nullptr, nullptr, nullptr,
 	s_StringToCaseInsensitiveMapEA,
-	0, 0, 0, 0,
+	nullptr, nullptr, nullptr, nullptr,
 	s_StringToCaseInsensitiveMapEF,
 };
 
 static const char *s_StringToCaseInsensitiveMapF090[64] = {
-	0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+	nullptr, nullptr, nullptr, nullptr, nullptr, nullptr, nullptr, nullptr, nullptr, nullptr, nullptr, nullptr, nullptr, nullptr, nullptr, nullptr,
 	s_StringToCaseInsensitiveF09090,
-	0,
+	nullptr,
 	s_StringToCaseInsensitiveF09092,
 	s_StringToCaseInsensitiveF09093,
-	0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+	nullptr, nullptr, nullptr, nullptr, nullptr, nullptr, nullptr, nullptr, nullptr, nullptr, nullptr, nullptr, nullptr, nullptr, nullptr, nullptr, nullptr, nullptr, nullptr, nullptr, nullptr, nullptr, nullptr, nullptr, nullptr, nullptr, nullptr, nullptr, nullptr, nullptr,
 	s_StringToCaseInsensitiveF090B2,
-	0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+	nullptr, nullptr, nullptr, nullptr, nullptr, nullptr, nullptr, nullptr, nullptr, nullptr, nullptr, nullptr, nullptr,
 };
 
 static const char *s_StringToCaseInsensitiveMapF091[64] = {
-	0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+	nullptr, nullptr, nullptr, nullptr, nullptr, nullptr, nullptr, nullptr, nullptr, nullptr, nullptr, nullptr, nullptr, nullptr, nullptr, nullptr, nullptr, nullptr, nullptr, nullptr, nullptr, nullptr, nullptr, nullptr, nullptr, nullptr, nullptr, nullptr, nullptr, nullptr, nullptr, nullptr, nullptr, nullptr,
 	s_StringToCaseInsensitiveF091A2,
-	0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+	nullptr, nullptr, nullptr, nullptr, nullptr, nullptr, nullptr, nullptr, nullptr, nullptr, nullptr, nullptr, nullptr, nullptr, nullptr, nullptr, nullptr, nullptr, nullptr, nullptr, nullptr, nullptr, nullptr, nullptr, nullptr, nullptr, nullptr, nullptr, nullptr,
 };
 
 static const char *s_StringToCaseInsensitiveMapF096[64] = {
-	0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+	nullptr, nullptr, nullptr, nullptr, nullptr, nullptr, nullptr, nullptr, nullptr, nullptr, nullptr, nullptr, nullptr, nullptr, nullptr, nullptr, nullptr, nullptr, nullptr, nullptr, nullptr, nullptr, nullptr, nullptr, nullptr, nullptr, nullptr, nullptr, nullptr, nullptr, nullptr, nullptr, nullptr, nullptr, nullptr, nullptr, nullptr, nullptr, nullptr, nullptr, nullptr, nullptr, nullptr, nullptr, nullptr, nullptr, nullptr, nullptr, nullptr, nullptr, nullptr, nullptr, nullptr, nullptr, nullptr, nullptr, nullptr,
 	s_StringToCaseInsensitiveF096B9,
-	0, 0, 0, 0, 0, 0,
+	nullptr, nullptr, nullptr, nullptr, nullptr, nullptr,
 };
 
 static const char *s_StringToCaseInsensitiveMapF09E[64] = {
-	0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+	nullptr, nullptr, nullptr, nullptr, nullptr, nullptr, nullptr, nullptr, nullptr, nullptr, nullptr, nullptr, nullptr, nullptr, nullptr, nullptr, nullptr, nullptr, nullptr, nullptr, nullptr, nullptr, nullptr, nullptr, nullptr, nullptr, nullptr, nullptr, nullptr, nullptr, nullptr, nullptr, nullptr, nullptr, nullptr, nullptr,
 	s_StringToCaseInsensitiveF09EA4,
-	0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+	nullptr, nullptr, nullptr, nullptr, nullptr, nullptr, nullptr, nullptr, nullptr, nullptr, nullptr, nullptr, nullptr, nullptr, nullptr, nullptr, nullptr, nullptr, nullptr, nullptr, nullptr, nullptr, nullptr, nullptr, nullptr, nullptr, nullptr,
 };
 
 static const char **s_StringToCaseInsensitiveMapMapF0[64] = {
-	0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+	nullptr, nullptr, nullptr, nullptr, nullptr, nullptr, nullptr, nullptr, nullptr, nullptr, nullptr, nullptr, nullptr, nullptr, nullptr, nullptr,
 	s_StringToCaseInsensitiveMapF090,
 	s_StringToCaseInsensitiveMapF091,
-	0, 0, 0, 0,
+	nullptr, nullptr, nullptr, nullptr,
 	s_StringToCaseInsensitiveMapF096,
-	0, 0, 0, 0, 0, 0, 0,
+	nullptr, nullptr, nullptr, nullptr, nullptr, nullptr, nullptr,
 	s_StringToCaseInsensitiveMapF09E,
-	0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+	nullptr, nullptr, nullptr, nullptr, nullptr, nullptr, nullptr, nullptr, nullptr, nullptr, nullptr, nullptr, nullptr, nullptr, nullptr, nullptr, nullptr, nullptr, nullptr, nullptr, nullptr, nullptr, nullptr, nullptr, nullptr, nullptr, nullptr, nullptr, nullptr, nullptr, nullptr, nullptr, nullptr,
 };
 
 static const char ***s_StringToCaseInsensitiveMapMapMap[8] = {
 	s_StringToCaseInsensitiveMapMapF0,
-	0, 0, 0, 0, 0, 0, 0,
+	nullptr, nullptr, nullptr, nullptr, nullptr, nullptr, nullptr,
 };
 
 static const char s_LowerAscii[] = {
@@ -2566,11 +2566,13 @@ const char *fetchToCaseInsensitiveAsUtf8(const char **str)
 			}
 		}
 	}
-	return NULL;
+	return nullptr;
 }
 
 // ***************************************************************************
 
+// Bytes are compared as unsigned: UTF-8 code units are >= 0x80 and char is signed on most compilers,
+// so a signed compare would order every non-ASCII character before ASCII and before the end of a string
 int compareCaseInsensitive(const char *a, const char *b)
 {
 	// while (*a != 0 && *b != 0)
@@ -2583,7 +2585,7 @@ int compareCaseInsensitive(const char *a, const char *b)
 			// Easy case, ASCII compare or junk
 			if (*a != *b)
 			{
-				if (*a > * b) return 1;
+				if ((unsigned char)*a > (unsigned char)*b) return 1;
 				else return -1;
 			}
 			else if (!*a) // Equal and NUL, ends both
@@ -2601,7 +2603,7 @@ int compareCaseInsensitive(const char *a, const char *b)
 			{
 				if (*ca != *b)
 				{
-					if (*ca > *b) return 1;
+					if ((unsigned char)*ca > (unsigned char)*b) return 1;
 					else return -1;
 				}
 				++ca;
@@ -2616,7 +2618,7 @@ int compareCaseInsensitive(const char *a, const char *b)
 			{
 				if (*a != *cb)
 				{
-					if (*a > *cb) return 1;
+					if ((unsigned char)*a > (unsigned char)*cb) return 1;
 					else return -1;
 				}
 				++a;
@@ -2632,17 +2634,22 @@ int compareCaseInsensitive(const char *a, const char *b)
 				{
 					if (*ca != *cb)
 					{
-						if (*ca > *cb) return 1;
+						if ((unsigned char)*ca > (unsigned char)*cb) return 1;
 						else return -1;
 					}
 					++ca;
 					++cb;
 				} while (*ca && *cb);
+				if (*ca != *cb) // Folded forms of different lengths, the shorter one sorts first
+				{
+					if ((unsigned char)*ca > (unsigned char)*cb) return 1;
+					else return -1;
+				}
 			}
 		}
 	}
 	// if (*a == *b) return 0;
-	// if (*a > *b) return 1;
+	// if ((unsigned char)*a > (unsigned char)*b) return 1;
 	// return -1;
 }
 
@@ -2662,12 +2669,12 @@ int compareCaseInsensitive(const char *a, size_t lenA, const char *b, size_t len
 			}
 			else
 			{
-				return 1; // A is longer
+				return -1; // A ended first, it is the shorter prefix
 			}
 		}
 		if (b >= mb)
 		{
-			return -1; // B is longer
+			return 1; // B ended first, A is longer
 		}
 		const char *ca = fetchToCaseInsensitiveAsUtf8(&a);
 		const char *cb = fetchToCaseInsensitiveAsUtf8(&b);
@@ -2676,7 +2683,7 @@ int compareCaseInsensitive(const char *a, size_t lenA, const char *b, size_t len
 			// Easy case, ASCII compare or junk
 			if (*a != *b)
 			{
-				if (*a > * b) return 1;
+				if ((unsigned char)*a > (unsigned char)*b) return 1;
 				else return -1;
 			}
 			/*
@@ -2694,9 +2701,10 @@ int compareCaseInsensitive(const char *a, size_t lenA, const char *b, size_t len
 			nlassert(*ca);
 			do
 			{
+				if (b >= mb) return 1; // B ended inside the folded character, A is longer
 				if (*ca != *b)
 				{
-					if (*ca > *b) return 1;
+					if ((unsigned char)*ca > (unsigned char)*b) return 1;
 					else return -1;
 				}
 				++ca;
@@ -2709,9 +2717,10 @@ int compareCaseInsensitive(const char *a, size_t lenA, const char *b, size_t len
 			nlassert(*cb);
 			do
 			{
+				if (a >= ma) return -1; // A ended inside the folded character, B is longer
 				if (*a != *cb)
 				{
-					if (*a > *cb) return 1;
+					if ((unsigned char)*a > (unsigned char)*cb) return 1;
 					else return -1;
 				}
 				++a;
@@ -2727,12 +2736,17 @@ int compareCaseInsensitive(const char *a, size_t lenA, const char *b, size_t len
 				{
 					if (*ca != *cb)
 					{
-						if (*ca > *cb) return 1;
+						if ((unsigned char)*ca > (unsigned char)*cb) return 1;
 						else return -1;
 					}
 					++ca;
 					++cb;
 				} while (*ca && *cb);
+				if (*ca != *cb) // Folded forms of different lengths, the shorter one sorts first
+				{
+					if ((unsigned char)*ca > (unsigned char)*cb) return 1;
+					else return -1;
+				}
 			}
 		}
 	}

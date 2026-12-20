@@ -58,8 +58,8 @@ static uint32 netToHost(uint32 src)
 // ---------------------------------------------------------------------------
 CXDPFileReader::CXDPFileReader()
 {
-	_GzFile = NULL;
-	_File = NULL;
+	_GzFile = nullptr;
+	_File = nullptr;
 	_Pos = 0;
 	_Optimize = false;
 	_OptimPage = 1024*1024; // 1 mo
@@ -76,13 +76,13 @@ CXDPFileReader::~CXDPFileReader()
 		}
 		else
 		{
-			if (_GzFile != NULL)
+			if (_GzFile != nullptr)
 				gzclose(_GzFile);
 		}
 	}
 	else
 	{
-		if (_File != NULL)
+		if (_File != nullptr)
 			fclose(_File);
 	}
 }
@@ -114,7 +114,7 @@ bool CXDPFileReader::init(const std::string &sFilename, sint32 nLowerBound, sint
 			return false;
 		}
 		_GzFile = gzdopen(fd, "rb");
-		if (_GzFile == NULL)
+		if (_GzFile == nullptr)
 		{
 			nlwarning("gzdopen failed");
 			return false;
@@ -140,14 +140,14 @@ bool CXDPFileReader::init(const std::string &sFilename, sint32 nLowerBound, sint
 				}
 			}
 			gzclose(_GzFile);
-			_GzFile = NULL;
+			_GzFile = nullptr;
 		}
 
 	}
 	else
 	{
 		_File = nlfopen(sFilename, "rb");
-		if (_File == NULL)
+		if (_File == nullptr)
 			return false;
 		fseek(_File, nLowerBound, SEEK_SET);
 	}
@@ -215,6 +215,11 @@ bool CXDPFileReader::readUInt(uint32 &val)
 	{
 		donebit = c & 0x80;
 		bits = c & 0x7f;
+
+		// A 32-bit value takes at most 5 groups of 7 bits; a longer run is a corrupt patch, not a
+		// reason to write past arr
+		if (i >= 5)
+			return false;
 
 		arr[i++] = bits;
 
@@ -365,15 +370,31 @@ bool SXDeltaCtrl::read(CXDPFileReader &fr)
 
 	uint32 i, nSourceInfoLen, nInstLen;
 
+	// The counts come from the patch. The entries are read one by one, so no more is allocated than the
+	// patch holds, and a patch that ends before its count is refused.
 	if (!fr.readUInt(nSourceInfoLen)) return false;
-	SourceInfo.resize(nSourceInfoLen);
+	SourceInfo.clear();
 	for (i = 0; i < nSourceInfoLen; ++i)
-		SourceInfo[i].read(fr);
+	{
+		SourceInfo.push_back(SSourceInfo());
+		if (!SourceInfo.back().read(fr))
+		{
+			nlwarning("Corrupt delta: it ends in source %u of %u", i, nSourceInfoLen);
+			return false;
+		}
+	}
 
 	if (!fr.readUInt(nInstLen)) return false;
-	Inst.resize(nInstLen);
+	Inst.clear();
 	for (i = 0; i < nInstLen; ++i)
-		Inst[i].read(fr);
+	{
+		Inst.push_back(SInstruction());
+		if (!Inst.back().read(fr))
+		{
+			nlwarning("Corrupt delta: it ends in instruction %u of %u", i, nInstLen);
+			return false;
+		}
+	}
 
 	// /////////////////// //
 	// Unpack Instructions //
@@ -389,7 +410,7 @@ bool SXDeltaCtrl::read(CXDPFileReader &fr)
 
 	for (i = 0; i < Inst.size(); ++i)
 	{
-		SSourceInfo *pInfo = NULL;
+		SSourceInfo *pInfo = nullptr;
 		SInstruction *pInst = &Inst[i];
 
 		if (pInst->Index >= SourceInfo.size())
@@ -419,7 +440,7 @@ bool SXDeltaCtrl::read(CXDPFileReader &fr)
 // ---------------------------------------------------------------------------
 // ---------------------------------------------------------------------------
 
-CXDeltaPatch::ICallBack *CXDeltaPatch::_CallBack = NULL;
+CXDeltaPatch::ICallBack *CXDeltaPatch::_CallBack = nullptr;
 
 // ---------------------------------------------------------------------------
 bool CXDeltaPatch::load(const string &sFilename)
@@ -501,7 +522,11 @@ bool CXDeltaPatch::load(const string &sFilename)
 		return false;
 	}
 
-	_Ctrl.read(frFile);
+	if (!_Ctrl.read(frFile))
+	{
+		nlwarning("%s has a corrupt or truncated control part", sFilename.c_str());
+		return false;
+	}
 
 	return true;
 }
@@ -527,7 +552,7 @@ CXDeltaPatch::TApplyResult CXDeltaPatch::apply(const std::string &sFileToPatch, 
 		return ApplyResult_Error;
 	}
 
-	SXDeltaCtrl::SSourceInfo *pFromSource = NULL;
+	SXDeltaCtrl::SSourceInfo *pFromSource = nullptr;
 //	SXDeltaCtrl::SSourceInfo *pDataSource = NULL;
 
 	if (!_Ctrl.SourceInfo.empty())
@@ -564,19 +589,19 @@ CXDeltaPatch::TApplyResult CXDeltaPatch::apply(const std::string &sFileToPatch, 
 		return ApplyResult_Error;
 	}
 	FILE *outFILE = nlfopen(sFileOutput, "wb");
-	if (outFILE == NULL)
+	if (outFILE == nullptr)
 	{
 		errorMsg = toString("cant create %s", sFileOutput.c_str());
 		return ApplyResult_Error;
 	}
 
 	// Open the file to patch
-	FILE *ftpFILE = NULL;
+	FILE *ftpFILE = nullptr;
 	bool ftpPresent = false;
 	if (pFromSource)
 	{
 		ftpFILE = nlfopen(sFileToPatch, "rb");
-		if (ftpFILE == NULL)
+		if (ftpFILE == nullptr)
 		{
 			errorMsg = toString("expecting file %s", sFileToPatch.c_str());
 			fclose(outFILE);
@@ -707,7 +732,7 @@ CXDeltaPatch::TApplyResult CXDeltaPatch::apply(const std::string &sFileToPatch, 
 			if ((nSaveWritten-nLastSaveWritten) > nStep)
 			{
 				nLastSaveWritten = nSaveWritten;
-				if (_CallBack != NULL)
+				if (_CallBack != nullptr)
 					if (_Ctrl.ToLen > 0)
 						_CallBack->progress((float)nSaveWritten/(float)_Ctrl.ToLen);
 			}
@@ -796,14 +821,14 @@ CXDeltaPatch::TApplyResult CXDeltaPatch::apply(const string &sPatchFilename,
 	if (!patch.load(sPatchFilename))
 	{
 		errorMsg = toString("cant load patch %s", sPatchFilename.c_str());
-		nlwarning(errorMsg.c_str());
+		nlwarning("%s", errorMsg.c_str());
 		return ApplyResult_Error;
 	}
 	_CallBack = pCB;
 	TApplyResult ar = patch.apply(sFileToPatchFilename, sOutputFilename, errorMsg);
 	if (ar != ApplyResult_Ok)
 	{
-		nlwarning(errorMsg.c_str());
+		nlwarning("%s", errorMsg.c_str());
 	}
 	return ar;
 }

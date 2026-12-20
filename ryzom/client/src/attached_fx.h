@@ -76,10 +76,10 @@ public:
 	public:
 		CBuildInfo()
 		{
-			Sheet = NULL;
-			StickMode = NULL;
+			Sheet = nullptr;
+			StickMode = nullptr;
 			StickOffset = NLMISC::CVector::Null;
-			StaticMatrix = NULL;
+			StaticMatrix = nullptr;
 			MaxNumAnimCount = 0;
 			TimeOut = FX_MANAGER_DEFAULT_TIMEOUT;
 			StartTime = 0.0;
@@ -132,8 +132,8 @@ public:
 	//
 	CTargeterInfo					TargeterInfo;
 	uint8							TargeterUserBoneID;	// filled at setup
-	// eval pos from slot & stick mode
-	void evalTargeterStickPos(NLMISC::CVector &dest) const;
+	// eval pos from slot & stick mode. Not const: a bone index that no longer fits the targeter's skeleton is dropped.
+	void evalTargeterStickPos(NLMISC::CVector &dest);
 };
 
 

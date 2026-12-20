@@ -167,7 +167,7 @@ public:
 
 	// update the statictic data
 //	void				updateMissionStats(TMissionResult result);
-
+		
 	/// descriptor of a skill prerequisit
 	struct CSkillPrereq
 	{
@@ -323,6 +323,10 @@ public:
 	NLMISC::CSheetId								Icon;
 	/// instance of the mission, if the mission is MonoInstance
 	std::vector<CMission*>							Instances;
+	/// true if the mission is still one of Instances: failing an instance removes it, and the missions it stops, from
+	/// Instances (deInstanciateMission moves the last one into its place), so a loop that fails them goes through a
+	/// copy and checks each one
+	bool isInstance(const CMission *mission) const { return std::find(Instances.begin(), Instances.end(), mission) != Instances.end(); }
 	/// the steps of the mission
 	std::vector< IMissionStepTemplate *>			Steps;
 	/// mission alias
@@ -380,9 +384,9 @@ public:
 	TAIAlias EncycloNPC;
 
 private:
-
+	
 	// This is the default NPC giver of this mission template (as parsed from the primitive).
-	// Yoyo: I'm not sure I understand the whole system but it seems that a same Mission Template
+	// Yoyo: I'm not sure I understand the whole system but it seems that a same Mission Template 
 	// may be proposed by only one NPC. Hence the paradigm Mission = (MissionTemplate, Player, Giver) seems strange
 	// The giver should be always hard bound to the mission template?
 	// Btw, this Alias may be NULL if I didn't understand, and is used for Mission Title translation purpose only.
@@ -410,7 +414,7 @@ private:
 	/// parse an int param
 	bool parseInt(uint32 line,  const std::vector< std::string > & preparsedParams, int & ret );
 	/// parse a action
-	bool parseBrickList(uint32 line,  const std::vector< std::string > & preparsedParams, std::vector< NLMISC::CSheetId > & ret, std::vector< std::pair< std::string, STRING_MANAGER::TParamType > > & chatParams );
+	bool parseBrickList(uint32 line,  const std::vector< std::string > & preparsedParams, std::vector< NLMISC::CSheetId > & ret, std::vector< std::pair< std::string, STRING_MANAGER::TParamType > > & chatParams );	
 	/// add the mission to the mission list
 	bool addMissionsToList(uint32 line,  const std::vector< std::string  > & preparsedParams, std::vector< CPrerequisits::TMissionReq  > & ret );
 //	bool addMissionsToList(uint32 line,  const std::vector< std::string > & preparsedParams, std::vector< std::vector< std::string > > & ret );

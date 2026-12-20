@@ -1,5 +1,5 @@
 // Ryzom - MMORPG Framework <http://dev.ryzom.com/projects/ryzom/>
-// Copyright (C) 2010-2021  Winch Gate Property Limited
+// Copyright (C) 2010-2022  Winch Gate Property Limited
 //
 // This source file has been modified by the following contributors:
 // Copyright (C) 2013  Laszlo KIS-ADAM (dfighter) <dfighter1985@gmail.com>
@@ -58,8 +58,8 @@ namespace NLGUI
 	:	CInterfaceGroup(param)
 	{
 		_Setuped= false;
-		_ViewText= NULL;
-		_SelectButton= NULL;
+		_ViewText = nullptr;
+		_SelectButton = nullptr;
 		_LinkedToDB = true;
 		_NotLinkedToDBSelection = 0;
 		_CallingOnChangeActionHandler = false;
@@ -100,7 +100,7 @@ namespace NLGUI
 		else
 		if( name == "value" )
 		{
-			if( _Selection.getNodePtr() != NULL )
+			if( _Selection.getNodePtr() != nullptr)
 				return _Selection.getNodePtr()->getFullName();
 			else
 				return "";
@@ -131,13 +131,13 @@ namespace NLGUI
 	xmlNodePtr CDBGroupComboBox::serialize( xmlNodePtr parentNode, const char *type ) const
 	{
 		xmlNodePtr node = CInterfaceGroup::serialize( parentNode, type );
-		if( node == NULL )
-			return NULL;
+		if( node == nullptr)
+			return nullptr;
 
 		xmlSetProp( node, BAD_CAST "type", BAD_CAST "combo_box" );
 		xmlSetProp( node, BAD_CAST "linked_to_db", BAD_CAST toString( _LinkedToDB ).c_str() );
 
-		if( _Selection.getNodePtr() != NULL )
+		if( _Selection.getNodePtr() != nullptr)
 			xmlSetProp( node, BAD_CAST "value", BAD_CAST _Selection.getNodePtr()->getFullName().c_str() );
 		else
 			xmlSetProp( node, BAD_CAST "value", BAD_CAST "" );
@@ -361,14 +361,6 @@ namespace NLGUI
 			return empty;
 	}
 
-#ifdef RYZOM_LUA_UCSTRING
-	// ***************************************************************************
-	ucstring CDBGroupComboBox::getTextAsUtf16(uint i) const
-	{
-		return ucstring::makeFromUtf8(getText(i));
-	}
-#endif
-
 	// ***************************************************************************
 	uint CDBGroupComboBox::getTextId(uint i) const
 	{
@@ -404,14 +396,6 @@ namespace NLGUI
 		else
 			return empty;
 	}
-
-#ifdef RYZOM_LUA_UCSTRING
-	// ***************************************************************************
-	ucstring CDBGroupComboBox::getTextureAsUtf16(uint i) const
-	{
-		return ucstring::makeFromUtf8(getTexture(i));
-	}
-#endif
 
 	// ***************************************************************************
 	void		CDBGroupComboBox::setSelection(sint32 val)
@@ -499,14 +483,6 @@ namespace NLGUI
 	{
 		return _ViewText->getText();
 	}
-
-#ifdef RYZOM_LUA_UCSTRING
-	// ***************************************************************************
-	ucstring CDBGroupComboBox::getViewTextAsUtf16() const
-	{
-		return  CUtfStringView(_ViewText->getText()).toUtf16();
-	}
-#endif
 
 	// ***************************************************************************
 	CViewText *CDBGroupComboBox::getViewText()
@@ -598,9 +574,9 @@ namespace NLGUI
 		CLuaIHM::checkArgCount(ls, funcName, 1);
 #ifdef RYZOM_LUA_UCSTRING
 		CLuaIHM::checkArgTypeUCString(ls, funcName, 1);
-		ucstring text; // Compatibility
-		nlverify(CLuaIHM::pop(ls, text));
-		addText(text.toUtf8());
+		string text; // Compatibility
+		CLuaIHM::getUCStringOnStack(ls, 1, text);
+		addText(text);
 #else
 		CLuaIHM::checkArgType(ls, funcName, 1, LUA_TSTRING);
 		string text = ls.toString(1);
@@ -617,9 +593,9 @@ namespace NLGUI
 		CLuaIHM::checkArgType(ls, funcName, 1, LUA_TNUMBER);
 #ifdef RYZOM_LUA_UCSTRING
 		CLuaIHM::checkArgTypeUCString(ls, funcName, 2);
-		ucstring text; // Compatibility
-		nlverify(CLuaIHM::pop(ls, text));
-		setText((uint) ls.toInteger(1), text.toUtf8());
+		string text; // Compatibility
+		CLuaIHM::getUCStringOnStack(ls, 2, text);
+		setText((uint) ls.toInteger(1), text);
 #else
 		CLuaIHM::checkArgType(ls, funcName, 2, LUA_TSTRING);
 		string text = ls.toString(2);
@@ -636,9 +612,9 @@ namespace NLGUI
 		CLuaIHM::checkArgType(ls, funcName, 1, LUA_TNUMBER);
 #ifdef RYZOM_LUA_UCSTRING
 		CLuaIHM::checkArgTypeUCString(ls, funcName, 2);
-		ucstring text;
-		nlverify(CLuaIHM::pop(ls, text));
-		insertText((uint) ls.toInteger(1), text.toUtf8()); // FIXME: Lua should just do UTF-8!
+		string text; // Compatibility
+		CLuaIHM::getUCStringOnStack(ls, 2, text);
+		insertText((uint) ls.toInteger(1), text);
 #else
 		CLuaIHM::checkArgType(ls, funcName, 2, LUA_TSTRING);
 		string text = ls.toString(2);
@@ -655,9 +631,9 @@ namespace NLGUI
 		CLuaIHM::checkArgType(ls, funcName, 1, LUA_TNUMBER);
 #ifdef RYZOM_LUA_UCSTRING
 		CLuaIHM::checkArgTypeUCString(ls, funcName, 2);
-		ucstring texture;
-		nlverify(CLuaIHM::pop(ls, texture));
-		setTexture((uint) ls.toInteger(1), texture.toUtf8()); // FIXME: Lua should just do UTF-8!
+		string texture; // Compatibility
+		CLuaIHM::getUCStringOnStack(ls, 2, texture);
+		setTexture((uint) ls.toInteger(1), texture);
 #else
 		CLuaIHM::checkArgType(ls, funcName, 2, LUA_TSTRING);
 		string texture = ls.toString(2);
@@ -673,7 +649,7 @@ namespace NLGUI
 		CLuaIHM::checkArgCount(ls, funcName, 1);
 		CLuaIHM::checkArgType(ls, funcName, 1, LUA_TNUMBER);
 #ifdef RYZOM_LUA_UCSTRING
-		CLuaIHM::push(ls, getTextAsUtf16((uint) ls.toInteger(1)));
+		CLuaIHM::pushUCString(ls, getText((uint) ls.toInteger(1))); // Compatibility
 #else
 		ls.push(getText((uint)ls.toInteger(1)));
 #endif
@@ -731,10 +707,10 @@ namespace NLGUI
 	class	CHandlerComboBoxSelectStart : public IActionHandler
 	{
 	public:
-		virtual void execute (CCtrlBase *pCaller, const std::string &/* Params */)
+		virtual void execute (CCtrlBase *pCaller, const std::string &/* Params */) NL_OVERRIDE
 		{
 			CDBGroupComboBox *pCB = dynamic_cast<CDBGroupComboBox*>(pCaller->getParent());
-			if (pCB == NULL) return;
+			if (pCB == nullptr) return;
 			// if no choice, return.
 			if( pCB->getNumTexts()==0 )
 				return;
@@ -759,6 +735,10 @@ namespace NLGUI
 			groupMenu->setY(pCB->getYReal());
 			groupMenu->setBaseY(pCB->getYReal());
 
+			sint selected = pCB->getSelection();
+			if (selected >= 0)
+				groupMenu->setSelected((uint)selected);
+
 			// Must ensure the combo menu has same windows priority than the combo box window
 			CInterfaceGroup		*rootWin= pCB->getRootWindow();
 			if(rootWin)
@@ -782,6 +762,9 @@ namespace NLGUI
 				groupMenu->setCloseSubMenuUsingPopModal(false);
 				CWidgetManager::getInstance()->enableModalWindow (pCB, groupMenu);
 			}
+
+			// the list does not stay on screen without its combo box (the window of the combo box gets hidden)
+			CWidgetManager::getInstance()->setModalExitLauncherHidden(groupMenu);
 		}
 	};
 	REGISTER_ACTION_HANDLER (CHandlerComboBoxSelectStart, "combo_box_select_start");
@@ -793,10 +776,10 @@ namespace NLGUI
 	class	CHandlerComboBoxSelectEnd : public IActionHandler
 	{
 	public:
-		virtual void execute (CCtrlBase * /* pCaller */, const std::string &Params)
+		virtual void execute (CCtrlBase * /* pCaller */, const std::string &Params) NL_OVERRIDE
 		{
 			CDBGroupComboBox *pCB = dynamic_cast<CDBGroupComboBox*>(CWidgetManager::getInstance()->getCtrlLaunchingModal());
-			if (pCB == NULL) return;
+			if (pCB == nullptr) return;
 
 			// set the selection
 			sint32 selection;

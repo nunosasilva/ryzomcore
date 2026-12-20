@@ -71,7 +71,7 @@ function outgame:getTrykerLastName()
 	return trykerLastNames[math.random(nbTrykerLastNames)]
 end
 
--- Zora�
+-- Zoraï
 function outgame:getZoraiFirstName()
 	local nbFirstNamesOne = #zoraiFirstNamesOne
 	local FirstNameOne = zoraiFirstNamesOne[math.random(nbFirstNamesOne)]
@@ -94,6 +94,7 @@ function outgame:procGenerateName()
 	local dbNameRace = getDbProp("UI:TEMP:NAME_RACE")
 	local dbNameSubRaceFirstName = getDbProp("UI:TEMP:NAME_SUB_RACE_FIRST_NAME")
 	local dbNameSubRaceLastName = getDbProp("UI:TEMP:NAME_SUB_RACE_LAST_NAME")
+
 	local application = getClientCfgVar("Application")
 	getUI("ui:outgame:appear:job_options:generator:html"):browse("https://app.ryzom.com/app_arcc/outgame_generate_name.php?application="..tostring(application["0"]).."&dbNameRace="..dbNameRace.."&dbNameSubRaceFirstName="..dbNameSubRaceFirstName.."&dbNameSubRaceLastName="..dbNameSubRaceLastName)
 end
@@ -108,7 +109,7 @@ function outgame:OLDprocGenerateName()
 	local lastName = "test"
 
 	-- Fyros and Matis are using "first name, last name" order
-	-- Trykers and Zora�s are using "last name, first name" order
+	-- Trykers and Zoraïs are using "last name, first name" order
 	if  tonumber(dbNameRace) == 1 then
 	-- Fyros
 		firstName = self:getFyrosFirstName()
@@ -230,6 +231,8 @@ function outgame:procUpdateNameRaceLabel()
 	uiNameRaceText.hardtext = tostring(nameRaceType[tonumber(dbNameRace)])
 end
 
+
+
 function outgame:procUpdateNameSubRaceFirstNameLabel()
 	local nameSubRaceFirstNameType = { "uiCP_Specie_Fyros", "uiCP_Specie_Matis", "uiCP_Specie_Tryker", "uiCP_Specie_Zorai" }
 	local uiNameSubRaceFirstNameText = getUI("ui:outgame:appear_name:name_sub_race_first_name_slider:name_race")
@@ -284,7 +287,6 @@ function outgame:buildActionPack()
 
 	getUI("ui:outgame:appear:finish_but").frozen = false
 	getUI("ui:outgame:appear:job_options:rpbg:html"):browse("https://app.ryzom.com/app_arcc/outgame_rpbg.php?lang="..lang.."&login="..login.."&slot="..tostring(slot).."&sex="..sex)
-
 
 	local uiDesc = getUI("ui:outgame:appear:job_options:options:desc")
 	if (uiDesc==nil) then
@@ -426,7 +428,6 @@ function outgame:launchGame()
 	-- reset webig
 	getUI("ui:outgame:appear:job_options:rpbg:html"):browse("https://app.ryzom.com/index.php?reset_webig=1")
 end
-
 function outgame:loadRPBGPage()
 	local slot = getDbProp("UI:TEMP:CHARSELSLOT")
 	local lang = getClientCfg("LanguageCode")

@@ -50,7 +50,10 @@ public:
 //	static CAsyncFileManager3D &getInstance (); // Must be called instead of constructing the object
 	static void terminate (); // release singleton
 
-	void loadMesh (const std::string &sMeshName, IShape **ppShp, IDriver *pDriver, const NLMISC::CVector &position, uint textureSlot);
+	/** Loads a shape file in the loading thread: *ppShp gets the shape, or (IShape*)-1 when it gives none. *pRefused
+	 *	(when given) is set before that when the file was found and its stream refused it.
+	 */
+	void loadMesh(const std::string &sMeshName, IShape **ppShp, IDriver *pDriver, const NLMISC::CVector &position, uint textureSlot, bool *pRefused = nullptr);
 	bool cancelLoadMesh (const std::string& sMeshName);
 
 	void loadIG (const std::string &igName, CInstanceGroup **ppIG);
@@ -88,12 +91,14 @@ private:
 		IShape **_ppShp;
 		IDriver *_pDriver;
 		uint	_SelectedTexture;
+		bool *m_Refused;
+
 	public:
 		std::string MeshName;
 	public:
-		CMeshLoad (const std::string &meshName, IShape **ppShp, IDriver *pDriver, const NLMISC::CVector &position, uint selectedTexture);
-		void run (void);
-		void getName (std::string &result) const;
+		CMeshLoad(const std::string &meshName, IShape **ppShp, IDriver *pDriver, const NLMISC::CVector &position, uint selectedTexture, bool *pRefused);
+		void run (void) NL_OVERRIDE;
+		void getName (std::string &result) const NL_OVERRIDE;
 	};
 
 	// Load a .ig
@@ -103,8 +108,8 @@ private:
 		CInstanceGroup **_ppIG;
 	public:
 		CIGLoad (const std::string& meshName, CInstanceGroup **ppIG);
-		void run (void);
-		void getName (std::string &result) const;
+		void run (void) NL_OVERRIDE;
+		void getName (std::string &result) const NL_OVERRIDE;
 	};
 
 	// Load a .ig User Interface
@@ -114,8 +119,8 @@ private:
 		UInstanceGroup **_ppIG;
 	public:
 		CIGLoadUser (const std::string& meshName, UInstanceGroup **ppIG);
-		void run (void);
-		void getName (std::string &result) const;
+		void run (void) NL_OVERRIDE;
+		void getName (std::string &result) const NL_OVERRIDE;
 	};
 
 	// Load a texture
@@ -131,8 +136,8 @@ private:
 			Position = position;
 		}
 
-		void run();
-		void getName (std::string &result) const;
+		void run() NL_OVERRIDE;
+		void getName (std::string &result) const NL_OVERRIDE;
 	};
 
 };

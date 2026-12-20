@@ -30,6 +30,7 @@
 #include "game_share/ecosystem.h"
 #include "game_share/brick_families.h"
 #include "game_share/item_origin.h"
+#include "game_share/people_pd.h"
 #include "skill_change_callback.h"
 
 
@@ -138,7 +139,7 @@ private:
 	class CSkillObserver : public ISkillChangeCallback
 	{
 	public:
-		virtual void onSkillChange();
+		virtual void onSkillChange() NL_OVERRIDE;
 	};
 	CSkillObserver          _SkillObserver;
 	friend class CSkillObserver;
@@ -162,7 +163,7 @@ private:
 	class CDBInventoryObs : public NLMISC::ICDBNode::IPropertyObserver
 	{
 	public:
-		virtual void update(NLMISC::ICDBNode* node);
+		virtual void update(NLMISC::ICDBNode* node) NL_OVERRIDE;
 	};
 	CDBInventoryObs			_DBInventoryObs;
 	friend class			CDBInventoryObs;
@@ -170,7 +171,7 @@ private:
 	class CDBAnimalObs : public NLMISC::ICDBNode::IPropertyObserver
 	{
 	public:
-		virtual void update(NLMISC::ICDBNode* node);
+		virtual void update(NLMISC::ICDBNode* node) NL_OVERRIDE;
 	};
 	CDBAnimalObs			_DBAnimalObs;
 	friend class			CDBAnimalObs;
@@ -179,7 +180,7 @@ private:
 	class CDBModCraftObs : public NLMISC::ICDBNode::IPropertyObserver
 	{
 	public:
-		virtual void update(NLMISC::ICDBNode* node);
+		virtual void update(NLMISC::ICDBNode* node) NL_OVERRIDE;
 	};
 	CDBModCraftObs			_DBModCraftObs;
 	friend class			CDBModCraftObs;
@@ -242,7 +243,7 @@ private:
 
 	void			resetSelection();
 	void			fillSelection(const std::vector<uint> &mps);
-	void			filterSelectionItemPart(std::vector<uint> &mps, RM_FABER_TYPE::TRMFType itemPartFilter, ITEM_ORIGIN::EItemOrigin originFilter);
+	void			filterSelectionItemPart(std::vector<uint> &mps, RM_FABER_TYPE::TRMFType itemPartFilter, ITEM_ORIGIN::EItemOrigin itemOrigin, EGSPD::CPeople::TPeople planCiv);
 	void			filterSelectionItemSpecific(std::vector<uint> &mps, NLMISC::CSheetId specificItemWanted);
 
 	void			sortSelection(std::vector<uint> &mps) const;
@@ -250,7 +251,7 @@ private:
 	uint			getMaxQuantityChange(uint itemReqLine, uint mpSlot) const;
 	uint			getTotalQuantitySetuped(uint itemReqLine) const;
 
-	void			updateEmptySlot(uint itemReqLine, CInterfaceGroup *itemReqLineGroup=NULL);
+	void			updateEmptySlot(uint itemReqLine, CInterfaceGroup *itemReqLineGroup = nullptr);
 	void			updateQuantityView(uint itemReqLine);
 	void			updateValidButton();
 

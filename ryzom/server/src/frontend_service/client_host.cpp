@@ -1,6 +1,9 @@
 // Ryzom - MMORPG Framework <http://dev.ryzom.com/projects/ryzom/>
 // Copyright (C) 2010  Winch Gate Property Limited
 //
+// This source file has been modified by the following contributors:
+// Copyright (C) 2023  Jan BOON (Kaetemi) <jan.boon@kaetemi.be>
+//
 // This program is free software: you can redistribute it and/or modify
 // it under the terms of the GNU Affero General Public License as
 // published by the Free Software Foundation, either version 3 of the
@@ -30,6 +33,10 @@ using namespace std;
 using namespace NLMISC;
 using namespace CLFECOMMON;
 
+// The stock client sends a few hundred bytes in parts for most messages (a chat line is about 520). The largest are the
+// Ring editor's node messages (onNodeSetAsked, onNodeInsertAsked), a compressed object, which a pasted group makes
+// larger: they are not cut, whatever R2EDDssNetwork, which only splits the messages sent with sendMsgToDss.
+CVariable<uint32> MaxClientMessageSize("fs", "MaxClientMessageSize", "Largest message in bytes a client may send in parts", 256 * 1024, 0, true);
 
 #ifdef HALF_FREQUENCY_SENDING_TO_CLIENT
 //#pragma message ("HALF_FREQUENCY_SENDING_TO_CLIENT")
@@ -83,6 +90,7 @@ void CClientHost::setupOutBox( TOutBox& outbox )
 	// b. System bit
 	bool	systemMode = false;
 	outbox.serialBitAndLog( systemMode );
+	setupLatenessHeader( outbox );
 
 	// b. Add the latest receive number belonging to the destination client
 	outbox.serialAndLog1( _ReceiveNumber );
@@ -109,9 +117,36 @@ void	CClientHost::setupSystemHeader( TOutBox& outbox, uint8 code)
 	// b. System bit
 	bool	systemMode = true;
 	outbox.serialBitAndLog( systemMode );
+	setupLatenessHeader( outbox );
 
 	// c. System message code
 	outbox.serialAndLog1( code );
+}
+
+
+/*
+ * On a connection of protocol level ryzomcore/4.2, add the fields of the level to a header
+ */
+void	CClientHost::setupLatenessHeader( TOutBox& outbox )
+{
+	CQuicUserContext *user = QuicUser.get();
+	if ( user == NULL || !user->Streams )
+		return;
+
+	// When the datagram is sent, for the client to tell how late it arrives. Room is left here, and the time is
+	// written where the datagram is sent, right before it goes (CFeSendSub::CSendBuffer::sendOutBox): the flush runs
+	// later than this, and not always as much later.
+	nlassert( (uint)outbox.getPosInBit() == CLFECOMMON::DatagramSendTimeBitPos );
+	outbox.reserveBits( CLFECOMMON::DatagramSendTimeBits );
+
+	// The path to the client changed
+	bool pathChanged = false;
+	if ( user->PathChangedDatagrams.load( NLMISC::TMemoryOrderRelaxed ) > 0 )
+	{
+		user->PathChangedDatagrams.fetchAdd( -1 );
+		pathChanged = true;
+	}
+	outbox.serialBit( pathChanged );
 }
 
 
@@ -129,7 +164,17 @@ void CClientHost::setReceiveTimeNow()
  */
 void CClientHost::initClientBandwidth()
 {
-	setClientBandwidth( CFrontEndService::instance()->sendSub()->clientBandwidth() );
+	// A client with streams gets its large messages on them. Its datagrams and their impulsion channels are of the
+	// sizes for such clients, which a shard that gives the others more (BandwidthRatio) has no reason to raise.
+	const bool streams = hasStreams();
+	ImpulseEncoder.setStreams( streams );
+	CFeSendSub *sendSub = CFrontEndService::instance()->sendSub();
+	setClientBandwidth( streams ? sendSub->streamClientBandwidth() : sendSub->clientBandwidth() );
+}
+
+bool CClientHost::hasStreams() const
+{
+	return QuicUser.get() != NULL && QuicUser->Streams;
 }
 
 
@@ -249,8 +294,8 @@ void CClientHost::displayClientProperties( bool full, bool allProps, bool sortBy
 	if ( _EntityIndex.isValid())
 	{
 		CMirrorPropValueRO<uint16> availableImpulseBitsize( TheDataset, _EntityIndex, DSFirstPropertyAvailableImpulseBitSize );
-		log->displayNL( "Bit bandwidth usage feeding client at %d Hz: %d bps (max 13312), current throttle %d; including impulsion %d, database throttle %d",
-			freq, _BitBandwidthUsageAvg*freq, getCurrentThrottle()*freq, _BitImpulsionUsageAvg*freq, availableImpulseBitsize*freq );
+		log->displayNL( "Bit bandwidth usage feeding client at %d Hz: %d bps (nominal %d), current throttle %d; including impulsion %d, database throttle %d",
+			freq, _BitBandwidthUsageAvg*freq, _MaxOutboxSizeInBit*freq, getCurrentThrottle()*freq, _BitImpulsionUsageAvg*freq, availableImpulseBitsize*freq );
 
 		// Impulsion stats
 		log->displayNL( "Nb messages in impulse queues: %u %u %u", ImpulseEncoder.queueSize(0), ImpulseEncoder.queueSize(1), ImpulseEncoder.queueSize(2) );
@@ -436,6 +481,11 @@ CClientHost::~CClientHost()
 {
 	//REMOVE_PROPERTY_FROM_EMITER( _Id, uint16, "AvailImpulseBitsize" );
 	//_Id = CEntityId::Unknown;
+
+	if (QuicUser.get() && QuicUser->ClientHost == this)
+	{
+		QuicUser->ClientHost = nullptr;
+	}
 }
 
 
@@ -451,62 +501,109 @@ void				CClientHost::setEntityIndex( const TEntityIndex& ei )
 
 void				CClientHost::CGenericMultiPartTemp::set (CActionGenericMultiPart *agmp, CClientHost *client)
 {
-	// the part numbers come from the client: only parts of the running message are stored, the completion test counts them
-	if (agmp->NbBlock == 0 || agmp->Part >= agmp->NbBlock || (NbBlock != 0xFFFFFFFF && NbBlock != agmp->NbBlock))
+	// The numbers in a part come from the client. A part that does not fit the message being reassembled is
+	// dropped, logged and counted, and the client's stream goes on.
+	if (agmp->NbBlock == 0 || agmp->Part >= agmp->NbBlock)
 	{
-		// counted with the other malformed actions of the client, not logged part by part
-		CFrontEndService::instance()->receiveSub()->rejectReceivedMessage( MalformedAction, client->Uid );
+		nlwarning("FEHACK: client %u (uid %u, %s) sent part %u of %u for multi-part message %u, dropped",
+			(uint)client->clientId(), client->Uid, client->address().asString().c_str(), (uint)agmp->Part, (uint)agmp->NbBlock, (uint)agmp->Number);
+		CFrontEndService::instance()->receiveSub()->rejectReceivedMessage( MalformedMultiPart, client->Uid );
+		return;
+	}
+
+	// The client cuts a message into parts that fit an impulse of 230 bytes (CNetworkConnection::push)
+	if (agmp->PartCont.size() > MaxClientMultiPartSize)
+	{
+		nlwarning("FEHACK: client %u (uid %u, %s) sent part %u of %u for multi-part message %u with %u bytes, more than %u, dropped",
+			(uint)client->clientId(), client->Uid, client->address().asString().c_str(), (uint)agmp->Part, (uint)agmp->NbBlock, (uint)agmp->Number, (uint)agmp->PartCont.size(), (uint)MaxClientMultiPartSize);
+		CFrontEndService::instance()->receiveSub()->rejectReceivedMessage( MalformedMultiPart, client->Uid );
 		return;
 	}
 
 	if (NbBlock == 0xFFFFFFFF)
 	{
-		// new GenericMultiPart
-		NbBlock = agmp->NbBlock;
-		TempSize = 0;
-		Temp.clear();
-	}
+		// new GenericMultiPart, which starts with its first part (a stray part must not drop the message in progress)
+		if (agmp->Part != 0)
+		{
+			// the rest of a message already dropped and counted
+			if (Dropped)
+				return;
+			nlwarning("FEHACK: client %u (uid %u, %s) sent part %u of %u for multi-part message %u, which has not started, dropped",
+				(uint)client->clientId(), client->Uid, client->address().asString().c_str(), (uint)agmp->Part, (uint)agmp->NbBlock, (uint)agmp->Number);
+			CFrontEndService::instance()->receiveSub()->rejectReceivedMessage( MalformedMultiPart, client->Uid );
+			return;
+		}
 
-	// check if the block was already received
-	map<uint16, vector<uint8> >::iterator received = Temp.lower_bound(agmp->Part);
-	if (received != Temp.end() && received->first == agmp->Part)
+		// The client sends all the parts of a message before the first part of the next one, so a message still
+		// incomplete here will never complete: it is dropped, which keeps one reassembly per client in memory.
+		for (uint i = 0; i < client->GenericMultiPartTemp.size(); ++i)
+		{
+			CGenericMultiPartTemp &other = client->GenericMultiPartTemp[i];
+			if (&other != this && other.NbBlock != 0xFFFFFFFF)
+			{
+				nlwarning("FEHACK: client %u (uid %u, %s) started multi-part message %u with message %u still at %u of %u parts, the unfinished one dropped",
+					(uint)client->clientId(), client->Uid, client->address().asString().c_str(), (uint)agmp->Number, i, other.NbCurrentBlock, other.NbBlock);
+				CFrontEndService::instance()->receiveSub()->rejectReceivedMessage( MalformedMultiPart, client->Uid );
+				other.drop();
+			}
+		}
+
+		// a free slot holds no part (reset)
+		NbBlock = agmp->NbBlock;
+		Dropped = false;
+	}
+	else if (NbBlock != agmp->NbBlock)
 	{
+		nlwarning("FEHACK: client %u (uid %u, %s) sent part %u of %u for multi-part message %u, which has %u parts, dropped",
+			(uint)client->clientId(), client->Uid, client->address().asString().c_str(), (uint)agmp->Part, (uint)agmp->NbBlock, (uint)agmp->Number, NbBlock);
+		CFrontEndService::instance()->receiveSub()->rejectReceivedMessage( MalformedMultiPart, client->Uid );
 		return;
 	}
 
-	// one insertion, at the place just found: a part whose bytes could not be copied is not in the map at all
-	Temp.insert(received, make_pair(agmp->Part, agmp->PartCont));
-
-	TempSize += (uint32)agmp->PartCont.size();
-
-	if (Temp.size() == NbBlock)
+	// The client repeats every block not yet acknowledged in each datagram, oldest first, and the frontend takes each
+	// block once, by its cycle, so the parts of a message come here once each and in the order the client pushed them.
+	// They are appended as they come, so the memory held is what the client has sent, not what its part count
+	// announces. A part out of order means the message can no longer be rebuilt: it is dropped.
+	if (agmp->Part != NbCurrentBlock)
 	{
-		// from here on the number is free again and the parts are released, also when the message cannot be built
-		NbBlock = 0xFFFFFFFF;
-		map<uint16, vector<uint8> > parts;
-		parts.swap(Temp);
+		nlwarning("FEHACK: client %u (uid %u, %s) sent part %u of %u for multi-part message %u, which expects part %u, the message dropped",
+			(uint)client->clientId(), client->Uid, client->address().asString().c_str(), (uint)agmp->Part, (uint)agmp->NbBlock, (uint)agmp->Number, NbCurrentBlock);
+		CFrontEndService::instance()->receiveSub()->rejectReceivedMessage( MalformedMultiPart, client->Uid );
+		drop();
+		return;
+	}
 
-		// bufferToFill(0) leaves the stream its default buffer, which the router would read as a message
-		if (TempSize == 0)
+	// The memory held for a client is bounded by MaxClientMessageSize: a part count can announce up to 65535 parts
+	if (Temp.size() + agmp->PartCont.size() > MaxClientMessageSize.get())
+	{
+		nlwarning("FEHACK: client %u (uid %u, %s) sent multi-part message %u with more than %u bytes at part %u of %u, the message dropped",
+		    (uint)client->clientId(), client->Uid, client->address().asString().c_str(), (uint)agmp->Number, MaxClientMessageSize.get(), (uint)agmp->Part, (uint)agmp->NbBlock);
+		CFrontEndService::instance()->receiveSub()->rejectReceivedMessage(MalformedMultiPart, client->Uid);
+		drop();
+		return;
+	}
+
+	Temp.insert(Temp.end(), agmp->PartCont.begin(), agmp->PartCont.end());
+	NbCurrentBlock++;
+
+	if (NbCurrentBlock == NbBlock)
+	{
+		// A message whose parts are all empty has nothing to route: bufferToFill(0) would leave the stream reading
+		// its own uninitialised buffer. The client never sends an empty part.
+		if (Temp.empty())
 		{
-			CFrontEndService::instance()->receiveSub()->rejectReceivedMessage( MalformedAction, client->Uid );
+			nlwarning("FEHACK: client %u (uid %u, %s) sent multi-part message %u with %u empty parts, dropped",
+				(uint)client->clientId(), client->Uid, client->address().asString().c_str(), (uint)agmp->Number, NbBlock);
+			CFrontEndService::instance()->receiveSub()->rejectReceivedMessage( MalformedMultiPart, client->Uid );
+			reset();
 			return;
 		}
 
 		// reform the total action
 		CBitMemStream bms(true);
+		memcpy(bms.bufferToFill((uint32)Temp.size()), &Temp[0], Temp.size());
 
-		uint8 *ptr = bms.bufferToFill (TempSize);
-
-		// the map gives the parts in the order of their numbers
-		for (map<uint16, vector<uint8> >::const_iterator it = parts.begin(); it != parts.end(); ++it)
-		{
-			if (it->second.empty())
-				continue;
-
-			memcpy (ptr, &(it->second[0]), it->second.size());
-			ptr += it->second.size();
-		}
+		reset();
 
 		if ( client->eId().isUnknownId() )
 		{
@@ -517,6 +614,22 @@ void				CClientHost::CGenericMultiPartTemp::set (CActionGenericMultiPart *agmp, 
 			routeImpulsionIdFromClient(bms, client->eId(), client->LastReceivedGameCycle);
 		}
 	}
+}
+
+void				CClientHost::CGenericMultiPartTemp::reset ()
+{
+	NbBlock = 0xFFFFFFFF;
+	NbCurrentBlock = 0;
+	Dropped = false;
+	std::vector<uint8>().swap(Temp);
+}
+
+void				CClientHost::CGenericMultiPartTemp::drop ()
+{
+	// one rejected message, not one per remaining part: with RejectedMessagesLimit, a single message over
+	// MaxClientMessageSize would disconnect the client
+	reset();
+	Dropped = true;
 }
 
 void				CClientHost::resetClientVision()

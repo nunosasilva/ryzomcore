@@ -47,14 +47,14 @@ using namespace NLMISC;
 
 namespace NLSOUND {
 
-IAudioDecoder::IAudioDecoder() : _InternalStream(NULL)
+IAudioDecoder::IAudioDecoder() : _InternalStream(nullptr)
 {
 	
 }
 
 IAudioDecoder::~IAudioDecoder()
 {
-	if (_InternalStream) { delete _InternalStream; _InternalStream = NULL; }
+	if (_InternalStream) { delete _InternalStream; _InternalStream = nullptr; }
 }
 
 IAudioDecoder *IAudioDecoder::createAudioDecoder(const std::string &filepath, bool async, bool loop)
@@ -62,9 +62,15 @@ IAudioDecoder *IAudioDecoder::createAudioDecoder(const std::string &filepath, bo
 	std::string type = CFile::getExtension(filepath);
 
 	CIFile *ifile = new CIFile();
-	ifile->setCacheFileOnOpen(!async);
+	// a big file member read from disk uses the big file handle of the opening thread, and a paused
+	// stream resumes in another thread; music files are small, load them
+	ifile->setCacheFileOnOpen(!async || filepath.find('@') != std::string::npos);
 	ifile->allowBNPCacheFileOnOpen(!async);
-	ifile->open(filepath);
+	if (!ifile->open(filepath))
+	{
+		delete ifile;
+		return NULL;
+	}
 
 	IAudioDecoder *mb = createAudioDecoder(type, ifile, loop);
 
@@ -79,7 +85,7 @@ IAudioDecoder *IAudioDecoder::createAudioDecoder(const std::string &type, NLMISC
 	if (!stream)
 	{
 		nlwarning("Stream is NULL");
-		return NULL;
+		return nullptr;
 	}
 #ifdef FFMPEG_ENABLED
 	try {
@@ -95,7 +101,14 @@ IAudioDecoder *IAudioDecoder::createAudioDecoder(const std::string &type, NLMISC
 	std::string type_lower = toLowerAscii(type);
 	if (type_lower == "ogg")
 	{
-		return new CAudioDecoderVorbis(stream, loop);
+		// a stream that is not Ogg Vorbis gives no decoder: the decoder warned, with the name of the stream
+		CAudioDecoderVorbis *decoder = new CAudioDecoderVorbis(stream, loop);
+		if (!decoder->isFormatSupported())
+		{
+			delete decoder;
+			return nullptr;
+		}
+		return decoder;
 	}
 #if !defined(NL_OS_WINDOWS) || (NL_COMP_VC_VERSION > 90) /* VS2008 does not have stdint.h */
 	else if (type_lower == "mp3")
@@ -106,7 +119,7 @@ IAudioDecoder *IAudioDecoder::createAudioDecoder(const std::string &type, NLMISC
 	else
 	{
 		nlwarning("Music file type unknown: '%s'", type_lower.c_str());
-		return NULL;
+		return nullptr;
 	}
 #endif
 }

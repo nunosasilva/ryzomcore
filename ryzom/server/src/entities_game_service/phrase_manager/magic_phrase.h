@@ -29,6 +29,8 @@
 #include "phrase_manager/area_effect.h"
 #include "magic_focus_item.h"
 
+class CEntityBase;
+class CSLinkEffect;
 
 /**
  * This class represents a magic phrase in the Sabrina system. See CSPhrase for methods definitions.
@@ -90,6 +92,8 @@ public:
 	, _MaxTargets(1)
 	, _MultiTargetFactor(1.f)
 	, _BreakNewLink(false)
+	, _AddingLink(false)
+	, _LinkAdded(false)
 	, _IsProc(false)
 	, _DivineInterventionOccured(false)
 	, _ShootAgainOccured(false)
@@ -99,9 +103,9 @@ public:
 	}
 
 	/// dtor
-	virtual ~CMagicPhrase();
+	virtual ~CMagicPhrase() NL_OVERRIDE;
 
-	inline void setEnchantMode(bool mode) { _EnchantPhrase = mode; }
+	inline void setEnchantMode(bool mode) NL_OVERRIDE { _EnchantPhrase = mode; }
 	inline bool getEnchantMode() const { return _EnchantPhrase; }
 
 	/// build the phrase from an ai action
@@ -136,17 +140,17 @@ public:
 	///\name Overriden methods from CSPhrase
 	//@{
 	/// \warning The bricks vector MUST NOT be EMPTY.
-	virtual bool build( const TDataSetRow & actorRowId, const std::vector< const CStaticBrick* >& bricks, bool buildToExecute = true );
-	virtual bool evaluate();
-	virtual bool validate();
-	virtual bool update();
-	virtual void execute();
-	virtual bool launch();
-	virtual void apply();
-	virtual void stop();
-	virtual void end();
+	virtual bool build( const TDataSetRow & actorRowId, const std::vector< const CStaticBrick* >& bricks, bool buildToExecute = true ) NL_OVERRIDE;
+	virtual bool evaluate() NL_OVERRIDE;
+	virtual bool validate() NL_OVERRIDE;
+	virtual bool update() NL_OVERRIDE;
+	virtual void execute() NL_OVERRIDE;
+	virtual bool launch() NL_OVERRIDE;
+	virtual void apply() NL_OVERRIDE;
+	virtual void stop() NL_OVERRIDE;
+	virtual void end() NL_OVERRIDE;
 	/// Change the primary target (if not a self only spell).
-	virtual void setPrimaryTarget( const TDataSetRow &entityRowId );
+	virtual void setPrimaryTarget( const TDataSetRow &entityRowId ) NL_OVERRIDE;
 	//@}
 
 	inline uint16 currentFxPower() const { return _CurrentFxPower; }
@@ -164,7 +168,7 @@ public:
 	///\return the area effect
 	inline const CAreaEffect* getArea(){ return _Area;}
 
-	virtual void setBrickSheets( const std::vector<NLMISC::CSheetId> & bricks)
+	virtual void setBrickSheets( const std::vector<NLMISC::CSheetId> & bricks) NL_OVERRIDE
 	{
 		_BrickSheets = bricks;
 	}
@@ -182,6 +186,9 @@ public:
 	/// get used item stats
 	inline const CMagicFocusItemFactor &getUsedItemStats() const { return _UsedItemStats; }
 
+	/// true for a spell on the caster alone (a brick of the phrase is SelfOnly, or an enchant phrase)
+	inline bool isSelfSpell() const { return _TargetRestriction == TARGET::SelfOnly; }
+
 	/// get BrickMaxSabrinaCost
 	inline uint16 getBrickMaxSabrinaCost() const { return _BrickMaxSabrinaCost; }
 
@@ -196,6 +203,16 @@ public:
 
 	/// if true, new link created by this phrase will be broken
 	inline void breakNewLink(bool b) { _BreakNewLink = b; }
+
+	/// true while addLink() gives the actor a link of this phrase
+	inline bool addingLink() const { return _AddingLink; }
+
+	/**
+	 * give the actor a link created by an action of this phrase, called by the actions from apply().
+	 * The links of one phrase are one static action: the first link starts it, the later ones join it,
+	 * up to the number of links that the database of a character shows (NB_LINK_SLOT).
+	 */
+	void addLink( CEntityBase * actor, CSLinkEffect * effect );
 
 private:
 	struct CActionApplyParams
@@ -312,6 +329,10 @@ private:
 
 	/// if the phrase creates a new link, it will be broken
 	bool						_BreakNewLink;
+	/// true while addLink() gives the actor a link of this phrase
+	bool						_AddingLink;
+	/// true once an action gave the actor a link in the apply() in progress
+	bool						_LinkAdded;
 
 	bool						_DivineInterventionOccured;
 	bool						_ShootAgainOccured;

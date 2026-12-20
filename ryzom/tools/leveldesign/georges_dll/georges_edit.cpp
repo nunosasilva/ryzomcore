@@ -2,7 +2,7 @@
 // Copyright (C) 2010  Winch Gate Property Limited
 //
 // This source file has been modified by the following contributors:
-// Copyright (C) 2019  Jan BOON (Kaetemi) <jan.boon@kaetemi.be>
+// Copyright (C) 2019-2022  Jan BOON (Kaetemi) <jan.boon@kaetemi.be>
 //
 // This program is free software: you can redistribute it and/or modify
 // it under the terms of the GNU Affero General Public License as
@@ -162,7 +162,7 @@ BOOL CGeorgesEditApp::initInstance (int nCmdShow, bool exeStandalone, int x, int
 	if (!isInitialized && exeStandalone)
 	{
 		m_nCmdShow = nCmdShow;
-		ExePath = tStrToUtf8(GetCommandLine ());
+		ExePath = wideToUtf8(GetCommandLineW());
 		if (ExePath.size()>0)
 		{
 			if (ExePath[0] == '\"')
@@ -676,7 +676,7 @@ bool CGeorgesEditApp::getColor (NLMISC::CRGBA &color)
 	// Get custom colors
 	COLORREF arrayColor[16] = { 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0 };
 	HKEY hKey;
-	if (RegOpenKeyEx(HKEY_CURRENT_USER, _T(GEORGES_EDIT_BASE_REG_KEY "\\Custom Colors"), 0, KEY_READ, &hKey)==ERROR_SUCCESS)
+	if (RegOpenKeyEx(HKEY_CURRENT_USER, GEORGES_EDIT_BASE_REG_KEY_T _T("\\Custom Colors"), 0, KEY_READ, &hKey)==ERROR_SUCCESS)
 	{
 		DWORD len=sizeof(arrayColor);
 		DWORD type;
@@ -701,7 +701,7 @@ bool CGeorgesEditApp::getColor (NLMISC::CRGBA &color)
 
 		// Save the custom colors
 		HKEY hKey;
-		if (RegCreateKey(HKEY_CURRENT_USER, _T(GEORGES_EDIT_BASE_REG_KEY "\\Custom Colors"), &hKey)==ERROR_SUCCESS)
+		if (RegCreateKey(HKEY_CURRENT_USER, GEORGES_EDIT_BASE_REG_KEY_T _T("\\Custom Colors"), &hKey)==ERROR_SUCCESS)
 		{
 			RegSetValueEx (hKey, _T(""), 0, REG_BINARY, (LPBYTE)(arrayColor), sizeof(arrayColor));
 			RegCloseKey (hKey);
@@ -926,9 +926,10 @@ void CGeorgesEditApp::gotoURL (LPCTSTR url)
 	NLMISC::openURL(tStrToUtf8(url));
 }
 
-void CGeorgesEditApp::WinHelp(DWORD dwData, UINT nCmd) 
+void CGeorgesEditApp::WinHelp(DWORD dwData, UINT nCmd)
 {
-	gotoURL(nlUtf8ToTStr(NLMISC::CFile::getPath(ExePath) + "georges_edit.html"));
+	// a local file, which openURL no longer opens
+	NLMISC::openDoc(NLMISC::CFile::getPath(ExePath) + "georges_edit.html");
 }
 
 void CGeorgesEditApp::OnViewRefresh() 
@@ -942,7 +943,7 @@ void CGeorgesEditApp::OnViewRefresh()
 void CGeorgesEditApp::saveWindowState (const CWnd *wnd, const TCHAR *name, bool controlBar)
 {
 	HKEY hKey;
-	nlverify (RegCreateKey (HKEY_CURRENT_USER, _T(GEORGES_EDIT_BASE_REG_KEY "\\Windows states"), &hKey) == ERROR_SUCCESS);
+	nlverify (RegCreateKey (HKEY_CURRENT_USER, GEORGES_EDIT_BASE_REG_KEY_T _T("\\Windows states"), &hKey) == ERROR_SUCCESS);
 
 	// Get the position
 	WINDOWPLACEMENT wndpl;
@@ -958,7 +959,7 @@ void CGeorgesEditApp::saveWindowState (const CWnd *wnd, const TCHAR *name, bool 
 void CGeorgesEditApp::loadWindowState (CWnd *wnd, const TCHAR *name, bool mdiChildWnd, bool controlBar)
 {
 	HKEY hKey;
-	if (RegOpenKey (HKEY_CURRENT_USER, _T(GEORGES_EDIT_BASE_REG_KEY "\\Windows states"), &hKey) == ERROR_SUCCESS)
+	if (RegOpenKey (HKEY_CURRENT_USER, GEORGES_EDIT_BASE_REG_KEY_T _T("\\Windows states"), &hKey) == ERROR_SUCCESS)
 	{
 		// Get the value
 		WINDOWPLACEMENT wndpl;

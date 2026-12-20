@@ -35,6 +35,10 @@ static const uint  EMITTER_BUFF_SIZE = 512;			   // number of emitter to be proc
 static const float EMIT_PERIOD_THRESHOLD = 1.f / 75.f; // assuming the same behaviour than with a 75 hz rendering
 bool CPSEmitter::_BypassEmitOnDeath = false;
 
+// The particles one emission makes at most: those a located holds (CPSLocated::resize). A count beyond it, read or
+// given by an attribute maker, makes no more
+static const uint32 PSMaxEmission = (1 << 16) - 1;
+
 
 //////////////////////
 // STATIC FUNCTIONS //
@@ -57,13 +61,16 @@ static void replaceNullPeriodsByThreshold(float *tab, uint numElem)
 ///////////////////////////////
 // CPSEmitter implementation //
 ///////////////////////////////
-CPSEmitter::CPSEmitter() : _EmittedType(NULL),
+CPSEmitter::CPSEmitter() : _EmittedType(nullptr)
+    ,
 						   _SpeedInheritanceFactor(0.f),
 						   _EmissionType(regular),
 						   _Period(0.02f),
-						   _PeriodScheme(NULL),
+						   _PeriodScheme(nullptr)
+    ,
 						   _GenNb(1),
-						   _GenNbScheme(NULL),
+						   _GenNbScheme(nullptr)
+    ,
 						   _EmitDelay(0),
 						   _MaxEmissionCount(0),
 						   _SpeedBasisEmission(false),
@@ -96,14 +103,14 @@ void CPSEmitter::releaseRefTo(const CParticleSystemProcess *other)
 	NL_PS_FUNC(CPSEmitter_releaseRefTo)
 	if (_EmittedType == other)
 	{
-		setEmittedType(NULL);
+		setEmittedType(nullptr);
 	}
 }
 
 void CPSEmitter::releaseAllRef()
 {
 	NL_PS_FUNC(CPSEmitter_releaseAllRef)
-	setEmittedType(NULL);
+	setEmittedType(nullptr);
 }
 
 
@@ -122,6 +129,8 @@ inline void CPSEmitter::processEmit(uint32 index, sint nbToGenerate)
 	NL_PS_FUNC(CPSEmitter_processEmit)
 	NLMISC::CVector speed, pos;
 	nlassert(_Owner);
+	// one emission makes no more particles than a located holds: a count an attribute maker gives beyond it is that
+	nbToGenerate = std::min(nbToGenerate, (sint)PSMaxEmission);
 	if (!_SpeedBasisEmission)
 	{
 		if (_SpeedInheritanceFactor == 0.f)
@@ -147,8 +156,9 @@ inline void CPSEmitter::processEmit(uint32 index, sint nbToGenerate)
 		}
 		else
 		{
-			while (nbToGenerate --)
+			while (nbToGenerate > 0)
 			{
+				nbToGenerate --;
 				emit(_Owner->getPos()[index], index, pos, speed);
 				_EmittedType->postNewElement(pos, speed + _SpeedInheritanceFactor * _Owner->getSpeed()[index], *this->_Owner, 0, _Owner->getMatrixMode(), 0.f);
 			}
@@ -169,8 +179,9 @@ inline void CPSEmitter::processEmit(uint32 index, sint nbToGenerate)
 		}
 		else
 		{
-			while (nbToGenerate --)
+			while (nbToGenerate > 0)
 			{
+				nbToGenerate --;
 				emit(_Owner->getPos()[index], index, pos, speed);
 				_EmittedType->postNewElement(pos, m * speed + _SpeedInheritanceFactor * _Owner->getSpeed()[index], *this->_Owner, index, _Owner->getMatrixMode(), 0.f);
 			}
@@ -185,6 +196,8 @@ void CPSEmitter::processEmitOutsideSimLoop(uint32 index,sint nbToGenerate)
 	NL_PS_FUNC(CPSEmitter_processEmitOutsideSimLoop)
 	NLMISC::CVector speed, pos;
 	nlassert(_Owner);
+	// one emission makes no more particles than a located holds: a count an attribute maker gives beyond it is that
+	nbToGenerate = std::min(nbToGenerate, (sint)PSMaxEmission);
 	if (!_SpeedBasisEmission)
 	{
 		if (_SpeedInheritanceFactor == 0.f)
@@ -210,8 +223,9 @@ void CPSEmitter::processEmitOutsideSimLoop(uint32 index,sint nbToGenerate)
 		}
 		else
 		{
-			while (nbToGenerate --)
+			while (nbToGenerate > 0)
 			{
+				nbToGenerate --;
 				emit(_Owner->getPos()[index], index, pos, speed);
 				_EmittedType->newElement(pos, speed + _SpeedInheritanceFactor * _Owner->getSpeed()[index], this->_Owner, 0, _Owner->getMatrixMode(), true);
 			}
@@ -232,8 +246,9 @@ void CPSEmitter::processEmitOutsideSimLoop(uint32 index,sint nbToGenerate)
 		}
 		else
 		{
-			while (nbToGenerate --)
+			while (nbToGenerate > 0)
 			{
+				nbToGenerate --;
 				emit(_Owner->getPos()[index], index, pos, speed);
 				_EmittedType->newElement(pos, m * speed + _SpeedInheritanceFactor * _Owner->getSpeed()[index], this->_Owner, index, _Owner->getMatrixMode(), true);
 			}
@@ -250,6 +265,8 @@ inline void CPSEmitter::processEmitConsistent(const NLMISC::CVector &emitterPos,
 	NL_PS_FUNC(CPSEmitter_processEmitConsistent)
 	static NLMISC::CVector speed, pos; /// speed and pos of emittee
 	nlassert(_Owner);
+	// one emission makes no more particles than a located holds: a count an attribute maker gives beyond it is that
+	nbToGenerate = std::min(nbToGenerate, (sint)PSMaxEmission);
 	if (!_SpeedBasisEmission)
 	{
 		if (_SpeedInheritanceFactor == 0.f)
@@ -275,8 +292,9 @@ inline void CPSEmitter::processEmitConsistent(const NLMISC::CVector &emitterPos,
 		}
 		else
 		{
-			while (nbToGenerate --)
+			while (nbToGenerate > 0)
 			{
+				nbToGenerate --;
 				emit(emitterPos, index, pos, speed);
 				_EmittedType->postNewElement(pos, speed + _SpeedInheritanceFactor * _Owner->getSpeed()[index], *this->_Owner, index, _Owner->getMatrixMode(), deltaT);
 			}
@@ -297,8 +315,9 @@ inline void CPSEmitter::processEmitConsistent(const NLMISC::CVector &emitterPos,
 		}
 		else
 		{
-			while (nbToGenerate --)
+			while (nbToGenerate > 0)
 			{
+				nbToGenerate --;
 				emit(emitterPos, index, pos, speed);
 				_EmittedType->postNewElement(pos, m * speed + _SpeedInheritanceFactor * _Owner->getSpeed()[index], *this->_Owner, index, _Owner->getMatrixMode(), deltaT);
 			}
@@ -332,7 +351,7 @@ bool	CPSEmitter::setEmissionType(TEmissionType freqType)
 								  "' with the current configuration : the system has been flagged with \
 								   'BypassMaxNumIntegrationSteps', and should have a finite duration.  \
 								   The flag is not set";
-				nlwarning(mess.c_str());
+				nlwarning("%s", mess.c_str());
 				return false;
 
 			}
@@ -388,7 +407,7 @@ void CPSEmitter::notifyTargetRemoved(CPSLocated *ptr)
 {
 	NL_PS_FUNC(CPSEmitter_notifyTargetRemoved)
 	nlassert(ptr == _EmittedType && _EmittedType);
-	setEmittedType(NULL);
+	setEmittedType(nullptr);
 }
 
 ///==========================================================================
@@ -398,7 +417,7 @@ void CPSEmitter::setPeriod(float period)
 	if (_PeriodScheme)
 	{
 		delete _PeriodScheme;
-		_PeriodScheme = NULL;
+		_PeriodScheme = nullptr;
 	}
 	_Period = period;
 	if (_Owner && _Owner->getOwner())
@@ -427,7 +446,7 @@ void CPSEmitter::setGenNb(uint32 genNb)
 	if (_GenNbScheme)
 	{
 		delete _GenNbScheme;
-		_GenNbScheme = NULL;
+		_GenNbScheme = nullptr;
 	}
 	_GenNb = genNb;
 }
@@ -478,7 +497,7 @@ void CPSEmitter::showTool(void)
 		CPSLocatedBindable *lb;
 		_Owner->getOwner()->getCurrentEditedElement(loc, index, lb);
 
-		mat.setColor((lb == NULL || this == lb) && loc == _Owner && index == k  ? CRGBA::Red : CRGBA(127, 127, 127));
+		mat.setColor((lb == nullptr || this == lb) && loc == _Owner && index == k  ? CRGBA::Red : CRGBA(127, 127, 127));
 
 
 		CDRU::drawLinesUnlit(lines, mat, *getDriver() );
@@ -2487,7 +2506,7 @@ void CPSEmitterRectangle::showTool(void)
 		CPSUtil::displayBasis(getDriver() ,getLocalToWorldMatrix(), mat, 1.f, *getFontGenerator(), *getFontManager());
 		setupDriverModelMatrix();
 
-		const CRGBA col = ((lb == NULL || this == lb) && loc == _Owner && index == k  ? CRGBA::Red : CRGBA(127, 127, 127));
+		const CRGBA col = ((lb == nullptr || this == lb) && loc == _Owner && index == k  ? CRGBA::Red : CRGBA(127, 127, 127));
 
 
 
@@ -2583,7 +2602,7 @@ void CPSSphericalEmitter::showTool(void)
 	setupDriverModelMatrix();
 	for (uint k = 0; posIt != endPosIt; ++posIt, ++radiusIt, ++k)
 	{
-		const CRGBA col = ((lb == NULL || this == lb) && loc == _Owner && index == k  ? CRGBA::Red : CRGBA(127, 127, 127));
+		const CRGBA col = ((lb == nullptr || this == lb) && loc == _Owner && index == k  ? CRGBA::Red : CRGBA(127, 127, 127));
 		CPSUtil::displaySphere(*getDriver(), *radiusIt, *posIt, 5, col);
 	}
 }
@@ -2787,7 +2806,8 @@ void CPSEmitter::doEmitOnce(uint firstInstanceIndex)
 		while (leftToDo)
 		{
 			uint toProcess = std::min((uint) BATCH_SIZE, leftToDo);
-			uint32 *numToEmitPtr = (uint32 *) _GenNbScheme->make(_Owner, k, numToEmit, sizeof(uint32), true);
+			// (the count of each emitter of the batch)
+			uint32 *numToEmitPtr = (uint32 *) _GenNbScheme->make(_Owner, k, numToEmit, sizeof(uint32), toProcess, true);
 			leftToDo -= toProcess;
 			while (toProcess)
 			{
@@ -2869,7 +2889,9 @@ void CPSEmitter::updateEmitTrigger()
 		while (leftToDo)
 		{
 			uint toProcess = std::min(BATCH_SIZE, leftToDo);
-			uint32 *numToEmitPtr = (uint32 *) _GenNbScheme->make(_Owner, k, numToEmit, sizeof(uint32), true);
+			// (the count of each emitter of the batch)
+			uint32 *numToEmitPtr = (uint32 *) _GenNbScheme->make(_Owner, k, numToEmit, sizeof(uint32), toProcess, true);
+			leftToDo -= toProcess;
 			while (toProcess)
 			{
 				uint32 nbToGenerate = (sint32) (emitLOD * *numToEmitPtr);
@@ -2877,9 +2899,8 @@ void CPSEmitter::updateEmitTrigger()
 				processEmit(k, nbToGenerate);
 				++ k;
 				++ numToEmitPtr;
+				-- toProcess;
 			}
-
-			leftToDo -= toProcess;
 		}
 	}
 	else

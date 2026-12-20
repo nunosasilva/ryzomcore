@@ -67,6 +67,59 @@ MACRO(NL_DEFAULT_PROPS name label)
     ENDIF()
   ENDIF()
 
+  # VS2008 under Wine cannot use CMake's own manifest embedding: the non-incremental
+  # vs_link_exe flow delegates to /MANIFEST:EMBED, VS2010+ syntax that VS2008's link.exe
+  # rejects (LNK1117). Binaries shipped without their VC90 SxS manifest fail on real Windows
+  # with LoadLibrary error 126 — the CRT only resolves through WinSxS there (hit by the 3ds
+  # Max plugin set, PMD §10z-seize). Two alternative embedding mechanisms, toolchain-gated:
+  #
+  # NL_EMBED_SXS_MANIFEST_MT — the traditional VS2008 three-stage flow: link /MANIFEST writes
+  # the sidecar next to the binary, a POST_BUILD mt.exe pass embeds it as RT_MANIFEST (id 1
+  # for EXEs, id 2 = ISOLATIONAWARE for DLLs). The linker-generated manifest is exact per
+  # target (CRT and, when linked, MFC dependent assemblies, RTM 9.0.21022.8 versions;
+  # publisher policy upgrades to the installed redist — the VS2008 default convention).
+  # Requires a working mt.exe: under Wine that means a prefix with real .NET 2.0 (mt
+  # instantiates the CLR metadata dispenser even for native manifests and page-faults
+  # without an engine behind mscoree; the packaged CI prefix carries it).
+  #
+  # NL_EMBED_SXS_MANIFEST_RC — fallback for prefixes without a working mt.exe: embed a static
+  # dependent-assembly manifest through the resource compiler (RT_MANIFEST = type 24; rc.exe
+  # works fine under Wine). MFC detection is by directory _AFXDLL definition or the explicit
+  # NL_SXS_MANIFEST_MFC target property; the static manifests live in CMakeModules/manifests/.
+  #
+  # Real-Windows builds set neither and keep CMake's own embedding; the mechanisms are
+  # mutually exclusive (mt collides with an existing RT_MANIFEST resource).
+  # (the MT flow is applied at the END of this macro: the EXECUTABLE subsystem block below
+  # overwrites LINK_FLAGS wholesale, so the appended /MANIFEST must come after it)
+  IF(NL_EMBED_SXS_MANIFEST_RC AND MSVC AND MSVC_VERSION LESS 1600
+     AND (${type} STREQUAL SHARED_LIBRARY OR ${type} STREQUAL MODULE_LIBRARY OR ${type} STREQUAL EXECUTABLE))
+    IF(${type} STREQUAL EXECUTABLE)
+      SET(_NL_MANIFEST_ID 1)
+    ELSE()
+      SET(_NL_MANIFEST_ID 2)
+    ENDIF()
+    # MFC detection: the _AFXDLL directory definition when it is already set at this point, or
+    # the explicit NL_SXS_MANIFEST_MFC target property for directories that ADD_DEFINITIONS
+    # after NL_DEFAULT_PROPS (object_viewer does).
+    GET_DIRECTORY_PROPERTY(_NL_DIR_DEFS COMPILE_DEFINITIONS)
+    GET_TARGET_PROPERTY(_NL_TGT_MFC ${name} NL_SXS_MANIFEST_MFC)
+    # A target with a manifest of its own (the look of the controls, the scale of the display) names the whole
+    # manifest for this path in NL_SXS_MANIFEST_FILE: a second manifest resource is not possible.
+    GET_TARGET_PROPERTY(_NL_TGT_MANIFEST ${name} NL_SXS_MANIFEST_FILE)
+    IF(_NL_TGT_MANIFEST)
+      SET(_NL_MANIFEST_SRC ${_NL_TGT_MANIFEST})
+    ELSEIF("${_NL_DIR_DEFS}" MATCHES "_AFXDLL" OR _NL_TGT_MFC)
+      SET(_NL_MANIFEST_SRC ${CMAKE_SOURCE_DIR}/CMakeModules/manifests/vc90_crt_mfc.manifest)
+    ELSE()
+      SET(_NL_MANIFEST_SRC ${CMAKE_SOURCE_DIR}/CMakeModules/manifests/vc90_crt.manifest)
+    ENDIF()
+    # The manifest is copied next to the generated .rc and referenced by bare filename —
+    # rc.exe resolves it relative to the .rc file's own directory, path-convention-free.
+    CONFIGURE_FILE(${_NL_MANIFEST_SRC} ${CMAKE_CURRENT_BINARY_DIR}/${name}_sxs.manifest COPYONLY)
+    FILE(WRITE ${CMAKE_CURRENT_BINARY_DIR}/${name}_sxs.rc "${_NL_MANIFEST_ID} 24 \"${name}_sxs.manifest\"\n")
+    TARGET_SOURCES(${name} PRIVATE ${CMAKE_CURRENT_BINARY_DIR}/${name}_sxs.rc)
+  ENDIF()
+
   IF(${type} STREQUAL EXECUTABLE AND WIN32 AND NOT MINGW)
     # check if using a GUI
     GET_TARGET_PROPERTY(_VALUE ${name} WIN32_EXECUTABLE)
@@ -87,11 +140,57 @@ MACRO(NL_DEFAULT_PROPS name label)
       SET(_SUBSYSTEM "CONSOLE")
     ENDIF()
 
+    # The image version comes from /VERSION, not from the VERSION property: on a Linux host (the Docker
+    # builds under Wine) CMake names an executable with VERSION <name>.exe-<version> and adds a symlink
+    # <name>.exe, which Windows cannot open
     SET_TARGET_PROPERTIES(${name} PROPERTIES
-      VERSION ${NL_VERSION}
-      SOVERSION ${NL_VERSION_MAJOR}
       COMPILE_FLAGS "/GA"
       LINK_FLAGS "/VERSION:${NL_VERSION_MAJOR}.${NL_VERSION_MINOR} /SUBSYSTEM:${_SUBSYSTEM},${_SUBSYSTEM_VERSION}")
+
+    # Unicode MFC GUI apps: the VS-era linker infers the entry point by probing WinMain/
+    # wWinMain in the command-line objects only — wWinMain lives in the MFC import lib
+    # (mfcs90u), so inference locks onto the ANSI CRT startup and fails with an unresolved
+    # _WinMain@16. Projects built inside Visual Studio inherit the explicit entry from the
+    # IDE's Unicode linker defaults; standalone VC9 links need it spelled out, and so do the
+    # links of any later MSVC outside Visual Studio (NMake/jom/Ninja generators, the Docker
+    # builds under Wine with VS2019: unresolved WinMain in exe_winmain.obj). Opt-in per
+    # target (NL_MFC_UNICODE_APP property) — CMAKE_MFC_FLAG can't gate this: FindCustomMFC
+    # sets it globally, and plain ANSI WinMain apps must keep the inferred entry.
+    GET_TARGET_PROPERTY(_NL_MFC_APP ${name} NL_MFC_UNICODE_APP)
+    IF(_VALUE AND MSVC AND _NL_MFC_APP AND (MSVC_VERSION LESS 1600 OR NOT CMAKE_GENERATOR MATCHES "^Visual Studio"))
+      SET_PROPERTY(TARGET ${name} APPEND_STRING PROPERTY LINK_FLAGS " /ENTRY:wWinMainCRTStartup")
+    ENDIF()
+  ENDIF()
+
+  # NL_EMBED_SXS_MANIFEST_MT — the traditional VS2008 three-stage manifest flow: link
+  # /MANIFEST writes the sidecar next to the binary, a POST_BUILD mt.exe pass embeds it as
+  # RT_MANIFEST (id 1 for EXEs, id 2 = ISOLATIONAWARE for DLLs). Applied last because the
+  # EXECUTABLE subsystem block above overwrites LINK_FLAGS wholesale. The linker-generated
+  # manifest is exact per target (CRT and, when linked, MFC dependent assemblies). Requires
+  # a working mt.exe: under Wine that means a prefix with real .NET 2.0 (mt instantiates the
+  # CLR metadata dispenser even for native manifests and page-faults without an engine
+  # behind mscoree; the packaged CI prefix carries it).
+  IF(NL_EMBED_SXS_MANIFEST_MT AND MSVC AND MSVC_VERSION LESS 1600
+     AND (${type} STREQUAL SHARED_LIBRARY OR ${type} STREQUAL MODULE_LIBRARY OR ${type} STREQUAL EXECUTABLE)
+     AND CMAKE_VERSION VERSION_LESS 3.30)
+    # CMake 3.30+ forwards --msvc-ver to its vs_link tool, detects the pre-VS2010 linker
+    # and runs the classic link-manifest-then-mt pass itself with internally consistent
+    # sidecar paths — adding our own /MANIFEST + POST_BUILD there just fights it. This
+    # block only fills the gap for older CMake, whose vs_link assumes /MANIFEST:EMBED
+    # (VS2010+ syntax the winecl-link wrapper must strip) and never invokes mt.
+    IF(${type} STREQUAL EXECUTABLE)
+      SET(_NL_MANIFEST_ID 1)
+    ELSE()
+      SET(_NL_MANIFEST_ID 2)
+    ENDIF()
+    # /MANIFEST alone: the linker's default sidecar name is <output>.manifest next to the
+    # binary, which is exactly what the mt pass consumes — no /MANIFESTFILE needed. The
+    # embed_manifest.sh wrapper treats a missing sidecar as success.
+    SET_PROPERTY(TARGET ${name} APPEND_STRING PROPERTY LINK_FLAGS " /MANIFEST")
+    ADD_CUSTOM_COMMAND(TARGET ${name} POST_BUILD
+      COMMAND "${CMAKE_SOURCE_DIR}/tool/wine_vs2008/embed_manifest.sh" "${CMAKE_MT}" "$<TARGET_FILE:${name}>" "${_NL_MANIFEST_ID}"
+      COMMENT "Embedding SxS manifest (mt) ${name}"
+      VERBATIM)
   ENDIF()
 ENDMACRO(NL_DEFAULT_PROPS)
 
@@ -109,6 +208,21 @@ ENDMACRO(NL_ADD_LIB_SUFFIX)
 # Adds the runtime link flags for Win32 binaries and links STLport.
 # Argument: name - the target to add the link flags to.
 ###
+# On macOS a program linked with Qt needs the macOS that Qt was built for, which may be newer than the one of
+# the rest of the build (macosx-build: the client from macOS 11 on, Qt 6.8 from 12 on). QT_MACOS_MIN gives that
+# version; the programs on Qt (the configuration tool, crash_report) are then built for it alone.
+MACRO(NL_QT_MACOS_MIN name)
+  IF(APPLE AND QT_MACOS_MIN)
+    IF(CMAKE_GENERATOR STREQUAL "Xcode")
+      SET_TARGET_PROPERTIES(${name} PROPERTIES XCODE_ATTRIBUTE_MACOSX_DEPLOYMENT_TARGET "${QT_MACOS_MIN}")
+    ELSE()
+      # the last -mmacosx-version-min of the command line counts
+      TARGET_COMPILE_OPTIONS(${name} PRIVATE "-mmacosx-version-min=${QT_MACOS_MIN}")
+      TARGET_LINK_OPTIONS(${name} PRIVATE "-mmacosx-version-min=${QT_MACOS_MIN}")
+    ENDIF()
+  ENDIF()
+ENDMACRO()
+
 MACRO(NL_ADD_RUNTIME_FLAGS name)
   IF(WIN32)
 #    SET_TARGET_PROPERTIES(${name} PROPERTIES
@@ -116,9 +230,51 @@ MACRO(NL_ADD_RUNTIME_FLAGS name)
 #      LINK_FLAGS_RELEASE "${CMAKE_LINK_FLAGS_RELEASE}")
   ENDIF()
   IF(WITH_STLPORT)
-    TARGET_LINK_LIBRARIES(${name} ${STLPORT_LIBRARIES} ${CMAKE_THREAD_LIBS_INIT})
+    # Appended to the property rather than through TARGET_LINK_LIBRARIES: the targets use both the plain
+    # and the keyword signature of TARGET_LINK_LIBRARIES, which CMake does not allow mixing. The property
+    # takes no optimized and debug keywords, so those become generator expressions.
+    SET(_NL_RUNTIME_LIBS)
+    SET(_NL_RUNTIME_CONFIG)
+    FOREACH(_NL_LIB ${STLPORT_LIBRARIES} ${CMAKE_THREAD_LIBS_INIT})
+      IF(_NL_LIB STREQUAL "optimized")
+        SET(_NL_RUNTIME_CONFIG "$<NOT:$<CONFIG:Debug>>")
+      ELSEIF(_NL_LIB STREQUAL "debug")
+        SET(_NL_RUNTIME_CONFIG "$<CONFIG:Debug>")
+      ELSEIF(_NL_LIB STREQUAL "general")
+        SET(_NL_RUNTIME_CONFIG)
+      ELSEIF(_NL_RUNTIME_CONFIG)
+        LIST(APPEND _NL_RUNTIME_LIBS "$<${_NL_RUNTIME_CONFIG}:${_NL_LIB}>")
+        SET(_NL_RUNTIME_CONFIG)
+      ELSE()
+        LIST(APPEND _NL_RUNTIME_LIBS "${_NL_LIB}")
+      ENDIF()
+    ENDFOREACH()
+    SET_PROPERTY(TARGET ${name} APPEND PROPERTY LINK_LIBRARIES ${_NL_RUNTIME_LIBS})
   ENDIF()
 ENDMACRO(NL_ADD_RUNTIME_FLAGS)
+
+###
+# Fix for MFC "regular DLL" targets (LNK2005 DllMain conflict).
+# _USRDLL tells MFC this is a regular DLL (not an extension DLL), which controls
+# DLL entry point setup and library pragma directives in MFC headers.
+# Argument: name - the MFC SHARED library target.
+###
+MACRO(NL_MFC_DLL_WORKAROUND name)
+  IF(MSVC)
+    TARGET_COMPILE_DEFINITIONS(${name} PRIVATE _USRDLL)
+    # The static-portion MFC lib is toolset-versioned (mfcs90u for VC9, mfcs140u for
+    # VS2015+); pick by compiler version rather than hardcoding the modern one.
+    IF(MSVC_VERSION LESS 1600)
+      SET(_NL_MFCS_VER 90)
+    ELSE()
+      SET(_NL_MFCS_VER 140)
+    ENDIF()
+    TARGET_LINK_LIBRARIES(${name} PRIVATE
+      $<$<CONFIG:Debug>:mfcs${_NL_MFCS_VER}ud>
+      $<$<CONFIG:Release>:mfcs${_NL_MFCS_VER}u>
+    )
+  ENDIF()
+ENDMACRO(NL_MFC_DLL_WORKAROUND)
 
 MACRO(NL_ADD_STATIC_VID_DRIVERS name)
 IF(HUNTER_ENABLED)
@@ -133,8 +289,14 @@ IF(HUNTER_ENABLED)
   IF(WITH_DRIVER_OPENGL)
     TARGET_LINK_LIBRARIES(${name} nel_drv_opengl${drv_suffix})
   ENDIF()
+  IF(WITH_DRIVER_OPENGL3)
+    TARGET_LINK_LIBRARIES(${name} nel_drv_opengl3${drv_suffix})
+  ENDIF()
   IF(WITH_DRIVER_OPENGLES)
     TARGET_LINK_LIBRARIES(${name} nel_drv_opengles${drv_suffix})
+  ENDIF()
+  IF(WITH_DRIVER_OPENGLES3)
+    TARGET_LINK_LIBRARIES(${name} nel_drv_opengles3${drv_suffix})
   ENDIF()
 ELSE()
   IF(WITH_STATIC_DRIVERS)
@@ -151,12 +313,28 @@ ELSE()
         TARGET_LINK_LIBRARIES(${name} nel_drv_opengl)
       ENDIF()
     ENDIF()
+	
+    IF(WITH_DRIVER_OPENGL3)
+      IF(WIN32)
+        TARGET_LINK_LIBRARIES(${name} nel_drv_opengl3_win)
+      ELSE(WIN32)
+        TARGET_LINK_LIBRARIES(${name} nel_drv_opengl3)
+      ENDIF()
+    ENDIF()
 
     IF(WITH_DRIVER_OPENGLES)
       IF(WIN32)
         TARGET_LINK_LIBRARIES(${name} nel_drv_opengles_win)
       ELSE()
         TARGET_LINK_LIBRARIES(${name} nel_drv_opengles)
+      ENDIF()
+    ENDIF()
+
+    IF(WITH_DRIVER_OPENGLES3)
+      IF(WIN32)
+        TARGET_LINK_LIBRARIES(${name} nel_drv_opengles3_win)
+      ELSE()
+        TARGET_LINK_LIBRARIES(${name} nel_drv_opengles3)
       ENDIF()
     ENDIF()
   ENDIF()
@@ -234,14 +412,14 @@ Remove the CMakeCache.txt file and try again from another folder, e.g.:
 ENDMACRO(CHECK_OUT_OF_SOURCE)
 
 MACRO(NL_SETUP_DEFAULT_OPTIONS)
-  IF(WITH_QT)
+  IF(WITH_QT5)
     OPTION(WITH_STUDIO              "Build Core Studio"                             OFF )
   ENDIF()
 
   ###
   # Features
   ###
-  OPTION(WITH_LOGGING             "With Logging"                                  ON )
+  OPTION(WITH_LOGGING             "With the standard output, memory and log.log displayers (asserts and errors still report without them)" ON )
   OPTION(WITH_COVERAGE            "With Code Coverage Support"                    OFF)
   OPTION(WITH_PCH                 "With Precompiled Headers"                      ON )
   OPTION(WITH_LOW_MEMORY          "With low memory (use the least of RAM)"        OFF)
@@ -257,16 +435,6 @@ MACRO(NL_SETUP_DEFAULT_OPTIONS)
     OPTION(WITH_STATIC_LIBXML2    "With static libxml2"                           ON )
   ELSE()
     OPTION(WITH_STATIC_LIBXML2    "With static libxml2"                           OFF)
-  ENDIF()
-  IF (WITH_STATIC)
-    OPTION(WITH_STATIC_CURL       "With static curl"                              ON )
-  ELSE()
-    OPTION(WITH_STATIC_CURL       "With static curl"                              OFF)
-  ENDIF()
-  IF(APPLE)
-    OPTION(WITH_LIBXML2_ICONV     "With libxml2 using iconv"                      ON )
-  ELSE()
-    OPTION(WITH_LIBXML2_ICONV     "With libxml2 using iconv"                      OFF)
   ENDIF()
   OPTION(WITH_STATIC_DRIVERS      "With static drivers."                          OFF)
   IF(WIN32)
@@ -285,15 +453,17 @@ MACRO(NL_SETUP_DEFAULT_OPTIONS)
 
   OPTION(WITH_ASSIMP              "Use assimp exporter"                           OFF)
   OPTION(WITH_LIBGSF              "Use libgsf for max file library"               OFF)
+  OPTION(WITH_PIPELINE_NATIVE_OLE "Use the native OLE/CFB backend for the max file library (no libgsf)" ON )
 
   OPTION(WITH_FFMPEG              "Use ffmpeg for audio decoder"                  OFF)
+  OPTION(WITH_MSQUIC              "Use msquic for QUIC networking support"        OFF)
 
   ###
   # GUI toolkits
   ###
   OPTION(WITH_GTK                 "With GTK Support"                              OFF)
-  OPTION(WITH_QT                  "With Qt 4 Support"                             OFF)
   OPTION(WITH_QT5                 "With Qt 5 Support"                             OFF)
+  OPTION(WITH_QT6                 "With Qt 6 Support"                             OFF)
 
   IF(WIN32 AND MFC_FOUND)
     OPTION(WITH_MFC               "With MFC Support"                              ON )
@@ -318,13 +488,16 @@ MACRO(NL_SETUP_DEFAULT_OPTIONS)
   OPTION(WITH_NEL                 "Build NeL (nearly always required)."           ON )
   OPTION(WITH_NELNS               "Build NeL Network Services."                   OFF)
   OPTION(WITH_RYZOM               "Build Ryzom Core."                             ON )
-  OPTION(WITH_RYZOM_GAMESHARE     "Build Ryzom GameShare library."                ON )
   OPTION(WITH_SNOWBALLS           "Build Snowballs."                              OFF)
   OPTION(WITH_TOOLS               "Build Tools"                                   OFF)
 
   OPTION(WITH_RYZOM_LIVE          "Use ryzom.com urls"                            ON)
+  OPTION(WITH_RYZOM_FORGE         "Build the code guarded by RYZOM_FORGE (not maintained)" ON)
+  OPTION(WITH_RYZOM_CLASSIC       "Build with the behaviour of Ryzom Classic where it differs (RYZOM_CLASSIC)" OFF)
 
   OPTION(WITH_MONGODB             "Compile server with MongoDB support"           ON)
+  OPTION(WITH_MEMCACHED           "Compile server with memcached support"         OFF)
+  OPTION(WITH_BREAKPAD            "Write crash dumps with Google Breakpad"        OFF)
   OPTION(WITH_PATCHMAN_SERVICE    "Compile Ryzom server patchman service"         OFF)
 ENDMACRO(NL_SETUP_DEFAULT_OPTIONS)
 
@@ -346,12 +519,18 @@ MACRO(NL_SETUP_NEL_DEFAULT_OPTIONS)
   # Drivers Support
   ###
   OPTION(WITH_DRIVER_OPENGL       "Build OpenGL Driver (3D)"                      ON )
+  OPTION(WITH_DRIVER_OPENGL3      "Build OpenGL3 Driver (3D)"                     ON )
   OPTION(WITH_DRIVER_OPENGLES     "Build OpenGL ES Driver (3D)"                   OFF)
+  OPTION(WITH_DRIVER_OPENGLES3    "Build OpenGL ES 3.0 Driver (3D)"              OFF)
   OPTION(WITH_DRIVER_DIRECT3D     "Build Direct3D Driver (3D)"                    OFF)
   OPTION(WITH_DRIVER_OPENAL       "Build OpenAL Driver (Sound)"                   ON )
   OPTION(WITH_DRIVER_FMOD         "Build FMOD Driver (Sound)"                     OFF)
-  OPTION(WITH_DRIVER_DSOUND       "Build DirectSound Driver (Sound)"              OFF)
-  OPTION(WITH_DRIVER_XAUDIO2      "Build XAudio2 Driver (Sound)"                  OFF)
+  IF(WIN32)
+    OPTION(WITH_DRIVER_DSOUND     "Build DirectSound Driver (Sound)"              OFF)
+    OPTION(WITH_DRIVER_XAUDIO2    "Build XAudio2 Driver (Sound)"                  OFF)
+  ELSEIF(WITH_DRIVER_DSOUND OR WITH_DRIVER_XAUDIO2)
+    MESSAGE(FATAL_ERROR "WITH_DRIVER_DSOUND and WITH_DRIVER_XAUDIO2 build Windows-only sound drivers: turn them off on this platform")
+  ENDIF()
 
   ###
   # Optional support
@@ -361,15 +540,19 @@ MACRO(NL_SETUP_NEL_DEFAULT_OPTIONS)
   OPTION(WITH_NEL_MAXPLUGIN       "Build NeL 3dsMax Plugin"                       OFF)
   OPTION(WITH_NEL_SAMPLES         "Build NeL Samples"                             ON )
   OPTION(WITH_NEL_TESTS           "Build NeL Unit Tests"                          ON )
+  OPTION(WITH_TESTING             "Build Tests"                                   ON )
 
   OPTION(WITH_LIBOVR              "With LibOVR support"                           OFF)
   OPTION(WITH_LIBVR               "With LibVR support"                            OFF)
-  OPTION(WITH_PERFHUD             "With NVIDIA PerfHUD support"                   OFF)
 
-  OPTION(WITH_SSE2                "With SSE2"                                     ON )
-  OPTION(WITH_SSE3                "With SSE3"                                     ON )
+  IF(NOT EMSCRIPTEN)
+    OPTION(WITH_SSE2                "With SSE2"                                     ON )
+    OPTION(WITH_SSE3                "With SSE3"                                     ON )
+  ELSE()
+    SET(WITH_SSE2 OFF)
+    SET(WITH_SSE3 OFF)
+  ENDIF()
 
-  OPTION(WITH_XRANDR              "With XRandR extension"                         ON )
 
   IF(NOT MSVC)
     OPTION(WITH_GCC_FPMATH_BOTH   "With GCC -mfpmath=both"                        OFF)
@@ -391,7 +574,6 @@ MACRO(NL_SETUP_RYZOM_DEFAULT_OPTIONS)
   OPTION(WITH_RYZOM_CLIENT        "Build Ryzom Core Client"                       ON )
   OPTION(WITH_RYZOM_TOOLS         "Build Ryzom Core Tools"                        ON )
   OPTION(WITH_RYZOM_SERVER        "Build Ryzom Core Services"                     ON )
-  OPTION(WITH_SERVER_TOOLS        "Build Ryzom Core Tools requiring server code"  ${WITH_RYZOM_SERVER})
   OPTION(WITH_RYZOM_INSTALLER     "Build Ryzom Installer"                         OFF)
 
   ###
@@ -400,11 +582,19 @@ MACRO(NL_SETUP_RYZOM_DEFAULT_OPTIONS)
   OPTION(WITH_LUA51               "Build Ryzom Core using Lua 5.1"                ON )
   OPTION(WITH_LUA52               "Build Ryzom Core using Lua 5.2"                OFF)
   OPTION(WITH_LUA53               "Build Ryzom Core using Lua 5.3"                OFF)
+  OPTION(WITH_LUA54               "Build Ryzom Core using Lua 5.4"                OFF)
+  OPTION(WITH_LUA55               "Build Ryzom Core using Lua 5.5"                OFF)
+  IF(WITH_LUA50)
+    # luabind uses the Lua 5.1 API, and the client and Ring editor scripts use the length operator
+    MESSAGE(FATAL_ERROR "Lua 5.0 is not supported, Ryzom Core needs Lua 5.1 or later")
+  ENDIF()
   OPTION(WITH_RYZOM_CLIENT_UAC    "Ask to run as Administrator"                   OFF)
+  OPTION(WITH_RYZOM_CLIENT_CTRL   "Control endpoint in a final client (--ctrl-listen)" OFF)
   OPTION(WITH_RYZOM_PATCH         "Enable Ryzom in-game patch support"            OFF)
   OPTION(WITH_RYZOM_CUSTOM_PATCH_SERVER "Only use patch server from CFG file"     OFF)
   OPTION(WITH_RYZOM_STEAM         "Enable Steam features"                         OFF)
   OPTION(WITH_RYZOM_SANDBOX       "Enable Sandbox under OS X"                     OFF)
+  OPTION(WITH_RYZOM_XSLT          "Enable xslt to generate sources"               OFF)
 ENDMACRO(NL_SETUP_RYZOM_DEFAULT_OPTIONS)
 
 MACRO(NL_SETUP_SNOWBALLS_DEFAULT_OPTIONS)
@@ -450,6 +640,42 @@ MACRO(NL_SETUP_BUILD)
       SET(CMAKE_BUILD_TYPE "Release" CACHE STRING "" FORCE)
     ENDIF()
   ENDIF()
+  
+  set(NL_CPP_STANDARD_SET OFF)
+  if(CMAKE_CXX_COMPILER_ID STREQUAL "GNU" AND CMAKE_CXX_COMPILER_VERSION VERSION_GREATER_EQUAL 9)
+    set(CMAKE_CXX_STANDARD 17)
+    set(CMAKE_CXX_STANDARD_REQUIRED ON)
+    set(CMAKE_C_STANDARD 11)
+    set(CMAKE_C_STANDARD_REQUIRED ON)
+    set(NL_CPP_STANDARD_SET ON)
+  elseif(CMAKE_CXX_COMPILER_ID STREQUAL "GNU" AND CMAKE_CXX_COMPILER_VERSION VERSION_GREATER_EQUAL 6)
+    set(CMAKE_CXX_STANDARD 14)
+    set(CMAKE_CXX_STANDARD_REQUIRED ON)
+    set(CMAKE_C_STANDARD 11)
+    set(CMAKE_C_STANDARD_REQUIRED ON)
+    set(NL_CPP_STANDARD_SET ON)
+  elseif(MSVC)
+    if(MSVC_VERSION GREATER_EQUAL 1920)
+      set(CMAKE_CXX_STANDARD 17)
+      set(CMAKE_CXX_STANDARD_REQUIRED ON)
+      set(CMAKE_C_STANDARD 11)
+      set(CMAKE_C_STANDARD_REQUIRED ON)
+      set(NL_CPP_STANDARD_SET ON)
+    elseif(MSVC_VERSION GREATER_EQUAL 1910)
+      set(CMAKE_CXX_STANDARD 14)
+      set(CMAKE_CXX_STANDARD_REQUIRED ON)
+      set(CMAKE_C_STANDARD 11)
+      set(CMAKE_C_STANDARD_REQUIRED ON)
+      set(NL_CPP_STANDARD_SET ON)
+    endif()
+  elseif((CMAKE_CXX_COMPILER_ID STREQUAL "Clang" AND CMAKE_CXX_COMPILER_VERSION VERSION_GREATER_EQUAL 7) OR (CMAKE_CXX_COMPILER_ID STREQUAL "AppleClang" AND CMAKE_CXX_COMPILER_VERSION VERSION_GREATER_EQUAL 11))
+    # clang-cl takes the MSVC branch above
+    set(CMAKE_CXX_STANDARD 17)
+    set(CMAKE_CXX_STANDARD_REQUIRED ON)
+    set(CMAKE_C_STANDARD 11)
+    set(CMAKE_C_STANDARD_REQUIRED ON)
+    set(NL_CPP_STANDARD_SET ON)
+  endif()
 
   IF(CMAKE_CXX_LIBRARY_ARCHITECTURE)
     SET(HOST_CPU ${CMAKE_CXX_LIBRARY_ARCHITECTURE})
@@ -461,19 +687,27 @@ MACRO(NL_SETUP_BUILD)
     SET(HOST_CPU "x86_64")
   ELSEIF(HOST_CPU MATCHES "i.86")
     SET(HOST_CPU "x86")
+  ELSEIF(HOST_CPU MATCHES "aarch64|arm64")
+    SET(HOST_CPU "aarch64")
   ENDIF()
 
   # Determine target CPU
 
   # If not specified, use the same CPU as host
   IF(NOT TARGET_CPU)
-    SET(TARGET_CPU ${HOST_CPU})
+    IF(EMSCRIPTEN)
+      SET(TARGET_CPU "wasm")
+    ELSE()
+      SET(TARGET_CPU ${HOST_CPU})
+    ENDIF()
   ENDIF()
 
   IF(TARGET_CPU MATCHES "(amd|AMD|x86_)64")
     SET(TARGET_CPU "x86_64")
   ELSEIF(TARGET_CPU MATCHES "i.86")
     SET(TARGET_CPU "x86")
+  ELSEIF(TARGET_CPU MATCHES "aarch64|arm64")
+    SET(TARGET_CPU "aarch64")
   ENDIF()
 
   IF(${CMAKE_CXX_COMPILER_ID} MATCHES "Clang")
@@ -511,6 +745,8 @@ MACRO(NL_SETUP_BUILD)
       ELSE()
         SET(TARGET_CPU "x86")
       ENDIF()
+    ELSEIF(HOST_CPU MATCHES "aarch64|arm64")
+      SET(TARGET_CPU "aarch64")
     ELSEIF(HOST_CPU MATCHES "arm")
       SET(TARGET_CPU "arm")
     ELSE()
@@ -544,9 +780,9 @@ MACRO(NL_SETUP_BUILD)
       SET(TARGET_X86 1)
     ELSEIF(TARGET_CPU STREQUAL "x86")
       SET(TARGET_X86 1)
-    ELSEIF(TARGET_CPU STREQUAL "arm64")
+    ELSEIF(TARGET_CPU STREQUAL "aarch64")
       SET(TARGET_ARM 1)
-      SET(TARGET_ARM64 1)
+      SET(TARGET_AARCH64 1)
     ELSEIF(TARGET_CPU STREQUAL "armv7s")
       SET(TARGET_ARM 1)
       SET(TARGET_ARMV7S 1)
@@ -566,8 +802,10 @@ MACRO(NL_SETUP_BUILD)
     ENDIF()
 
     IF(TARGET_ARM)
-      IF(TARGET_ARM64)
-        ADD_PLATFORM_FLAGS("-DHAVE_ARM64")
+      SET(WITH_SSE2 OFF CACHE BOOL "With SSE2" FORCE)
+      SET(WITH_SSE3 OFF CACHE BOOL "With SSE3" FORCE)
+      IF(TARGET_AARCH64)
+        ADD_PLATFORM_FLAGS("-DHAVE_AARCH64")
       ENDIF()
 
       IF(TARGET_ARMV7S)
@@ -611,10 +849,6 @@ MACRO(NL_SETUP_BUILD)
   IF(APPLE AND NOT IOS)
     SET(CMAKE_INCLUDE_PATH /opt/local/include ${CMAKE_INCLUDE_PATH})
     SET(CMAKE_LIBRARY_PATH /opt/local/lib ${CMAKE_LIBRARY_PATH})
-  ENDIF()
-
-  IF(WITH_LOGGING)
-    ADD_PLATFORM_FLAGS("-DENABLE_LOGS")
   ENDIF()
 
   SET(CUSTOM_FLAGS "" CACHE STRING "Custom compile flags (useful for /MPn)")
@@ -675,6 +909,13 @@ MACRO(NL_SETUP_BUILD)
 
     ADD_PLATFORM_FLAGS("/D_CRT_SECURE_NO_DEPRECATE /D_CRT_SECURE_NO_WARNINGS /D_CRT_NONSTDC_NO_WARNINGS /D_SCL_SECURE_NO_WARNINGS /D_WIN32 /DWIN32 /D_WINDOWS /wd4250")
 
+    # The sources are UTF-8: read them as UTF-8 whatever the code page of the build machine,
+    # and keep narrow string literals in UTF-8 (/utf-8 exists from VC++ 2015 Update 2 on; clang-cl
+    # does both by default, and its version is not the one of cl)
+    IF(CMAKE_CXX_COMPILER_ID STREQUAL "MSVC" AND NOT CMAKE_CXX_COMPILER_VERSION VERSION_LESS 19.0.23918)
+      ADD_PLATFORM_FLAGS("/utf-8")
+    ENDIF()
+
     # huge PCH
     ADD_PLATFORM_FLAGS("/Zm1000")
 
@@ -688,7 +929,9 @@ MACRO(NL_SETUP_BUILD)
       ADD_PLATFORM_LINKFLAGS("/LARGEADDRESSAWARE")
     ENDIF()
 
-    # Exceptions are only set for C++
+    # Exceptions are only set for C++. CMake's default CXX flags already carry /EHsc;
+    # strip it so the /EHa override doesn't emit D9025 on every translation unit.
+    STRING(REPLACE "/EHsc" "" CMAKE_CXX_FLAGS "${CMAKE_CXX_FLAGS}")
     SET(PLATFORM_CXXFLAGS "${PLATFORM_CXXFLAGS} /EHa")
 
     IF(WITH_SYMBOLS)
@@ -747,6 +990,11 @@ MACRO(NL_SETUP_BUILD)
               SET(_ARCHS "${_ARCHS} x86_64")
               SET(TARGET_X64 1)
               MATH(EXPR TARGETS_COUNT "${TARGETS_COUNT}+1")
+            ELSEIF(_ARCH STREQUAL "aarch64")
+              SET(_ARCHS "${_ARCHS} aarch64")
+              SET(TARGET_AARCH64 1)
+              SET(TARGET_ARM 1)
+              MATH(EXPR TARGETS_COUNT "${TARGETS_COUNT}+1")
             ELSEIF(_ARCH STREQUAL "armv7s")
               SET(_ARCHS "${_ARCHS} armv7s")
               SET(TARGET_ARMV7S 1)
@@ -777,6 +1025,9 @@ MACRO(NL_SETUP_BUILD)
 
         IF(TARGETS_COUNT EQUAL 1)
           IF(TARGET_ARM)
+            IF(TARGET_AARCH64)
+              ADD_PLATFORM_FLAGS("-arch aarch64 -DHAVE_AARCH64")
+            ENDIF()
             IF(TARGET_ARMV7S)
               ADD_PLATFORM_FLAGS("-arch armv7s -DHAVE_ARMV7S")
             ENDIF()
@@ -808,6 +1059,10 @@ MACRO(NL_SETUP_BUILD)
         ELSEIF(TARGETS_COUNT EQUAL 0)
           # Not using CMAKE_OSX_ARCHITECTURES, HAVE_XXX already defined before
           IF(TARGET_ARM)
+            IF(TARGET_AARCH64)
+              ADD_PLATFORM_FLAGS("-arch aarch64")
+            ENDIF()
+
             IF(TARGET_ARMV7S)
               ADD_PLATFORM_FLAGS("-arch armv7s")
             ENDIF()
@@ -837,6 +1092,10 @@ MACRO(NL_SETUP_BUILD)
             ADD_PLATFORM_FLAGS("-arch mips")
           ENDIF()
         ELSE()
+          IF(TARGET_AARCH64)
+            ADD_PLATFORM_FLAGS("-Xarch_aarch64 -mthumb -Xarch_aarch64 -DHAVE_ARM -Xarch_aarch64 -DHAVE_AARCH64")
+          ENDIF()
+
           IF(TARGET_ARMV6)
             ADD_PLATFORM_FLAGS("-Xarch_armv6 -mthumb -Xarch_armv6 -DHAVE_ARM -Xarch_armv6 -DHAVE_ARMV6")
           ENDIF()
@@ -920,10 +1179,12 @@ MACRO(NL_SETUP_BUILD)
             ADD_PLATFORM_LINKFLAGS("-Wl,-macosx_version_min,${CMAKE_OSX_DEPLOYMENT_TARGET}")
           ENDIF()
         ENDIF()
-
-        # use libc++ under OX X to be able to use new C++ features (and else it'll use GCC 4.2.1 STL)
-        # minimum target is now OS X 10.7
-        SET(PLATFORM_CXXFLAGS "${PLATFORM_CXXFLAGS} -stdlib=libc++")
+        
+        IF(CLANG)
+          # use libc++ under OX X to be able to use new C++ features (and else it'll use GCC 4.2.1 STL)
+          # minimum target is now OS X 10.7
+          SET(PLATFORM_CXXFLAGS "${PLATFORM_CXXFLAGS} -stdlib=libc++")
+        ENDIF()
 
         ADD_PLATFORM_LINKFLAGS("-Wl,-headerpad_max_install_names")
 
@@ -942,14 +1203,23 @@ MACRO(NL_SETUP_BUILD)
     ENDIF()
 
     # use c++0x standard to use std::unique_ptr and std::shared_ptr
-    IF(CMAKE_CXX11_EXTENSION_COMPILE_OPTION)
-      SET(PLATFORM_CXXFLAGS "${PLATFORM_CXXFLAGS} ${CMAKE_CXX11_EXTENSION_COMPILE_OPTION}")
+    IF(NOT NL_CPP_STANDARD_SET)
+      IF(CMAKE_CXX11_EXTENSION_COMPILE_OPTION)
+        SET(PLATFORM_CXXFLAGS "${PLATFORM_CXXFLAGS} ${CMAKE_CXX11_EXTENSION_COMPILE_OPTION}")
+      ENDIF()
     ENDIF()
 
     ADD_PLATFORM_FLAGS("-D_REENTRANT")
 
+    # 64-bit off_t on 32-bit systems, for fseeko and ftello (nlfseek64 and nlftell64)
+    IF(NOT WIN32)
+      ADD_PLATFORM_FLAGS("-D_FILE_OFFSET_BITS=64")
+    ENDIF()
+
     # hardening
-    ADD_PLATFORM_FLAGS("-D_FORTIFY_SOURCE=2")
+    IF(NOT EMSCRIPTEN)
+      ADD_PLATFORM_FLAGS("-D_FORTIFY_SOURCE=2")
+    ENDIF()
 
     IF(NOT WITH_LOW_MEMORY)
       ADD_PLATFORM_FLAGS("-pipe")
@@ -1021,17 +1291,21 @@ MACRO(NL_SETUP_BUILD)
     ENDIF()
 
     # hardening
-    ADD_PLATFORM_FLAGS("-fstack-protector --param=ssp-buffer-size=4")
+    IF(NOT EMSCRIPTEN)
+      ADD_PLATFORM_FLAGS("-fstack-protector --param=ssp-buffer-size=4")
 
-    # If -fstack-protector or -fstack-protector-all enabled, enable too new warnings and fix possible link problems
-    IF(WITH_WARNINGS)
-      ADD_PLATFORM_FLAGS("-Wstack-protector")
+      # If -fstack-protector or -fstack-protector-all enabled, enable too new warnings and fix possible link problems
+      IF(WITH_WARNINGS)
+        ADD_PLATFORM_FLAGS("-Wstack-protector")
+      ENDIF()
     ENDIF()
 
     # Fix undefined reference to `__stack_chk_fail' error
-    ADD_PLATFORM_LINKFLAGS("-lc")
+    IF(NOT MINGW)
+      ADD_PLATFORM_LINKFLAGS("-lc")
+    ENDIF()
 
-    IF(NOT APPLE)
+    IF(NOT APPLE AND NOT EMSCRIPTEN)
       ADD_PLATFORM_LINKFLAGS("-Wl,--no-undefined -Wl,--as-needed")
 
       IF(WITH_STATIC_RUNTIMES)
@@ -1039,7 +1313,7 @@ MACRO(NL_SETUP_BUILD)
       ENDIF()
     ENDIF()
 
-    IF(NOT APPLE)
+    IF(NOT APPLE AND NOT MINGW AND NOT EMSCRIPTEN)
       # hardening
       ADD_PLATFORM_LINKFLAGS("-Wl,-Bsymbolic-functions -Wl,-z,relro -Wl,-z,now")
     ENDIF()
@@ -1050,7 +1324,9 @@ MACRO(NL_SETUP_BUILD)
       IF(APPLE)
         SET(NL_RELEASE_LINKFLAGS "-Wl,-dead_strip ${NL_RELEASE_LINKFLAGS}")
       ELSE()
-        SET(NL_RELEASE_LINKFLAGS "-Wl,-s ${NL_RELEASE_LINKFLAGS}")
+        IF(NOT EMSCRIPTEN)
+          SET(NL_RELEASE_LINKFLAGS "-Wl,-s ${NL_RELEASE_LINKFLAGS}")
+        ENDIF()
       ENDIF()
     ENDIF()
 
@@ -1060,8 +1336,21 @@ MACRO(NL_SETUP_BUILD)
 ENDMACRO()
 
 MACRO(NL_SETUP_BUILD_FLAGS)
-  SET(CMAKE_C_FLAGS ${PLATFORM_CFLAGS} CACHE STRING "" FORCE)
-  SET(CMAKE_CXX_FLAGS ${PLATFORM_CXXFLAGS} CACHE STRING "" FORCE)
+  # CMAKE_C(XX)_FLAGS is a cache entry this macro itself force-writes: appending to it
+  # directly makes every reconfigure fold another copy of PLATFORM_CFLAGS into the cache.
+  # Remember the pristine base once and always compose from that instead.
+  IF(NOT DEFINED NL_BASE_C_FLAGS)
+    SET(NL_BASE_C_FLAGS "${CMAKE_C_FLAGS}" CACHE INTERNAL "CMAKE_C_FLAGS before PLATFORM_CFLAGS")
+    SET(NL_BASE_CXX_FLAGS "${CMAKE_CXX_FLAGS}" CACHE INTERNAL "CMAKE_CXX_FLAGS before PLATFORM_CXXFLAGS")
+  ENDIF()
+  # Set the normal variables as well as the cache entries: earlier STRING(REPLACE) edits
+  # leave a normal CMAKE_C(XX)_FLAGS shadowing the cache, and whether SET(... CACHE FORCE)
+  # removes that shadow is CMP0126-dependent (CMake 3.30+ keeps it, and the stale shadow —
+  # base flags without any platform flags — then silently wins in every directory).
+  SET(CMAKE_C_FLAGS "${NL_BASE_C_FLAGS} ${PLATFORM_CFLAGS}")
+  SET(CMAKE_CXX_FLAGS "${NL_BASE_CXX_FLAGS} ${PLATFORM_CXXFLAGS}")
+  SET(CMAKE_C_FLAGS "${CMAKE_C_FLAGS}" CACHE STRING "" FORCE)
+  SET(CMAKE_CXX_FLAGS "${CMAKE_CXX_FLAGS}" CACHE STRING "" FORCE)
   SET(CMAKE_EXE_LINKER_FLAGS ${PLATFORM_LINKFLAGS} CACHE STRING "" FORCE)
   SET(CMAKE_MODULE_LINKER_FLAGS ${PLATFORM_LINKFLAGS} CACHE STRING "" FORCE)
   SET(CMAKE_SHARED_LINKER_FLAGS ${PLATFORM_LINKFLAGS} CACHE STRING "" FORCE)
@@ -1097,7 +1386,15 @@ ENDMACRO(NL_MAKE_ABSOLUTE_PREFIX)
 MACRO(NL_SETUP_PREFIX_PATHS)
   IF(TARGET_X64 AND WIN32)
     SET(LIB_SUFFIX "64")
+  ELSEIF(WIN32)
+    SET(LIB_SUFFIX "")
   ELSE()
+    # libraries go to the library directory of the platform (lib, lib64, lib/<multiarch>), as the NeL
+    # package configuration does; a packager's -DLIB_SUFFIX=64 names it when CMAKE_INSTALL_LIBDIR is not given
+    IF(LIB_SUFFIX AND NOT DEFINED CMAKE_INSTALL_LIBDIR)
+      SET(CMAKE_INSTALL_LIBDIR "lib${LIB_SUFFIX}" CACHE PATH "Object code libraries (LIBDIR)")
+    ENDIF()
+    INCLUDE(GNUInstallDirs)
     SET(LIB_SUFFIX "")
   ENDIF()
 
@@ -1145,8 +1442,10 @@ MACRO(NL_SETUP_PREFIX_PATHS)
   IF(NOT NL_LIB_PREFIX)
     IF(LIBRARY_ARCHITECTURE)
       SET(NL_LIB_PREFIX "lib/${LIBRARY_ARCHITECTURE}" CACHE PATH "Installation path for libraries.")
-    ELSE()
+    ELSEIF(WIN32)
       SET(NL_LIB_PREFIX "lib${LIB_SUFFIX}" CACHE PATH "Installation path for libraries.")
+    ELSE()
+      SET(NL_LIB_PREFIX "${CMAKE_INSTALL_LIBDIR}" CACHE PATH "Installation path for libraries.")
     ENDIF()
   ENDIF()
   NL_MAKE_ABSOLUTE_PREFIX(NL_LIB_PREFIX NL_LIB_ABSOLUTE_PREFIX)
@@ -1160,7 +1459,7 @@ MACRO(NL_SETUP_PREFIX_PATHS)
         IF(WIN32)
           SET(NL_DRIVER_PREFIX "bin${LIB_SUFFIX}" CACHE PATH "Installation path for drivers.")
         ELSE()
-          SET(NL_DRIVER_PREFIX "lib${LIB_SUFFIX}/nel" CACHE PATH "Installation path for drivers.")
+          SET(NL_DRIVER_PREFIX "${CMAKE_INSTALL_LIBDIR}/nel" CACHE PATH "Installation path for drivers.")
         ENDIF()
       ENDIF()
     ELSE()
@@ -1215,8 +1514,10 @@ MACRO(RYZOM_SETUP_PREFIX_PATHS)
   IF(NOT RYZOM_LIB_PREFIX)
     IF(LIBRARY_ARCHITECTURE)
       SET(RYZOM_LIB_PREFIX "lib/${LIBRARY_ARCHITECTURE}" CACHE PATH "Installation path for libraries.")
-    ELSE()
+    ELSEIF(WIN32)
       SET(RYZOM_LIB_PREFIX "lib${LIB_SUFFIX}" CACHE PATH "Installation path for libraries.")
+    ELSE()
+      SET(RYZOM_LIB_PREFIX "${CMAKE_INSTALL_LIBDIR}" CACHE PATH "Installation path for libraries.")
     ENDIF()
   ENDIF()
   NL_MAKE_ABSOLUTE_PREFIX(RYZOM_LIB_PREFIX RYZOM_LIB_ABSOLUTE_PREFIX)
@@ -1239,7 +1540,13 @@ MACRO(SETUP_EXTERNAL)
   ENDIF()
 
   IF(WIN32)
-    IF (HUNTER_ENABLED)
+    IF (HUNTER_ENABLED OR NOT WITH_EXTERNAL)
+      # Legacy unified externals tree (single include/+lib/ layout). Current builds pass
+      # per-library roots via CMAKE_PREFIX_PATH with WITH_EXTERNAL=OFF; don't hard-require
+      # the legacy package then. Note the probe matches ANY dir with include/zlib.h — with
+      # a populated prefix path it self-matches the zlib entry (benign), but with an empty
+      # one it can reach the hardcoded /usr fallback and poison every later find with host
+      # headers, so keep it QUIET rather than letting it fail or match loudly.
       FIND_PACKAGE(External QUIET)
     ELSE()
       FIND_PACKAGE(External REQUIRED)
@@ -1274,7 +1581,9 @@ MACRO(SETUP_EXTERNAL)
     SET(CMAKE_USE_PTHREADS_INIT 1)
     SET(Threads_FOUND TRUE)
   ELSE()
-    SET(THREADS_HAVE_PTHREAD_ARG ON)
+    IF(NOT MSVC)
+      SET(THREADS_HAVE_PTHREAD_ARG ON)
+    ENDIF()
     FIND_PACKAGE(Threads)
     # TODO: replace all -l<lib> by absolute path to <lib> in CMAKE_THREAD_LIBS_INIT
   ENDIF()

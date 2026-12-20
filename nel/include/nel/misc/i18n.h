@@ -44,7 +44,7 @@ namespace NLMISC {
 	// load the language French
 	CI18N::load ("fr");
 	// display "Salut" that is the "hi" string in the selected language (French).
-	nlinfo (CI18N::get("Hi").c_str ());
+	nlinfo ("%s", CI18N::get("Hi").c_str ());
 	// display "rms est un master", the French version of the string
 	nlinfo ("rms"+CI18N::get("Master").c_str ());
  *\endcode
@@ -182,6 +182,7 @@ public:
 	 */
 	static void writeTextFile(const std::string filename, const ucstring &content, bool utf8 = true);
 
+	/// Write a text as a marked string. This is the inverse of parseMarkedString(), which reads the same text back.
 	static ucstring makeMarkedString(ucchar openMark, ucchar closeMark, const ucstring &text);
 
 	//@{
@@ -192,11 +193,11 @@ public:
 	 *	This is useful if you want to keep the comments.
 	 *	NB : comments are appended to the comments string.
 	 */
-	static void		skipWhiteSpace		(ucstring::const_iterator &it, ucstring::const_iterator &last, ucstring *storeComments = NULL, bool newLineAsWhiteSpace = true);
+	static void		skipWhiteSpace		(ucstring::const_iterator &it, ucstring::const_iterator &last, ucstring *storeComments = nullptr, bool newLineAsWhiteSpace = true);
 	/// Parse a label
 	static bool		parseLabel			(ucstring::const_iterator &it, ucstring::const_iterator &last, std::string &label);
 	/// Parse a marked string. NB : usually, we use [ and ] as string delimiters in translation files.
-	static bool		parseMarkedString	(ucchar openMark, ucchar closeMark, ucstring::const_iterator &it, ucstring::const_iterator &last, ucstring &result, uint32 *lineCounter = NULL, bool allowNewline = true);
+	static bool		parseMarkedString	(ucchar openMark, ucchar closeMark, ucstring::const_iterator &it, ucstring::const_iterator &last, ucstring &result, uint32 *lineCounter = nullptr, bool allowNewline = true);
 	/** Try to read a given token at current position.
 	 *	The function will first skip any white space then try to read the token
 	 *	If found, the function return true and 'it' is advanced after the matched token,

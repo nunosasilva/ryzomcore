@@ -31,6 +31,9 @@
 #include <queue>
 #endif
 
+#if !(defined(NL_COMP_VC) && NL_COMP_VC_VERSION < 100)
+#include <functional>
+#endif
 #include <vector>
 
 
@@ -43,7 +46,11 @@ class CCallbackNetBase;
  * msgin contains parameters of the message
  * from is the SockId of the connection, for a client, from is always the same value
  */
-typedef void (*TMsgCallback) (CMessage &msgin, TSockId from, CCallbackNetBase &netbase);
+#if defined(NL_COMP_VC) && NL_COMP_VC_VERSION < 100
+typedef NLMISC::CCallback<void, CMessage &, TSockId, CCallbackNetBase &> TMsgCallback;
+#else
+typedef std::function<void(CMessage &msgin, TSockId from, CCallbackNetBase &netbase)> TMsgCallback;
+#endif
 
 
 /// Callback items. See CMsgSocket::update() for an explanation on how the callbacks are called.
@@ -99,7 +106,7 @@ public:
 	 * will the number of bytes that still remain in the sending queue after the
 	 * non-blocking flush attempt.
 	 */
-	virtual bool	flush (TSockId hostid = InvalidSockId, uint *nbBytesRemaining=NULL) = 0;
+	virtual bool	flush (TSockId hostid = InvalidSockId, uint *nbBytesRemaining = nullptr) = 0;
 
 	/**	Appends callback array with the specified array. You can add callback only *after* adding the server or the client.
 	 * \param arraysize is the number of callback items.

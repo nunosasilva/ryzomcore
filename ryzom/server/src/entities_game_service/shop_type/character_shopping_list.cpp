@@ -2,7 +2,7 @@
 // Copyright (C) 2010  Winch Gate Property Limited
 //
 // This source file has been modified by the following contributors:
-// Copyright (C) 2019-2020  Jan BOON (Kaetemi) <jan.boon@kaetemi.be>
+// Copyright (C) 2019-2023  Jan BOON (Kaetemi) <jan.boon@kaetemi.be>
 //
 // This program is free software: you can redistribute it and/or modify
 // it under the terms of the GNU Affero General Public License as
@@ -48,15 +48,15 @@ NL_INSTANCE_COUNTER_IMPL(CCharacterShoppingList);
 
 //-----------------------------------------------------------------------------
 CCharacterShoppingList::CCharacterShoppingList( CSmartPtr<CMerchant>& merchant, CCharacter& character, float fameFactor )
-{
-	_CurrentMerchant = merchant;
+{ 
+	_CurrentMerchant = merchant; 
 	_Character = & character;
 /*	if( _CurrentMerchant )
 	{
 		_CurrentMerchant->addCharacterShowingTradeList( *this );
 	}
 */	_FameFactor = fameFactor;
-}
+} 
 
 //-----------------------------------------------------------------------------
 CCharacterShoppingList::~CCharacterShoppingList()
@@ -68,7 +68,10 @@ CCharacterShoppingList::~CCharacterShoppingList()
 }
 
 //-----------------------------------------------------------------------------
-struct TTradeItemCmp : public std::binary_function< TItemTradePtr, TItemTradePtr, bool>
+struct TTradeItemCmp 
+#ifndef NL_CPP17
+	: public std::binary_function< TItemTradePtr, TItemTradePtr, bool>
+#endif
 {
 	// operator < in fact
 	bool operator () (const TItemTradePtr &lItemPtr, const TItemTradePtr &rItemPtr) const
@@ -84,7 +87,7 @@ struct TTradeItemCmp : public std::binary_function< TItemTradePtr, TItemTradePtr
 };
 
 //-----------------------------------------------------------------------------
-void CCharacterShoppingList::mountShoppingList( CONTINENT::TContinent continent )
+void CCharacterShoppingList::mountShoppingList(CONTINENT::TContinent continent, bool reportRestrictions)
 {
 	set< TItemTradePtr > setOfPlayerItem;
 	set< TItemTradePtr, TTradeItemCmp> setOfNpcItem;
@@ -97,7 +100,7 @@ void CCharacterShoppingList::mountShoppingList( CONTINENT::TContinent continent 
 		typedef std::vector< TItemTradePtr > TTradeList;
 
 		const vector< const IShopUnit * >& merchantTradeList = _CurrentMerchant->getMerchantTradeList();
-
+		
 		for( uint32 shopIdx = 0; shopIdx < merchantTradeList.size(); ++shopIdx )
 		{
 			const IShopUnit * shop = merchantTradeList [ shopIdx ];
@@ -170,7 +173,7 @@ void CCharacterShoppingList::mountShoppingList( CONTINENT::TContinent continent 
 				}
 			}
 		}
-		if( altarRestrictionReport)
+		if (altarRestrictionReport && reportRestrictions)
 			CCharacter::sendDynamicSystemMessage(_Character->getEntityRowId(), "ALTAR_RESTRICTION");
 	}
 
@@ -269,17 +272,18 @@ bool CCharacterShoppingList::passThruFilter(TItemTradePtr itemTrade, bool dynnam
 			}
 		}
 
-		if( form->Family != ITEMFAMILY::PET_ANIMAL_TICKET &&
-			form->Family != ITEMFAMILY::HARVEST_TOOL &&
-			form->Family != ITEMFAMILY::FOOD &&
-			form->Family != ITEMFAMILY::HARVEST_TOOL &&
-			form->Family != ITEMFAMILY::CRAFTING_TOOL &&
-			form->Family != ITEMFAMILY::COSMETIC &&
-			form->Family != ITEMFAMILY::TELEPORT &&
-			form->Family != ITEMFAMILY::SERVICE &&
-			form->Family != ITEMFAMILY::GENERIC_ITEM &&
-			form->Family != ITEMFAMILY::CONSUMABLE
-			)
+		// the families that have no energy class (no craft stats) pass the class filter
+		const bool classFiltered = form->Family != ITEMFAMILY::PET_ANIMAL_TICKET
+		    && form->Family != ITEMFAMILY::FOOD
+		    && form->Family != ITEMFAMILY::HARVEST_TOOL
+		    && form->Family != ITEMFAMILY::CRAFTING_TOOL
+		    && form->Family != ITEMFAMILY::COSMETIC
+		    && form->Family != ITEMFAMILY::TELEPORT
+		    && form->Family != ITEMFAMILY::SERVICE
+		    && form->Family != ITEMFAMILY::GENERIC_ITEM
+		    && form->Family != ITEMFAMILY::CONSUMABLE;
+
+		if (classFiltered)
 		{
 			if( _Character->getMinClassItemFilter() != RM_CLASS_TYPE::Unknown && itemEnergy != ~0u )
 			{
@@ -330,7 +334,13 @@ bool CCharacterShoppingList::passThruFilter(TItemTradePtr itemTrade, bool dynnam
 					break;
 				}
 			}
+		}
 
+		// The level filter applies to the families with a class and to the tools, which a merchant lists once
+		// per level. The other families keep passing it (haircuts, tattoos, mount tickets, food and stable
+		// services are listed at a single level).
+		if (classFiltered || form->Family == ITEMFAMILY::HARVEST_TOOL || form->Family == ITEMFAMILY::CRAFTING_TOOL)
+		{
 			if( _Character->getMinQualityFilter() > itemTrade->getLevel() )
 				return false;
 			if( _Character->getMaxQualityFilter() < itemTrade->getLevel() )
@@ -346,7 +356,7 @@ bool CCharacterShoppingList::passThruFilter(TItemTradePtr itemTrade, bool dynnam
 				return false;
 		}
 	}
-
+	
 	return true;
 }
 
@@ -366,7 +376,7 @@ bool CCharacterShoppingList::checkAltarRestriction()
 
 		}
 	}
-
+	
 	uint32 altarFameRestriction = _CurrentMerchant->getAltarFameRestriction();
 	if( altarFameRestriction != CStaticFames::INVALID_FACTION_INDEX )
 	{
@@ -379,6 +389,10 @@ bool CCharacterShoppingList::checkAltarRestriction()
 //-----------------------------------------------------------------------------
 uint32 CCharacterShoppingList::getSellPrice( const TItemTradePtr itemTrade, bool dynnamicShop )
 {
+	// the price a player resells an item for is kept to the dapper: through a float, one above 2^24 was rounded
+	if( dynnamicShop )
+		return (uint32)itemTrade->getPriceInfo().getAmount();
+
 	float priceFactor = 1.0f;
 	if( _CurrentMerchant != 0 && dynnamicShop == false )
 	{
@@ -411,7 +425,7 @@ uint32 CCharacterShoppingList::getSellPrice( const TItemTradePtr itemTrade, bool
 				break;
 			}
 		}
-	}
+	}	
 	return (uint32) (itemTrade->getPriceInfo().getAmount() * priceFactor);
 }
 
@@ -421,7 +435,7 @@ void CCharacterShoppingList::initPageToUpdate( uint32 nbSlotPerPage )
 	_NbSlotPerPage = nbSlotPerPage;
 
 	const uint nbPages = (uint)(_CurrentTradeListNpc.size() + _CurrentTradeListPlayer.size() + _CurrentTradeListYours.size() + nbSlotPerPage-1) / nbSlotPerPage ;
-
+	
 	// Yoyo: to avoid "my YOURS list is refreshing too late"
 	/*for (uint i = 0 ; i < nbPages ; ++i)
 		_TradePagesToUpdate.push_back(i);*/
@@ -521,7 +535,7 @@ void CCharacterShoppingList::fillTradePage( uint16 session )
 		{
 			trade = &_CurrentTradeListYours[ i - _CurrentTradeListNpc.size() - _CurrentTradeListPlayer.size() ];
 		}
-
+		
 		BOTCHATTYPE::TBotChatSellerType sellerType = BOTCHATTYPE::NPC;
 
 		if( trade->ShopUnit == 0 )
@@ -541,11 +555,11 @@ void CCharacterShoppingList::fillTradePage( uint16 session )
 			{
 				if( trade->Retirable )
 				{
-					sellerType = BOTCHATTYPE::ResaleAndUserRetirable;
+					sellerType = BOTCHATTYPE::ResaleAndUserRetirable;				
 				}
 				else
 				{
-					sellerType = BOTCHATTYPE::ResaleAndUser;
+					sellerType = BOTCHATTYPE::ResaleAndUser;				
 				}
 			}
 			else
@@ -588,7 +602,7 @@ void CCharacterShoppingList::fillTradePage( uint16 session )
 		tradeElem.setPRICE_RETIRE(_Character->_PropertyDatabase, trade->ItemTrade->getRetirePrice());
 //		_Character->_PropertyDatabase.setProp( NLMISC::toString("TRADING:%u:RESALE_TIME_LEFT",index  ), (uint32)( trade->ItemTrade->getGameCycleLeft() * CTickEventHandler::getGameTimeStep() / 3600 ) );
 		tradeElem.setRESALE_TIME_LEFT(_Character->_PropertyDatabase, uint16( trade->ItemTrade->getGameCycleLeft() * CTickEventHandler::getGameTimeStep() / 3600 ));
-
+		
 //		_Character->_PropertyDatabase.setProp( NLMISC::toString("TRADING:%u:SLOT_TYPE",index  ), 0 );
 		tradeElem.setSLOT_TYPE(_Character->_PropertyDatabase, 0);
 //		_Character->_PropertyDatabase.setProp( NLMISC::toString("TRADING:%u:INFO_VERSION",index  ), 0 );
@@ -597,7 +611,7 @@ void CCharacterShoppingList::fillTradePage( uint16 session )
 //		_Character->_PropertyDatabase.setPropString( NLMISC::toString("TRADING:%u:VENDOR_NAMEID", index), vendorName );
 		tradeElem.setVENDOR_NAMEID(_Character->_PropertyDatabase, vendorName);
 
-		if( trade->ItemTrade->getItemPtr() != 0 )
+		if( trade->ItemTrade->getItemPtr() != 0 ) 
 		{
 			const INVENTORIES::TItemId &itemId = trade->ItemTrade->getItemPtr()->getItemId();
 			trade->ItemTrade->getItemPtr()->recommended( trade->ItemTrade->getLevel() );
@@ -700,7 +714,7 @@ void CCharacterShoppingList::buyItem( uint16 itemNumber, uint32 quantity )
 		nlwarning("<CCharacterShoppingList::buyItem> itemNumber not exist...");
 		return;
 	}
-
+	
 	TShopStruct * shop;
 	if( itemNumber < _CurrentTradeListNpc.size() )
 	{
@@ -738,8 +752,8 @@ void CCharacterShoppingList::buyItem( uint16 itemNumber, uint32 quantity )
 				dapperPrice = getSellPrice( shop->ItemTrade, shop->ShopUnit->getShopUnitType() == IShopUnit::DynamicShop );
 			}
 
-			// check if character have enough money
-			if( ( dapperPrice * quantity ) > _Character->getMoney() )
+			// check if character have enough money (in 64 bits: the quantity comes from the client and a 32-bit product wraps)
+			if( (uint64)dapperPrice * quantity > _Character->getMoney() )
 			{
 				// return player information 'not enough money'
 				_Character->sendDynamicSystemMessage( _Character->getId(), "OPS_NOT_ENOUGHT_SEED" );
@@ -755,11 +769,11 @@ void CCharacterShoppingList::buyItem( uint16 itemNumber, uint32 quantity )
 			{
 				if( shop->ShopUnit == 0 )
 				{
-					nlwarning("<CCharacterShoppingList::buyItem> ShopUnit ptr is NULL for a faction points item");
+					nlwarning("<CCharacterShoppingList::buyItem> %s: no shop unit for faction item %u", _Character->getId().toString().c_str(), itemNumber);
 					return;
 				}
 				factionPrice = getSellPrice( shop->ItemTrade, shop->ShopUnit->getShopUnitType() == IShopUnit::DynamicShop );
-				if (_Character->getFactionPoint(clan) < (factionPrice*quantity))
+				if ((uint64)_Character->getFactionPoint(clan) < (uint64)factionPrice * quantity)
 				{
 					// return player information 'not enough faction point'
 					_Character->sendDynamicSystemMessage( _Character->getId(), "OPS_NOT_ENOUGHT_FACTION_POINTS" );
@@ -791,7 +805,7 @@ void CCharacterShoppingList::buyItem( uint16 itemNumber, uint32 quantity )
 			sint16 slot = -1;
 			item = GameItemManager.createItem( sheet, level, true, true );
 		}
-		else
+		else 
 		{
 			item = shop->ItemTrade->getItemPtr()->getItemCopy();
 			nlassert( item != 0 );
@@ -882,7 +896,7 @@ void CCharacterShoppingList::buyItem( uint16 itemNumber, uint32 quantity )
 	{
 	case RYMSG::TTradeCurrency::tc_dappers:
 		// Spend dappers
-		_Character->spendMoney( dapperPrice * stackSize );
+		_Character->spendMoney( (uint64)dapperPrice * stackSize );
 
 		break;
 	case RYMSG::TTradeCurrency::tc_faction_points:
@@ -1016,7 +1030,7 @@ void CCharacterShoppingList::destroyItem( uint16 itemNumber, uint32 quantity )
 		nlwarning("<CCharacterShoppingList::buyItem> itemNumber not exist...");
 		return;
 	}
-
+	
 	TShopStruct * shop;
 	if( itemNumber < _CurrentTradeListNpc.size() )
 	{
@@ -1031,7 +1045,7 @@ void CCharacterShoppingList::destroyItem( uint16 itemNumber, uint32 quantity )
 	{
 		shop = &_CurrentTradeListYours[ itemNumber - _CurrentTradeListNpc.size() - _CurrentTradeListPlayer.size() ];
 	}
-
+	
 	if( shop->ItemTrade->getOwner() != _Character->getId() )
 	{
 		nlwarning("Client ask destroy item, but gived index are not a same owner item");
@@ -1043,9 +1057,9 @@ void CCharacterShoppingList::destroyItem( uint16 itemNumber, uint32 quantity )
 		_Character->sendDynamicSystemMessage( _Character->getId() ,"ITEM_NOT_AVAILABLE" );
 		return;
 	}
-
+	
 	uint32 destroyQuantity = 0;
-
+	
 	static CSheetId sheetId("stack.sitem");
 
 	for( uint i = 0; i < quantity; ++i )

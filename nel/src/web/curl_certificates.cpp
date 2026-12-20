@@ -150,16 +150,25 @@ namespace NLWEB
 			// NULL certificate
 			if (!cert) return "";
 
+#if OPENSSL_VERSION_NUMBER >= 0x10100000L
+			const X509_NAME *subject = X509_get_subject_name(cert);
+#else
 			X509_NAME *subject = X509_get_subject_name(cert);
+#endif
 
 			std::string name;
-			unsigned char *tmp = NULL;
+			unsigned char *tmp = nullptr;
 
 			// construct a multiline string with name
 			for (int j = 0, jlen = X509_NAME_entry_count(subject); j < jlen; ++j)
 			{
+#if OPENSSL_VERSION_NUMBER >= 0x10100000L
+				const X509_NAME_ENTRY *e = X509_NAME_get_entry(subject, j);
+				const ASN1_STRING *d = X509_NAME_ENTRY_get_data(e);
+#else
 				X509_NAME_ENTRY *e = X509_NAME_get_entry(subject, j);
 				ASN1_STRING *d = X509_NAME_ENTRY_get_data(e);
+#endif
 
 				if (ASN1_STRING_to_UTF8(&tmp, d) > 0)
 				{
@@ -224,7 +233,7 @@ namespace NLWEB
 			{
 				// use it to read the PEM formatted certificate from memory into an X509
 				// structure that SSL can use
-				STACK_OF(X509_INFO) *info = PEM_X509_INFO_read_bio(bio, NULL, NULL, NULL);
+				STACK_OF(X509_INFO) *info = PEM_X509_INFO_read_bio(bio, nullptr, nullptr, nullptr);
 
 				if (info)
 				{

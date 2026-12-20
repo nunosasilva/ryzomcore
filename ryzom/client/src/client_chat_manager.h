@@ -146,7 +146,8 @@ public:
 		/**
 		 *	display a player tell message
 		 */
-		virtual void	displayTell(/*TDataSetIndex senderIndex, */const std::string &ucstr, const std::string &senderName) =0;
+		// ucstr is the sentence shown, rawMessage what the sender wrote
+		virtual void	displayTell(/*TDataSetIndex senderIndex, */const std::string &ucstr, const std::string &senderName, const std::string &rawMessage) =0;
 		virtual void	displayTellMessage(const std::string &prefix, const CChatMessage &message, const std::string &senderName, bool ownTell) =0;
 		/**
 		 *	Clear a channel.

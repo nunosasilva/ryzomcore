@@ -114,6 +114,14 @@ public:
 	void		setCoarseMeshDist(float dist);
 	// If the model has a coarse mesh, it returns its distance if it has been set, or -1 if default is used (or if no coarse mesh present)
 	float		getCoarseMeshDist() const;
+	// If the model has several LODs (a multi LOD mesh), the slot it draws whatever the load balancing gives it: that slot alone, without a blend.
+	// A slot beyond the last is the last. Set to -1 to let the load balancing choose (the default). No-op for another model.
+	void setForcedLod(sint slot);
+	// The slot set by setForcedLod, or -1 (also for a model that is no multi LOD mesh)
+	sint getForcedLod() const;
+	// If the model has a coarse mesh, draw it as a mesh with the materials of the instance in place of the coarse mesh manager (default false)
+	void setCoarseMeshAsMesh(bool asMesh);
+	bool getCoarseMeshAsMesh() const;
 
 
 	/// \name Async Texture Loading
@@ -201,14 +209,18 @@ public:
 	/// Proxy interface
 
 	/// Constructors
-	UInstance() { _Object = NULL; };
+	UInstance() { _Object = nullptr; };
+#ifdef NL_NO_NULLPTR_TYPE
+	/// Init from the emulated nullptr (the implicit two-step conversion chain needs C++11's real nullptr).
+	UInstance(::CNullPtrT) { _Object = NULL; }
+#endif
 	UInstance(class CTransformShape *object) { _Object = (ITransformable*)object; };
 	/// Attach an object to this proxy
 	void			attach(class CTransformShape *object) { _Object = (ITransformable*)object; }
 	/// Detach the object
-	void			detach() { _Object = NULL; }
+	void			detach() { _Object = nullptr; }
 	/// Return true if the proxy is empty() (not attached)
-	bool			empty() const {return _Object==NULL;}
+	bool			empty() const {return _Object == nullptr; }
 	/// For advanced usage, get the internal object ptr
 	class CTransformShape	*getObjectPtr() const {return (CTransformShape*)_Object;}
 };

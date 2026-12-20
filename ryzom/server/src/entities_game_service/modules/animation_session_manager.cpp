@@ -67,11 +67,11 @@ public:
 	///////////////////////////////////////////////////////////////////////////
 	// implementation if IModuleTrackerCb
 	///////////////////////////////////////////////////////////////////////////
-	virtual void onTrackedModuleUp(IModuleProxy *moduleProxy)
+	virtual void onTrackedModuleUp(IModuleProxy *moduleProxy) NL_OVERRIDE
 	{
 		// nothing
 	}
-	virtual void onTrackedModuleDown(IModuleProxy *moduleProxy)
+	virtual void onTrackedModuleDown(IModuleProxy *moduleProxy) NL_OVERRIDE
 	{
 		// as we attached only to the server animation module tracker callbacks,
 		// we can remove all session data we stored here
@@ -82,7 +82,7 @@ public:
 	// implementation if IAnimSessionMgr
 	///////////////////////////////////////////////////////////////////////////
 	/// An animation session is started, init the necessary storage for it.
-	void animSessionStarted(uint32 sessionId, const R2::TRunningScenarioInfo &scenarioInfo)
+	void animSessionStarted(uint32 sessionId, const R2::TRunningScenarioInfo &scenarioInfo) NL_OVERRIDE
 	{
 		nldebug("animSessionStarted : session %u started with scenario '%s', desc '%s', md5 '%s', owner %u, author '%s'",
 			sessionId,
@@ -91,16 +91,26 @@ public:
 			scenarioInfo.getScenarioKey().toString().c_str(),
 			scenarioInfo.getSessionAnimatorCharId(),
 			scenarioInfo.getScenarioAuthorName().c_str());
+		// The scenario service announces every start of the scenario of a session. A second one (a start after one
+		// that failed, a restart) replaces the scenario info and keeps the participants and the points gained:
+		// the session is counted once, when it ends.
+		TAnimSessionInfos::iterator it(_AnimSessionInfos.find(sessionId));
+		if (it != _AnimSessionInfos.end())
+		{
+			it->second.ScenarioInfo = scenarioInfo;
+			return;
+		}
 		// create a record for this session
-		_AnimSessionInfos[sessionId].ScenarioInfo = scenarioInfo;
-		_AnimSessionInfos[sessionId].Participants.clear();
-		_AnimSessionInfos[sessionId].RRPGained = 0;
+		TAnimSessionInfo &asi = _AnimSessionInfos[sessionId];
+		asi.ScenarioInfo = scenarioInfo;
+		asi.Participants.clear();
+		asi.RRPGained = 0;
 	}
 
 	/** An animation session is ended, report the RRP gained to SU and release 
 	 *	session resources.
 	 */
-	void animSessionEnded(uint32 sessionId, uint32 scenarioScore, NLMISC::TTime timeTaken)
+	void animSessionEnded(uint32 sessionId, uint32 scenarioScore, NLMISC::TTime timeTaken) NL_OVERRIDE
 	{
 		nldebug("animSessionEnded : session %u ended", sessionId);
 
@@ -127,7 +137,7 @@ public:
 	/** A character enter an animation session as player, start accumulating point
 	 *	for it.
 	 */
-	void characterEnterAnimSession(uint32 sessionId, uint32 charId)
+	void characterEnterAnimSession(uint32 sessionId, uint32 charId) NL_OVERRIDE
 	{
 		nldebug("characterEnterAnimSession : character %u enter anim session %u", charId, sessionId);
 		// remember the current session for this char (in order to cumulate points in the right scenario)
@@ -155,12 +165,15 @@ public:
 	 *	for it but keep the gained point for the report (or for later if the
 	 *	character re-enter the session).
 	 */
-	void characterLeaveAnimSession(uint32 sessionId, uint32 charId)
+	void characterLeaveAnimSession(uint32 sessionId, uint32 charId) NL_OVERRIDE
 	{
 		nldebug("characterLeaveAnimSession : character %u leave anim session %u", charId, sessionId);
 		// remove the current session (if already stored with this session)
 		TCharCurrentAnimSession::iterator it(_CharCurrentAnimSession.find(charId));
-		if (it != _CharCurrentAnimSession.end() && it->second == sessionId)
+		if (it == _CharCurrentAnimSession.end())
+			nlwarning("characterLeaveAnimSession : the character %u is currently in no session, not in %u",
+				charId, sessionId);
+		else if (it->second == sessionId)
 			_CharCurrentAnimSession.erase(it);
 		else
 			nlwarning("characterLeaveAnimSession : the character %u is currently in session %u, not %u",
@@ -171,7 +184,7 @@ public:
 
 	/** A character has done something 'active' so update their last activity timestamp
 	 */
-	virtual void flagCharAsActive(uint32 charId,uint32 level)
+	virtual void flagCharAsActive(uint32 charId,uint32 level) NL_OVERRIDE
 	{
 		/// retrieve the session this character belong to
 		TAnimSessionInfo *sessionInfo = getAnimSessionForChar(charId);
@@ -184,7 +197,7 @@ public:
 
 	/** A character has gained some ring points, add them to their curent anim session
 	 */
-	virtual void addRRPForChar(uint32 charId, uint32 nbRingPoints)
+	virtual void addRRPForChar(uint32 charId, uint32 nbRingPoints) NL_OVERRIDE
 	{
 		/// retrieve the session this character belong to
 		TAnimSessionInfo *sessionInfo = getAnimSessionForChar(charId);
@@ -224,7 +237,7 @@ public:
 		return &(it2->second);
 	}
 
-	virtual const TAnimSessionInfo *getAnimSessionForChar(uint32 charId) const
+	virtual const TAnimSessionInfo *getAnimSessionForChar(uint32 charId) const NL_OVERRIDE
 	{
 		return const_cast<CAnimSessionMgr*>(this)->getAnimSessionForChar(charId);
 	}

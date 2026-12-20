@@ -1,6 +1,9 @@
 // Ryzom - MMORPG Framework <http://dev.ryzom.com/projects/ryzom/>
 // Copyright (C) 2010  Winch Gate Property Limited
 //
+// This source file has been modified by the following contributors:
+// Copyright (C) 2021  Jan BOON (Kaetemi) <jan.boon@kaetemi.be>
+//
 // This program is free software: you can redistribute it and/or modify
 // it under the terms of the GNU Affero General Public License as
 // published by the Free Software Foundation, either version 3 of the
@@ -17,6 +20,7 @@
 #include "stdpch.h"
 #include <memory>
 #include "mysql_wrapper.h"
+#include "nel/misc/utf_string_view.h"
 #include <errmsg.h>
 
 using namespace std;
@@ -68,6 +72,126 @@ namespace MSW
 		return buffer;
 	}
 
+	std::string fitToColumn(const std::string &text, uint32 maxChars, CConnection &dbCnx)
+	{
+		// utf8, utf8mb3 and utf8mb4 count characters, the single-byte sets count bytes
+		const std::string charset = dbCnx.getCharacterSetName();
+		const bool countsCharacters = charset.compare(0, 4, "utf8") == 0;
+		const bool bmpOnly = countsCharacters && charset != "utf8mb4";
+
+		std::string result;
+		uint32 nbChars = 0;
+		CUtfStringView view(text);
+		for (CUtfStringView::iterator it(view.begin()), end(view.end()); it != end; ++it)
+		{
+			u32char c = *it;
+			if (bmpOnly && c > 0xFFFF)
+				c = 0xFFFD;
+			std::string::size_type previousSize = result.size();
+			CUtfStringView::append(result, c);
+			++nbChars;
+			if ((countsCharacters ? nbChars : (uint32)result.size()) > maxChars)
+			{
+				result.resize(previousSize);
+				break;
+			}
+		}
+		return result;
+	}
+
+	/// True for a column that holds a credential: the login cookie of the ring users and of the NeL users, or a
+	/// password (the name may be qualified by its table and between backquotes)
+	static bool isCredentialColumn(const std::string &name)
+	{
+		std::string column = toLowerAscii(name);
+		column.erase(std::remove(column.begin(), column.end(), '`'), column.end());
+		column.erase(std::remove(column.begin(), column.end(), ' '), column.end());
+		std::string::size_type dot = column.rfind('.');
+		if (dot != std::string::npos)
+			column = column.substr(dot + 1);
+		return column == "cookie" || column == "password" || column == "securepassword";
+	}
+
+	/// True when the request text ends with "<column> =" (spaces allowed) for a credential column
+	static bool endsWithCredentialColumn(const std::string &text)
+	{
+		std::string::size_type pos = text.size();
+		while (pos > 0 && text[pos - 1] == ' ')
+			--pos;
+		if (pos == 0 || text[pos - 1] != '=')
+			return false;
+		--pos;
+		while (pos > 0 && text[pos - 1] == ' ')
+			--pos;
+		std::string::size_type end = pos;
+		while (pos > 0)
+		{
+			const char c = text[pos - 1];
+			if (!((c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') || c == '_' || c == '`'))
+				break;
+			--pos;
+		}
+		return isCredentialColumn(text.substr(pos, end - pos));
+	}
+
+	/// For an INSERT or a REPLACE whose list of columns names a credential column (as CRingUser::create writes), the
+	/// position after that list, where its values start; std::string::npos for any other request
+	static std::string::size_type credentialValuesPos(const std::string &queryString)
+	{
+		std::string::size_type pos = queryString.find_first_not_of(" \t\r\n");
+		if (pos == std::string::npos)
+			return std::string::npos;
+		if (!startsWithCaseInsensitiveAscii(queryString.c_str() + pos, "insert") && !startsWithCaseInsensitiveAscii(queryString.c_str() + pos, "replace"))
+			return std::string::npos;
+		std::string::size_type open = queryString.find('(', pos);
+		std::string::size_type close = (open != std::string::npos) ? queryString.find(')', open) : std::string::npos;
+		if (close == std::string::npos)
+			return std::string::npos;
+		// (a list of values, not of columns, has quotes)
+		std::string columns = queryString.substr(open + 1, close - open - 1);
+		if (columns.find_first_of("'\"") != std::string::npos)
+			return std::string::npos;
+		std::vector<std::string> names;
+		explode(columns, std::string(","), names, true);
+		for (uint i = 0; i < names.size(); ++i)
+		{
+			if (isCredentialColumn(names[i]))
+				return close + 1;
+		}
+		return std::string::npos;
+	}
+
+	/// The request as the log shows it: from the first value a credential column is set to or compared with
+	/// ("column = 'value'"), and from the values of an INSERT that has a credential column, the rest of the request is
+	/// hidden (CRingUser::update writes the login cookie at every login). Where a quoted value ends depends on the
+	/// escapes of the server (backslashes, or NO_BACKSLASH_ESCAPES); hiding the rest of the request does not.
+	static std::string queryForLog(const std::string &queryString)
+	{
+		std::string::size_type valuesPos = credentialValuesPos(queryString);
+		if (valuesPos != std::string::npos)
+			return queryString.substr(0, valuesPos) + " <values hidden>";
+
+		std::string result;
+		result.reserve(queryString.size());
+		std::string::size_type pos = 0;
+		while (pos < queryString.size())
+		{
+			const char c = queryString[pos];
+			if ((c == '\'' || c == '"') && endsWithCredentialColumn(result))
+			{
+				result += c;
+				result += "<hidden>";
+				break;
+			}
+			else
+			{
+				result += c;
+				++pos;
+			}
+		}
+		return result;
+	}
+
 	void CConnection::addOption(mysql_option option, const char *value)
 	{
 		_Options[option] = value;
@@ -104,6 +228,27 @@ namespace MSW
 			port = 0; // or use default
 		}
 
+		// optional TLS: "ca=<file>" requires TLS and checks the certificate of
+		// the server (signed by that CA, and issued for the host name or address)
+		const TParsedCommandLine *dbCa = dbInfo.getParam("ca");
+		if (dbCa != NULL && !dbCa->ParamValue.empty())
+		{
+#if defined(MARIADB_PACKAGE_VERSION_ID)
+			_SslCa = dbCa->ParamValue;
+			addOption(MYSQL_OPT_SSL_CA, _SslCa.c_str());
+			addOption(MYSQL_OPT_SSL_VERIFY_SERVER_CERT, (const char *)&_SslOn);
+			addOption(MYSQL_OPT_SSL_ENFORCE, (const char *)&_SslOn);
+#else
+			// never fall back to a connection in clear when TLS is asked
+			nlwarning("Database option ca=%s needs a server built with MariaDB Connector/C: no connection", dbCa->ParamValue.c_str());
+			if (MSWStrictMode)
+			{
+				nlstopex(("SQL Strict mode, the above error is fatal"));
+			}
+			return false;
+#endif
+		}
+
 		// connect to the database
 		return connect(dbHost->ParamValue, dbUser->ParamValue, dbPassword->ParamValue, dbBase->ParamValue, port);
 	}
@@ -122,6 +267,14 @@ namespace MSW
 		if (MSWAutoReconnect)
 		{
 			addOption(MYSQL_OPT_RECONNECT, "1");
+		}
+
+		// The text of the services is UTF-8, as the tables and the web pages are: the connection says so itself
+		// rather than taking the default of the client library (utf8mb4 for current MariaDB and MySQL libraries,
+		// latin1 for older ones, which stores UTF-8 text twice encoded). See also _connect.
+		if (_Options.find(MYSQL_SET_CHARSET_NAME) == _Options.end())
+		{
+			addOption(MYSQL_SET_CHARSET_NAME, "utf8mb4");
 		}
 
 		return _connect();
@@ -171,6 +324,26 @@ namespace MSW
 			return false;
 		}
 
+		// The handshake asks for the character set with a collation number of the library, and a server that does
+		// not know that number keeps its own default (a MySQL 8 library and a MariaDB older than 11.4.5): SET NAMES
+		// holds on every server.
+		const char *charsetName = "utf8mb4";
+		TOptions::const_iterator itCharset(_Options.find(MYSQL_SET_CHARSET_NAME));
+		if (itCharset != _Options.end())
+			charsetName = itCharset->second;
+		if (mysql_set_character_set(_MysqlContext, charsetName) != 0)
+		{
+			// a connection in another character set stores the text of the services wrongly: it is a failed connection
+			nlwarning("MSW: the connection to database '%s:%s@%s:%d' could not be set to %s: %s", _ConnUserName.c_str(), _ConnDefaultDatabase.c_str(), _ConnHostName.c_str(), _ConnPort, charsetName, mysql_error(_MysqlContext));
+			mysql_close(_MysqlContext);
+			_MysqlContext = NULL;
+			if (MSWStrictMode)
+			{
+				nlstopex(("SQL Strict mode, the above error is fatal"));
+			}
+			return false;
+		}
+
 		_Connected = true;
 		return true;
 	}
@@ -192,9 +365,10 @@ namespace MSW
 		H_AUTO(CConnection_query);
 		nlassert(_Connected);
 
-		nldebug("Executing query : [%s%s", queryString.substr(0, 100).c_str(), 100<queryString.size() ? "]" : "");
-		for (uint i=100; i<queryString.size(); i+=100)
-			nldebug("\t%s%s", queryString.substr(i, 100).c_str(), i+100>queryString.size() ? "]" : "");
+		// the log has the request without the credentials it holds, and within bounds: its values come from clients
+		// and web pages
+		const std::string loggedQuery = queryForLog(queryString);
+		nldebug("Executing query : [%s]", textForLog(loggedQuery, 512).c_str());
 
 		TTime startDate = CTime::getLocalTime();
 
@@ -211,7 +385,7 @@ namespace MSW
 					result = mysql_real_query(_MysqlContext, queryString.c_str(), (unsigned long)queryString.size());
 				else
 				{
-					nlwarning("Failed to reopen closed connection to send query '%s'", queryString.c_str());
+					nlwarning("Failed to reopen closed connection to send query '%s'", textForLog(loggedQuery, 4096).c_str());
 					if (MSWStrictMode)
 					{
 						nlstopex(("SQL Strict mode, the above error is fatal"));
@@ -225,7 +399,7 @@ namespace MSW
 			if (result != 0)
 			{
 				nlwarning("Mysql error errno:%d result:%d : %s", merrno, result, mysql_error(_MysqlContext));
-				nlwarning("   in query '%s':", queryString.c_str());
+				nlwarning("   in query '%s':", textForLog(loggedQuery, 4096).c_str());
 				if (MSWStrictMode)
 				{
 					nlstopex(("SQL Strict mode, the above error is fatal"));
@@ -240,6 +414,14 @@ namespace MSW
 		MSWRequestDuration = uint32(endDate - startDate);
 
 		return true;
+	}
+
+	std::string CConnection::getCharacterSetName() const
+	{
+		if (_MysqlContext == NULL)
+			return std::string();
+		const char *name = mysql_character_set_name(_MysqlContext);
+		return name != NULL ? std::string(name) : std::string();
 	}
 
 

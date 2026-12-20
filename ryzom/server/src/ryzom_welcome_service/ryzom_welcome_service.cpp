@@ -2,7 +2,7 @@
 // Copyright (C) 2010  Winch Gate Property Limited
 //
 // This source file has been modified by the following contributors:
-// Copyright (C) 2020  Jan BOON (Kaetemi) <jan.boon@kaetemi.be>
+// Copyright (C) 2020-2021  Jan BOON (Kaetemi) <jan.boon@kaetemi.be>
 //
 // This program is free software: you can redistribute it and/or modify
 // it under the terms of the GNU Affero General Public License as
@@ -24,7 +24,6 @@
 #include <math.h>
 
 #include <list>
-#include <limits>
 
 #include "nel/misc/debug.h"
 #include "nel/misc/config_file.h"
@@ -42,6 +41,7 @@
 #include "ryzom_welcome_service.h"
 
 #include "game_share/welcome_service_itf.h"
+#include "game_share/utils.h"
 #include "game_share/mirror.h"
 
 using namespace std;
@@ -464,7 +464,7 @@ void cbFESShardChooseShard (CMessage &msgin, const std::string &serviceName, TSe
 
 	if (PendingFeResponse.find(cookie) != PendingFeResponse.end())
 	{
-		nldebug( "ERLOG: SCS recvd from %s-%hu => sending %s to SU", serviceName.c_str(), sid.get(), cookie.toString().c_str());
+		nldebug("ERLOG: SCS recvd from %s-%hu => sending the cookie of user %u to SU", serviceName.c_str(), sid.get(), cookie.getUserId());
 
 		// this response is not waited by LS
 		TPendingFEResponseInfo &pfri = PendingFeResponse.find(cookie)->second;
@@ -475,7 +475,7 @@ void cbFESShardChooseShard (CMessage &msgin, const std::string &serviceName, TSe
 	}
 	else
 	{
-		nldebug( "ERLOG: SCS recvd from %s-%hu, but pending %s not found", serviceName.c_str(), sid.get(), cookie.toString().c_str());
+		nldebug("ERLOG: SCS recvd from %s-%hu, but the pending cookie of user %u not found", serviceName.c_str(), sid.get(), cookie.getUserId());
 
 		// return the result to the LS
 		if (!DontUseLS)
@@ -553,7 +553,7 @@ void	cbFESRemovedPendingCookie(CMessage &msgin, const std::string &serviceName, 
 {
 	CLoginCookie	cookie;
 	msgin.serial(cookie);
-	nldebug( "ERLOG: RPC recvd from %s-%hu => %s removed", serviceName.c_str(), sid.get(), cookie.toString().c_str(), cookie.toString().c_str());
+	nldebug("ERLOG: RPC recvd from %s-%hu => the cookie of user %u removed", serviceName.c_str(), sid.get(), cookie.getUserId());
 
 
 	// client' cookie rejected, no longer pending
@@ -918,7 +918,9 @@ void cbLSChooseShard (CMessage &msgin, const std::string &serviceName, TServiceI
 	}
 
 
-	string ret = lsChooseShard(userName, cookie, userPriv, userExtended, WS::TUserRole::ur_player, 0xffffffff, std::numeric_limits<uint32>::max());
+	// The player chooses the character on the shard: any character slot (0xF, see CClientHost::AuthorizedCharSlot), which
+	// the frontend keeps in 8 bits
+	string ret = lsChooseShard(userName, cookie, userPriv, userExtended, WS::TUserRole::ur_player, 0xffffffff, 0xF);
 
 	if (!ret.empty())
 	{
@@ -993,7 +995,8 @@ std::string lsChooseShard (const std::string &userName,
 	else if (ShardOpen != ClosedForAll)
 	{
 		const std::string&	allowedGroups = OpenGroups;
-		bool				userInOpenGroups = (!userPriv.empty() && !allowedGroups.empty() && allowedGroups.find(userPriv) != std::string::npos);
+		// one of the privileges of the account is, as a whole name, one of the groups
+		bool				userInOpenGroups = hasPrivilegeOfList(userPriv, allowedGroups);
 
 		// open for all or user is privileged
 		authorizeUser = (ShardOpen == OpenForAll || userInOpenGroups);
@@ -1042,7 +1045,7 @@ void cbFailed (CMessage &msgin, const std::string &serviceName, TServiceId  sid)
 	// I can't connect to the Login Service, just nlerror ();
 	string reason;
 	msgin.serial (reason);
-	nlerror (reason.c_str());
+	nlerror ("%s", reason.c_str());
 }
 
 
@@ -1242,7 +1245,7 @@ class CWelcomeService : public IService
 public:
 
 	/// Init the service, load the universal time.
-	void init ()
+	void init () NL_OVERRIDE
 	{
 		string FrontendServiceName = ConfigFile.getVar ("FrontendServiceName").asString();
 
@@ -1323,7 +1326,7 @@ public:
 //		NLMISC::CCommandRegistry::getInstance().execute("ws.plug wg", InfoLog());
 	}
 
-	bool			update ()
+	bool			update () NL_OVERRIDE
 	{
 		// update the service status
 
@@ -1479,7 +1482,7 @@ namespace WS
 
 	void CWelcomeServiceMod::welcomeUser(NLNET::IModuleProxy *sender, uint32 charId, const std::string &userName, const CLoginCookie &cookie, const std::string &priviledge, const std::string &exPriviledge, WS::TUserRole mode, uint32 instanceId)
 	{
-		nldebug( "ERLOG: welcomeUser(%u,%s,%s,%s,%s,%u,%u)", charId, userName.c_str(), cookie.toString().c_str(), priviledge.c_str(), exPriviledge.c_str(), (uint)mode.getValue(), instanceId );
+		nldebug("ERLOG: welcomeUser(%u,%s,%s,%s,%u,%u)", charId, userName.c_str(), priviledge.c_str(), exPriviledge.c_str(), (uint)mode.getValue(), instanceId);
 		string ret = lsChooseShard(userName,
 									cookie,
 									priviledge,

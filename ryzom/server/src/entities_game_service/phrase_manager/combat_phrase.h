@@ -156,10 +156,10 @@ public:
 	CCombatPhrase() { init(); _Attacker = NULL; }
 
 	/// destructor
-	virtual ~CCombatPhrase();
+	virtual ~CCombatPhrase() NL_OVERRIDE;
 
 	/// build the phrase
-	virtual bool build( const TDataSetRow & actorRowId, const std::vector< const CStaticBrick* >& bricks, bool buildToExecute = true );
+	virtual bool build( const TDataSetRow & actorRowId, const std::vector< const CStaticBrick* >& bricks, bool buildToExecute = true ) NL_OVERRIDE;
 
 	/// build the phrase from an ai action
 	virtual bool initPhraseFromAiAction( const TDataSetRow & actorRowId, const CStaticAiAction *aiAction, float damageCoeff, float speedCoeff );
@@ -168,7 +168,7 @@ public:
 	 * set the primary target
 	 * \param entityId id of the primary target
 	 */
-	virtual void setPrimaryTarget( const TDataSetRow &entityRowId )
+	virtual void setPrimaryTarget( const TDataSetRow &entityRowId ) NL_OVERRIDE
 	{
 //		_TargetRowId = entityRowId;
 	}
@@ -177,43 +177,43 @@ public:
 	 * evaluate phrase
 	 * \return true if eval has been made without errors
 	 */
-	virtual bool evaluate();
+	virtual bool evaluate() NL_OVERRIDE;
 
 	/**
 	 * validate phrase
 	 * \return true of the phrase is valid
 	 */
-	virtual bool validate();
+	virtual bool validate() NL_OVERRIDE;
 
 	/**
 	 * update method
 	 */
-	virtual bool update();
+	virtual bool update() NL_OVERRIDE;
 
 	/**
 	 * execute this phrase
 	 */
-	virtual void execute();
+	virtual void execute() NL_OVERRIDE;
 
 	/**
 	 * launch method, called at the end of the execution
 	 */
-	virtual bool launch();
+	virtual bool launch() NL_OVERRIDE;
 
 	/**
 	 * apply method, called at the end of the execution, starts latency
 	 */
-	virtual void apply();
+	virtual void apply() NL_OVERRIDE;
 
 	/**
 	 * called at the end of the latency time
 	 */
-	virtual void end();
+	virtual void end() NL_OVERRIDE;
 
 	/**
 	 * called when brutally ends the action (before latency ends)
 	 */
-	virtual void stop();
+	virtual void stop() NL_OVERRIDE;
 
 	/**
 	 * set attacker
@@ -226,6 +226,13 @@ public:
 	inline void disengageOnEnd(bool flag) { _DisengageOnEnd = flag; }
 	/// get the disengageOnEnd flag
 	inline bool disengageOnEnd() const { return _DisengageOnEnd; }
+
+	/**
+	 * set the end date of the latency of the previous combat action of the attacker (0 if this action follows none),
+	 * for the launch() that comes next: when the action is launched in the tick this date falls in, its latency
+	 * counts from the date. Called by the phrase manager, which keeps the date per entity.
+	 */
+	inline void previousLatencyEndDate(double date) { _PreviousLatencyEndDate = date; }
 
 	/// get PhraseSuccessDamageFactor
 //	inline float getPhraseSuccessDamageFactor() const { return _PhraseSuccessDamageFactor; }
@@ -290,7 +297,7 @@ public:
 	inline SLOT_EQUIPMENT::TSlotEquipment getHitLocalisation() const { return _HitLocalisation; }
 
 	// BRIANCODE Added to support mission evaluation of combat bricks
-	virtual void setBrickSheets( const std::vector<NLMISC::CSheetId> & bricks)
+	virtual void setBrickSheets( const std::vector<NLMISC::CSheetId> & bricks) NL_OVERRIDE
 	{
 		_BrickSheets = bricks;
 	}
@@ -497,6 +504,9 @@ protected:
 
 	/// latency factor
 	CDynValue<float,1>		_LatencyFactorDyn;
+
+	/// end date of the latency of the previous combat action of the attacker, for the next launch() only (0 if none)
+	double					_PreviousLatencyEndDate;
 
 	/// modifier on dealt damage (whatever the success factor (the factor is applied on damage + damage mod afterwards))
 	sint32					_DamageModifier;

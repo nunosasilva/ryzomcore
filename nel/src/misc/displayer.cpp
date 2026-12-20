@@ -2,7 +2,7 @@
 // Copyright (C) 2010  Winch Gate Property Limited
 //
 // This source file has been modified by the following contributors:
-// Copyright (C) 2014-2019  Jan BOON (Kaetemi) <jan.boon@kaetemi.be>
+// Copyright (C) 2014-2023  Jan BOON (Kaetemi) <jan.boon@kaetemi.be>
 //
 // This program is free software: you can redistribute it and/or modify
 // it under the terms of the GNU Affero General Public License as
@@ -34,7 +34,7 @@
 #	include <cerrno>
 #endif // NL_OS_WINDOWS
 
-#if defined(NL_OS_UNIX) && !defined(NL_OS_MAC)
+#if defined(NL_HAVE_BREAKPAD) && defined(NL_OS_UNIX) && !defined(NL_OS_MAC)
 #   include "client/linux/handler/exception_handler.h"
 #endif
 
@@ -110,11 +110,41 @@ IDisplayer::IDisplayer(const char *displayerName)
 {
 	_Mutex = new CMutex (string(displayerName)+"DISP");
 	DisplayerName = displayerName;
+	m_DisplayingThread = 0;
 }
 
 IDisplayer::~IDisplayer()
 {
+	_Mutex->enter();
+	_Mutex->leave();
 	delete _Mutex;
+}
+
+namespace
+{
+
+/// The mutex of a displayer and the thread in its doDisplay(), for one display: released however doDisplay() ends
+class CDisplayingThread
+{
+public:
+	CDisplayingThread(CMutex &mutex, volatile size_t &displayingThread, size_t thread)
+	    : m_Mutex(mutex)
+	    , m_DisplayingThread(displayingThread)
+	{
+		m_Mutex.enter();
+		m_DisplayingThread = thread;
+	}
+	~CDisplayingThread()
+	{
+		m_DisplayingThread = 0;
+		m_Mutex.leave();
+	}
+
+private:
+	CMutex &m_Mutex;
+	volatile size_t &m_DisplayingThread;
+};
+
 }
 
 /*
@@ -122,7 +152,15 @@ IDisplayer::~IDisplayer()
  */
 void IDisplayer::display ( const CLog::TDisplayInfo& args, const char *message )
 {
-	_Mutex->enter();
+	// A message that doDisplay() logs (a displayer that sends its lines with code that logs) reaches this displayer
+	// again on the same thread, from inside doDisplay(): this displayer does not display that one, and the other
+	// displayers of its log do. The mutex would throw or block there, and one that let the thread in would recurse
+	// without end. The id there is this thread's only while this thread is in doDisplay(): the test needs no lock.
+	const size_t thread = getThreadId();
+	if (m_DisplayingThread == thread)
+		return;
+
+	CDisplayingThread displaying(*_Mutex, m_DisplayingThread, thread);
 	try
 	{
 		doDisplay( args, message );
@@ -131,7 +169,6 @@ void IDisplayer::display ( const CLog::TDisplayInfo& args, const char *message )
 	{
 		// silence
 	}
-	_Mutex->leave();
 }
 
 
@@ -141,18 +178,18 @@ void CStdDisplayer::doDisplay ( const CLog::TDisplayInfo& args, const char *mess
 	bool needSpace = false;
 	//stringstream ss;
 	string str;
-#ifdef NL_OS_UNIX
+#if defined(NL_OS_UNIX) && !defined(__EMSCRIPTEN__)
 	bool colorSet = false;
 #endif
 
 	if (args.LogType != CLog::LOG_NO)
 	{
-#ifdef NL_OS_UNIX
+#if defined(NL_OS_UNIX) && !defined(__EMSCRIPTEN__)
 		if (StdDisplayerColor.get())
 		{
 			if (args.LogType == CLog::LOG_ERROR || args.LogType == CLog::LOG_ASSERT) { str += "\e[0;30m\e[41m"; colorSet = true; } // black text, red background
-			else if (args.LogType == CLog::LOG_WARNING) { str += "\e[0;91m"; colorSet = true; } // bright red text
-			else if (args.LogType == CLog::LOG_DEBUG) { str += "\e[0;34m"; colorSet = true; } // blue text
+			else if (args.LogType == CLog::NL_LOG_WARNING) { str += "\e[0;91m"; colorSet = true; } // bright red text
+			else if (args.LogType == CLog::NL_LOG_DEBUG) { str += "\e[0;34m"; colorSet = true; } // blue text
 		}
 #endif
 		//ss << logTypeToString(args.LogType);
@@ -173,7 +210,7 @@ void CStdDisplayer::doDisplay ( const CLog::TDisplayInfo& args, const char *mess
 		needSpace = true;
 	}
 
-	if (args.FileName != NULL)
+	if (args.FileName != nullptr)
 	{
 		//if (needSpace) { ss << " "; needSpace = false; }
 		if (needSpace) { str += " "; needSpace = false; }
@@ -191,7 +228,7 @@ void CStdDisplayer::doDisplay ( const CLog::TDisplayInfo& args, const char *mess
 		needSpace = true;
 	}
 
-	if (args.FuncName != NULL)
+	if (args.FuncName != nullptr)
 	{
 		//if (needSpace) { ss << " "; needSpace = false; }
 		if (needSpace) { str += " "; needSpace = false; }
@@ -231,7 +268,7 @@ void CStdDisplayer::doDisplay ( const CLog::TDisplayInfo& args, const char *mess
 	}
 #endif // NL_OS_WINDOWS
 
-#ifdef NL_OS_UNIX
+#if defined(NL_OS_UNIX) && !defined(__EMSCRIPTEN__)
 	if (colorSet)
 	{
 		str += "\e[0m";
@@ -241,13 +278,21 @@ void CStdDisplayer::doDisplay ( const CLog::TDisplayInfo& args, const char *mess
 	// Printf ?
 	if (consoleMode)
 	{
+#ifndef NL_OS_WINDOWS
 		// we don't use cout because sometimes, it crashs because cout isn't already init, printf doesn t crash.
 		if (!str.empty())
 			printf ("%s", str.c_str());
 
 		if (!args.CallstackAndLog.empty())
 			printf ("%s", args.CallstackAndLog.c_str());
+#else
+		// we don't use cout because sometimes, it crashs because cout isn't already init, printf doesn t crash.
+		if (!str.empty())
+			wprintf(L"%s", nlUtf8ToWide(str));
 
+		if (!args.CallstackAndLog.empty())
+			wprintf(L"%s", nlUtf8ToWide(args.CallstackAndLog));
+#endif
 		fflush(stdout);
 	}
 
@@ -362,7 +407,7 @@ CFileDisplayer::~CFileDisplayer ()
 	if (_FilePointer > (FILE*)1)
 	{
 		fclose(_FilePointer);
-		_FilePointer = NULL;
+		_FilePointer = nullptr;
 	}
 }
 
@@ -449,7 +494,7 @@ void CFileDisplayer::doDisplay ( const CLog::TDisplayInfo& args, const char *mes
 		needSpace = true;
 	}
 
-	if (args.FileName != NULL && !_Raw)
+	if (args.FileName != nullptr && !_Raw)
 	{
 		if (needSpace) { str += " "; needSpace = false; }
 		str += CFile::getFilename(args.FileName);
@@ -463,7 +508,7 @@ void CFileDisplayer::doDisplay ( const CLog::TDisplayInfo& args, const char *mes
 		needSpace = true;
 	}
 
-	if (args.FuncName != NULL && !_Raw)
+	if (args.FuncName != nullptr && !_Raw)
 	{
 		if (needSpace) { str += " "; needSpace = false; }
 		str += args.FuncName;
@@ -474,30 +519,41 @@ void CFileDisplayer::doDisplay ( const CLog::TDisplayInfo& args, const char *mes
 
 	str += message;
 
-	if (_FilePointer > (FILE*)1)
+	if (_FilePointer > (FILE *)1)
 	{
 		// if the file is too big (>5mb), rename it and create another one (check only after 20 lines to speed up)
 		if (_LastLogSizeChecked++ > 20)
 		{
-		  int res = ftell (_FilePointer);
-		  if (res > 5*1024*1024)
-		    {
-			fclose (_FilePointer);
-			rename (_FileName.c_str(), CFile::findNewFile (_FileName).c_str());
-			_FilePointer = (FILE*) 1;
-			_LastLogSizeChecked = 0;
-		    }
+			int res = ftell(_FilePointer);
+			if (res > 5 * 1024 * 1024)
+			{
+				fclose(_FilePointer);
+				std::string newFileName = CFile::findNewFile(_FileName);
+#ifndef NL_OS_WINDOWS
+				if (rename(_FileName.c_str(), CFile::findNewFile(_FileName).c_str()) != 0)
+					printf("Can't rename the log file '%s' to '%s'", _FileName.c_str(), CFile::findNewFile(_FileName).c_str());
+#else
+				if (_wrename(nlUtf8ToWide(_FileName), nlUtf8ToWide(newFileName)) != 0)
+					wprintf(L"Can't rename the log file '%s' to '%s'", nlUtf8ToWide(_FileName), nlUtf8ToWide(newFileName));
+#endif
+				_FilePointer = (FILE *)1;
+				_LastLogSizeChecked = 0;
+			}
 		}
 	}
 
 	if (_FilePointer == (FILE*)1)
 	{
 		_FilePointer = nlfopen (_FileName, "at");
-		if (_FilePointer == NULL)
+		if (_FilePointer == nullptr)
+#ifndef NL_OS_WINDOWS
 			printf ("Can't open log file '%s': %s\n", _FileName.c_str(), strerror (errno));
+#else
+			wprintf(L"Can't open log file '%s': %s\n", nlUtf8ToWide(_FileName), _wcserror(errno));
+#endif
 	}
 
-	if (_FilePointer != 0)
+	if (_FilePointer != nullptr)
 	{
 		if (_NeedHeader)
 		{
@@ -505,7 +561,11 @@ void CFileDisplayer::doDisplay ( const CLog::TDisplayInfo& args, const char *mes
 
 			if (fwrite(hs, strlen(hs), 1, _FilePointer) != 1)
 			{
+#ifndef NL_OS_WINDOWS
 				printf("Unable to write header: %s\n", hs);
+#else
+				wprintf(L"Unable to write header: %s\n", nlUtf8ToWide(hs));
+#endif
 			}
 
 			_NeedHeader = false;
@@ -515,7 +575,11 @@ void CFileDisplayer::doDisplay ( const CLog::TDisplayInfo& args, const char *mes
 		{
 			if (fwrite(str.c_str(), str.size(), 1, _FilePointer) != 1)
 			{
+#ifndef NL_OS_WINDOWS
 				printf("Unable to write string: %s\n", str.c_str());
+#else
+				wprintf(L"Unable to write string: %s\n", nlUtf8ToWide(str));
+#endif
 			}
 		}
 
@@ -523,7 +587,11 @@ void CFileDisplayer::doDisplay ( const CLog::TDisplayInfo& args, const char *mes
 		{
 			if (fwrite(args.CallstackAndLog.c_str(), args.CallstackAndLog.size(), 1, _FilePointer) != 1)
 			{
+#ifndef NL_OS_WINDOWS
 				printf("Unable to write call stack: %s\n", args.CallstackAndLog.c_str());
+#else
+				wprintf(L"Unable to write call stack: %s\n", nlUtf8ToWide(args.CallstackAndLog));
+#endif
 			}
 		}
 
@@ -561,7 +629,7 @@ void CMsgBoxDisplayer::doDisplay ( const CLog::TDisplayInfo& args, const char *m
 		needSpace = true;
 	}
 
-	if (args.FileName != NULL)
+	if (args.FileName != nullptr)
 	{
 		if (needSpace) { str += " "; needSpace = false; }
 		str += CFile::getFilename(args.FileName);
@@ -575,7 +643,7 @@ void CMsgBoxDisplayer::doDisplay ( const CLog::TDisplayInfo& args, const char *m
 		needSpace = true;
 	}
 
-	if (args.FuncName != NULL)
+	if (args.FuncName != nullptr)
 	{
 		if (needSpace) { str += " "; needSpace = false; }
 		str += args.FuncName;
@@ -586,7 +654,10 @@ void CMsgBoxDisplayer::doDisplay ( const CLog::TDisplayInfo& args, const char *m
 
 	str += message;
 
-	CSystemUtils::copyTextToClipboard(str);
+	// the clipboard is the user's: an application whose windows must not show on the desktop shown
+	// (setReportToolEnabled) leaves it as it is
+	if (isReportToolEnabled())
+		CSystemUtils::copyTextToClipboard(str);
 
 	// create the string on the screen
 	needSpace = false;
@@ -600,7 +671,7 @@ void CMsgBoxDisplayer::doDisplay ( const CLog::TDisplayInfo& args, const char *m
 		needSpace = true;
 	}
 
-	if (args.FileName != NULL)
+	if (args.FileName != nullptr)
 	{
 		if (needSpace) { str2 += " "; needSpace = false; }
 		str2 += CFile::getFilename(args.FileName);
@@ -614,7 +685,7 @@ void CMsgBoxDisplayer::doDisplay ( const CLog::TDisplayInfo& args, const char *m
 		needSpace = true;
 	}
 
-	if (args.FuncName != NULL)
+	if (args.FuncName != nullptr)
 	{
 		if (needSpace) { str2 += " "; needSpace = false; }
 		str2 += args.FuncName;
@@ -643,12 +714,12 @@ void CMsgBoxDisplayer::doDisplay ( const CLog::TDisplayInfo& args, const char *m
 		body += toString(LogTypeToString[2][args.LogType]) + "\n";
 		body += "ProcName: " + args.ProcessName + "\n";
 		body += "Date: " + string(dateToHumanString(args.Date)) + "\n";
-		if(args.FileName == NULL)
+		if(args.FileName == nullptr)
 			body += "File: <Unknown>\n";
 		else
 			body += "File: " + string(args.FileName) + "\n";
 		body += "Line: " + toString(args.Line) + "\n";
-		if (args.FuncName == NULL)
+		if (args.FuncName == nullptr)
 			body += "FuncName: <Unknown>\n";
 		else
 			body += "FuncName: " + string(args.FuncName) + "\n";
@@ -681,19 +752,22 @@ void CMsgBoxDisplayer::doDisplay ( const CLog::TDisplayInfo& args, const char *m
 		subject += procname + " NeL " + toString(LogTypeToString[0][args.LogType]) + " " + (args.FileName?string(args.FileName):"") + " " + toString(args.Line) + " " + (args.FuncName?string(args.FuncName):"");
 
 		// Check the envvar NEL_IGNORE_ASSERT
-		if (getenv ("NEL_IGNORE_ASSERT") == NULL)
+		if (getenv ("NEL_IGNORE_ASSERT") == nullptr)
 		{
 
-			#if defined(NL_OS_UNIX) && !defined(NL_OS_MAC)
+			#if defined(NL_HAVE_BREAKPAD) && defined(NL_OS_UNIX) && !defined(NL_OS_MAC)
 				google_breakpad::ExceptionHandler::WriteMinidump(getLogDirectory().empty() ? "." : getLogDirectory(), NULL, NULL);
 			#endif
 
+			// A fatal error ends the program, in every build, unless the report tool asked and the answer was to go on.
+			// The answer of a report without the tool (none, switched off, or an application without windows), or
+			// of a tool that gave none, is the default one: to abort, once the report file is written.
+			const TReportResult defaultResult = args.LogType == CLog::LOG_ERROR ? ReportAbort : NL_REPORT_DEFAULT;
+
 			// yoyo: allow only to send the crash report once. Because users usually click ignore,
 			// which create noise into list of bugs (once a player crash, it will surely continues to do it).
-			std::string filename = getLogDirectory() + NL_CRASH_DUMP_FILE;
-
 			TReportResult reportResult = report(args.ProcessName + " NeL " + toString(logTypeToString(args.LogType, true)),
-				subject, body, filename, NL_REPORT_SYNCHRONOUS, !isCrashAlreadyReported(), NL_REPORT_DEFAULT);
+			    subject, body, NL_REPORT_SYNCHRONOUS, !isCrashAlreadyReported(), defaultResult);
 
 			switch (reportResult)
 			{
@@ -704,12 +778,21 @@ void CMsgBoxDisplayer::doDisplay ( const CLog::TDisplayInfo& args, const char *m
 				INelContext::getInstance().setDebugNeedAssert(true);
 				break;
 			case ReportAbort:
+				// a fatal error ends the program in nlFatalError or nlError, once the displayers after this one (the
+				// log file of the application, a dashboard) have the line too
+				if (args.LogType == CLog::LOG_ERROR)
+				{
+					INelContext::getInstance().setAbortAfterError(true);
+					break;
+				}
 #		ifdef NL_OS_WINDOWS
 #		ifndef NL_COMP_MINGW
 				// disable the Windows popup telling that the application aborted and disable the dr watson report.
 				_set_abort_behavior(0, _WRITE_ABORT_MSG | _CALL_REPORTFAULT);
 #		endif
 #		endif
+				// this abort is reported: the handler of crash signals does not report it again
+				markEndOfProgramReported();
 				abort();
 				break;
 

@@ -1,9 +1,9 @@
 // Ryzom - MMORPG Framework <http://dev.ryzom.com/projects/ryzom/>
-// Copyright (C) 2010-2020  Winch Gate Property Limited
+// Copyright (C) 2010-2022  Winch Gate Property Limited
 //
 // This source file has been modified by the following contributors:
 // Copyright (C) 2013  Laszlo KIS-ADAM (dfighter) <dfighter1985@gmail.com>
-// Copyright (C) 2013-2020  Jan BOON (Kaetemi) <jan.boon@kaetemi.be>
+// Copyright (C) 2013-2023  Jan BOON (Kaetemi) <jan.boon@kaetemi.be>
 //
 // This program is free software: you can redistribute it and/or modify
 // it under the terms of the GNU Affero General Public License as
@@ -103,6 +103,11 @@
 #include "item_group_manager.h"
 #include "nel/gui/http_cache.h"
 #include "nel/gui/http_hsts.h"
+#include "client_ctrl.h"
+
+#ifndef NL_OS_WINDOWS
+#include <unistd.h>
+#endif
 
 ///////////
 // USING //
@@ -149,6 +154,12 @@ void saveIngameResolution()
 	{
 		uint32 width, height;
 		Driver->getWindowSize(width, height);
+		if (width == 0 || height == 0)
+		{
+			// a minimized window has an empty size, which the next setVideoMode would get
+			nldebug("The window is minimized, its size is not saved");
+			return;
+		}
 		ClientCfg.writeInt("Width", width);
 		ClientCfg.writeInt("Height", height);
 	}
@@ -166,7 +177,9 @@ static void releaseMainLoopScenes()
 	{
 		// Release water envmap
 #ifdef USE_WATER_ENV_MAP
+		Scene->setWaterEnvMap(nullptr);
 		Driver->deleteWaterEnvMap(WaterEnvMap);
+		WaterEnvMap = nullptr;
 #endif
 
 		// Release FX manager
@@ -178,34 +191,34 @@ static void releaseMainLoopScenes()
 		if (Landscape)
 		{
 			Scene->deleteLandscape (Landscape);
-			Landscape = NULL;
+			Landscape = nullptr;
 		}
 
 		// Release the collision manager
 		Scene->deleteVisualCollisionManager(CollisionManager);
-		CollisionManager = NULL;
+		CollisionManager = nullptr;
 
 		// release cloud scape
 		if (CloudScape)
 		{
 			Scene->deleteCloudScape(CloudScape);
-			CloudScape = NULL;
+			CloudScape = nullptr;
 		}
 
 		// remove the scene from the sound lib
-		if (SoundMngr != NULL)
-			SoundMngr->getMixer()->initClusteredSound((UScene*)NULL, 0.01f, 100.0f, 1.0f);
+		if (SoundMngr != nullptr)
+			SoundMngr->getMixer()->initClusteredSound((UScene*)nullptr, 0.01f, 100.0f, 1.0f);
 
 		// Stop any async loading. Actually all should have been stop before
 		CAsyncFileManager::terminate();
 
 		// Release the scene.
 		Driver->deleteScene(Scene);
-		Scene = NULL;
-		MainCam = NULL;
+		Scene = nullptr;
+		MainCam = nullptr;
 
 		// remove scene from bloom
-		CBloomEffect::getInstance().setScene(NULL);
+		CBloomEffect::getInstance().setScene(nullptr);
 	}
 
 	// Delete the scene with the Big Root
@@ -215,11 +228,11 @@ static void releaseMainLoopScenes()
 		{
 			BackgroundIG->removeFromScene (*SceneRoot);
 			SceneRoot->deleteInstanceGroup (BackgroundIG);
-			BackgroundIG = NULL;
+			BackgroundIG = nullptr;
 
 		}
 		Driver->deleteScene(SceneRoot);
-		SceneRoot = NULL;
+		SceneRoot = nullptr;
 	}
 }
 
@@ -272,9 +285,9 @@ void	releaseMainLoopReselect()
 	EditActions.releaseAllKeyNoRunning();
 	Actions.releaseAllKeyNoRunning();
 	CWidgetManager::getInstance()->getParser()->removeAllTemplates();
-	CWidgetManager::getInstance()->setCaptureKeyboard(NULL);
-	CWidgetManager::getInstance()->setCapturePointerLeft(NULL);
-	CWidgetManager::getInstance()->setCapturePointerRight(NULL);
+	CWidgetManager::getInstance()->setCaptureKeyboard(nullptr);
+	CWidgetManager::getInstance()->setCapturePointerLeft(nullptr);
+	CWidgetManager::getInstance()->setCapturePointerRight(nullptr);
 
 	// Yoyo: Don't release attack list manager, because I think it only owns static data (and 3D data created from Driver, not Scenes)
 	// Note that in initMainLoop(), CAttackListManager::getInstance().init() will do nothing (since already created and not released here)
@@ -307,7 +320,7 @@ void	releaseMainLoopReselect()
 	}
 
 	CEntityAnimationManager::delInstance();
-	EAM= NULL;
+	EAM = nullptr;
 
 	if (Driver)
 	{
@@ -358,7 +371,7 @@ void	releaseMainLoopReselect()
 	SabrinaPhraseBookLoaded = false;
 
 	// Unlink the net manager
-	NetMngr.setDataBase (NULL);
+	NetMngr.setDataBase (nullptr);
 
 	// reset the client database and clear all observers. must do this while we are disconnected!
 	// First remove the auto copy observers
@@ -387,6 +400,7 @@ void	releaseMainLoopReselect()
 // Btw the 2 methods should have strong similarities
 void releaseMainLoop(bool closeConnection)
 {
+	ClientCtrl::setPhase("leaving_game");
 	ProgressBar.release();
 
 	// Release R2 editor if applicable
@@ -434,7 +448,7 @@ void releaseMainLoop(bool closeConnection)
 
 	// Release the Entities Animation Manager
 	CEntityAnimationManager::delInstance();
-	EAM= NULL;
+	EAM = nullptr;
 
 	// Release the cursors
 	releaseContextualCursor();
@@ -460,7 +474,7 @@ void releaseMainLoop(bool closeConnection)
 	UDriver::purgeMemory();
 
 	// Unlink the net manager
-	NetMngr.setDataBase (NULL);
+	NetMngr.setDataBase (nullptr);
 
 	// Send a msg to server
 	if(!ClientCfg.Local)
@@ -509,12 +523,15 @@ void releaseOutGame()
 	if(SoundMngr)
 	{
 		delete SoundMngr;
-		SoundMngr = NULL;
+		SoundMngr = nullptr;
 	}
 
 	// Delete the driver.
 	if(Driver)
 	{
+		// The position of the window is saved by release(), which comes after the driver is gone
+		ClientCfg.writeWindowPos();
+
 		// Stop any async loading. Actually nohting should be async loaded in outgame.
 		CAsyncFileManager::terminate();
 
@@ -523,14 +540,14 @@ void releaseOutGame()
 		{
 			// Release the scene.
 			Driver->deleteScene(Scene);
-			Scene = 0;
+			Scene = nullptr;
 		}
 
 		// Remove the Actions listener from the Events Server.
 		EventsListener.removeFromServer(CInputHandlerManager::getInstance()->FilteredEventServer);
 
 		// Release effects
-		delete FXAA; FXAA = NULL;
+		delete FXAA; FXAA = nullptr;
 		CBloomEffect::releaseInstance();
 
 		// Release Scene, textcontexts, materials, ...
@@ -538,10 +555,68 @@ void releaseOutGame()
 
 		// Delete the driver.
 		delete Driver;
-		Driver = 0;
+		Driver = nullptr;
 	}
 
 	ContinentMngr.reset();
+}
+
+// ***************************************************************************
+// The session of the user ends: the system shuts down or restarts, or the user logs off. The client quits at
+// once: it asks nothing and does not wait for the server to let the character leave (the character stays in the
+// world for as long as the server keeps one whose client is gone, as after any loss of the connection). The
+// system leaves a few seconds and then ends the process anyway, so nothing is released: the server is told, what
+// a quit saves is saved, and the process ends.
+// Called in the main thread whenever it takes the messages of the window (CSystemUtils::setEndSessionCallback):
+// in the pump of the events, and on Windows also in a message box or in a call that waits for a window, at any
+// time between the creation of the driver and release().
+void quitAtEndOfSession()
+{
+	static bool s_Quitting = false;
+	if (s_Quitting)
+		return;
+	s_Quitting = true;
+
+	nlinfo("The session of the user ends, the client quits at once");
+
+	// The server is told first, so that the message has the time of the saves to leave. It is not waited for: a
+	// server that does not get it notices that the client is silent, as it did when the system ended the client.
+	NetMngr.disconnect();
+
+	if (CInterfaceManager::hasInstance() && CInterfaceManager::getInstance()->isInGame())
+	{
+		// what the end of the main loop saves: the size of the window, the keys and the interface
+		if (Driver)
+			saveIngameResolution();
+		CInterfaceManager::getInstance()->uninitInGame0();
+		// (in the Ring editor those two are saved by the editor, when it is released)
+		if (ClientCfg.R2EDEnabled)
+			R2::getEditor().saveConfigWithoutRelease();
+#ifdef RYZOM_FORGE
+		CItemGroupManager::getInstance()->uninit();
+#endif
+	}
+
+	// what release() saves: the position of the window and the camera, in client.cfg when it is saved at all
+	ClientCfg.release();
+
+	// restore screensaver state
+	CSystemUtils::enableScreensaver(LastScreenSaverEnabled);
+
+	// quit properly crash info
+	extern void quitCrashReport();
+	quitCrashReport();
+
+	// the process ends without atexit: the endpoint writes its reason now, after the message to the server and
+	// the saves, which the time the system leaves is for
+	ClientCtrl::release("the session of the user ended (log off or shutdown)");
+
+	// End the process without the destructors of the static objects, which expect what release() released
+#ifdef NL_OS_WINDOWS
+	TerminateProcess(GetCurrentProcess(), EXIT_SUCCESS);
+#else
+	_exit(EXIT_SUCCESS);
+#endif
 }
 
 void releaseStereoDisplayDevice()
@@ -554,13 +629,13 @@ void releaseStereoDisplayDevice()
 			UCamera cam = SceneRoot->getCam();
 			StereoDisplay->getOriginalFrustum(1, &cam);
 		}
-		nlassert(Driver);
-		Driver->setViewport(NL3D::CViewport());
-		nlassert(Scene);
-		Scene->setViewport(NL3D::CViewport());
+		if (Driver)
+			Driver->setViewport(NL3D::CViewport());
+		if (Scene)
+			Scene->setViewport(NL3D::CViewport());
 		delete StereoDisplay;
-		StereoDisplay = NULL;
-		StereoHMD = NULL;
+		StereoDisplay = nullptr;
+		StereoHMD = nullptr;
 	}
 	IStereoDisplay::releaseAllLibraries();
 }
@@ -574,7 +649,12 @@ void release()
 		CLoginProgressPostThread::getInstance().step(CLoginStep(LoginStep_GameExit, "login_step_game_exit&play_time=" + toString((NLMISC::CTime::getLocalTime() - StartPlayTime) / 1000)));
 	}
 	
-	setCrashCallback(NULL);
+	setCrashCallback(nullptr);
+
+	// From here the client releases what quitAtEndOfSession saves from. A signal to end the session that came
+	// since the last pump is served first, as the end of the function would pass it on.
+	CSystemUtils::pollEndSession();
+	CSystemUtils::setEndSessionCallback(nullptr);
 
 #ifdef RYZOM_BG_DOWNLOADER
 	CBGDownloaderAccess::getInstance().release();
@@ -608,12 +688,12 @@ void release()
 	if (SoundMngr)
 	{
 		delete SoundMngr;
-		SoundMngr = NULL;
+		SoundMngr = nullptr;
 	}
 
 	// Release the Entities Animation Manager
 	CEntityAnimationManager::delInstance();
-	EAM = NULL;
+	EAM = nullptr;
 
 	nldebug("VR [C]: VR Shutting down");
 	releaseStereoDisplayDevice();
@@ -624,12 +704,12 @@ void release()
 		// Release the prim
 		PrimFiles.release(*Driver);
 
-		if (TextContext != NULL)
+		if (TextContext != nullptr)
 			Driver->deleteTextContext(TextContext);
-		TextContext = NULL;
+		TextContext = nullptr;
 
 		// Release effects
-		delete FXAA; FXAA = NULL;
+		delete FXAA; FXAA = nullptr;
 		CBloomEffect::releaseInstance();
 
 		// Release texture
@@ -640,7 +720,7 @@ void release()
 
 		// Delete the driver.
 		delete Driver;
-		Driver = NULL;
+		Driver = nullptr;
 	}
 
 	NetMngr.getConnection().close();
@@ -684,7 +764,7 @@ void release()
 	NLMISC::CBigFile::releaseInstance();
 	NLMISC::CStreamedPackageManager::releaseInstance();
 	delete HttpPackageProvider;
-	HttpPackageProvider = NULL;
+	HttpPackageProvider = nullptr;
 	NL3D::CFastHLSModifier::releaseInstance();
 	CLandscapePolyDrawer::releaseInstance();
 	NL3D::CParticleSystemShape::releaseInstance();
@@ -708,6 +788,7 @@ void release()
 	CHttpCache::release();
 	CStrictTransportSecurity::release();
 	CAsyncFileManager3D::releaseInstance();
+	NLNET::CSock::releaseNetwork();
 
 #if FINAL_VERSION
 	// openURL ("http://ryzom.com/exit/");

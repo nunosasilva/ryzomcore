@@ -2,7 +2,7 @@
 #include <nel/misc/app_context.h>
 
 // Qt includes
-#include <QtGui/QApplication>
+#include <QApplication>
 #include <QDir>
 #include <QFile>
 #include <QDateTime>
@@ -53,10 +53,10 @@ namespace NLQT
 
 } /* namespace NLQT */
 
-void messageHandler(QtMsgType p_type, const char* p_msg) 
+void messageHandler(QtMsgType p_type, const QMessageLogContext& p_context, const QString& p_msg)
 {
 
-	fprintf(stderr, "%s\n", p_msg);
+	fprintf(stderr, "%s\n", qPrintable(p_msg));
 
 	QFile file("qt.log");
 	file.open(QIODevice::WriteOnly | QIODevice::Append | QIODevice::Text);
@@ -78,27 +78,10 @@ void messageHandler(QtMsgType p_type, const char* p_msg)
 #       define DATA_DIR "."
 #endif
 
-
-#ifdef NL_OS_WINDOWS
-#	ifdef _UNICODE
-#		define tstring wstring
-#	else
-#		define tstring string
-#	endif
-#endif
-
-#ifdef NL_OS_WINDOWS
-int __stdcall WinMain(void *hInstance, void *hPrevInstance, void *lpCmdLine, int nShowCmd)
-#else // NL_OS_WINDOWS
+// On Windows the entry point of Qt (qtmain, Qt6EntryPoint) provides WinMain and calls main
 int main(int argc, char **argv)
-#endif // NL_OS_WINDOWS
 {
-#ifdef NL_OS_WINDOWS
-
-	QApplication app(__argc, __argv);
-#else // NL_OS_WINDOWS
 	QApplication app(argc, argv);
-#endif // NL_OS_WINDOWS
 	QPixmap pixmap(":/images/georges_logo.png");
 	NLQT::CGeorgesSplash splash;
     splash.show();
@@ -119,7 +102,7 @@ int main(int argc, char **argv)
 		if (QFile::exists("qt.log"))
 			QFile::remove("qt.log");
 
-		qInstallMsgHandler(messageHandler);
+		qInstallMessageHandler(messageHandler);
 #if NLQT_USE_LOG
 		// create toverhex_client.log
 		// filedisplayer only deletes the 001 etc

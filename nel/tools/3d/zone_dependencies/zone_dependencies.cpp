@@ -249,19 +249,8 @@ int main (int argc, char* argv[])
 			uint path;
 			for (path = 0; path < (uint)search_pathes.size(); path++)
 			{
-				// Add to search path -- alternative=false: the 1-arg
-				// overload defaults to alternative=true, which never
-				// indexes the directory's real file names and instead
-				// does a case-SENSITIVE CFile::fileExists() against an
-				// unconditionally lowercased query string, silently
-				// failing to find any real file whose name isn't already
-				// all-lowercase (zone/ig names are always "<row>_<UPPERCASE
-				// LETTERS>") -- confirmed root cause, project-todos/forgery/
-				// lowercase_pipeline_convention.md. Explains why this
-				// exact tool's own missing-.ig warning (computeZoneIGBBox,
-				// below) was long commented out: the lookup silently
-				// failed for every zone regardless.
-				CPath::addSearchPath (search_pathes.asString(path), false, false);
+				// Add to search path
+				CPath::addSearchPath (search_pathes.asString(path));
 			}
 /*
 			CConfigFile::CVar &ig_path = properties.getVar ("ig_path");
@@ -298,19 +287,8 @@ int main (int argc, char* argv[])
 				// Last zone
 				if (getZoneCoordByName (lastName.c_str(), lastX, lastY))
 				{
-					// Take care
-					if (lastX<firstX)
-					{
-						uint16 tmp=firstX;
-						firstX=lastX;
-						lastX=firstX;
-					}
-					if (lastY<firstY)
-					{
-						uint16 tmp=firstY;
-						firstY=lastY;
-						lastY=firstY;
-					}
+					// The two zones may be any two opposite corners of the range
+					orderZoneRange(firstX, firstY, lastX, lastY);
 
 					// Min z
 					float minZ=FLT_MAX;
@@ -874,7 +852,7 @@ static void computeIGBBoxFromContinent(NLMISC::CConfigFile &parameter,
 		}		
 		NLGEORGES::UForm *villageForm;
 		villageForm = loader->loadForm(pathName.c_str());
-		if(villageForm != NULL)
+		if(villageForm != nullptr)
 		{
 			NLGEORGES::UFormElm &rootItem = villageForm->getRootNode();
 			// try to get the village list
@@ -896,20 +874,20 @@ static void computeIGBBoxFromContinent(NLMISC::CConfigFile &parameter,
 				NLGEORGES::UFormElm *currVillage;
 				if (!(villagesItem->getArrayNode (&currVillage, k) && currVillage))
 				{
-					nlwarning("Couldn't get village %d in continent %s", continentName.c_str(), k);
+					nlwarning("Couldn't get village %u in continent %s", k, continentName.c_str());
 					continue;
 				}
 				// check that this village is in the dependency zones
 				NLGEORGES::UFormElm *zoneNameItem;
 				if (!currVillage->getNodeByName (&zoneNameItem, "Zone") && zoneNameItem)
 				{
-					nlwarning("Couldn't get zone item of village %d in continent %s", continentName.c_str(), k);
+					nlwarning("Couldn't get zone item of village %u in continent %s", k, continentName.c_str());
 					continue;
 				}
 				std::string zoneName;
 				if (!zoneNameItem->getValue(zoneName))
 				{
-					nlwarning("Couldn't get zone name of village %d in continent %s", continentName.c_str(), k);
+					nlwarning("Couldn't get zone name of village %u in continent %s", k, continentName.c_str());
 					continue;
 				}
 				zoneName = NLMISC::toLowerAscii(CFile::getFilenameWithoutExtension(zoneName));				
@@ -929,6 +907,6 @@ static void computeIGBBoxFromContinent(NLMISC::CConfigFile &parameter,
 	}	
 	catch (const NLMISC::EUnknownVar &e)
 	{
-		nlinfo(e.what());
+		nlinfo("%s", e.what());
 	}
 }

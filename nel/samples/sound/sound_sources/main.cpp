@@ -1,5 +1,5 @@
 // NeL - MMORPG Framework <http://dev.ryzom.com/projects/nel/>
-// Copyright (C) 2010  Winch Gate Property Limited
+// Copyright (C) 2010-2021  Winch Gate Property Limited
 //
 // This source file has been modified by the following contributors:
 // Copyright (C) 2012-2019  Jan BOON (Kaetemi) <jan.boon@kaetemi.be>
@@ -42,7 +42,7 @@ using namespace NLSOUND;
 #endif // NL_SOUND_DATA
 
 // Pointer to the audio mixer object
-UAudioMixer	*AudioMixer = NULL;
+UAudioMixer	*AudioMixer = nullptr;
 
 
 /*
@@ -67,16 +67,23 @@ void Init()
 		AudioMixer->setPackedSheetOption("data", true);
 
 		printf("Select NLSOUND Driver:\n");
-		printf(" [1] FMod\n");
-		printf(" [2] OpenAl\n");
-		printf(" [3] DSound\n");
-		printf(" [4] XAudio2\n");
+		std::vector<UAudioMixer::TDriverInfo> drivers = UAudioMixer::getDrivers();
+		if (drivers.size() == 0)
+			nlerror("No sound drivers available");
+
+		for(uint i = 0; i < drivers.size(); ++i)
+			printf(" [%d] %s\n", i, drivers[i].Name);
+
 		printf("> ");
-		int selection = getchar();
+		int selection = getchar() - '0';
 		printf("\n");
 
+		UAudioMixer::TDriver selectedDriver = UAudioMixer::DriverAuto;
+		if (selection >= 0 && selection < drivers.size())
+			selectedDriver = drivers[selection].ID;
+
 		// init with 32 tracks, EAX enabled, no ADPCM, and activate automatic sample bank loading
-		AudioMixer->init(32, true, false, NULL, true, (UAudioMixer::TDriver)(selection - '0')/*UAudioMixer::DriverFMod*/);
+		AudioMixer->init(32, true, false, nullptr, true, selectedDriver);
 
 		/*
 		 * 2. Initialize listener's position and orientation (in NeL coordinate system).
@@ -87,6 +94,10 @@ void Init()
 		AudioMixer->getListener()->setPos( initpos );
 		AudioMixer->getListener()->setOrientation( frontvec, upvec );
 
+		/*
+		 * 3. Update the mixer, which commits the listener to the sound driver.
+		 */
+		AudioMixer->update();
 	}
 	catch(const Exception &e)
 	{
@@ -104,7 +115,7 @@ USource *OnAddSource( const char *name, float x, float y, float z )
 	 * Create a source with sound 'name', and set some of its initial properties, if successful
 	 */
 	USource *source = AudioMixer->createSource( CStringMapper::map(name) );
-	if ( source != NULL )
+	if ( source != nullptr)
 	{
 		source->setPos( CVector(x,y,z) );
 
@@ -134,9 +145,10 @@ void OnMove( const CVector& listenerpos )
 	TTime time = CTime::getLocalTime();
 	while ( CTime::getLocalTime() < time+20 );
 
-	/* If we used spawned sources or "envsounds" or if we had
-	 * a large number of sources, we should call:
-	 * AudioMixer->update();
+	/* The caller then calls AudioMixer->update(), which is not optional:
+	 * the update commits the positions of the listener and of the sources
+	 * to the sound driver (some drivers apply them only then), and manages
+	 * the tracks, the spawned sources and the streams.
 	 */
 }
 
@@ -166,6 +178,9 @@ int main()
 	getchar();
 	USource *src1 = OnAddSource( "beep", 1.0f, 20.0f, 0.0f );  // Beep on the right, 20 meters ahead
 	USource *src2 = OnAddSource( "tuut", -2.0f, 5.0f, 0.0f ); // Tuut on the left, 5 meters ahead
+
+	// Commit the positions of the new sources before waiting for the key: nothing updates the mixer meanwhile
+	AudioMixer->update();
 
 	// Second step: we will move the listener ahead
 	printf( "Press ENTER again to start moving the listener\n" );

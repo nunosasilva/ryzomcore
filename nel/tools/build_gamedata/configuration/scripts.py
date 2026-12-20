@@ -6,8 +6,8 @@
 # \author Jan Boon (Kaetemi)
 # Useful scripts
 # 
-# NeL - MMORPG Framework <http://dev.ryzom.com/projects/nel/>
-# Copyright (C) 2009-2014  by authors
+# NeL - MMORPG Framework <https://wiki.ryzom.dev/>
+# Copyright (C) 2009-2022  by authors
 #
 # This program is free software: you can redistribute it and/or modify
 # it under the terms of the GNU Affero General Public License as
@@ -23,14 +23,42 @@
 # along with this program.  If not, see <http://www.gnu.org/licenses/>.
 # 
 
-import time, sys, os, shutil, subprocess, distutils.dir_util, multiprocessing, math
+import time, sys, os, shutil, subprocess, multiprocessing, math, socket
+
+NeLQuickStartDir = os.path.join(os.path.dirname(os.path.dirname(os.path.dirname(os.path.dirname(os.path.dirname(os.path.realpath(__file__)))))), os.path.normcase("tool/quick_start"))
+
+def findNeLRootRecurse(dirPath):
+	configDir = os.path.join(dirPath, ".nel")
+	if os.path.isdir(configDir):
+		return dirPath
+	parentPath = os.path.dirname(dirPath)
+	if parentPath == dirPath:
+		return None
+	return findNeLRootRecurse(parentPath)
+
+def findNeLRoot():
+	return findNeLRootRecurse(NeLQuickStartDir)
+
+NeLRootDir = findNeLRoot()
+NeLConfigDir = None
+if NeLRootDir:
+	NeLConfigDir = os.path.join(NeLRootDir, ".nel")
+
+if NeLConfigDir:
+	sys.path.append(NeLConfigDir)
+
+del findNeLRootRecurse
+del findNeLRoot
+
+NeLHostId = socket.gethostname().lower()
+NeLPlatformId = sys.platform.lower()
 
 ActiveProjectDirectory = os.getenv("NELBUILDACTIVEPROJECT", "configuration/project")
 sys.path.append(ActiveProjectDirectory)
 
 def printLog(log, text):
 	log.write(text + "\n")
-	print text
+	print(text)
 
 pendingProcesses = []
 processLimit = math.ceil(multiprocessing.cpu_count() * 0.75)
@@ -55,7 +83,7 @@ def flushParallelProcesses():
 
 def mkPath(log, path):
 	printLog(log, "DIR " + path)
-	distutils.dir_util.mkpath(path)
+	os.makedirs(path, exist_ok=True)
 
 def needUpdate(log, source, dest):
 	if (os.path.isfile(source)):
@@ -94,6 +122,20 @@ def needUpdateLogRemoveDest(log, source, dest):
 		return 1
 	printLog(log, "MISSING " + source)
 	printLog(log, "SKIP " + dest)
+	return 0
+
+def needUpdateLogRemoveDestSilentSkip(log, source, dest):
+	if (os.path.isfile(source)):
+		if (os.path.isfile(dest)):
+			if (os.stat(source).st_mtime > os.stat(dest).st_mtime):
+				os.remove(dest)
+				printLog(log, source + " -> " + dest)
+				return 1
+			else:
+				return 0
+		printLog(log, source + " -> " + dest)
+		return 1
+	printLog(log, "MISSING " + source)
 	return 0
 
 def copyFileList(log, dir_source, dir_target, files):
@@ -566,7 +608,7 @@ def findFileMultiDir(log, dirs_where, file_name):
 				file = findFile(log, dir, file_name)
 				if file != "":
 					return file
-	except Exception, e:
+	except Exception as e:
 		printLog(log, "EXCEPTION " + str(e))
 	printLog(log, "FILE NOT FOUND " + file_name)
 	return ""
@@ -579,7 +621,7 @@ def findTool(log, dirs_where, file_name, suffix):
 				if tool != "":
 					printLog(log, "TOOL " + tool)
 					return tool
-	except Exception, e:
+	except Exception as e:
 		printLog(log, "EXCEPTION " + str(e))
 	printLog(log, "TOOL NOT FOUND " + file_name + suffix)
 	return ""
@@ -597,6 +639,7 @@ def toolLogFail(log, tool, suffix):
 
 def askVar(log, name, default):
 	sys.stdout.write(name + " (" + default + "): ")
+	sys.stdout.flush()
 	line = sys.stdin.readline()
 	linestrip = line.strip()
 	if linestrip == "--":

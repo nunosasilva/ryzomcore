@@ -160,6 +160,11 @@ struct CClientPatcherTranslations : public NLMISC::CI18N::ILoadProxy
 			"uiMb	[MiB]\n"
 			"uiLoginGetFile	[Getting File:]\n"
 			"uiDLWithCurl	[Downloading File With Curl:]\n"
+			"uiDLFileErr	[Cannot download file:]\n"
+			"uiDLRetry	[New attempt in %delay s (attempt %attempt of %max)]\n"
+			"uiDLFailed	[Download from emergency server failed, patching is aborted]\n"
+			"uiDLURIFailed	[Download from URI failed (will try next one):]\n"
+			"uiNoMoreURI	[No more patch URI, try emergency patch server]\n"
 			"uiDecompressing	[Decompressing File:]\n"
 			"uiCheckInt	[Checking Integrity:]\n"
 			"uiNoVersionFound	[No Version Found]\n"
@@ -177,6 +182,7 @@ struct CClientPatcherTranslations : public NLMISC::CI18N::ILoadProxy
 			"uiPatchEndWithErr	[Patch failed!]\n"
 			"uiPatchDiskFull	[Disk full!]\n"
 			"uiPatchWriteError	[Disk write error! (disk full?)]\n"
+			"uiPatchNotWritable	[The patcher can't write to '%dir'. It keeps its files in the directory it is started from and never writes anywhere else: the downloads in unpack, the game data in data, the program files in the directory itself. Start it from the directory of the game, with an account that can write there.]\n"
 			"uiProcessing	[Processing file:]\n"
 			"uiUnpack	[BNP Unpacking:]\n"
 			"uiUnpackErrHead	[Cannot read bnp header:]\n"
@@ -209,8 +215,8 @@ int main(int argc, char *argv[])
 	Args.addArg("s", "source", "source", "Name of source file to xdelta with patch file");
 	Args.addArg("d", "destination", "destination", "Name of destination operation (patch or unpack)");
 	Args.addArg("u", "unpack", "unpack", "Name of bnp file to unpack");
-	Args.addArg("", "url", "PatchUrl", "Patch server url, ie 'https://dl.ryzom.com/patch_live'");
-	Args.addArg("", "app", "Application", "Patch application name for version file, ie 'ryzom_live' requests ryzom_live.version from PatchUrl");
+	Args.addArg("", "url", "PatchUrl", "Patch server url, ie '" RYZOM_CLIENT_PATCH_URL "'");
+	Args.addArg("", "app", "Application", "Patch application name for version file, ie '" RYZOM_CLIENT_APP_NAME "' requests " RYZOM_CLIENT_APP_NAME ".version from PatchUrl");
 
 	if (!Args.parse(argc, argv)) return 1;
 
@@ -299,9 +305,19 @@ int main(int argc, char *argv[])
 	printf("Using '%s/%s.version'\n", ClientCfg.ConfigFile.getVar("PatchUrl").asString().c_str(),
 	ClientCfg.ConfigFile.getVar("Application").asString().c_str());
 
+	// FIXME: On Ryzom Core 4, the patch url and version are retrieved from the login server
+	// using StartupHost, StartupPage, and Application[0], as different domains 
+	// may be running on the same patch series at different versions.
+	// The version file on the patch server is a dummy containing just "*",
+	// since this file gets cached by the CDN.
+	
+	// defaults to the current build in case version file is not used
+	int versionNumbers[] = { RYZOM_VERSION_RC, 0, 0 };
+	VersionName = NLMISC::toString(versionNumbers[2]);
+
 	// use PatchUrl
 	vector<string> patchURLs;
-	pPM->init(patchURLs, ClientCfg.ConfigFile.getVar("PatchUrl").asString(), "");
+	pPM->init(patchURLs, ClientCfg.ConfigFile.getVar("PatchUrl").asString(), VersionName);
 	pPM->startCheckThread(true /* include background patchs */);
 
 	string state;

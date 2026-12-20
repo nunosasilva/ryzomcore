@@ -113,7 +113,7 @@ ITrack*		CMeshBaseInstance::getDefaultTrack (uint valueId)
 		// Problem, new values ?
 		nlstop;
 	};
-	return NULL;
+	return nullptr;
 }
 
 
@@ -184,17 +184,24 @@ void CMeshBaseInstance::traverseHrc()
 			if (anim)
 			{
 				// Animation offset are setuped before clipping, they will be used for detail too.
-				float animLength = anim->getEndTime() - anim->getBeginTime();
-				if (animLength > 0)
+				// The date of a mixer this instance owns (the scene's, of its automatic animation set) comes from the
+				// time of the automatic animations, which stands still while the scene's animate() leaves them out.
+				// A mixer the application gave the instance keeps the date the application sets while they are left out.
+				CScene *scene = getOwnerScene();
+				if (getChannelMixerOwnerShip() || (scene->getAnimateFlags() & UScene::AnimateAutoAnimations))
 				{
-					float currTime = (TAnimationTime) getOwnerScene()->getCurrentTime();
-					float startTime = (uint) (currTime / animLength) * animLength;
-					// Set the channel mixer date using the global date of the scene
-					chanMix->setSlotTime(0, anim->getBeginTime() + currTime - startTime);
-				}
-				else
-				{
-					chanMix->setSlotTime(0, anim->getBeginTime());
+					float animLength = anim->getEndTime() - anim->getBeginTime();
+					if (animLength > 0)
+					{
+						float currTime = (TAnimationTime)scene->getCurrentTime(UScene::AnimateAutoAnimations);
+						float startTime = (uint)(currTime / animLength) * animLength;
+						// Set the channel mixer date using the global date of the scene
+						chanMix->setSlotTime(0, anim->getBeginTime() + currTime - startTime);
+					}
+					else
+					{
+						chanMix->setSlotTime(0, anim->getBeginTime());
+					}
 				}
 
 				/** Eval non detail animation
@@ -441,6 +448,8 @@ void			CMeshBaseInstance::enableAsyncTextureMode(bool enable)
 				{
 					// copy the texture name into the texture file.
 					CTextureFile	*text= safe_cast<CTextureFile*>(Materials[i].getTexture(uint8(stage)));
+					// a texture file used the normal way again: it leaves the share group of the async texture manager
+					text->enableAsyncShareGroup(false);
 					text->setFileName(AsyncTextures[i].TextureNames[stage]);
 					// clear string space
 					AsyncTextures[i].TextureNames[stage].clear();
@@ -523,6 +532,9 @@ bool			CMeshBaseInstance::isAsyncTextureReady()
 	// test if async loading ended
 	if(_AsyncTextureToLoadRefCount==0)
 	{
+		// the manager that loaded them
+		CAsyncTextureManager	*asyncTextMgr= getOwnerScene()->getAsyncTextureManager();
+
 		// must copy all fileNames into the actual Texture Files. Those are the valid ones now!
 		for(uint i=0;i<_CurrentAsyncTextures.size();i++)
 		{
@@ -532,6 +544,12 @@ bool			CMeshBaseInstance::isAsyncTextureReady()
 				{
 					// copy the texture name into the texture file.
 					CTextureFile	*text= safe_cast<CTextureFile*>(Materials[i].getTexture(uint8(stage)));
+					/* The driver texture of the manager is found through the share group of the manager. The manager
+					   uploads nothing for a file that is not DXTC with mipmaps: the texture file is then one used the
+					   normal way, which shares the driver texture of that file with any other user of it (a static
+					   shape, a preloaded shape), or loads the file when first rendered.
+					*/
+					text->enableAsyncShareGroup(asyncTextMgr && asyncTextMgr->isTextureInDriver(_CurrentAsyncTextures[i].TextIds[stage]));
 					// Since the texture is really uploaded in the driver, the true driver Texture Id will
 					// be bound to this texture.
 					text->setFileName(_CurrentAsyncTextures[i].TextureNames[stage]);

@@ -1,3 +1,4 @@
+
 // Ryzom - MMORPG Framework <http://dev.ryzom.com/projects/ryzom/>
 // Copyright (C) 2010-2021  Winch Gate Property Limited
 //
@@ -2201,7 +2202,7 @@ namespace RSMGR
 			end_of_enum,
 
 			invalid_val,
-			
+
 			/// Number of enumerated values
 			nb_enum_items = 2
 		};
@@ -2335,7 +2336,7 @@ namespace RSMGR
 			end_of_enum,
 
 			invalid_val,
-			
+
 			/// Number of enumerated values
 			nb_enum_items = 3
 		};
@@ -3696,7 +3697,7 @@ namespace RSMGR
 			end_of_enum,
 
 			invalid_val,
-			
+
 			/// Number of enumerated values
 			nb_enum_items = 4
 		};
@@ -3834,7 +3835,7 @@ namespace RSMGR
 			end_of_enum,
 
 			invalid_val,
-			
+
 			/// Number of enumerated values
 			nb_enum_items = 3
 		};
@@ -3969,7 +3970,7 @@ namespace RSMGR
 			end_of_enum,
 
 			invalid_val,
-			
+
 			/// Number of enumerated values
 			nb_enum_items = 2
 		};
@@ -4102,7 +4103,7 @@ namespace RSMGR
 			end_of_enum,
 
 			invalid_val,
-			
+
 			/// Number of enumerated values
 			nb_enum_items = 2
 		};
@@ -4237,7 +4238,7 @@ namespace RSMGR
 			end_of_enum,
 
 			invalid_val,
-			
+
 			/// Number of enumerated values
 			nb_enum_items = 4
 		};
@@ -4955,7 +4956,7 @@ namespace RSMGR
 			end_of_enum,
 
 			invalid_val,
-			
+
 			/// Number of enumerated values
 			nb_enum_items = 3
 		};
@@ -5090,7 +5091,7 @@ namespace RSMGR
 			end_of_enum,
 
 			invalid_val,
-			
+
 			/// Number of enumerated values
 			nb_enum_items = 2
 		};
@@ -6095,7 +6096,7 @@ namespace RSMGR
 			end_of_enum,
 
 			invalid_val,
-			
+
 			/// Number of enumerated values
 			nb_enum_items = 4
 		};
@@ -7342,7 +7343,7 @@ namespace RSMGR
 			end_of_enum,
 
 			invalid_val,
-			
+
 			/// Number of enumerated values
 			nb_enum_items = 2
 		};

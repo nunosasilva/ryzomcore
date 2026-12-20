@@ -1,6 +1,9 @@
 // Ryzom - MMORPG Framework <http://dev.ryzom.com/projects/ryzom/>
 // Copyright (C) 2010  Winch Gate Property Limited
 //
+// This source file has been modified by the following contributors:
+// Copyright (C) 2023  Jan BOON (Kaetemi) <jan.boon@kaetemi.be>
+//
 // This program is free software: you can redistribute it and/or modify
 // it under the terms of the GNU Affero General Public License as
 // published by the Free Software Foundation, either version 3 of the
@@ -23,6 +26,7 @@
 #include "nel/misc/buf_fifo.h"
 
 #include "nel/net/login_cookie.h"
+#include "nel/net/ipv6_address.h"
 
 #include "fe_types.h"
 #include "client_host.h"
@@ -46,12 +50,35 @@ class CHistory;
 class CVision;
 class CVisionData;
 
+class CQuicTransceiver;
 
 /// Type of remove list
 typedef std::list< std::pair<TClientId,uint8> > TClientsToRemove;
 
 /// Types of message invalidity (used for THackingDesc::Reasons bitfield)
-enum TBadMessageFormatType { InsufficientSize=1, NotSystemLoginCode=2, BadCookie=4, BadSystemCode=8, HackedSizeInBuffer=16, AccessClosed=32, IrrelevantSystemMessage=64, MalformedAction=128, UnknownExceptionType=256, UnknownFormatType=512, UnauthorizedCharacterSlot=1024, RefusedServiceCommand=2048 };
+enum TBadMessageFormatType
+{
+	InsufficientSize = 1,
+	NotSystemLoginCode = 2,
+	BadCookie = 4,
+	BadSystemCode = 8,
+	HackedSizeInBuffer = 16,
+	AccessClosed = 32,
+	IrrelevantSystemMessage = 64,
+	MalformedAction = 128,
+	UnknownExceptionType = 256,
+	UnknownFormatType = 512,
+	UnauthorizedCharacterSlot = 1024,
+	RefusedServiceCommand = 2048,
+	MalformedMultiPart = 4096,
+	MalformedAckSync = 8192,
+	MisplacedImpulse = 16384,
+	InvalidStringRequest = 32768,
+	TextTooLong = 65536,
+	RefusedClientMessage = 131072,
+	RefusedModuleClass = 262144,
+	RefusedModuleManifest = 524288
+};
 
 /// Return the string for the message invalidity reasons
 std::string getBadMessageString( uint32 reasons );
@@ -75,7 +102,7 @@ struct THackingDesc
 typedef CHashMap<NLNET::CInetAddress,THackingDesc,CInetAddressHashMapTraits> THackingAddrSet;
 
 /// Type of map of ip -> user id
-typedef std::map<uint32,TUid> TAutoUidMap;
+typedef std::map<NLNET::CIPv6Address,TUid> TAutoUidMap;
 
 
 /**
@@ -93,11 +120,11 @@ public:
 		EntityToClient(),
 		_ReceiveTask(NULL),
 		_ReceiveThread(NULL),
+		m_QuicTransceiver(NULL),
 		_ClientMap(),
 		_ClientIdCont(NULL),
-		_Queue1(),
-		_Queue2(),
-		_CurrentReadQueue(NULL),
+		m_CurrentReadQueue(NULL),
+		m_CurrentQuicReadQueue(NULL),
 		_CurrentInMsg(),
 		_RcvCounter(0),
 		_RcvBytes(0),
@@ -110,6 +137,7 @@ public:
 		_ConnectionStatDisp(NULL)
 		{}
 
+	// clang-format off
 	/// Init
 	void				init( uint16 firstAcceptableFrontendPort, uint16 lastAcceptableFrontendPort, uint32 dgrammaxlength, CHistory *history, TClientIdCont *clientidcont );
 
@@ -119,14 +147,25 @@ public:
 	/// Release
 	void				release();
 
-	/// Add client
-	CClientHost			*addClient( const NLNET::CInetAddress& addrfrom, TUid userId, const std::string &userName, const std::string &userPriv, const std::string & userExtended, const std::string & languageId, const NLNET::CLoginCookie &cookie, uint32 instanceId, uint8 authorisedCharSlot, bool sendCLConnect=true );
+	/// Add a client. connectionReportedToWS: the login told the welcome service that the user connected
+	/// (CClientHost::ConnectionReportedToWS); when no client host can be created, the leave is told at once.
+	CClientHost			*addClient( const NLNET::CInetAddress& addrfrom, CQuicUserContext *quicUser, TUid userId, const std::string &userName, const std::string &userPriv, const std::string & userExtended, const std::string & languageId, const NLNET::CLoginCookie &cookie, uint32 instanceId, uint8 authorisedCharSlot, bool connectionReportedToWS, bool sendCLConnect );
+
+	/// Send CL_CONNECT to the EGS (at login, and after a QUIT)
+	void				sendClientConnectionToEGS( TUid userId, const std::string &userName, const std::string &userPriv, const std::string &userExtended, const std::string &languageId, const NLNET::CInetAddress &addrfrom, const NLNET::CLoginCookie &cookie );
 
 	/// Add to the list of clients which will be removed by addr at the three cycles later (leaving the time to send an impulsion to the client)
 	void				addToRemoveList( TClientId clientid ) { _ClientsToRemove.push_back( std::make_pair(clientid,3) ); }
 
+	/// Disconnect a client for a fault: it is told to disconnect, and removed a few cycles later (see addToRemoveList).
+	/// Nothing is done for a client that is already being removed.
+	void				disconnectClient( CClientHost *client );
+
 	/// Remove from the list of clients
 	void				removeFromRemoveList( TClientId clientid );
+
+	/// Return true if the client is waiting in the list of clients to remove
+	bool				isInRemoveList( TClientId clientid ) const;
 
 	/// Return the number of connecged client
 	uint32				getNbClient();
@@ -137,8 +176,22 @@ public:
 	void				setClientInLimboMode( CClientHost *client );
 
 	CClientHost			*exitFromLimboMode( const CLimboClient& client );
-	
-	void				removeClientFromMap( CClientHost *client );
+
+	/// Remove a user from limbo mode without restoring it: its QUIC connection is closed. The EGS, which had the CL_CONNECT
+	/// sent at the QUIT, and the welcome service are told that the user left, when they need to be. The caller logs why.
+	void				removeLimboClient( std::map<TUid,CLimboClient>::iterator ilc, bool crashed, bool tellEGS );
+
+	/// A user who logs in while the previous session is in limbo mode: that session is removed
+	void				removeLimboClientOnLogin( TUid uid );
+
+	/// Remove the users that stayed in limbo mode longer than LimboTimeOut
+	void				removeTimedOutLimboClients( NLMISC::TTime timeOut );
+
+	/// Find the user in limbo mode at this address (the token address for QUIC), or LimboClients.end()
+	std::map<TUid,CLimboClient>::iterator	findLimboClientByAddress( const NLNET::CInetAddress &addr );
+
+	/// Remove the client from the client map. A client put in limbo mode keeps its QUIC connection.
+	void				removeClientFromMap( CClientHost *client, bool closeQuicConnection = true );
 	
 	/// Remove a client by clientid
 	/// all remove are supposed to be a client crashed. it s false only on the case we receive really the client message
@@ -180,12 +233,16 @@ public:
 	/// Do not accept the current message (hacking detection)
 	void				rejectReceivedMessage( TBadMessageFormatType bmft, TUid userId=0 );
 
+	/// A service refused a message the connected client with this uid sent (hacking detection)
+	void				rejectClientMessage( TBadMessageFormatType bmft, TUid userId );
+
 	// Entity to client
 	CClientIdLookup		EntityToClient;
 
 	NLMISC::CLog		*ConnectionStatLog;
 
 	std::map<TUid,CLimboClient>	LimboClients;
+	// clang-format on
 
 protected:
 
@@ -206,6 +263,12 @@ protected:
 	/// Utility method to remove a client
 	void	doRemoveClient( CClientHost *client, bool crashed );
 
+	/// Log a refused message of an address once per cycle (FEHACK)
+	void	recordRejectedMessage( const NLNET::CInetAddress &addr, TBadMessageFormatType bmft, TUid userId );
+
+	/// Count a refused message against a connected client, which RejectedMessagesLimit can disconnect
+	void	countRejectedMessage( CClientHost *client, TBadMessageFormatType bmft );
+
 private:
 
 	/// Receive socket from the clients
@@ -213,6 +276,9 @@ private:
 
 	/// Receive thread
 	NLMISC::IThread		*_ReceiveThread;
+	
+	/// QUIC receiver and sender
+	CQuicTransceiver	*m_QuicTransceiver;
 
 	/// Client map by address
 	THostMap			_ClientMap;
@@ -220,14 +286,13 @@ private:
 	/// Client map by id (belonging to the send subsystem)
 	TClientIdCont		*_ClientIdCont;
 
-	/// First queue
-	NLMISC::CBufFIFO	_Queue1;
-
-	/// Second queue
-	NLMISC::CBufFIFO	_Queue2;
+	/// Queues
+	NLMISC::CBufFIFO	m_Queues[4];
 
 	/// Current read queue
-	NLMISC::CBufFIFO	*_CurrentReadQueue;
+	NLMISC::CBufFIFO	*m_CurrentReadQueue;
+	
+	NLMISC::CBufFIFO	*m_CurrentQuicReadQueue;
 
 	/// Current incoming message
 	TReceivedMessage	*_CurrentInMsg;

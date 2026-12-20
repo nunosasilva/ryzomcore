@@ -45,7 +45,8 @@ namespace BUILTIN {
 #define PMB_GEOM_UNKNOWN0900_CHUNK_ID 0x0900
 #define PMB_GEOM_BUFFERS_CHUNK_ID 0x08fe
 
-CGeomObject::CGeomObject(CScene *scene) : CObject(scene), m_Unknown0900(NULL), m_GeomBuffers(NULL)
+CGeomObject::CGeomObject(CScene *scene) : CObject(scene), m_Unknown0900(nullptr)
+    , m_GeomBuffers(nullptr)
 {
 
 }
@@ -54,8 +55,8 @@ CGeomObject::~CGeomObject()
 {
 	if (!m_ChunksOwnsPointers)
 	{
-		m_Unknown0900 = NULL;
-		m_GeomBuffers = NULL;
+		m_Unknown0900 = nullptr;
+		m_GeomBuffers = nullptr;
 	}
 }
 
@@ -103,8 +104,8 @@ void CGeomObject::build(uint16 version, uint filter)
 
 void CGeomObject::disown()
 {
-	m_Unknown0900 = NULL;
-	m_GeomBuffers = NULL;
+	m_Unknown0900 = nullptr;
+	m_GeomBuffers = nullptr;
 	CObject::disown();
 }
 
@@ -161,6 +162,20 @@ inline uint32 rradd(uint32 v, uint32 size)
 
 void CGeomObject::triangulatePolyFace(std::vector<STORAGE::CGeomTriIndex> &triangles, const STORAGE::CGeomPolyFaceInfo &polyFace)
 {
+	std::vector<STORAGE::CGeomTriIndex> corners;
+	triangulatePolyFaceCorners(corners, polyFace);
+	for (std::vector<STORAGE::CGeomTriIndex>::size_type i = 0; i < corners.size(); ++i)
+	{
+		STORAGE::CGeomTriIndex tri;
+		tri.a = polyFace.Vertices[corners[i].a];
+		tri.b = polyFace.Vertices[corners[i].b];
+		tri.c = polyFace.Vertices[corners[i].c];
+		triangles.push_back(tri);
+	}
+}
+
+void CGeomObject::triangulatePolyFaceCorners(std::vector<STORAGE::CGeomTriIndex> &triangles, const STORAGE::CGeomPolyFaceInfo &polyFace)
+{
 	nlassert(polyFace.Vertices.size() >= 3);
 	nlassert(polyFace.Triangulation.size() == polyFace.Vertices.size() - 3);
 	uint nbVert = polyFace.Vertices.size();
@@ -207,9 +222,9 @@ void CGeomObject::triangulatePolyFace(std::vector<STORAGE::CGeomTriIndex> &trian
 			if (from_to[b][c] && from_to[c][a])
 			{
 				STORAGE::CGeomTriIndex tri;
-				tri.a = polyFace.Vertices[c];
-				tri.b = polyFace.Vertices[b];
-				tri.c = polyFace.Vertices[a];
+				tri.a = c;
+				tri.b = b;
+				tri.c = a;
 				triangles.push_back(tri);
 				++nbTriangles;
 				// nldebug("add tri from cut");
@@ -232,9 +247,9 @@ void CGeomObject::triangulatePolyFace(std::vector<STORAGE::CGeomTriIndex> &trian
 				if (from_to[b][c] && from_to[c][a])
 				{
 					STORAGE::CGeomTriIndex tri;
-					tri.a = polyFace.Vertices[c];
-					tri.b = polyFace.Vertices[b];
-					tri.c = polyFace.Vertices[a];
+					tri.a = c;
+					tri.b = b;
+					tri.c = a;
 					triangles.push_back(tri);
 					++nbTriangles;
 					// nldebug("add final tri");

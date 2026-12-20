@@ -54,7 +54,7 @@ function game:outpostAdjustHour(uiLocal, prop)
 	local uiGroup = getUICaller();
 	local tz = getDbProp('UI:SAVE:OUTPOST:TIME_ZONE');
 	local h = runExpr(prop);
-
+	
 	-- add time zone and clamp hour
 	h = math.fmod(h + tz + 24, 24);
 	uiGroup[uiLocal].uc_hardtext = string.format('%02d:00', h);
@@ -167,7 +167,6 @@ function game:outpostSelectSquadCapitalConfirm()
 	-- Close the modal
 	runAH(nil, "leave_modal", "");
 end
-
 function game:outpostSetSquad()
 	debug(getDbProp("UI:TEMP:OUTPOST:SQUAD_SLOT_SELECTED"))
 	runAH(nil, "outpost_set_squad", "line=@UI:TEMP:OUTPOST:SQUAD_TO_BUY");
@@ -185,12 +184,11 @@ function game:outpostSetMapSquad()
 	runAH(nil, "outpost_squad_map_send", "ui:interface:squad_spawn_map:content:map_content:actual_map")
 end
 
-
 ------------------------------------------------------------------------------------------------------------
 function game:outpostToolTipTrainSquad(dbIndex)
-	local Rounds = tonumber(getDefine("right_squad_list_index"));
+	local Rounds= tonumber(getDefine("right_squad_list_index"));
 
-	-- compute the level at which the squad will spawn.
+	-- compute the level at which the squad will spawn. 
 	local lvl
 	local elm
 	if(dbIndex < Rounds) then
@@ -211,7 +209,6 @@ function game:outpostToolTipTrainSquad(dbIndex)
 	local text = i18n.get("uittOutpostSquadLvl");
 	text = findReplaceAll(text, "%lvl", tostring(lvl));
 	setContextHelpText(text);
-
 	if dbIndex == 10 or dbIndex == 11 then
 		getUI("ui:interface:outpost:content:squad_setup:list_next_start:list:o"..tostring(dbIndex)).active=false
 	end
@@ -219,8 +216,6 @@ function game:outpostToolTipTrainSquad(dbIndex)
 	if dbIndex >= 22 then
 		getUI("ui:interface:outpost:content:squad_setup:list_next_during:list:o"..tostring(dbIndex)).active=false
 	end
-
-
 end
 
 
@@ -244,7 +239,7 @@ end
 ------------------------------------------------------------------------------------------------------------
 function game:outpostInfoOnDraw()
 	local uiGroup= getUICaller();
-
+	
 	-- get status
 	local path= self:outpostInfoGetDbPath(uiGroup);
 	local status= getDbProp(path .. ':STATUS');
@@ -277,7 +272,6 @@ function	game:outpostInfoOnDbChange()
 
 	-- change path for attacker text id
 	uiGroup.global_state.outpost_attacker.name.textid_dblink= path .. ':GUILD:NAME_ATT';
-
 	for i=0,23 do
 		game:outpostToolTipTrainSquad(i)
 	end
@@ -369,7 +363,7 @@ function game:outpostActiveAttackerHourButton()
 		end
 	end
 
-	-- Force the tooltip to be up to date. important here because
+	-- Force the tooltip to be up to date. important here because 
 	-- DECLARE_WAR_ACK_TIME_RANGE_ATT(server) is received after DECLARE_WAR_ATTACK_PERIOD(local)
 	disableContextHelpForControl(uiGroup.outpost_att_hour);
 end
@@ -380,7 +374,7 @@ function game:outpostIsGuildInvolved()
 	local sheetCur;
 	-- try to get sheet id from bot object
 	local sheetSel = getDbProp('SERVER:OUTPOST_SELECTED:SHEET');
-
+	
 	if (sheetSel == 0) then
 		-- try to get sheet id from outpost manager
 		local ind = getDbProp('UI:TEMP:OUTPOST:SELECTION');
@@ -389,7 +383,7 @@ function game:outpostIsGuildInvolved()
 		end
 		sheetSel = getDbProp(formatUI('SERVER:GUILD:OUTPOST:O#1', ind) .. ':SHEET');
 	end
-
+	
 	-- check every outpost owned or challenged by the guild
 	local i;
 	for i = 0, 15 do
@@ -398,9 +392,9 @@ function game:outpostIsGuildInvolved()
 			found = 1;
 		end
 	end
-
+	
 	return found;
-
+	
 end
 
 ------------------------------------------------------------------------------------------------------------
@@ -409,18 +403,18 @@ function game:outpostGetStatusInfo(statusExpr, dbIndex, isTooltip)
 	local status = runExpr(statusExpr);
 	local uittOutpost;
 	local path;
-
+	
 	-- get outpost
 	if (isTooltip == 'no') then
 		path = self:outpostInfoGetDbPath(uiGroup.parent);
 	else
 		path = formatUI('SERVER:GUILD:OUTPOST:O#1', math.max(0, tonumber(dbIndex)));
 	end
-
+	
 	-- Peace
 	if (status == self.OutpostEnums.Peace) then
 		uittOutpost = i18n.get('uittOutpostPeace');
-
+		
 	-- WarDeclaration
 	elseif (status == self.OutpostEnums.WarDeclaration) then
 		if (isTooltip == 'yes' or self:outpostIsGuildInvolved() == 1) then
@@ -446,15 +440,15 @@ function game:outpostGetStatusInfo(statusExpr, dbIndex, isTooltip)
 		else
 			uittOutpost = i18n.get('uittOutpostWarDeclaration');
 		end
-
+		
 	-- AttackBefore
 	elseif (status == self.OutpostEnums.AttackBefore) then
 		uittOutpost = i18n.get('uittOutpostAttackBefore');
-
+	
 	-- AttackRound
 	elseif (status == self.OutpostEnums.AttackRound) then
 		uittOutpost = i18n.get('uittOutpostAttackRound');
-
+		
 	-- AttackAfter
 	elseif (status == self.OutpostEnums.AttackAfter) then
 		local lvlMax = getDbProp(path .. ':ROUND_LVL_THRESHOLD');
@@ -464,25 +458,26 @@ function game:outpostGetStatusInfo(statusExpr, dbIndex, isTooltip)
 		else
 			uittOutpost = i18n.get('uittOutpostAttackAfterLoose');
 		end
-
+		
 	-- DefenseBefore
 	elseif (status == self.OutpostEnums.DefenseBefore) then
 		uittOutpost = i18n.get('uittOutpostDefenseBefore');
-
+	
 	-- DefenseRound
 	elseif (status == self.OutpostEnums.DefenseRound) then
 		uittOutpost = i18n.get('uittOutpostDefenseRound');
-
+		
 	-- DefenseAfter
 	elseif (status == self.OutpostEnums.DefenseAfter) then
 		uittOutpost = i18n.get('uittOutpostDefenseAfter');
-
+		
 	-- default
 	else
 		uittOutpost = i18n.get('uittOutpostPeace');
 	end
-
+	
 	return uittOutpost;
+	
 end
 
 ------------------------------------------------------------------------------------------------------------
@@ -663,7 +658,6 @@ function game:outpostInitPvpJoinTimer()
 	-- must change timer each frame
 	setOnDraw(uiGroup, 'game:outpostPvpJoinTimerOnDraw()');
 end
-
-
 -- VERSION --
 FILE_OUTPOST_VERSION = 48
+

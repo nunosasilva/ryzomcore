@@ -1,6 +1,9 @@
 // NeL - MMORPG Framework <http://dev.ryzom.com/projects/nel/>
 // Copyright (C) 2010-2019  Winch Gate Property Limited
 //
+// This source file has been modified by the following contributors:
+// Copyright (C) 2023  Jan BOON (Kaetemi) <jan.boon@kaetemi.be>
+//
 // This program is free software: you can redistribute it and/or modify
 // it under the terms of the GNU Affero General Public License as
 // published by the Free Software Foundation, either version 3 of the
@@ -38,18 +41,39 @@ using namespace std;
 namespace NLMISC
 {
 
-string *CLog::_ProcessName = NULL;
+string *CLog::_ProcessName = nullptr;
 
-CLog::CLog( TLogType logType) : _LogType (logType), _FileName(NULL), _Line(-1), _FuncName(NULL), _Mutex("LOG"+toString((uint)logType)), _PosSet(false)
+CLog::CLog( TLogType logType) : _LogType (logType), _FileName(nullptr)
+    , _Line(-1), _FuncName(nullptr)
+    , _Mutex("LOG"+toString((uint)logType)), _PosSet(false)
 {
+}
+
+CLog::CLog(const CLog &other)
+{
+	_LogType = other._LogType;
+	_ProcessName = other._ProcessName;
+	_FileName = other._FileName;
+	_Line = other._Line;
+	_FuncName = other._FuncName;
+	_Displayers = other._Displayers;
+	_BypassFilterDisplayers = other._BypassFilterDisplayers;
+	// _Mutex = other._Mutex;
+	// no message is in progress on the copy, whose mutex is its own and not held: a message of the other log, and the
+	// lines it interrupted or left unfinished, stay with that log
+	_PosSet = 0;
+	_NegativeFilter = other._NegativeFilter;
+	_PositiveFilter = other._PositiveFilter;
+	TempString = other.TempString;
+	TempArgs = other.TempArgs;
 }
 
 void CLog::setDefaultProcessName ()
 {
-	if (_ProcessName == NULL)
+	if (_ProcessName == nullptr)
 	{
 		_ProcessName = (string *)INelContext::getInstance().getSingletonPointer("NLMISC::CLog::_ProcessName");
-		if (_ProcessName == NULL)
+		if (_ProcessName == nullptr)
 		{
 			_ProcessName = new string;
 			INelContext::getInstance().setSingletonPointer("NLMISC::CLog::_ProcessName", _ProcessName);
@@ -73,10 +97,10 @@ void CLog::setDefaultProcessName ()
 
 void CLog::setProcessName (const std::string &processName)
 {
-	if (_ProcessName == NULL)
+	if (_ProcessName == nullptr)
 	{
 		_ProcessName = (string *)INelContext::getInstance().getSingletonPointer("NLMISC::CLog::_ProcessName");
-		if (_ProcessName == NULL)
+		if (_ProcessName == nullptr)
 		{
 			_ProcessName = new string;
 			INelContext::getInstance().setSingletonPointer("NLMISC::CLog::_ProcessName", _ProcessName);
@@ -87,43 +111,136 @@ void CLog::setProcessName (const std::string &processName)
 	*_ProcessName = CFile::getFilename(processName);
 }
 
-void CLog::setPosition (sint line, const char *fileName, const char *funcName)
+namespace
+{
+
+/// Exchanges two display infos, without allocating
+void swapDisplayInfo(CLog::TDisplayInfo &a, CLog::TDisplayInfo &b)
+{
+	std::swap(a.Date, b.Date);
+	std::swap(a.LogType, b.LogType);
+	a.ProcessName.swap(b.ProcessName);
+	std::swap(a.ThreadId, b.ThreadId);
+	std::swap(a.FileName, b.FileName);
+	std::swap(a.Line, b.Line);
+	std::swap(a.FuncName, b.FuncName);
+	a.CallstackAndLog.swap(b.CallstackAndLog);
+}
+
+}
+
+bool CLog::setPosition(sint line, const char *fileName, const char *funcName, CPosition &previous)
 {
 	if ( !noDisplayer() )
 	{
 		_Mutex.enter();
 		_PosSet++;
+		// a message logged while the arguments of another one are evaluated comes here with that one's position,
+		// and maybe a line it began: that line waits until this message is done
+		if (_PosSet > 1)
+		{
+			// the steps that can fail (no memory left): the mutex is not left held then
+			try
+			{
+				// room for the line that this message, or one it interrupts, may leave unfinished: unsetPosition()
+				// keeps it there without allocating
+				m_Unfinished.reserve(m_Unfinished.size() + _PosSet - 1);
+				m_Interrupted.push_back(std::pair<std::string, TDisplayInfo>());
+			}
+			catch (...)
+			{
+				_PosSet--;
+				_Mutex.leave();
+				throw;
+			}
+			m_Interrupted.back().first.swap(TempString);
+			swapDisplayInfo(m_Interrupted.back().second, TempArgs);
+		}
+		previous.FileName = _FileName;
+		previous.Line = _Line;
+		previous.FuncName = _FuncName;
 		_FileName = fileName;
 		_Line = line;
 		_FuncName = funcName;
+		return true;
+	}
+	return false;
+}
+
+/// Symetric to setPosition(): called by CSetLogPosition when its setPosition() took the mutex, whatever the
+/// displayers are by then (one may have been removed while the message was displayed). No nlassert here: it
+/// would log again while this log's mutex is held.
+void CLog::unsetPosition(const CPosition &previous)
+{
+	if ( _PosSet > 0 )
+	{
+		// a message logged in the middle of another one: a line it left unfinished ends with it, and the other one
+		// gets its own line back. That line goes to the displayers before the next line of this log
+		// (displayUnfinished), not from here: this is the end of a message, in the destructor of CSetLogPosition,
+		// maybe while an exception unwinds. setPosition() made room for it.
+		if (_PosSet > 1)
+		{
+			if (!TempString.empty())
+			{
+				m_Unfinished.push_back(std::pair<std::string, TDisplayInfo>());
+				m_Unfinished.back().first.swap(TempString);
+				swapDisplayInfo(m_Unfinished.back().second, TempArgs);
+			}
+			TempString.swap(m_Interrupted.back().first);
+			swapDisplayInfo(TempArgs, m_Interrupted.back().second);
+			m_Interrupted.pop_back();
+		}
+		_FileName = previous.FileName;
+		_Line = previous.Line;
+		_FuncName = previous.FuncName;
+		_PosSet--;
+		_Mutex.leave(); // needs setPosition() to have been called
 	}
 }
 
-/// Symetric to setPosition(). Automatically called by display...(). Do not call if noDisplayer().
-void CLog::unsetPosition()
+void CLog::displayUnfinished()
 {
-	nlassert( !noDisplayer() );
+	if (m_Unfinished.empty())
+		return;
 
-	if ( _PosSet > 0 )
+	// the line this log has begun waits meanwhile, as the one of an interrupted message does
+	std::vector<std::pair<std::string, TDisplayInfo> > lines;
+	lines.swap(m_Unfinished);
+	std::string begun;
+	begun.swap(TempString);
+	TDisplayInfo begunArgs;
+	swapDisplayInfo(begunArgs, TempArgs);
+
+	for (size_t i = 0; i < lines.size(); ++i)
 	{
-		_FileName = NULL;
-		_Line = -1;
-		_FuncName = NULL;
-		_PosSet--;
-		_Mutex.leave(); // needs setPosition() to have been called
+		TempString.swap(lines[i].first);
+		swapDisplayInfo(TempArgs, lines[i].second);
+		displayString("\n");
+	}
+
+	TempString.swap(begun);
+	swapDisplayInfo(TempArgs, begunArgs);
+
+	// the room setPosition() made goes back to the log, unless a displayer left an unfinished line there meanwhile
+	if (m_Unfinished.empty())
+	{
+		lines.clear();
+		lines.swap(m_Unfinished);
 	}
 }
 
 
 void CLog::addDisplayer (IDisplayer *displayer, bool bypassFilter)
 {
-	if (displayer == NULL)
+	if (displayer == nullptr)
 	{
 		// Can't nlwarning because recursive call
 		printf ("Trying to add a NULL displayer\n");
 		return;
 	}
 
+	// the lists change under the mutex of the log, which a message holds while it goes through them
+	CAutoMutex<CRecursiveMutex> lock(_Mutex);
 	if (bypassFilter)
 	{
 		CDisplayers::iterator idi = std::find (_BypassFilterDisplayers.begin (), _BypassFilterDisplayers.end (), displayer);
@@ -152,12 +269,14 @@ void CLog::addDisplayer (IDisplayer *displayer, bool bypassFilter)
 
 void CLog::removeDisplayer (IDisplayer *displayer)
 {
-	if (displayer == NULL)
+	if (displayer == nullptr)
 	{
 		nlwarning ("LOG: Trying to remove a NULL displayer");
 		return;
 	}
 
+	// the lists change under the mutex of the log, which a message holds while it goes through them
+	CAutoMutex<CRecursiveMutex> lock(_Mutex);
 	CDisplayers::iterator idi = std::find (_Displayers.begin (), _Displayers.end (), displayer);
 	if (idi != _Displayers.end ())
 	{
@@ -174,12 +293,14 @@ void CLog::removeDisplayer (IDisplayer *displayer)
 
 void CLog::removeDisplayer (const char *displayerName)
 {
-	if (displayerName == NULL || displayerName[0] == '\0')
+	if (displayerName == nullptr || displayerName[0] == '\0')
 	{
 		nlwarning ("LOG: Trying to remove an empty displayer name");
 		return;
 	}
 
+	// the lists change under the mutex of the log, which a message holds while it goes through them
+	CAutoMutex<CRecursiveMutex> lock(_Mutex);
 	CDisplayers::iterator idi;
 	for (idi = _Displayers.begin (); idi != _Displayers.end ();)
 	{
@@ -208,12 +329,14 @@ void CLog::removeDisplayer (const char *displayerName)
 
 IDisplayer *CLog::getDisplayer (const char *displayerName)
 {
-	if (displayerName == NULL || displayerName[0] == '\0')
+	if (displayerName == nullptr || displayerName[0] == '\0')
 	{
 		nlwarning ("LOG: Trying to get an empty displayer name");
-		return NULL;
+		return nullptr;
 	}
 
+	// the lists change under the mutex of the log, which a message holds while it goes through them
+	CAutoMutex<CRecursiveMutex> lock(_Mutex);
 	CDisplayers::iterator idi;
 	for (idi = _Displayers.begin (); idi != _Displayers.end (); idi++)
 	{
@@ -229,7 +352,7 @@ IDisplayer *CLog::getDisplayer (const char *displayerName)
 			return *idi;
 		}
 	}
-	return NULL;
+	return nullptr;
 }
 
 /*
@@ -237,6 +360,8 @@ IDisplayer *CLog::getDisplayer (const char *displayerName)
  */
 bool CLog::attached(IDisplayer *displayer) const
 {
+	// the lists change under the mutex of the log, which a message holds while it goes through them
+	CAutoMutex<CRecursiveMutex> lock(_Mutex);
 	return (find( _Displayers.begin(), _Displayers.end(), displayer ) != _Displayers.end()) ||
 			(find( _BypassFilterDisplayers.begin(), _BypassFilterDisplayers.end(), displayer ) != _BypassFilterDisplayers.end());
 }
@@ -244,12 +369,13 @@ bool CLog::attached(IDisplayer *displayer) const
 
 void CLog::displayString (const char *str)
 {
-	const char *disp = NULL;
-	TDisplayInfo localargs, *args = NULL;
+	const char *disp = nullptr;
+	TDisplayInfo localargs, *args = nullptr;
 
 	setDefaultProcessName ();
+	displayUnfinished();
 
-	if(strchr(str,'\n') == NULL)
+	if(strchr(str,'\n') == nullptr)
 	{
 		if (TempString.empty())
 		{
@@ -315,14 +441,14 @@ void CLog::displayString (const char *str)
 		}
 	}
 	TempString.clear();
-	unsetPosition();
+	// unsetPosition();
 }
 
 
 /*
  * Display the string with decoration and final new line to all attached displayers
  */
-#ifdef NL_OS_WINDOWS
+#ifdef USE_LOG_CHECK_TYPES
 void CLog::_displayNL (const char *format, ...)
 #else
 void CLog::displayNL (const char *format, ...)
@@ -347,7 +473,7 @@ void CLog::displayNL (const char *format, ...)
 /*
  * Display the string with decoration to all attached displayers
  */
-#ifdef NL_OS_WINDOWS
+#ifdef USE_LOG_CHECK_TYPES
 void CLog::_display (const char *format, ...)
 #else
 void CLog::display (const char *format, ...)
@@ -366,12 +492,13 @@ void CLog::display (const char *format, ...)
 
 void CLog::displayRawString (const char *str)
 {
-	const char *disp = NULL;
-	TDisplayInfo localargs, *args = NULL;
+	const char *disp = nullptr;
+	TDisplayInfo localargs, *args = nullptr;
 
 	setDefaultProcessName ();
+	displayUnfinished();
 
-	if(strchr(str,'\n') == NULL)
+	if(strchr(str,'\n') == nullptr)
 	{
 		if (TempString.empty())
 		{
@@ -379,7 +506,7 @@ void CLog::displayRawString (const char *str)
 			localargs.LogType = CLog::LOG_NO;
 			localargs.ProcessName.clear();
 			localargs.ThreadId = 0;
-			localargs.FileName = NULL;
+			localargs.FileName = nullptr;
 			localargs.Line = -1;
 			localargs.CallstackAndLog.clear();
 
@@ -399,7 +526,7 @@ void CLog::displayRawString (const char *str)
 			localargs.LogType = CLog::LOG_NO;
 			localargs.ProcessName.clear();
 			localargs.ThreadId = 0;
-			localargs.FileName = NULL;
+			localargs.FileName = nullptr;
 			localargs.Line = -1;
 			localargs.CallstackAndLog.clear();
 
@@ -435,13 +562,13 @@ void CLog::displayRawString (const char *str)
 		}
 	}
 	TempString.clear();
-	unsetPosition();
+	// unsetPosition();
 }
 
 /*
  * Display a string (and nothing more) to all attached displayers
  */
-#ifdef NL_OS_WINDOWS
+#ifdef USE_LOG_CHECK_TYPES
 void CLog::_displayRawNL( const char *format, ... )
 #else
 void CLog::displayRawNL( const char *format, ... )
@@ -466,7 +593,7 @@ void CLog::displayRawNL( const char *format, ... )
 /*
  * Display a string (and nothing more) to all attached displayers
  */
-#ifdef NL_OS_WINDOWS
+#ifdef USE_LOG_CHECK_TYPES
 void CLog::_displayRaw( const char *format, ... )
 #else
 void CLog::displayRaw( const char *format, ... )
@@ -484,7 +611,7 @@ void CLog::displayRaw( const char *format, ... )
 }
 
 
-#ifdef NL_OS_WINDOWS
+#ifdef USE_LOG_CHECK_TYPES
 void CLog::_forceDisplayRaw (const char *format, ...)
 #else
 void CLog::forceDisplayRaw (const char *format, ...)
@@ -529,7 +656,7 @@ bool CLog::passFilter( const char *filter )
 	// 1. Positive filter
 	for ( ilf=_PositiveFilter.begin(); ilf!=_PositiveFilter.end(); ++ilf )
 	{
-		found = ( strstr( filter, (*ilf).c_str() ) != NULL );
+		found = ( strstr( filter, (*ilf).c_str() ) != nullptr);
 		if ( found )
 		{
 			yes = true; // positive filter passed (no need to check another one)
@@ -545,7 +672,7 @@ bool CLog::passFilter( const char *filter )
 	// 2. Negative filter
 	for ( ilf=_NegativeFilter.begin(); ilf!=_NegativeFilter.end(); ++ilf )
 	{
-		found = ( strstr( filter, (*ilf).c_str() ) != NULL );
+		found = ( strstr( filter, (*ilf).c_str() ) != nullptr);
 		if ( found )
 		{
 			return false; // negative filter not passed (no need to check another one)
@@ -560,7 +687,7 @@ bool CLog::passFilter( const char *filter )
  */
 void CLog::removeFilter( const char *filterstr )
 {
-	if (filterstr == NULL)
+	if (filterstr == nullptr)
 	{
 		_PositiveFilter.clear();
 		_NegativeFilter.clear();
@@ -619,7 +746,7 @@ void CLog::releaseProcessName()
 	if (_ProcessName)
 	{
 		delete _ProcessName;
-		_ProcessName = NULL;
+		_ProcessName = nullptr;
 	}
 }
 

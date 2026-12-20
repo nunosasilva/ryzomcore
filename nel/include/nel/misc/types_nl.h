@@ -2,7 +2,7 @@
 // Copyright (C) 2010-2011  Winch Gate Property Limited
 //
 // This source file has been modified by the following contributors:
-// Copyright (C) 2014-2020  Jan BOON (Kaetemi) <jan.boon@kaetemi.be>
+// Copyright (C) 2014-2023  Jan BOON (Kaetemi) <jan.boon@kaetemi.be>
 //
 // This program is free software: you can redistribute it and/or modify
 // it under the terms of the GNU Affero General Public License as
@@ -180,12 +180,50 @@
 
 // https://docs.microsoft.com/en-us/cpp/overview/visual-cpp-language-conformance?view=vs-2019
 // https://gcc.gnu.org/projects/cxx-status.html
-#if (defined(_MSC_VER) && (_MSC_VER >= 1910) && (!defined(_HAS_CXX17) || _HAS_CXX17)) || (defined(__GNUC__ ) && (__GNUC__ >= 8) && (__cplusplus >=  201703L))
+// Clang reports __GNUC__ as 4 whatever its version, so it goes by __cplusplus alone
+#if (defined(_MSC_VER) && (_MSC_VER >= 1910) && (!defined(_HAS_CXX17) || _HAS_CXX17)) || (defined(__GNUC__ ) && (__GNUC__ >= 8) && (__cplusplus >=  201703L)) || (defined(__clang__) && (__cplusplus >= 201703L))
 #	define NL_CPP17
 #endif
 
-#if (defined(_MSC_VER) && (_MSC_VER >= 1900)) || (defined(__GNUC__ ) && (__GNUC__ >= 6) && (__cplusplus >=  201402L))
+#if (defined(_MSC_VER) && (_MSC_VER >= 1900)) || (defined(__GNUC__ ) && (__GNUC__ >= 6) && (__cplusplus >=  201402L)) || (defined(__clang__) && (__cplusplus >= 201402L))
 #	define NL_CPP14
+#	define NL_CPP11
+#endif
+
+#ifdef NL_CPP14
+#define NL_ALIGNAS(type) alignas(type)
+#else
+#define NL_ALIGNAS(type)
+#endif
+
+// nullptr requires C++11 (VC++ 2010, GCC 4.6); emulate on older toolchains.
+// 'nullptr' is an ordinary identifier in C++03, so a named constant suffices — no macro.
+// The emulation converts to any pointer or member pointer but never to arithmetic types,
+// so overload resolution matches the C++11 builds.
+// (If VC6's member templates choke on this, drop to '#define nullptr 0' for _MSC_VER < 1300.)
+#if (defined(_MSC_VER) && (_MSC_VER < 1600)) || (!defined(_MSC_VER) && defined(__cplusplus) && (__cplusplus < 201103L) && !defined(__GXX_EXPERIMENTAL_CXX0X__))
+#define NL_NO_NULLPTR_TYPE
+const class CNullPtrT
+{
+public:
+	template<class T> operator T *() const { return 0; } // any object/function pointer
+	template<class C, class T> operator T C::*() const { return 0; } // any member pointer
+private:
+	void operator&() const; // taking the address is forbidden, as with real nullptr
+} nullptr = {};
+// Direct comparisons; VC++ 2008 cannot deduce T in 'T *' against function
+// pointer operands, so T is deliberately fully generic. An arithmetic left-hand
+// side then compiles here where C++11 rejects it; the C++11 builds catch those.
+template<class T> inline bool operator==(T p, const CNullPtrT &) { return p == 0; }
+template<class T> inline bool operator==(const CNullPtrT &, T p) { return p == 0; }
+template<class T> inline bool operator!=(T p, const CNullPtrT &) { return p != 0; }
+template<class T> inline bool operator!=(const CNullPtrT &, T p) { return p != 0; }
+#endif
+
+#ifdef NL_CPP17
+#define NL_REGISTER
+#else
+#define NL_REGISTER register
 #endif
 
 #if defined(NL_COMP_VC) && (NL_COMP_VC_VERSION >= 140)
@@ -241,6 +279,9 @@
 #	pragma warning (disable : 4250)			// inherits via dominance (informational warning).
 #	pragma warning (disable : 4390)			// don't warn in empty block "if(exp) ;"
 #	pragma warning (disable : 4996)			// 'vsnprintf': This function or variable may be unsafe. Consider using vsnprintf_s instead. To disable deprecation, use _CRT_SECURE_NO_WARNINGS. See online help for details.
+#	ifdef NL_CPP17
+#		pragma warning (disable : 5033)			// 'register' is no longer a supported storage class
+#	endif
 // Debug : Sept 01 2006
 #	if defined(NL_COMP_VC8) || defined(NL_COMP_VC9) || defined(NL_COMP_VC10)
 #		pragma warning (disable : 4005)			// don't warn on redefinitions caused by xp platform sdk
@@ -486,6 +527,7 @@ extern void operator delete[](void *p) throw();
 #elif defined(NL_ISO_CPP0X_AVAILABLE) || (defined(NL_COMP_VC) && (NL_COMP_VC_VERSION >= 100))
 #	include <unordered_map>
 #	include <unordered_set>
+#	include <memory>
 #	define CHashMap ::std::unordered_map
 #	define CHashSet ::std::unordered_set
 #	define CHashMultiMap ::std::unordered_multimap
@@ -605,9 +647,9 @@ typedef std::basic_string<uint32> u32string;
 #endif
 
 #ifdef NL_DEBUG
-const std::string nlMode("NL_DEBUG");
+#define NL_MODE_STR "NL_DEBUG"
 #else
-const std::string nlMode("NL_RELEASE");
+#define NL_MODE_STR "NL_RELEASE"
 #endif
 
 // Sanity checks

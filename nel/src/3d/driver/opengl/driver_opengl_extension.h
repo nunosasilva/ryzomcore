@@ -59,6 +59,9 @@ struct	CGlExtensions
 	bool	NVTextureEnvCombine4;
 	bool	ARBTextureCubeMap;
 	bool	NVVertexProgram;
+	// GL_NV_vertex_program2_option: ARBvp1.0 with NV extras, notably
+	// result.clip[] user clip plane distances (GeForce6+ era drivers).
+	bool	NVVertexProgram2Option;
 	bool	EXTVertexShader;
 	bool	NVTextureShader;
 	bool	NVOcclusionQuery;
@@ -141,9 +144,14 @@ public:
 	bool				DisableHardwareTextureShader;
 	// @}
 
+	/// registerGlExtensions took the vertex buffers of the device away from a device of three texture stages (see
+	/// there), for the report of the driver
+	bool VertexBuffersOffForThreeStages;
+
 public:
 	CGlExtensions()
 	{
+		VertexBuffersOffForThreeStages = false;
 		// Fill all false by default.
 		Version1_2= false;
 		ARBMultiTexture= false;
@@ -161,6 +169,7 @@ public:
 		ARBTextureCubeMap= false;
 		NVTextureShader= false;
 		NVVertexProgram= false;
+		NVVertexProgram2Option= false;
 		NVVertexProgramEmulated= false;
 		EXTSecondaryColor= false;
 		WGLARBPBuffer= false;
@@ -243,6 +252,7 @@ public:
 		result += NVFragmentProgram2 ? "NVFragmentProgram2 " : "";
 		result += ARBVertexProgram ? "ARBVertexProgram " : "";
 		result += NVVertexProgram ? "NVVertexProgram " : "";
+		result += NVVertexProgram2Option ? "NVVertexProgram2Option " : "";
 		result += EXTVertexShader ? "EXTVertexShader " : "";
 		result += NVVertexProgramEmulated ? "NVVertexProgramEmulated " : "";
 
@@ -307,8 +317,8 @@ bool registerWGlExtensions(CGlExtensions &ext, HDC hDC);
 bool registerGlXExtensions(CGlExtensions &ext, Display *dpy, sint screen);
 #endif // NL_OS_WINDOWS
 
-/// This function test and register the extensions for the current GL context.
-void registerGlExtensions(CGlExtensions &ext);
+/// This function test and register the extensions for the current GL context, false when there is no current context.
+bool registerGlExtensions(CGlExtensions &ext);
 
 #ifdef NL_STATIC
 } // NLDRIVERGL/ES

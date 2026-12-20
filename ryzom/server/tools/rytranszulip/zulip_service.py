@@ -28,7 +28,7 @@ from ryzom_service import RyzomService, RyzomMessage
 
 NETWORK_ERRORS = (requests.exceptions.Timeout, requests.exceptions.SSLError, requests.exceptions.ConnectionError,
 	requests.exceptions.ChunkedEncodingError)
-EVENT_TYPES = ["message", "update_message", "reaction"]
+EVENT_TYPES = ["message", "update_message", "delete_message", "reaction"]
 
 # Ids of the groups and of the folder used by the in-game channels of the Zulip instance.
 # These are the ids of the live instance, overridden by the [zulip] section of /etc/ryzom/rtz.ini
@@ -43,6 +43,7 @@ PLAYER_RETRY_SECONDS = 60
 # The Zulip event of a reaction sent in the name of a player is ignored when it comes back during this delay
 REACTION_ECHO_SECONDS = 60
 REACTION_EVENT_SECONDS = 2
+REVISION_EVENT_SECONDS = 60
 
 # The two Zulip accounts of the bot are in the [zulip] section of /etc/ryzom/rtz.ini, with the site:
 # - the bot admin (email, key) creates the channels and listens to the direct messages
@@ -301,6 +302,10 @@ class ZulipService(RyzomService):
 		# The same reaction is delivered to the queue of each Zulip account, and only one of them must handle it
 		key = "Chat-Reaction-Event-"+hashlib.md5(f"{zulip_id}|{user_id}|{emoji}|{remove}".encode()).hexdigest()
 		return bool(self.client.add(key, 1, expire=REACTION_EVENT_SECONDS, noreply=False))
+
+	def firstRevisionEvent(self, zulip_id, revision):
+		# The same edit or deletion can be delivered to the queue of each Zulip account, and only one of them must handle it
+		return bool(self.client.add(f"Chat-Revision-Event-{zulip_id}-{revision}", 1, expire=REVISION_EVENT_SECONDS, noreply=False))
 
 	def popReactionEcho(self, zulip_id, user_id, emoji, remove):
 		key = self.reactionEchoKey(zulip_id, user_id, emoji, remove)

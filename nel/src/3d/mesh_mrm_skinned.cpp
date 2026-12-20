@@ -37,6 +37,8 @@
 #include "nel/3d/shifted_triangle_cache.h"
 #include "nel/3d/texture_file.h"
 #include "nel/3d/matrix_3x4.h"
+#include "nel/3d/uniform_buffer_format.h"
+#include "nel/3d/uniform_buffer.h"
 
 
 using namespace NLMISC;
@@ -185,6 +187,10 @@ CMeshMRMSkinnedGeom::CMeshMRMSkinnedGeom()
 	_PreciseClipping= false;
 	_MeshDataId= 0;
 	_SupportShadowSkinGrouping= false;
+	_GPUSkinBuilt= false;
+	m_GPUSkinMorphStart = 0;
+	m_GPUSkinRefused = false;
+	_RuntimeCompiled = false;
 }
 
 
@@ -612,6 +618,78 @@ void	CMeshMRMSkinnedGeom::render(IDriver *drv, CTransformShape *trans, float pol
 	skeleton = mi->getSkeletonModel();
 	// The mesh must not be skinned for render()
 	nlassert(!(mi->isSkinned() && skeleton));
+
+
+	// GPU geomorph path: replaces slow debug VB unpacking (its buffers made at the first draw that takes it)
+	if (trans->getOwnerScene()->isGPUSkinningEnabled() && drv->supportVertexProgram(IProgram::glsl3vi) && drv->supportLargeUBOArrays()
+	    && prepareGPUSkinning())
+	{
+		drv->setupModelMatrix(trans->getWorldMatrix());
+		bool bkupNorm= drv->isForceNormalize();
+		drv->forceNormalize(true);
+
+		CVertexProgram *skinVP = getGPUSkinInsertVP();
+		drv->activeVertexProgram(skinVP);
+
+		// Morph UBO with useSkeleton = 0, the vertices from the morph start on blending (see renderGPUSkin())
+		sint32 morphThreshold = (sint32)m_GPUSkinMorphStart;
+
+		CUniformBuffer *ub = getGPUSkinMorphUBO();
+		ub->lock();
+		ub->setSInt(ub->Format.offset(GPUSkinMorphThreshold), morphThreshold);
+		ub->set(ub->Format.offset(GPUSkinMorphAlpha), alphaLod);
+		ub->setSInt(ub->Format.offset(GPUSkinUseSkeleton), 0);
+		float scales[4];
+		getGPUSkinScales(scales[0], scales[1], scales[2], scales[3]);
+		setGPUSkinMorphScales(ub, scales);
+		ub->unlock();
+		drv->bindUniformBuffer(UBBindingVertexProgram, ub);
+
+		drv->activeVertexBuffer(_GPUSkinVB);
+		drv->activeIndexBuffer(_GPUSkinIB);
+
+		// Render all passes with material filtering
+		uint32 globalAlphaUsed= rdrFlags & IMeshGeom::RenderGlobalAlpha;
+		uint8 globalAlphaInt=(uint8)NLMISC::OptFastFloor(globalAlpha*255);
+
+		if (globalAlphaUsed)
+		{
+			bool gaDisableZWrite= (rdrFlags & IMeshGeom::RenderGADisableZWrite)?true:false;
+			for(uint i=0;i<lod.RdrPass.size();i++)
+			{
+				CRdrPass	&rdrPass= lod.RdrPass[i];
+				if ( ( (mi->Materials[rdrPass.MaterialId].getBlend() == false) && (rdrFlags & IMeshGeom::RenderOpaqueMaterial) ) ||
+					 ( (mi->Materials[rdrPass.MaterialId].getBlend() == true) && (rdrFlags & IMeshGeom::RenderTransparentMaterial) ) )
+				{
+					CMaterial &material=mi->Materials[rdrPass.MaterialId];
+					CMeshBlender	blender;
+					blender.prepareRenderForGlobalAlpha(material, drv, globalAlpha, globalAlphaInt, gaDisableZWrite);
+					const GPULodPass &lodPass = _GPULodPasses[numLod][i];
+					drv->renderTriangles(material, lodPass.IBOffset, lodPass.IBCount / 3);
+					blender.restoreRender(material, drv, gaDisableZWrite);
+				}
+			}
+		}
+		else
+		{
+			for(uint i=0;i<lod.RdrPass.size();i++)
+			{
+				CRdrPass	&rdrPass= lod.RdrPass[i];
+				if ( ( (mi->Materials[rdrPass.MaterialId].getBlend() == false) && (rdrFlags & IMeshGeom::RenderOpaqueMaterial) ) ||
+					 ( (mi->Materials[rdrPass.MaterialId].getBlend() == true) && (rdrFlags & IMeshGeom::RenderTransparentMaterial) ) )
+				{
+					CMaterial &material=mi->Materials[rdrPass.MaterialId];
+					const GPULodPass &lodPass = _GPULodPasses[numLod][i];
+					drv->renderTriangles(material, lodPass.IBOffset, lodPass.IBCount / 3);
+				}
+			}
+		}
+
+		drv->bindUniformBuffer(UBBindingVertexProgram, nullptr);
+		drv->activeVertexProgram(nullptr);
+		drv->forceNormalize(bkupNorm);
+		return;
+	}
 
 
 	// Profiling
@@ -1203,6 +1281,10 @@ void	CMeshMRMSkinnedGeom::computeBonesId (CSkeletonModel *skeleton)
 				v.MatrixId= remap[v.MatrixId];
 			}
 
+			// GPU skinning buffers made before (by a draw without a skeleton) have the bone ids of the mesh: they are
+			// made again with those of the skeleton at the next draw that uses them
+			releaseGPUSkinVB();
+
 			// Computed
 			_BoneIdComputed = true;
 		}
@@ -1245,6 +1327,8 @@ void	CMeshMRMSkinnedGeom::computeBonesId (CSkeletonModel *skeleton)
 		_BoneIdExtended= true;
 	}
 
+	// The GPU skinning buffers are made at the first draw that uses them (prepareGPUSkinning()): a scene without GPU
+	// skinning, or a driver without it, never makes them
 }
 
 
@@ -1272,13 +1356,30 @@ void	CMeshMRMSkinnedGeom::compileRunTime()
 {
 	_PreciseClipping= _BBox.getRadius() >= NL3D_MESH_PRECISE_CLIP_THRESHOLD;
 
-	// The Mesh must follow those restrictions, to support group skinning
-	nlassert (_VBufferFinal.getNumVertices() < NL3D_MESH_SKIN_MANAGER_MAXVERTICES);
+	// The mesh MUST fit in the shared skin-manager vertex buffer (a fixed-size preallocated VB
+	// this class exists specifically to feed — see NL3D_MESH_SKIN_MANAGER_MAXVERTICES in
+	// render_trav.h). CMeshMRMSkinned::isCompatible gates the INPUT vertex count, but MRM
+	// construction can add vertices at boundaries with distinct smoothing groups, materials, or
+	// bone assignments — so a 4999-vert input can grow to 5100 verts post-MRM and violate the
+	// invariant. Log a clear warning and mark the geom invalid; the export tool can query
+	// isRuntimeCompiled() and route the mesh to CMeshMRM instead (or the artist can set
+	// LOD_MRM=0 / split the geometry).
+	if (_VBufferFinal.getNumVertices() >= NL3D_MESH_SKIN_MANAGER_MAXVERTICES)
+	{
+		nlwarning("CMeshMRMSkinnedGeom: post-MRM vertex count %u exceeds "
+			"NL3D_MESH_SKIN_MANAGER_MAXVERTICES=%u (skin-grouping fixed VB size). "
+			"The mesh needs to be exported as plain CMesh (LOD_MRM=0) or split.",
+			_VBufferFinal.getNumVertices(),
+			(uint)NL3D_MESH_SKIN_MANAGER_MAXVERTICES);
+		_RuntimeCompiled = false;
+		return;
+	}
 
 	// Support Shadow SkinGrouping if Shadow setuped, and if not too many vertices.
 	_SupportShadowSkinGrouping= !_ShadowSkin.Vertices.empty() &&
 		NL3D_SHADOW_MESH_SKIN_MANAGER_VERTEXFORMAT==CVertexBuffer::PositionFlag &&
 		_ShadowSkin.Vertices.size() <= NL3D_SHADOW_MESH_SKIN_MANAGER_MAXVERTICES;
+	_RuntimeCompiled = true;
 }
 
 
@@ -1602,7 +1703,7 @@ void	CMeshMRMSkinned::changeMRMDistanceSetup(float distanceFinest, float distanc
 // ***************************************************************************
 IMeshGeom	*CMeshMRMSkinned::supportMeshBlockRendering (CTransformShape *trans, float &polygonCount ) const
 {
-	return NULL;
+	return nullptr;
 }
 
 // ***************************************************************************
@@ -1646,7 +1747,7 @@ void		CMeshMRMSkinnedGeom::updateRawSkinNormal(bool enabled, CMeshMRMSkinnedInst
 	else
 	{
 		// If the instance has no RawSkin, or has a too old RawSkin cache, must delete it, and recreate
-		if ((mi->_RawSkinCache == NULL) || (mi->_RawSkinCache->MeshDataId!=_MeshDataId))
+		if ((mi->_RawSkinCache == nullptr) || (mi->_RawSkinCache->MeshDataId!=_MeshDataId))
 		{
 			// first delete if too old.
 			mi->clearRawSkinCache();
@@ -1991,8 +2092,8 @@ void			CMeshMRMSkinnedGeom::renderShadowSkinPrimitives(CMeshMRMSkinnedInstance	*
 	// NB: the normalize flag has already been setuped by CSkeletonModel
 
 	// TODO_SHADOW: optim: Special triangle cache for shadow!
-	static	CIndexBuffer		shiftedTris;
-	shiftedTris.setPreferredMemory(CIndexBuffer::RAMVolatile, false);
+	static	CIndexBuffer		shiftedTris; // STATIC GPU RESOURCE: Blocks multiple driver instances
+	shiftedTris.setBufferUsage(CIndexBuffer::SmallStream, false);
 	if (shiftedTris.getName().empty()) NL_SET_IB_NAME(shiftedTris, "CMeshMRMSkinnedGeom::renderShadowSkinPrimitives::shiftedTris");
 	//if(shiftedTris.getNumIndexes()<_ShadowSkin.Triangles.size())
 	//{
@@ -2203,6 +2304,288 @@ void CMeshMRMSkinnedGeom::CPackedVertexBuffer::build (const CVertexBuffer &buffe
 			vertex.Weights[0] += weightSum;
 		}
 	}
+}
+
+// ***************************************************************************
+
+void CMeshMRMSkinnedGeom::buildGPUSkinVB()
+{
+	if (_GPUSkinBuilt || m_GPUSkinRefused)
+		return;
+
+	const uint numVertices = _VBufferFinal.getNumVertices();
+	if (numVertices == 0 || _Lods.empty())
+		return;
+
+	const CPackedVertexBuffer::CPackedVertex *packed = _VBufferFinal.getPackedVertices();
+	if (!packed)
+		return;
+
+	// Check max bone index. If any exceeds NL3D_GPU_SKIN_MAX_BONES, we can't GPU-skin.
+	for (uint v = 0; v < numVertices; v++)
+	{
+		for (uint w = 0; w < NL3D_MESH_MRM_SKINNED_MAX_MATRIX; w++)
+		{
+			if (packed[v].Weights[w] > 0 || w == 0)
+			{
+				if (packed[v].Matrices[w] >= NL3D_GPU_SKIN_MAX_BONES)
+				{
+					// Fall back to CPU skinning (the ids of the skeleton are not lower: not tried again)
+					m_GPUSkinRefused = true;
+					return;
+				}
+			}
+		}
+	}
+
+	// The vertices of the GPU geomorph: each wedge the faces of the levels read directly, then each geomorph of each
+	// level, with the values of its Start and the values of its End as its morph target
+	CGPUGeomorphLayout layout;
+	layout.init(numVertices, (uint)_Lods.size());
+	for (uint lod = 0; lod < _Lods.size(); lod++)
+	{
+		layout.addGeomorphs(lod, _Lods[lod].Geomorphs);
+		for (uint rp = 0; rp < _Lods[lod].RdrPass.size(); rp++)
+		{
+			const std::vector<uint16> &pblock = _Lods[lod].RdrPass[rp].PBlock;
+			for (uint i = 0; i < pblock.size(); i++)
+				layout.addIndex(lod, pblock[i]);
+		}
+	}
+	uint32 badIndex;
+	if (!layout.finish(badIndex))
+	{
+		nlwarning("ASSET ERROR: a level of a skinned MRM of %u vertices reads vertex %u, beyond them: it has no GPU skinning", numVertices, badIndex);
+		m_GPUSkinRefused = true;
+		return;
+	}
+	const uint numGPUVertices = layout.getNumVertices();
+
+	// Setup the VB format.
+	// TODO: Normal mapping support — CPackedVertex doesn't store tangents yet.
+	// When tangent data is available in the source mesh, detect with
+	// _VBufferFinal.hasValueEx(CVertexBuffer::Tangent), then add:
+	//   _GPUSkinVB.addValueEx(CVertexBuffer::Tangent, CVertexBuffer::Float4);   // Bind-pose tangent
+	// and a value for the morph target tangent (TexCoord7 holds the weights of the morph target),
+	// and fill from the source vertex data + morph targets in the loop below.
+	// The VP insert (gpu_skin_vp.cpp) already handles tangent skinning;
+	// unbound attributes default to zero in the driver so it's safe to omit them.
+	// The values as the packed vertices hold them (getGPUSkinScales() gives what the insert multiplies them by); 4-byte
+	// aligned: the position and the normals take four shorts, the fourth 1 or 0
+	// clang-format off
+	_GPUSkinVB.clearValueEx();
+	_GPUSkinVB.addValueEx(CVertexBuffer::Position, CVertexBuffer::Short4);     // Bind-pose position, packed (x, y, z, 1)
+	_GPUSkinVB.addValueEx(CVertexBuffer::Normal, CVertexBuffer::Short4);       // Bind-pose normal, packed (normalised by the driver)
+	_GPUSkinVB.addValueEx(CVertexBuffer::TexCoord0, CVertexBuffer::Short2);    // UV, packed
+	_GPUSkinVB.addValueEx(CVertexBuffer::Weight, CVertexBuffer::UChar4);       // Bone weights, packed (normalised by the driver)
+	_GPUSkinVB.addValueEx(CVertexBuffer::PaletteSkin, CVertexBuffer::UChar4);  // Bone indices (uint8, GL converts to float)
+	_GPUSkinVB.addValueEx(CVertexBuffer::TexCoord4, CVertexBuffer::Short4);    // Morph target position, packed
+	_GPUSkinVB.addValueEx(CVertexBuffer::TexCoord5, CVertexBuffer::Short4);    // Morph target normal, packed
+	_GPUSkinVB.addValueEx(CVertexBuffer::TexCoord6, CVertexBuffer::Short4);    // Morph target UV, packed, and its bone indices two to a value
+	_GPUSkinVB.addValueEx(CVertexBuffer::TexCoord7, CVertexBuffer::UChar4);    // Morph target bone weights, packed
+	// clang-format on
+	_GPUSkinVB.initEx();
+	_GPUSkinVB.setBufferUsage(CVertexBuffer::Immutable, false);
+	_GPUSkinVB.setNumVertices(numGPUVertices);
+
+	{
+		CVertexBufferReadWrite vba;
+		_GPUSkinVB.lock(vba);
+
+		for (uint v = 0; v < numGPUVertices; v++)
+		{
+			const CPackedVertexBuffer::CPackedVertex &src = packed[layout.getSource(v)];
+
+			// Position, normal, UV
+			sint16 *pos = (sint16 *)vba.getValueEx(CVertexBuffer::Position, v);
+			pos[0] = src.X;
+			pos[1] = src.Y;
+			pos[2] = src.Z;
+			pos[3] = 1;
+			sint16 *norm = (sint16 *)vba.getValueEx(CVertexBuffer::Normal, v);
+			norm[0] = src.Nx;
+			norm[1] = src.Ny;
+			norm[2] = src.Nz;
+			norm[3] = 0;
+			sint16 *uv = (sint16 *)vba.getValueEx(CVertexBuffer::TexCoord0, v);
+			uv[0] = src.U;
+			uv[1] = src.V;
+
+			// TODO: Tangent — fill from source vertex when available
+
+			// Bone weights (normalised by the driver) and indices (uint8 → GL converts to float, shader casts to int)
+			vba.setValueUChar4Ex(CVertexBuffer::Weight, v, CRGBA(src.Weights[0], src.Weights[1], src.Weights[2], src.Weights[3]));
+			vba.setValueUChar4Ex(CVertexBuffer::PaletteSkin, v,
+				CRGBA(src.Matrices[0], src.Matrices[1], src.Matrices[2], src.Matrices[3]));
+
+			// Morph target: the End of a geomorph, the vertex itself for a wedge read directly (which does not blend)
+			const CPackedVertexBuffer::CPackedVertex &endSrc = packed[layout.getTarget(v)];
+			sint16 *endPos = (sint16 *)vba.getValueEx(CVertexBuffer::TexCoord4, v);
+			endPos[0] = endSrc.X;
+			endPos[1] = endSrc.Y;
+			endPos[2] = endSrc.Z;
+			endPos[3] = 1;
+			sint16 *endNorm = (sint16 *)vba.getValueEx(CVertexBuffer::TexCoord5, v);
+			endNorm[0] = endSrc.Nx;
+			endNorm[1] = endSrc.Ny;
+			endNorm[2] = endSrc.Nz;
+			endNorm[3] = 0;
+
+			// UV, and the bone indices of the weights the End has: the first plus 256 times the second (the skinning
+			// insert takes them apart; below 80 each, see above, so at most 20303)
+			uint8 endBones[NL3D_MESH_MRM_SKINNED_MAX_MATRIX];
+			for (uint w = 0; w < NL3D_MESH_MRM_SKINNED_MAX_MATRIX; w++)
+				endBones[w] = (endSrc.Weights[w] > 0 || w == 0) ? endSrc.Matrices[w] : 0;
+			sint16 *endUV = (sint16 *)vba.getValueEx(CVertexBuffer::TexCoord6, v);
+			endUV[0] = endSrc.U;
+			endUV[1] = endSrc.V;
+			endUV[2] = (sint16)(endBones[0] + 256 * endBones[1]);
+			endUV[3] = (sint16)(endBones[2] + 256 * endBones[3]);
+
+			// Bone weights: the morph target is skinned as its End
+			vba.setValueUChar4Ex(CVertexBuffer::TexCoord7, v, CRGBA(endSrc.Weights[0], endSrc.Weights[1], endSrc.Weights[2], endSrc.Weights[3]));
+
+			// TODO: Morph target tangent — fill from end vertex when available
+		}
+	}
+
+	// Build combined IB from all LODs' render passes, each corner reading its vertex of the layout: a geomorph slot of
+	// the level the geomorph of that level, a wedge its vertex
+	uint32 totalIndices = 0;
+	_GPULodPasses.resize(_Lods.size());
+	for (uint lod = 0; lod < _Lods.size(); lod++)
+	{
+		_GPULodPasses[lod].resize(_Lods[lod].RdrPass.size());
+		for (uint rp = 0; rp < _Lods[lod].RdrPass.size(); rp++)
+		{
+			totalIndices += (uint32)_Lods[lod].RdrPass[rp].PBlock.size();
+		}
+	}
+
+	// (a geomorph of each level is a vertex of its own: their number can pass the 16-bit indices of the levels)
+	_GPUSkinIB.setFormat(numGPUVertices <= 0x10000 ? CIndexBuffer::Indices16 : CIndexBuffer::Indices32);
+	_GPUSkinIB.setBufferUsage(CIndexBuffer::Immutable, false);
+	_GPUSkinIB.setNumIndexes(totalIndices);
+
+	{
+		CIndexBufferReadWrite iba;
+		_GPUSkinIB.lock(iba);
+		uint32 offset = 0;
+		for (uint lod = 0; lod < _Lods.size(); lod++)
+		{
+			for (uint rp = 0; rp < _Lods[lod].RdrPass.size(); rp++)
+			{
+				const std::vector<uint16> &pblock = _Lods[lod].RdrPass[rp].PBlock;
+				_GPULodPasses[lod][rp].IBOffset = offset;
+				_GPULodPasses[lod][rp].IBCount = (uint32)pblock.size();
+				uint32 numTris = (uint32)pblock.size() / 3;
+				for (uint32 t = 0; t < numTris; t++)
+				{
+					iba.setTri(offset + t * 3, layout.getVertex(lod, pblock[t * 3 + 0]), layout.getVertex(lod, pblock[t * 3 + 1]),
+					    layout.getVertex(lod, pblock[t * 3 + 2]));
+				}
+				offset += (uint32)pblock.size();
+			}
+		}
+	}
+
+	m_GPUSkinMorphStart = layout.getMorphStart();
+	_GPUSkinBuilt = true;
+}
+
+// ***************************************************************************
+bool CMeshMRMSkinnedGeom::prepareGPUSkinning()
+{
+	buildGPUSkinVB();
+	return _GPUSkinBuilt;
+}
+
+// ***************************************************************************
+void CMeshMRMSkinnedGeom::getGPUSkinScales(float &position, float &uv, float &morphNormal, float &morphWeight) const
+{
+	// as CPackedVertex decodes them
+	position = _VBufferFinal.getDecompactScale();
+	uv = 1.f / NL3D_MESH_MRM_SKINNED_UV_FACTOR;
+	morphNormal = 1.f / NL3D_MESH_MRM_SKINNED_NORMAL_FACTOR;
+	morphWeight = 1.f / NL3D_MESH_MRM_SKINNED_WEIGHT_FACTOR;
+}
+
+// ***************************************************************************
+void CMeshMRMSkinnedGeom::releaseGPUSkinVB()
+{
+	_GPUSkinVB = CVertexBuffer();
+	_GPUSkinIB = CIndexBuffer();
+	_GPULodPasses.clear();
+	m_GPUSkinMorphStart = 0;
+	_GPUSkinBuilt = false;
+}
+
+// ***************************************************************************
+void CMeshMRMSkinnedGeom::getGPUSkinRdrPass(uint lodId, uint renderPass, uint32 &firstIndex, uint32 &numIndexes) const
+{
+	const GPULodPass &pass = _GPULodPasses[lodId][renderPass];
+	firstIndex = pass.IBOffset;
+	numIndexes = pass.IBCount;
+}
+
+// ***************************************************************************
+void CMeshMRMSkinnedGeom::renderGPUSkin(CMeshMRMSkinnedInstance *mi, float alphaMRM, CSkeletonModel *skeleton)
+{
+	nlassert(_GPUSkinBuilt);
+
+	if (_Lods.empty())
+		return;
+
+	// Get scene/driver
+	CScene *ownerScene = mi->getOwnerScene();
+	CRenderTrav *renderTrav = &ownerScene->getRenderTrav();
+	IDriver *drv = renderTrav->getDriver();
+	nlassert(drv);
+
+	// Choose LOD
+	float alphaLod;
+	sint numLod = chooseLod(alphaMRM, alphaLod);
+	CLod &lod = _Lods[numLod];
+	if (lod.RdrPass.empty())
+		return;
+
+	// The vertices from the morph start on are the geomorphs of the levels: those the faces of this level read are its
+	// own, which blend at its alphaLod
+	sint32 morphThreshold = (sint32)m_GPUSkinMorphStart;
+
+	// Fill NlMorph UBO (bones are already bound by the skeleton at UBBindingSkeleton)
+	CUniformBuffer *ub = getGPUSkinMorphUBO();
+	ub->lock();
+	ub->setSInt(ub->Format.offset(GPUSkinMorphThreshold), morphThreshold);
+	ub->set(ub->Format.offset(GPUSkinMorphAlpha), alphaLod);
+	ub->setSInt(ub->Format.offset(GPUSkinUseSkeleton), 1);
+	float scales[4];
+	getGPUSkinScales(scales[0], scales[1], scales[2], scales[3]);
+	setGPUSkinMorphScales(ub, scales);
+	ub->unlock();
+
+	// Bind morph UBO at user VP binding
+	drv->bindUniformBuffer(UBBindingVertexProgram, ub);
+
+	// Activate the static GPU skin VB
+	drv->activeVertexBuffer(_GPUSkinVB);
+
+	// Activate the combined IB
+	drv->activeIndexBuffer(_GPUSkinIB);
+
+	// Render each pass
+	for (uint rp = 0; rp < lod.RdrPass.size(); rp++)
+	{
+		CRdrPass &rdrPass = lod.RdrPass[rp];
+		CMaterial &material = mi->Materials[rdrPass.MaterialId];
+
+		const GPULodPass &lodPass = _GPULodPasses[numLod][rp];
+		uint32 numTris = lodPass.IBCount / 3;
+		drv->renderTriangles(material, lodPass.IBOffset, numTris);
+	}
+
+	// Unbind UBO
+	drv->bindUniformBuffer(UBBindingVertexProgram, nullptr);
 }
 
 // ***************************************************************************

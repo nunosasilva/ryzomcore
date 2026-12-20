@@ -460,7 +460,6 @@ void cbClientReady( CMessage& msgin, const std::string &serviceName, NLNET::TSer
 	{
 		const std::string & privStr = player->getUserPriv();
 		PlayerManager.addSpecialUser( privStr,c->getId() );
-		c->getAdminProperties().init();
 	}
 	if (player->havePriv(NeverAggroPriv))
 	{
@@ -675,7 +674,6 @@ void finalizeClientReady( uint32 userId, uint32 index )
 			ICharacterControl::getInstance()->characterReady(c->getId());
 		}
 	}
-
 
 	CPVPManager2::getInstance()->updateFactionChannel( c );
 	CPVPManager2::getInstance()->setPVPModeInMirror( c );
@@ -1212,7 +1210,7 @@ void cbDeleteChar( CMessage& msgin, const std::string &serviceName, NLNET::TServ
 		CEntityIdTranslator::removeShardFromName(charName);
 #ifdef HAVE_MEMCACHED
 		CMemC::setWithIndex("Shard-Command", toString("cbDeleteChar:%s", charName.toUtf8().c_str()));
-#endif
+	#endif
 	}
 
 	sint32 index = characterIndex;
@@ -1641,7 +1639,7 @@ void cbJoinTeamProposal( NLNET::CMessage& msgin, const std::string &serviceName,
 void cbJoinLeague( NLNET::CMessage& msgin, const std::string &serviceName, NLNET::TServiceId serviceId)
 {
 	H_AUTO(cbJoinLeague);
-
+	
 	CEntityId charId;
 	msgin.serial( charId );
 	TeamManager.joinLeagueAccept( charId );
@@ -1653,7 +1651,7 @@ void cbJoinLeague( NLNET::CMessage& msgin, const std::string &serviceName, NLNET
 void cbJoinLeagueDecline( NLNET::CMessage& msgin, const std::string &serviceName, NLNET::TServiceId serviceId)
 {
 	H_AUTO(cbJoinLeagueDecline);
-
+	
 	CEntityId charId;
 	msgin.serial( charId );
 	TeamManager.joinLeagueDecline( charId );
@@ -1666,7 +1664,7 @@ void cbJoinLeagueDecline( NLNET::CMessage& msgin, const std::string &serviceName
 void cbJoinLeagueProposal( NLNET::CMessage& msgin, const std::string &serviceName, NLNET::TServiceId serviceId)
 {
 	H_AUTO(cbJoinLeagueProposal);
-
+	
 	CEntityId charId;
 	msgin.serial( charId );
 
@@ -1791,10 +1789,9 @@ void cbHarvestDeposit( NLNET::CMessage& msgin, const std::string &serviceName, N
 	}
 	character->setAfkState(false);
 
-	// DEAD CODE: deposit harvesting is no longer implemented (the official client does not send this message anymore).
-	// Everything below this return is unreachable on purpose: it ends in nlerror(), which aborts the whole service,
-	// so a modified client must never be able to reach it.
-	nlwarning("<cbHarvestDeposit> player Id %s asked a deposit harvest, which is not implemented", charId.toString().c_str() );
+	// deposit harvesting through this message is not implemented: everything below is dead code that
+	// ends in nlerror(), which aborts the service. The client no longer sends the message.
+	nlwarning("<cbHarvestDeposit> %s asked a deposit harvest, which is not implemented", charId.toString().c_str());
 	return;
 
 	// check this harvester can use the given skill
@@ -2683,7 +2680,7 @@ void cbItemSwap( NLNET::CMessage& msgin, const std::string &serviceName, NLNET::
 		if (inventoryDst == (uint16) INVENTORIES::guild) // possible???
 			character->moveItem(inventorySrc, slotSrc, inventoryDst, slotDst, quantity);
 		else
-			character->moveItem(inventorySrc, slotSrc, inventoryDst, INVENTORIES::INSERT_IN_FIRST_FREE_SLOT, quantity);
+		character->moveItem(inventorySrc, slotSrc, inventoryDst, INVENTORIES::INSERT_IN_FIRST_FREE_SLOT, quantity);
 	}
 }
 

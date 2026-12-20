@@ -20,9 +20,11 @@
 #include "magic_action.h"
 #include "phrase_manager/magic_phrase.h"
 #include "player_manager/character.h"
+#include "entity_manager/entity_manager.h"
 #include "game_share/effect_families.h"
 #include "game_share/magic_fx.h"
 #include "s_link_effect_dot.h"
+#include "nolink_dot_effect.h"
 #include "phrase_manager/phrase_utilities_functions.h"
 
 
@@ -46,7 +48,7 @@ protected:
 	};
 
 protected:
-	virtual bool addBrick( const CStaticBrick & brick, CMagicPhrase * phrase, bool &effectEnd, CBuildParameters &buildParams )
+	virtual bool addBrick( const CStaticBrick & brick, CMagicPhrase * phrase, bool &effectEnd, CBuildParameters &buildParams ) NL_OVERRIDE
 	{
 		for ( uint i=0 ; i<brick.Params.size() ; ++i)
 		{
@@ -96,7 +98,7 @@ protected:
 		return true;
 	}
 
-	virtual bool validate(CMagicPhrase * phrase, std::string &errorCode)
+	virtual bool validate(CMagicPhrase * phrase, std::string &errorCode) NL_OVERRIDE
 	{
 		if ( !PHRASE_UTILITIES::validateSpellTarget(phrase->getActor(),phrase->getTargets()[0].getId(), ACTNATURE::CURATIVE_MAGIC, errorCode, true) )
 		{
@@ -108,7 +110,7 @@ protected:
 
 	virtual void launch( CMagicPhrase * phrase, sint deltaLevel, sint skillLevel, float successFactor, MBEHAV::CBehaviour & behav,
 						 const std::vector<float> &powerFactors, NLMISC::CBitSet & affectedTargets, std::vector<sint16> &targetDeltaHp, const NLMISC::CBitSet & invulnerabilityOffensive,
-						 const NLMISC::CBitSet & invulnerabilityAll, bool isMad, NLMISC::CBitSet & resists, const TReportAction & actionReport )
+						 const NLMISC::CBitSet & invulnerabilityAll, bool isMad, NLMISC::CBitSet & resists, const TReportAction & actionReport ) NL_OVERRIDE
 	{
 		TReportAction reportAction = actionReport;
 
@@ -129,7 +131,6 @@ protected:
 
 		// targetDeltaHp must be prefilled
 		nlassertex( targets.size() == targetDeltaHp.size(), ("%d %d", targets.size(), targetDeltaHp.size() ) );
-
 		for ( uint i = 0; i < targets.size(); i++ )
 		{
 			TReportAction reportAction = actionReport;
@@ -164,7 +165,7 @@ protected:
 	virtual void apply( CMagicPhrase * phrase, sint deltaLevel, sint skillLevel, float successFactor, MBEHAV::CBehaviour & behav,
 						const std::vector<float> &powerFactors, NLMISC::CBitSet & affectedTargets, const NLMISC::CBitSet & invulnerabilityOffensive,
 						const NLMISC::CBitSet & invulnerabilityAll, bool isMad, NLMISC::CBitSet & resists, const TReportAction & actionReport,
-						sint32 vamp, float vampRatio, bool reportXp )
+						sint32 vamp, float vampRatio, bool reportXp ) NL_OVERRIDE
 	{
 		CEntityBase* actor = CEntityBaseManager::getEntityBasePtr( phrase->getActor() );
 		if ( !actor)
@@ -195,14 +196,21 @@ protected:
 					bool removed = false;
 					if ( effect->getPower() <= _Power )
 					{
-						if ( effect->getFamily() == EFFECT_FAMILIES::Dot )
+						if (effect->getFamily() == EFFECT_FAMILIES::Dot || effect->getFamily() == EFFECT_FAMILIES::DoTStackable)
 						{
-							CSLinkEffectDot * dot = (CSLinkEffectDot *)effect;
-							for ( uint j = 0; j < _AffectedDots.size(); j++ )
+							// the damage over time links of players and the timed damage of creatures; the heal over
+							// time of creatures carries the Dot family too (CMagicAiActionHoT), it is no damage and stays
+							DMGTYPE::EDamageType dmgType = DMGTYPE::UNDEFINED;
+							if (CSLinkEffectDot *linkDot = dynamic_cast<CSLinkEffectDot *>(effect))
+								dmgType = linkDot->getDamageType();
+							else if (const CNoLinkDOTEffect *timedDot = dynamic_cast<const CNoLinkDOTEffect *>(effect))
+								dmgType = timedDot->getDamageType();
+
+							for (uint j = 0; dmgType != DMGTYPE::UNDEFINED && j < _AffectedDots.size(); j++)
 							{
-								if ( _AffectedDots[j] == dot->getDamageType() )
+								if (_AffectedDots[j] == dmgType)
 								{
-									target->removeSabrinaEffect( dot );
+									target->removeSabrinaEffect(effect);
 									removed = true;
 									break;
 								}
@@ -225,7 +233,10 @@ protected:
 						i++;
 				}
 				else
-					nlwarning("<CEntityBase dispellEffects> NULL effect #%u found in an entity. Debug needed",i);
+				{
+					nlwarning("<CMagicActionCure apply> NULL effect #%u found in an entity. Debug needed", i);
+					i++;
+				}
 			}
 		}
 	}

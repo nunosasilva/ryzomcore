@@ -2,7 +2,7 @@
 // Copyright (C) 2010  Winch Gate Property Limited
 //
 // This source file has been modified by the following contributors:
-// Copyright (C) 2012-2020  Jan BOON (Kaetemi) <jan.boon@kaetemi.be>
+// Copyright (C) 2012-2023  Jan BOON (Kaetemi) <jan.boon@kaetemi.be>
 //
 // This program is free software: you can redistribute it and/or modify
 // it under the terms of the GNU Affero General Public License as
@@ -97,6 +97,34 @@ bool CDriverD3D::setupTexture (ITexture& tex)
 	H_AUTO_D3D(CDriverD3D_setupTexture )
 	bool nTmp;
 	return setupTextureEx (tex, true, nTmp, false);
+}
+
+// ***************************************************************************
+bool CDriverD3D::flushTextureUploads ()
+{
+	H_AUTO_D3D(CDriverD3D_flushTextureUploads )
+
+	// A lost device takes no upload: the caller keeps what is pending, and the reset brings the content of the
+	// managed textures back from their system copy.
+	if (isLost())
+		return false;
+
+	// Bring every touched texture to the GPU, the way a bind would during a draw. A texture that the driver does
+	// not know holds nothing pending: it never was set up, hence never touched by an upload.
+
+	for (ItTexDrvSharePtrList it = _TexDrvShares.begin(); it != _TexDrvShares.end(); ++it)
+	{
+		if (!(*it))
+			continue;
+		ITexture *tex = (*it)->getOwnerTexture();
+		if (tex && tex->touched())
+		{
+			if (!setupTexture(*tex))
+				return false;
+		}
+	}
+
+	return true;
 }
 
 // ***************************************************************************
@@ -574,6 +602,9 @@ bool CDriverD3D::setupTextureEx (ITexture& tex, bool bUpload, bool &bAllUploaded
 		std::string	name;
 		getTextureShareName (tex, name);
 
+		// Destructor of texture infos locks _SyncTexDrvInfos, so any existing pointers must be deleted outside the lock
+		NLMISC::CSmartPtr<ITextureDrvInfos> maybeDeleted;
+
 		// insert or get the texture.
 		{
 			CSynchronized<TTexDrvInfoPtrMap>::CAccessor access(&_SyncTexDrvInfos);
@@ -587,6 +618,8 @@ bool CDriverD3D::setupTextureEx (ITexture& tex, bool bUpload, bool &bAllUploaded
 			{
 				// insert into driver map. (so it is deleted when driver is deleted).
 				itTex= (rTexDrvInfos.insert(make_pair(name, (ITextureDrvInfos*)NULL))).first;
+				// keep old value, so it only gets deleted after we release the lock on _SyncTexDrvInfos
+				maybeDeleted = tex.TextureDrvShare->DrvTexture;
 				// create and set iterator, for future deletion.
 				itTex->second= tex.TextureDrvShare->DrvTexture= new CTextureDrvInfosD3D(this, itTex, this, tex.getRenderTarget());
 
@@ -595,6 +628,9 @@ bool CDriverD3D::setupTextureEx (ITexture& tex, bool bUpload, bool &bAllUploaded
 			}
 			else
 			{
+				// keep old value, so it only gets deleted after we release the lock on _SyncTexDrvInfos
+				maybeDeleted = tex.TextureDrvShare->DrvTexture;
+				// set new value
 				tex.TextureDrvShare->DrvTexture= itTex->second;
 
 				if(bMustRecreateSharedTexture)
@@ -1134,6 +1170,19 @@ bool CDriverD3D::setRenderTarget (ITexture *tex, uint32 /* x */, uint32 /* y */,
 	}
 	else
 	{
+		// No texture can be created without area, and without texture there is no surface to render into: an
+		// offscreen texture without area is refused before anything is asked of the device, and the render
+		// target stays what it is (the size of the other kinds of texture may only be known once generated)
+		if (tex->isOffscreenTexture() && (tex->getWidth() == 0 || tex->getHeight() == 0))
+		{
+			if (!m_ZeroAreaRenderTargetReported)
+			{
+				m_ZeroAreaRenderTargetReported = true;
+				nlwarning("3D: A render target of %ux%u pixels was asked for; a render target needs an area, it is not set (reported once)", tex->getWidth(), tex->getHeight());
+			}
+			return false;
+		}
+
 		_InvertCullMode = true;
 		if (!_BackBuffer)
 		{

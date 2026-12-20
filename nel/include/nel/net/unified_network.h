@@ -2,7 +2,7 @@
 // Copyright (C) 2010  Winch Gate Property Limited
 //
 // This source file has been modified by the following contributors:
-// Copyright (C) 2020  Jan BOON (Kaetemi) <jan.boon@kaetemi.be>
+// Copyright (C) 2020-2023  Jan BOON (Kaetemi) <jan.boon@kaetemi.be>
 //
 // This program is free software: you can redistribute it and/or modify
 // it under the terms of the GNU Affero General Public License as
@@ -22,6 +22,9 @@
 
 #include "nel/misc/types_nl.h"
 
+#if !(defined(NL_COMP_VC) && NL_COMP_VC_VERSION < 100)
+#include <functional>
+#endif
 #include <vector>
 #include <string>
 
@@ -182,14 +185,45 @@ public:
  * \param serviceName name of the service that is un/registered to the naming service
  * \param arg a pointer initialized by the user
  */
-typedef void (*TUnifiedNetCallback) (const std::string &serviceName, TServiceId sid, void *arg);
+#if defined(NL_COMP_VC) && NL_COMP_VC_VERSION < 100
+typedef NLMISC::CCallback<void, const std::string &, TServiceId, void *> TUnifiedNetCallback;
+#else
+typedef std::function<void(const std::string &serviceName, TServiceId sid, void *arg)> TUnifiedNetCallback;
+#endif
 
 /** Callback function type for message processing
  * \param msgin message received
  * \param serviceName name of the service that sent the message
  * \param sid id of the service that sent the message
  */
-typedef void (*TUnifiedMsgCallback) (CMessage &msgin, const std::string &serviceName, TServiceId sid);
+#if defined(NL_COMP_VC) && NL_COMP_VC_VERSION < 100
+typedef NLMISC::CCallback<void, CMessage &, const std::string &, TServiceId> TUnifiedMsgCallback;
+#else
+typedef std::function<void(CMessage &msgin, const std::string &serviceName, TServiceId sid)> TUnifiedMsgCallback;
+#endif
+
+#if !(defined(NL_COMP_VC) && NL_COMP_VC_VERSION < 100)
+/** Helper to get the address of a function in order to compare two callbacks
+ *
+ * \tparam R return type of the callback
+ * \tparam Args arguments type of the callback
+ * \param callback the callback
+ * \return address of the callback
+ */
+template <typename R, typename... Args>
+size_t getAddress(std::function<R(Args...)> callback) {
+	typedef R(functionType)(Args...);
+	auto ** functionPointer = callback.template target<functionType*>();
+
+	return reinterpret_cast<size_t>(*functionPointer);
+}
+
+inline bool
+operator==(const TUnifiedNetCallback& a, const TUnifiedNetCallback& b) noexcept {
+	return getAddress(a) == getAddress(b);
+}
+#endif
+
 
 /// Callback items. See CMsgSocket::update() for an explanation on how the callbacks are called.
 struct TUnifiedCallbackItem
@@ -232,7 +266,7 @@ class CUnifiedNetwork : public NLMISC::ICommandsHandler
 
 public:
 
-	virtual const std::string &getCommandHandlerName() const
+	virtual const std::string &getCommandHandlerName() const NL_OVERRIDE
 	{
 		static const std::string name("unifiedNetwork");
 
@@ -256,7 +290,7 @@ public:
 	 * \param rec recording state to know if we have to record or replay messages
 	 * \return false if the instance startup was denied by the naming service
 	 */
-	bool	init (const CInetAddress *addr, CCallbackNetBase::TRecordingState rec, const std::string &shortName, uint16 port, TServiceId &sid );
+	bool	init (const CInetHost *addr, CCallbackNetBase::TRecordingState rec, const std::string &shortName, uint16 port, TServiceId &sid );
 
 	/** Registers to the Naming Service, and connects to the present services
 	 */
@@ -282,8 +316,7 @@ public:
 	 *
 	 * Warning: currently, this method must not be called within a network callback.
 	 */
-	void	addService(const std::string &name, const CInetAddress &addr, bool sendId = true, bool external = true, TServiceId sid=TServiceId(), bool autoRetry = true, bool shouldBeAlreayInserted = false);
-	void	addService(const std::string &name, const std::vector<CInetAddress> &addr, bool sendId = true, bool external = true, TServiceId sid=TServiceId(), bool autoRetry = true, bool shouldBeAlreayInserted = false);
+	void	addService(const std::string &name, const CInetHost &addr, bool sendId = true, bool external = true, TServiceId sid=TServiceId(), bool autoRetry = true, bool shouldBeAlreayInserted = false);
 
 	/** Adds a callback array in the system. You can add callback only *after* adding the server, the client or the group.
 	 */
@@ -342,10 +375,10 @@ public:
 	 *
 	 * \param back if true, put the callback at the end of the callback array, otherwise but on the beginning. You should always use true
 	 */
-	void	setServiceUpCallback (const std::string &serviceName, TUnifiedNetCallback cb, void *arg = 0, bool back=true);
+	void	setServiceUpCallback (const std::string &serviceName, TUnifiedNetCallback cb, void *arg = nullptr, bool back=true);
 
 	/** Remove a service up callback */
-	void	removeServiceUpCallback (const std::string &serviceName, TUnifiedNetCallback cb, void *arg = 0);
+	void	removeServiceUpCallback (const std::string &serviceName, TUnifiedNetCallback cb, void *arg = nullptr);
 
 	/** Sets callback for disconnections.
 	 * On a client, the callback will be call each time the connection to the server is lost.
@@ -359,10 +392,10 @@ public:
 	 *
 	 * \param back if true, put the callback at the end of the callback array, otherwise but on the beginning. You should always use true
 	 */
-	void	setServiceDownCallback (const std::string &serviceName, TUnifiedNetCallback cb, void *arg = 0, bool back=true);
+	void	setServiceDownCallback (const std::string &serviceName, TUnifiedNetCallback cb, void *arg = nullptr, bool back=true);
 
 	/** Remove a service down callback */
-	void	removeServiceDownCallback (const std::string &serviceName, TUnifiedNetCallback cb, void *arg = 0);
+	void	removeServiceDownCallback (const std::string &serviceName, TUnifiedNetCallback cb, void *arg = nullptr);
 
 	/** Associate a string with a network id
 	 * If the send don't set a specific nid, it ll use the 0, so be sure that the nid 0 is set to a network.
@@ -468,7 +501,8 @@ private:
 			/// If it s a server connection, it's the host id, it s InvalidId if it s a client
 			TSockId				 HostId;
 
-			TConnection() : IsServerConnection(false), CbNetBase(NULL), HostId(InvalidSockId) { }
+			TConnection() : IsServerConnection(false), CbNetBase(nullptr)
+			    , HostId(InvalidSockId) { }
 			TConnection(CCallbackClient *cbc) : IsServerConnection(false), CbNetBase(cbc), HostId(InvalidSockId) { }
 			TConnection(CCallbackNetBase *cbnb, TSockId hi) : IsServerConnection(true), CbNetBase(cbnb), HostId(hi) { }
 
@@ -478,14 +512,14 @@ private:
 			bool valid ()
 			{
 				if(IsServerConnection)
-					return CbNetBase != 0 && HostId != InvalidSockId;
+					return CbNetBase != nullptr && HostId != InvalidSockId;
 				else
-					return CbNetBase != 0;
+					return CbNetBase != nullptr;
 			}
 
 			void reset ()
 			{
-				if (CbNetBase != 0)
+				if (CbNetBase != nullptr)
 				{
 					if (IsServerConnection)
 					{
@@ -498,7 +532,7 @@ private:
 						delete CbNetBase;
 					}
 				}
-				CbNetBase = 0;
+				CbNetBase = nullptr;
 				IsServerConnection = false;
 				HostId = InvalidSockId;
 			}
@@ -524,7 +558,7 @@ private:
 		/// Used for debug purpose
 		uint						AutoCheck;
 		/// The external connection address
-		std::vector<CInetAddress>	ExtAddress;
+		CInetHost					ExtAddress;
 		/// Connection to the service (me be > 1)
 		std::vector<TConnection>	Connections;
 		/// This is used to associate a nid (look addNetworkAssociation) with a TConnection.
@@ -585,7 +619,7 @@ private:
 				uint j;
 				for (j = 0; j < ExtAddress.size (); j++)
 				{
-					if (ExtAddress[j].internalNetAddress() == networkAssociations[i])
+					if (ExtAddress.addresses()[j].internalNetAddress() == networkAssociations[i])
 					{
 						// we found an association, add it
 						if (i >= NetworkConnectionAssociations.size ())
@@ -665,7 +699,7 @@ private:
 	std::vector<TCallbackArgItem>				_UpUniCallback;
 	TNameMappedCallback							_DownCallbacks;
 	std::vector<TCallbackArgItem>				_DownUniCallback;
-	std::set<std::pair<std::string, TServiceId>>	_NotifiedUpCallbacks;
+	std::set<std::pair<std::string, TServiceId> >	_NotifiedUpCallbacks;
 
 	/// Recording state
 	CCallbackNetBase::TRecordingState			_RecordingState;
@@ -692,7 +726,7 @@ private:
 //	static CUnifiedNetwork						*_Instance;
 
 	/// Naming service
-	NLNET::CInetAddress							_NamingServiceAddr;
+	NLNET::CInetHost							_NamingServiceAddr;
 
 	/// for each nid, which network address
 	std::vector<uint32>							_NetworkAssociations;
@@ -716,7 +750,7 @@ private:
 	//
 	CUnifiedNetwork() :
 		ICommandsHandler(),
-		_CbServer(0),
+		_CbServer(nullptr),
 		_ExtSId(256),
 		_LastRetry(0),
 		_NextUpdateTime(0),
@@ -724,7 +758,7 @@ private:
 	{
 	}
 
-	~CUnifiedNetwork() {}
+	~CUnifiedNetwork() NL_OVERRIDE {}
 
 	//
 	void	autoCheck();

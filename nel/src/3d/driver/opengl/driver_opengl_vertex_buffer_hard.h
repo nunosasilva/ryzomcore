@@ -55,7 +55,7 @@ public:
 	virtual	~IVertexArrayRange();
 
 	/// allocate a vertex array space. false if error. client must free before re-allocate.
-	virtual	bool					allocate(uint32 size, CVertexBuffer::TPreferredMemory vbType)= 0;
+	virtual	bool					allocate(uint32 size, CVertexBuffer::TBufferUsage vbType)= 0;
 	/// free this space.
 	virtual	void					freeBlock()= 0;
 	/// create a IVertexBufferHardGL
@@ -139,7 +139,7 @@ public:
 	/// \name Implementation
 	// @{
 	/// allocate a vertex array sapce. false if error. must free before re-allocate.
-	virtual	bool					allocate(uint32 size, CVertexBuffer::TPreferredMemory vbType);
+	virtual	bool					allocate(uint32 size, CVertexBuffer::TBufferUsage vbType);
 	/// free this space.
 	virtual	void					freeBlock();
 	/// create a IVertexBufferHardGL
@@ -168,7 +168,7 @@ private:
 	NLMISC::CHeapMemory		_HeapMemory;
 
 	/// true if allocated.
-	bool			allocated() const {return _VertexArrayPtr!=NULL;}
+	bool			allocated() const {return _VertexArrayPtr != nullptr; }
 	/// Allocate a small subset of the memory. NULL if not enough mem.
 	void			*allocateVB(uint32 size);
 
@@ -256,7 +256,7 @@ public:
 	/// \name Implementation
 	// @{
 	/// allocate a vertex array sapce. false if error. must free before re-allocate.
-	virtual	bool					allocate(uint32 size, CVertexBuffer::TPreferredMemory vbType);
+	virtual	bool					allocate(uint32 size, CVertexBuffer::TBufferUsage vbType);
 	/// free this space.
 	virtual	void					freeBlock();
 	/// create a IVertexBufferHardGL
@@ -365,7 +365,7 @@ public:
 	/** Allocate a vertex array space. false if error. must free before re-allocate.
 	  * Will always succeed, because vb are not managed in a heap, but are rather kept as separate objects
 	  */
-	virtual	bool					allocate(uint32 size, CVertexBuffer::TPreferredMemory vbType);
+	virtual	bool					allocate(uint32 size, CVertexBuffer::TBufferUsage vbType);
 	/// free this space.
 	virtual	void					freeBlock();
 	/// create a IVertexBufferHardGL
@@ -385,7 +385,7 @@ public:
 	 */
 	void			disable();
 
-	CVertexBuffer::TPreferredMemory getVBType() const { return _VBType; }
+	CVertexBuffer::TBufferUsage getVBType() const { return _VBType; }
 
 	// check & invalidate lost buffers
 	void updateLostBuffers();
@@ -397,7 +397,7 @@ public:
 
 // *************************
 private:
-	CVertexBuffer::TPreferredMemory _VBType;
+	CVertexBuffer::TBufferUsage _VBType;
 	uint32				 _SizeAllocated;
 public:
 	// for use by CVertexBufferHardGLMapObjectATI
@@ -431,8 +431,9 @@ public:
 	// @}
 
    /**	setup ptrs allocated by createVBHard()
+	 *	\param size the bytes the buffer object was created with: those of the capacity of the vertex buffer
 	 */
-	void					initGL(CVertexArrayRangeMapObjectATI *var, uint vertexObjectID);
+	void					initGL(CVertexArrayRangeMapObjectATI *var, uint vertexObjectID, uint size);
 
 
 public:
@@ -445,13 +446,22 @@ public:
 private:
 	void						   *_VertexPtr; // pointer on current datas. Null if not locked
 	CVertexArrayRangeMapObjectATI  *_VertexArrayRange;
+	// The bytes of the buffer object: those of the capacity of the vertex buffer when this object was made.
+	// The engine writes up to that many through a lock, whatever the number of vertices in use.
+	uint							_Size;
 	// if buffer has been invalidated, returns a dummy memory block and silently fails rendering
 	std::vector<uint8>				_DummyVB;
 	// Invalidate the buffer (when it is lost, or when a lock fails)
 	void							invalidate();
+	// Takes the object out of the list of the lost vertex buffers of its range, if it is in it
+	void							leaveLostVBList();
 public:
 	// for use by CVertexArrayRangeMapObjectATI
+	// Where this object is in the list of the lost vertex buffers of its range, while it is in it:
+	// from invalidate() until a lock gets its buffer again or the range empties the list
+	// (updateLostBuffers). The engine may destroy the object at any moment in between.
 	std::list<CVertexBufferHardGLMapObjectATI *>::iterator _IteratorInLostVBList;
+	bool						   _InLostVBList;
 	uint						   _VertexObjectId;
 	// tmp for debug
 	#ifdef NL_DEBUG
@@ -478,7 +488,7 @@ public:
 	/** Allocate a vertex array space. false if error. must free before re-allocate.
 	  * Will always succeed, because vb are not managed in a heap, but are rather kept as separate objects
 	  */
-	virtual	bool					allocate(uint32 size, CVertexBuffer::TPreferredMemory vbType);
+	virtual	bool					allocate(uint32 size, CVertexBuffer::TBufferUsage vbType);
 	/// free this space.
 	virtual	void					freeBlock();
 	/// create a IVertexBufferHardGL
@@ -505,7 +515,7 @@ public:
 	#endif
 // *************************
 private:
-	CVertexBuffer::TPreferredMemory _VBType;
+	CVertexBuffer::TBufferUsage _VBType;
 	uint32							_SizeAllocated;
 	// for use by CVertexBufferHardARB
 public:
@@ -539,8 +549,9 @@ public:
 	// @}
 
    /**	setup ptrs allocated by createVBHard()
+	 *	\param size the bytes the buffer object was created with: those of the capacity of the vertex buffer
 	 */
-	void					initGL(uint vertexObjectID, CVertexArrayRangeARB *var, CVertexBuffer::TPreferredMemory memType);
+	void					initGL(uint vertexObjectID, CVertexArrayRangeARB *var, CVertexBuffer::TBufferUsage memType, uint size);
 
 
 public:
@@ -557,8 +568,11 @@ public:
 // *************************
 private:
 	CVertexArrayRangeARB			*_VertexArrayRange;
-	CVertexBuffer::TPreferredMemory _MemType;
+	CVertexBuffer::TBufferUsage		_MemType;
 	void							*_VertexPtr; // pointer on current datas. Null if not locked
+	// The bytes of the buffer object: those of the capacity of the vertex buffer when this object was made.
+	// The engine writes up to that many through a lock, whatever the number of vertices in use.
+	uint							_Size;
 #ifdef USE_OPENGLES
 	uint8							*_Buffer;
 	uint32							_BufferSize;
@@ -567,8 +581,16 @@ private:
 	// if buffer has been invalidated, returns a dummy memory block and silently fails rendering
 	std::vector<uint8>				_DummyVB;
 	// for use by CVertexArrayRangeARB
+	// Where this object is in the list of the lost vertex buffers of its range, while it is in it
+	// (see _InLostVBList)
 	std::list<CVertexBufferHardARB *>::iterator _IteratorInLostVBList;
+	// Takes the object out of that list, if it is in it
+	void							leaveLostVBList();
 public:
+	// The object is in the list of the lost vertex buffers of its range: from invalidate() until
+	// a lock gets its buffer again or the range empties the list (updateLostBuffers). The engine
+	// may destroy the object at any moment in between.
+	bool							_InLostVBList;
 	uint							_VertexObjectId;
 	// tmp for debug
 	#ifdef NL_DEBUG

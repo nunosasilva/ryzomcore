@@ -7,6 +7,19 @@ Two layers: `macosx-build/` in ryzom-core (runs on a Mac) and the assembly done 
 - `setup-environment.sh`: one-time toolchain setup (Xcode CLT, Rosetta 2, CMake, xcbeautify, git).
 - `build-externals.sh`: builds third-party libs as universal2 static libs into `macosx-build/external/` (skips libs already built).
 - `build.sh [fv|steam]`: builds `Ryzom.app` universal2 (x86_64 + arm64), deployment target 11.0. `steam` needs `STEAM_DIR`.
+
+### OpenAL
+
+core4's OpenAL driver always includes OpenAL Soft's `<efx.h>`, which Apple's `OpenAL.framework` does not have. `build-externals.sh` therefore takes OpenAL Soft (same version as core4, 1.24.3):
+
+| Deployment target | Externals | Client links (core4 driver) | EFX (reverb) |
+|---|---|---|---|
+| 10.14 or later (new-arch, 11.0) | static `libopenal.a` (CoreAudio backend) + headers | OpenAL Soft, built in | yes |
+| below 10.14 (old-arch, 10.8) | headers only | Apple's `OpenAL.framework` | no |
+
+Below 10.14 a static OpenAL Soft would keep the client from starting: it needs C++17 parts of the system libc++ (variant/optional exceptions, aligned `operator new`) that macOS has only from 10.14 on, and libc++ cannot be linked statically on macOS. The fv bundle takes its x86_64 slice from the old-arch build, so Intel Macs get Apple's OpenAL in fv; steam (new-arch only) has OpenAL Soft on both architectures.
+
+`build.sh` uses the static OpenAL Soft only when the driver can link it (`AL_ALEXT_PROTOTYPES` in `nel/src/sound/driver/openal/CMakeLists.txt`); the older driver defines its own `alGenEffects`, ... pointers, which collide with the library, and keeps Apple's framework and headers. It prints the mode (`OpenAL: static|headers|framework`) before configuring.
 - `lipo-merge.sh <x86_64> <arm64> <out>`: merges two already linked Mach-O executables (runs on Linux, no relink).
 
 Xcode 16+ cannot target below macOS 11.0, hence the two-machine pipeline below.

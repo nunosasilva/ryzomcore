@@ -1,5 +1,5 @@
 // NeL - MMORPG Framework <http://dev.ryzom.com/projects/nel/>
-// Copyright (C) 2010-2020  Winch Gate Property Limited
+// Copyright (C) 2010-2021  Winch Gate Property Limited
 //
 // This source file has been modified by the following contributors:
 // Copyright (C) 2012  Jan BOON (Kaetemi) <jan.boon@kaetemi.be>
@@ -83,8 +83,6 @@ public:
 	/// Driver creation flags, to configure behaviour, or check feature availability.
 	enum TSoundOptions
 	{
-		/// Enable EAX/I3DL2 environment effects. (not implemented on FMod driver).
-		OptionEnvironmentEffects = 0x01, 
 		/// Allow the user to use the ADPCM encoding. (verify availability with getOption)
 		OptionAllowADPCM = 0x02, 
 		/// Force software buffering (always true for XAudio2).
@@ -103,6 +101,10 @@ public:
 		OptionLocalBufferCopy = 0x10, 
 		/// Use to check availability of buffer streaming. (verify with getOption)
 		OptionHasBufferStreaming = 0x20, 
+		/// Enable reverb
+		OptionReverbEffect = 0x40,
+		/// Enable occlusion & obstruction
+		OptionFilterEffect = 0x80,
 	};
 
 	/** The interface must be implemented and provided to the driver
@@ -127,6 +129,18 @@ public:
 
 	/// Return driver name from type.
 	static const char *getDriverName(TDriver driverType);
+	/// Return driver dll filename, empty if unsupported driver
+	static std::string getDriverFileName(TDriver driverType);
+	/** Return possibly available drivers for current platform.
+	 * If no drivers are available, return empty list.
+	 */
+	static std::vector<ISoundDriver::TDriver> getAvailableDrivers();
+	/** The drivers that are there for createDriver, found without loading any of them: in a program that has the
+	 * drivers linked in, those of the build; else those whose library is where createDriver loads it from
+	 * (NLMISC::CLibrary::findLibraryFile). Nothing of a driver runs. Whether a driver can then be created (its
+	 * version, what it needs of the system) is only known by creating it.
+	 */
+	static std::vector<ISoundDriver::TDriver> getInstalledDrivers();
 	/** The static method which builds the sound driver instance
 	 * In case of failure, can throw one of these ESoundDriver exception objects:
 	 * ESoundDriverNotFound, ESoundDriverCorrupted, ESoundDriverOldVersion, ESoundDriverUnknownVersion
@@ -134,7 +148,7 @@ public:
 	static ISoundDriver *createDriver(IStringMapperProvider *stringMapper, TDriver driverType = DriverAuto);
 
 	/// Constructor
-	ISoundDriver() { }
+	ISoundDriver() : m_DriverType(DriverAuto) { }
 	/// Destructor
 	virtual	~ISoundDriver() {}
 
@@ -153,6 +167,10 @@ public:
 	 *	\param options The features you want enabled. Verify after init() with getOption() or getOptions().
 	*/
 	virtual void initDevice(const std::string &device, TSoundOptions options) = 0;
+	/** The device that is open, by the name getDevices() has for it: the one that was opened too when the
+	 * default device was asked. Empty when no device is open, and from a driver that does not tell.
+	 */
+	virtual std::string getDeviceName() const { return std::string(); }
 
 	/// Return options that are enabled (including those that cannot be disabled on this driver).
 	virtual TSoundOptions getOptions() = 0;
@@ -169,7 +187,7 @@ public:
 	/// Create a sound buffer, destroy with delete
 	virtual	IBuffer *createBuffer() = 0;
 	/// Create a reverb effect
-	virtual IReverbEffect *createReverbEffect() { return NULL; }
+	virtual IReverbEffect *createReverbEffect() { return nullptr; }
 	/// Return the maximum number of sources that can created
 	virtual uint countMaxSources() = 0;
 	/// Return the maximum number of effects that can be created
@@ -185,11 +203,13 @@ public:
 
 	/// Filled at createDriver()
 	const std::string &getDllName() const { return _DllName; }
+	/// Filled at createDriver(): the driver this is, which is the one that was chosen when DriverAuto was asked
+	TDriver getDriverType() const { return m_DriverType; }
 	
 	/// \name Stuff for drivers that have native music support
 	//@{
 	/// Create a native music channel, only supported by the FMod driver.
-	virtual IMusicChannel *createMusicChannel() { return NULL; }
+	virtual IMusicChannel *createMusicChannel() { return nullptr; }
 	/** Get music info. Returns false if the song is not found or the function is not implemented.
 	 *  \param filepath full path to file
 	 *  \param artist returns the song artist (empty if not available)
@@ -204,7 +224,7 @@ public:
 	
 private:
 	std::string _DllName;
-	
+	TDriver m_DriverType;
 };
 
 
@@ -216,7 +236,19 @@ class ESoundDriver : public NLMISC::Exception
 public:
 	ESoundDriver() : NLMISC::Exception( "Sound driver error" ) {}
 	ESoundDriver( const char *reason ) : NLMISC::Exception( reason ) {}
-	ESoundDriver( const std::string &reason ) : NLMISC::Exception( reason.c_str() ) {}
+	// the reason is text, not a format: it can hold the name of a file or of a device
+	ESoundDriver( const std::string &reason ) : NLMISC::Exception( reason ) {}
+};
+
+
+/**
+ * ESoundDriverDeviceNotFound
+ * The device asked by name is not a device of the sound driver (UAudioMixer::initDevice).
+ */
+class ESoundDriverDeviceNotFound : public ESoundDriver
+{
+public:
+	ESoundDriverDeviceNotFound(const std::string &reason) : ESoundDriver( reason ) {}
 };
 
 

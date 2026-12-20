@@ -1,6 +1,9 @@
 // NeL - MMORPG Framework <http://dev.ryzom.com/projects/nel/>
 // Copyright (C) 2010  Winch Gate Property Limited
 //
+// This source file has been modified by the following contributors:
+// Copyright (C) 2023  Jan BOON (Kaetemi) <jan.boon@kaetemi.be>
+//
 // This program is free software: you can redistribute it and/or modify
 // it under the terms of the GNU Affero General Public License as
 // published by the Free Software Foundation, either version 3 of the
@@ -37,7 +40,8 @@ const sint16 LOG_CBINDEX = 0;
  * Constructor
  */
 CNetDisplayer::CNetDisplayer(bool autoConnect) :
-	_Server(NULL), _ServerAllocated (false) // disable logging otherwise an infinite recursion may occur
+	_Server(nullptr)
+    , _ServerAllocated (false) // disable logging otherwise an infinite recursion may occur
 {
 	if (autoConnect) findAndConnect();
 }
@@ -48,7 +52,7 @@ CNetDisplayer::CNetDisplayer(bool autoConnect) :
  */
 void CNetDisplayer::findAndConnect()
 {
-	if (_Server == NULL)
+	if (_Server == nullptr)
 	{
 		_Server = new CCallbackClient();
 		_ServerAllocated = true;
@@ -63,13 +67,13 @@ void CNetDisplayer::findAndConnect()
 /*
  * Sets logging server address
  */
-void CNetDisplayer::setLogServer (const CInetAddress& logServerAddr)
+void CNetDisplayer::setLogServer (const CInetHost& logServerAddr)
 {
-	if (_Server != NULL && _Server->connected()) return;
+	if (_Server != nullptr && _Server->connected()) return;
 
 	_ServerAddr = logServerAddr;
 
-	if (_Server == NULL)
+	if (_Server == nullptr)
 	{
 		_Server = new CCallbackClient();
 		_ServerAllocated = true;
@@ -87,7 +91,7 @@ void CNetDisplayer::setLogServer (const CInetAddress& logServerAddr)
 
 void CNetDisplayer::setLogServer (CCallbackClient *server)
 {
-	if (_Server != NULL && _Server->connected()) return;
+	if (_Server != nullptr && _Server->connected()) return;
 
 	_Server = server;
 }
@@ -115,7 +119,7 @@ void CNetDisplayer::doDisplay ( const CLog::TDisplayInfo& args, const char *mess
 {
 	try
 	{
-		if (_Server == NULL || !_Server->connected())
+		if (_Server == nullptr || !_Server->connected())
 		{
 			return;
 		}
@@ -151,7 +155,7 @@ void CNetDisplayer::doDisplay ( const CLog::TDisplayInfo& args, const char *mess
 		CMessage msg("LOG" );
 		string s = str;
 		msg.serial( s );
-		_Server->send (msg, 0, false);
+		_Server->send (msg, nullptr, false);
 	}
 	catch(const NLMISC::Exception& )
 	{

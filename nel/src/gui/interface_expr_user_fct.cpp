@@ -521,7 +521,7 @@ namespace NLGUI
 
 		string sTmp = args[0].getString();
 		std::vector<CInterfaceLink::CTargetInfo> targetsVector;
-		CInterfaceLink::splitLinkTargets(sTmp, NULL, targetsVector);
+		CInterfaceLink::splitLinkTargets(sTmp, nullptr, targetsVector);
 
 		if (targetsVector.empty())
 		{
@@ -551,21 +551,17 @@ namespace NLGUI
 				result.setDouble ((elem->*(pRP->GetMethod.GetFloat))());
 			break;
 			case CReflectedProperty::String:
-				result.setString ((elem->*(pRP->GetMethod.GetString))());
-			break;
 #ifdef RYZOM_LUA_UCSTRING
 			case CReflectedProperty::UCString:
-				result.setString ((elem->*(pRP->GetMethod.GetUCString))().toUtf8());
-			break;
 #endif
-			case CReflectedProperty::StringRef:
-				result.setString ((elem->*(pRP->GetMethod.GetStringRef))());
+				result.setString ((elem->*(pRP->GetMethod.GetString))());
 			break;
+			case CReflectedProperty::StringRef:
 #ifdef RYZOM_LUA_UCSTRING
 			case CReflectedProperty::UCStringRef:
-				result.setString ((elem->*(pRP->GetMethod.GetUCStringRef))().toUtf8());
-			break;
 #endif
+				result.setString ((elem->*(pRP->GetMethod.GetStringRef))());
+			break;
 			case CReflectedProperty::RGBA:
 				result.setRGBA ((elem->*(pRP->GetMethod.GetRGBA))());
 			break;
@@ -729,14 +725,14 @@ namespace NLGUI
 			sTmp = sFirstPart + NLMISC::toString(i) + sSecondPart;
 			CCDBNodeLeaf *pNL = NLGUI::CDBManager::getInstance()->getDbProp(sTmp,false);
 			CCDBNodeBranch *pNB = NLGUI::CDBManager::getInstance()->getDbBranch(sTmp);
-			if (pNL != NULL)
+			if (pNL != nullptr)
 			{
 				if (pNL->getValue64() == 0)
 					bExit = true;
 				else
 					++i;
 			}
-			else if (pNB != NULL)
+			else if (pNB != nullptr)
 			{
 				++i;
 			}

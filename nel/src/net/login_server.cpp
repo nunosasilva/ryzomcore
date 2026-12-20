@@ -48,14 +48,15 @@ struct CPendingUser
 
 static list<CPendingUser> PendingUsers;
 
-static CCallbackServer *Server = NULL;
+static CCallbackServer *Server = nullptr;
 static string ListenAddr;
+static CInetHost ListenHost;
 
 static bool AcceptInvalidCookie = false;
 
 static string DefaultUserPriv;
 
-static TDisconnectClientCallback DisconnectClientCallback = NULL;
+static TDisconnectClientCallback DisconnectClientCallback = nullptr;
 
 // true=tcp   false=udp
 static bool ModeTcp = 0;
@@ -66,9 +67,15 @@ static uint TimeBeforeEraseCookie = 15*60;
 /// contains the correspondance between userid and the sockid
 map<uint32, TSockId> UserIdSockAssociations;
 
-TNewClientCallback NewClientCallback = NULL;
+TNewClientCallback NewClientCallback = nullptr;
 
-TNewCookieCallback NewCookieCallback = NULL;
+TNewCookieCallback NewCookieCallback = nullptr;
+
+/// The user id of a cookie for the logs: a cookie is a credential, the logs never show its value
+static uint32 cookieUserId(const CLoginCookie &cookie)
+{
+	return cookie.isValid() ? cookie.getUserId() : 0;
+}
 
 //////////////////////////////////////////////////////////////////////////////////////////////////
 //////////////////////////////////////////////////////////////////////////////////////////////////
@@ -93,7 +100,7 @@ void CLoginServer::refreshPendingList ()
 	{
 		if ((*it).Time < Time - TimeBeforeEraseCookie)
 		{
-			nlinfo("LS: Removing cookie '%s' because too old", (*it).Cookie.toString().c_str());
+			nlinfo("LS: Removing the cookie of user %u because too old", cookieUserId((*it).Cookie));
 			notifyWSRemovedPendingCookie((*it).Cookie);
 			it = PendingUsers.erase (it);
 		}
@@ -131,7 +138,7 @@ void cbWSChooseShard (CMessage &msgin, const std::string &/* serviceName */, TSe
 		if (pu.Cookie == cookie)
 		{
 			// the cookie already exists, erase it and return false
-			nlwarning ("LS: Cookie %s is already in the pending user list", cookie.toString().c_str());
+			nlwarning("LS: The cookie of user %u is already in the pending user list", cookieUserId(cookie));
 //			notifyWSRemovedPendingCookie((*it).Cookie);
 			PendingUsers.erase (it);
 			reason = "cookie already exists";
@@ -155,12 +162,12 @@ void cbWSChooseShard (CMessage &msgin, const std::string &/* serviceName */, TSe
 	if (it == PendingUsers.end ())
 	{
 		// add it to the awaiting client
-		nlinfo ("LS: New cookie %s (name '%s' priv '%s' extended '%s' instance %u slot %u) inserted in the pending user list (awaiting new client)", cookie.toString().c_str(), userName.c_str(), userPriv.c_str(), userExtended.c_str(), instanceId, charSlot);
+		nlinfo("LS: New cookie of user %u (name '%s' priv '%s' extended '%s' instance %u slot %u) inserted in the pending user list (awaiting new client)", cookieUserId(cookie), userName.c_str(), userPriv.c_str(), userExtended.c_str(), instanceId, charSlot);
 		PendingUsers.push_back (CPendingUser (cookie, userName, userPriv, userExtended, instanceId, charSlot));
 		reason.clear();
 
 		// callback if needed
-		if (NewCookieCallback != NULL)
+		if (NewCookieCallback != nullptr)
 		{
 			NewCookieCallback(cookie);
 		}
@@ -196,7 +203,7 @@ void cbWSDisconnectClient (CMessage &msgin, const std::string &serviceName, TSer
 		}
 	}
 
-	if (DisconnectClientCallback != NULL)
+	if (DisconnectClientCallback != nullptr)
 	{
 		DisconnectClientCallback (userid, serviceName);
 	}
@@ -243,7 +250,7 @@ void cbShardValidation (CMessage &msgin, TSockId from, CCallbackNetBase &netbase
 
 	if (!reason.empty())
 	{
-		nlwarning ("LS: User (%s) is not in the pending user list (cookie:%s)", netbase.hostAddress(from).asString().c_str(), cookie.toString().c_str());
+		nlwarning("LS: User (%s) is not in the pending user list (cookie of user %u)", netbase.hostAddress(from).asString().c_str(), cookieUserId(cookie));
 		// disconnect him
 		netbase.disconnect (from);
 	}
@@ -256,11 +263,11 @@ void cbShardValidation (CMessage &msgin, TSockId from, CCallbackNetBase &netbase
 			UserIdSockAssociations.insert (make_pair(userid, from));
 
 		// identification OK, let's call the user callback
-		if (NewClientCallback != NULL)
+		if (NewClientCallback != nullptr)
 			NewClientCallback (from, cookie);
 
 		// ok, now, he can call all callback
-		Server->authorizeOnly (NULL, from);
+		Server->authorizeOnly (nullptr, from);
 	}
 }
 
@@ -281,7 +288,7 @@ static const TCallbackItem ClientCallbackArray[] =
 void CLoginServer::setListenAddress(const string &la)
 {
 	// if the var is empty or not found, take it from the listenAddress()
-	if (la.empty() && ModeTcp && Server != NULL)
+	if (la.empty() && ModeTcp && Server != nullptr)
 	{
 		ListenAddr = Server->listenAddress ().asIPString();
 	}
@@ -293,11 +300,13 @@ void CLoginServer::setListenAddress(const string &la)
 	// check that listen address is valid
 	if (ListenAddr.empty())
 	{
+		ListenHost.clear();
 		nlerror("FATAL : listen address in invalid, it should be either set via ListenAddress variable or with -D argument");
 		nlstop;
 	}
 
 	nlinfo("LS: Listen Address that will be sent to the client is now '%s'", ListenAddr.c_str());
+	ListenHost = CInetHost(ListenAddr);
 }
 
 uint32 CLoginServer::getNbPendingUsers()
@@ -390,7 +399,7 @@ void CLoginServer::init (CCallbackServer &server, TNewClientCallback ncl)
 
 	// add callback to the server
 	server.addCallbackArray (ClientCallbackArray, sizeof (ClientCallbackArray) / sizeof (ClientCallbackArray[0]));
-	server.setConnectionCallback (ClientConnection, NULL);
+	server.setConnectionCallback (ClientConnection, nullptr);
 
 	NewClientCallback = ncl;
 	Server = &server;
@@ -438,7 +447,7 @@ string CLoginServer::isValidCookie (const CLoginCookie &lc, string &userName, st
 		CPendingUser &pu = *it;
 		if (pu.Cookie == lc)
 		{
-			nlinfo ("LS: Cookie '%s' is valid and pending (user %s), send the client connection to the WS", lc.toString ().c_str (), pu.UserName.c_str());
+			nlinfo("LS: The cookie of user %u is valid and pending (user %s), send the client connection to the WS", cookieUserId(lc), pu.UserName.c_str());
 
 			// warn the WS that the client effectively connected
 			uint8 con = 1;
@@ -468,11 +477,26 @@ string CLoginServer::isValidCookie (const CLoginCookie &lc, string &userName, st
 		userName = "InvalidUserName";
 		userPriv = DefaultUserPriv;
 		instanceId = 0xffffffff;
+		charSlot = 0xffffffff;
 		return "";
 	}
 
 	// problem
 	return "I didn't receive the cookie from WS";
+}
+
+bool CLoginServer::isPendingCookie(const CLoginCookie &lc)
+{
+	// the same checks as isValidCookie()
+	if (!AcceptInvalidCookie && !lc.isValid())
+		return false;
+
+	for (list<CPendingUser>::const_iterator it = PendingUsers.begin(); it != PendingUsers.end(); ++it)
+	{
+		if (it->Cookie == lc)
+			return true;
+	}
+	return false;
 }
 
 void CLoginServer::connectToWS ()
@@ -500,6 +524,12 @@ const std::string &CLoginServer::getListenAddress()
 	return ListenAddr;
 }
 
+
+/// Call this method to retrieve the listen address
+const CInetHost &CLoginServer::getListenHost()
+{
+	return ListenHost;
+}
 bool CLoginServer::acceptsInvalidCookie()
 {
 	return AcceptInvalidCookie;
@@ -546,7 +576,7 @@ NLMISC_CATEGORISED_COMMAND(nel, lsPending, "displays the list of all pending use
 	log.displayNL ("Display the %d pending users :", PendingUsers.size());
 	for (list<CPendingUser>::iterator it = PendingUsers.begin(); it != PendingUsers.end (); it++)
 	{
-		log.displayNL ("> %s %s", (*it).Cookie.toString().c_str(), (*it).UserName.c_str());
+		log.displayNL("> %u %s", cookieUserId((*it).Cookie), (*it).UserName.c_str());
 	}
 	log.displayNL ("End of the list");
 
@@ -577,6 +607,7 @@ NLMISC_CATEGORISED_DYNVARIABLE(nel, string, LSListenAddress, "the listen address
 		{
 			ListenAddr = *pointer;
 		}
+		ListenHost = CInetHost(ListenAddr);
 		nlinfo ("LS: Listen Address that will be send to client is '%s'", ListenAddr.c_str());
 	}
 }

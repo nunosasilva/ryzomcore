@@ -3,7 +3,7 @@
 
 ------------------------------------------------------------------------------------------------------------
 -- create the game namespace without reseting if already created in an other file.
-if (game == nil) then
+if (game==nil) then
 	game={}
 end
 
@@ -18,16 +18,16 @@ end
 ------------------------------------------------------------------------------------------------------------
 --
 function string:split(Pattern)
-    local Results = {}
-    local Start = 1
-    local SplitStart, SplitEnd = string.find(self, Pattern, Start)
-    while(SplitStart)do
-        table.insert(Results, string.sub(self, Start, SplitStart-1))
-        Start = SplitEnd+1
-        SplitStart, SplitEnd = string.find(self, Pattern, Start)
-    end
-    table.insert(Results, string.sub(self, Start))
-    return Results
+	local Results = {}
+	local Start = 1
+	local SplitStart, SplitEnd = string.find(self, Pattern, Start)
+	while(SplitStart)do
+		table.insert(Results, string.sub(self, Start, SplitStart-1))
+		Start = SplitEnd+1
+		SplitStart, SplitEnd = string.find(self, Pattern, Start)
+	end
+	table.insert(Results, string.sub(self, Start))
+	return Results
 end
 
 ------------------------------------------------------------------------------------------------------------
@@ -113,6 +113,7 @@ function game:switchChatTab(dbEntry)
 	else
 		setDbProp(db, 0)
 	end
+
 end
 
 ------------------------------------------------------------------------------------------------------------
@@ -253,8 +254,6 @@ local function twIsTargetInPVPMode()
 		return isTargetInPVPMode()
 	end
 end
-
-
 game.updateRpItemsUrl = nil
 game.wantedRpLeftItem = ""
 game.wantedRpRightItem = ""
@@ -308,17 +307,17 @@ function game:updateRpItems()
 			local a = html:find("action"..v)
 			if a then
 				if string.find(left..":"..target..":"..mode..":"..tostring(v), k) ~= nil
-				    or string.find(left..":::"..tostring(v), k) ~= nil
-				    or string.find(left..":"..target.."::"..tostring(v), k) ~= nil
-    				or string.find(left..":"..target..":*:"..tostring(v), k) ~= nil
-    				or string.find(right..":"..target..":"..mode..":"..tostring(v), k) ~= nil
-    				or string.find(right..":::"..tostring(v), k) ~= nil
-    				or string.find(right..":"..target.."::"..tostring(v), k) ~= nil
-    				or string.find(right..":"..target..":*:"..tostring(v), k) ~= nil
-    				or string.find(right_no_variant..":"..target..":"..mode..":"..tostring(v), k) ~= nil
-    				or string.find(right_no_variant..":::"..tostring(v), k) ~= nil
-    				or string.find(right_no_variant..":"..target.."::"..tostring(v), k) ~= nil
-    				or string.find(right_no_variant..":"..target..":*:"..tostring(v), k) ~= nil
+					or string.find(left..":::"..tostring(v), k) ~= nil
+					or string.find(left..":"..target.."::"..tostring(v), k) ~= nil
+					or string.find(left..":"..target..":*:"..tostring(v), k) ~= nil
+					or string.find(right..":"..target..":"..mode..":"..tostring(v), k) ~= nil
+					or string.find(right..":::"..tostring(v), k) ~= nil
+					or string.find(right..":"..target.."::"..tostring(v), k) ~= nil
+					or string.find(right..":"..target..":*:"..tostring(v), k) ~= nil
+					or string.find(right_no_variant..":"..target..":"..mode..":"..tostring(v), k) ~= nil
+					or string.find(right_no_variant..":::"..tostring(v), k) ~= nil
+					or string.find(right_no_variant..":"..target.."::"..tostring(v), k) ~= nil
+					or string.find(right_no_variant..":"..target..":*:"..tostring(v), k) ~= nil
 				then
 					a:find("img").texture = "grey_0.tga"
 					a:find("but").onclick_l = "lua"
@@ -359,14 +358,16 @@ function game:checkRpItemsPosition()
 	end
 end
 
+
+
 ------------------------------------------------------------------------------------------------------------
 -- This function is called when a new target is selected, it should update the 'consider' widget
 -- Level of the creature
 -- Is its level known (not too high ...)
 -- Boss/Mini-bosses/Names colored ring
-
 function game:updateTargetConsiderUI()
 	game:updateRpItems(game.usedRpLeftItem, game.usedRpRightItem)
+
 	local targetWindow = getUI("ui:interface:target")
 	--
 	local wgTargetSlotForce = targetWindow:find("slot_force")
@@ -750,9 +751,9 @@ end
 function game:openWindowHeader()
 	local ui = getUICaller().parent;
 	local id = ui.id;
-
 	if ui ~= nil and game.ui_props[id] ~= nil then
-		-- set size from saved values
+
+	-- set size from saved values
 		if game.ui_props[id].pop_min_h ~= nil then
 			ui.pop_min_h = game.ui_props[id].pop_min_h
 		end
@@ -761,7 +762,7 @@ function game:openWindowHeader()
 			ui.h = game.ui_props[id].h
 		end
 
-		 if ui_webig_browser_w ~= nil then
+		if ui_webig_browser_w ~= nil then
 			ui.w = game.ui_props[id].w;
 		end
 	end
@@ -784,19 +785,30 @@ function game:openGuildIsland(url_island)
 	getUI("ui:interface:guild:content:tab_island:props:html"):browse(url_island.."params="..params);
 	runAH(nil, "browse_home", "name=ui:interface:guild:content:tab_island:inv:html")
 end
-
 function game:openGuildSpecialBag()
 	runAH(nil, "browse_home", "name=ui:interface:guild:content:tab_special_bag:inv:html")
 	getUI("ui:interface:guild:content:tab_special_bag:inv:html"):renderHtml("<table width='100%'><td height='100px'><tr></td></tr><tr><td align='center' style='font-size: 18px; font-color: lightgreen'>"..tostring(i18n.get("uiPleaseWait")).."</td></tr></table>")
 end
 
 
-
 ------------------------------------------------------------------------------------------------------------
+-- The menu of a link in the chat (the chat_url action handlers of chat_text_manager.cpp). titled is true for a link
+-- shown by a title of the sender's choice: the menu then shows the address the link goes to first.
 local SavedUrl = "";
-function game:chatUrl(url)
+function game:chatUrl(url, titled)
 	SavedUrl = url
-	runAH(nil, "active_menu", "menu=ui:interface:chat_uri_action_menu")
+	local menu = getUI("ui:interface:chat_uri_action_menu")
+	if menu ~= nil then
+		local root = menu:getRootMenu()
+		local line = root:getLineFromId("target")
+		if line >= 0 then
+			root:removeLine(line)
+		end
+		if titled then
+			root:addLineAtIndex(0, url, "", "", "target")
+		end
+	end
+	runAH(nil, "active_menu", "menu=ui:interface:chat_uri_action_menu");
 end
 function game:chatUrlCopy()
 	runAH(nil, "copy_to_clipboard", SavedUrl)
@@ -804,7 +816,6 @@ end
 function game:chatUrlBrowse()
 	runAH(nil, "browse", "name=ui:interface:webig:content:html|url=" .. SavedUrl)
 end
-
 ------------------------------------------------------------------------------------------------------------
 --
 if game.sDynChat == nil then game.sDynChat = {} end
@@ -823,8 +834,8 @@ function game:openChannels()
 				local node = uc[tostring(i)]
 				channels[tonumber(node.id)] = {
 					rgba = node.rgba,
-					name = node.name,
-					passwd = node.passwd
+						name = node.name,
+						passwd = node.passwd
 				}
 			end
 			local t = {}
@@ -910,9 +921,9 @@ function game:saveChannel(verbose)
 							if k[chan] then password = k[chan] end
 						end
 						channels[tostring(i)] = {
-						    rgba = cRGBA,
-						    name = chan,
-						    passwd = password
+							rgba = cRGBA,
+								name = chan,
+								passwd = password
 						}
 					end
 				end
@@ -931,7 +942,7 @@ function game:chatWelcomeMsg(input)
 		input = getUICaller().params_r
 		if input then
 			input = input:match("ED:([^_]+)"):lower()
-	    end
+		end
 	end
 	local chat = input
 	local temp = "UI:TEMP:ONCHAT:"
@@ -946,13 +957,13 @@ function game:chatWelcomeMsg(input)
 					-- faction, nation and organization
 					for k, v in pairs({
 						kami = i18n.get("uiFameAllegiance2"),
-						karavan = i18n.get("uiFameAllegiance3"),
-						fyros = i18n.get("uiFameAllegiance4"),
-						matis = i18n.get("uiFameAllegiance5"),
-						tryker = i18n.get("uiFameAllegiance6"),
-						zorai = i18n.get("uiFameAllegiance7"),
-						marauder = i18n.get("uiFameMarauders"),
-						ranger = i18n.get("uiOrganization_7")
+							karavan = i18n.get("uiFameAllegiance3"),
+							fyros = i18n.get("uiFameAllegiance4"),
+							matis = i18n.get("uiFameAllegiance5"),
+							tryker = i18n.get("uiFameAllegiance6"),
+							zorai = i18n.get("uiFameAllegiance7"),
+							marauder = i18n.get("uiFameMarauders"),
+							ranger = i18n.get("uiOrganization_7")
 					}) do
 						if name == v:toUtf8() then
 							msg = i18n.get("uiWelcome_"..k)
@@ -992,3 +1003,4 @@ end
 
 -- VERSION --
 FILE_INTERACTION_VERSION = 122
+

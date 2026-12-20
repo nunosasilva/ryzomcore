@@ -1,5 +1,5 @@
 // NeL - MMORPG Framework <http://dev.ryzom.com/projects/nel/>
-// Copyright (C) 2010-2016  Winch Gate Property Limited
+// Copyright (C) 2010-2021  Winch Gate Property Limited
 //
 // This source file has been modified by the following contributors:
 // Copyright (C) 2010  Matt RAYKOWSKI (sfb) <matt.raykowski@gmail.com>
@@ -90,6 +90,13 @@ public:
 		NumDrivers
 	};
 
+	struct TDriverInfo
+	{
+		TDriver ID;
+		const char *Name;
+		TDriverInfo(TDriver id, const char *name) : ID(id), Name(name)
+		{}
+	};
 
 	/** Structure that contain the background flags.*/
 	struct TBackgroundFlags
@@ -135,7 +142,7 @@ public:
 		CInitInfo() 
 			: MaxTrack(32), 
 			EnableReverb(false), 
-			EnableOccludeObstruct(false), 
+			EnableOcclusionObstruction(false), 
 			UseADPCM(false), 
 			ForceSoftware(false), 
 			ManualRolloff(true)
@@ -148,7 +155,7 @@ public:
 		bool EnableReverb;
 
 		/// Enable occlusion and obstruction lowpass filters from walls and objects. Default: false.
-		bool EnableOccludeObstruct;
+		bool EnableOcclusionObstruction;
 		
 		/// Use lower quality ADPCM encoded sources for lower memory usage. Default: false.
 		bool UseADPCM;
@@ -162,7 +169,10 @@ public:
 		/// I forgot what this does, but it's fairly important.
 		bool AutoLoadSample;
 	};
-	
+
+	/// Return list of available sound drivers
+	static std::vector<TDriverInfo> getDrivers();
+
 	//@{
 	//@name Init methods
 	/// Create the audio mixer singleton and return a pointer to its instance
@@ -211,14 +221,26 @@ public:
 	 * 
 	 *	\param forceSoftware: to force the driver to load in software buffer, not hardware
 	 */
-	virtual void		init(uint maxTrack = 32, bool useEax = true, bool useADPCM = true, NLMISC::IProgressCallback *progressCallBack = NULL, bool autoLoadSample = false, TDriver driverType = DriverAuto, bool forceSoftware = false, bool manualRolloff = true) = 0;
-	
+	virtual void		init(uint maxTrack = 32, bool useEax = true, bool useADPCM = true, NLMISC::IProgressCallback *progressCallBack = nullptr, bool autoLoadSample = false, TDriver driverType = DriverAuto, bool forceSoftware = false, bool manualRolloff = true) = 0;
+
 	/// Initialize the NeL Sound Driver with given driverName.
 	virtual void		initDriver(const std::string &driverName) = 0;
 	/// Get the available devices on the loaded driver.
 	virtual void		getDevices(std::vector<std::string> &devices) = 0;	
-	/// Initialize the selected device on the currently initialized driver. Leave deviceName empty to select the default device.
-	virtual void		initDevice(const std::string &deviceName, const CInitInfo &initInfo, NLMISC::IProgressCallback *progressCallback = NULL) = 0;
+	/** Initialize the selected device on the currently initialized driver. Leave deviceName empty to select the default device.
+	 *	A deviceName that is not one of getDevices() is refused: ESoundDriverDeviceNotFound is thrown
+	 *	(nel/sound/driver/sound_driver.h), the default device is not opened in its place. As for any other
+	 *	ESoundDriver thrown here, the driver is released: initDriver must be called again before a new try.
+	 */
+	virtual void		initDevice(const std::string &deviceName, const CInitInfo &initInfo, NLMISC::IProgressCallback *progressCallback = nullptr) = 0;
+	/** The driver that initDriver made: the one that was chosen when "auto" was asked, never DriverAuto.
+	 *	NumDrivers when there is no driver (before initDriver, and after a failure of initDriver or initDevice).
+	 */
+	virtual TDriver		getCurrentDriver() const = 0;
+	/** The device that initDevice opened, by the name getDevices() has for it: the one that was opened too
+	 *	when the default device was asked. Empty when no device is open, and with a driver that does not tell.
+	 */
+	virtual std::string	getCurrentDeviceName() const = 0;
 
 	/** Initialisation of the clustered sound system.
 	  */
@@ -273,7 +295,7 @@ public:
 	 *	\param filename Name of the directory that contains the samples to load.
 	 *	\param notfoundfiles An optional pointer to a vector that will be filled with the list of not found files.
 	 */
-	virtual uint32		loadSampleBank(bool async, const std::string &filename, std::vector<std::string> *notfoundfiles=NULL ) = 0;
+	virtual uint32		loadSampleBank(bool async, const std::string &filename, std::vector<std::string> *notfoundfiles = nullptr) = 0;
 	/** Unload buffers. Return false if the bank can't be unloaded because an async loading is running.
 	*/
 	virtual bool		unloadSampleBank( const std::string &filename) = 0;
@@ -304,9 +326,9 @@ public:
 	 * pass a callback function that will be called (if not NULL) just before deleting the spawned
 	 * source.
 	 */
-	virtual USource		*createSource(const NLMISC::TStringId &name, bool spawn=false, TSpawnEndCallback cb=NULL, void *callbackUserParam = NULL, NL3D::CCluster *cluster = 0, CSoundContext *context  = 0, UGroupController *groupController = NULL) = 0;
+	virtual USource		*createSource(const NLMISC::TStringId &name, bool spawn=false, TSpawnEndCallback cb = nullptr, void *callbackUserParam = nullptr, NL3D::CCluster *cluster = nullptr, CSoundContext *context  = nullptr, UGroupController *groupController = nullptr) = 0;
 	/// Add a logical sound source (by sound id). To remove a source, just delete it. See createSource(const char*)
-	virtual USource		*createSource(TSoundId id, bool spawn=false, TSpawnEndCallback cb=NULL, void *callbackUserParam  = NULL, NL3D::CCluster *cluster = 0, CSoundContext *context = 0, UGroupController *groupController = NULL) = 0;
+	virtual USource		*createSource(TSoundId id, bool spawn=false, TSpawnEndCallback cb = nullptr, void *callbackUserParam  = nullptr, NL3D::CCluster *cluster = nullptr, CSoundContext *context = nullptr, UGroupController *groupController = nullptr) = 0;
 
 	/** Use this method to set the listener position instead of using getListener->setPos();
 	 * It's because we have to update the background sounds in this case.

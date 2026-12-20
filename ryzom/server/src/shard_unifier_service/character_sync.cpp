@@ -775,16 +775,6 @@ namespace CHARSYNC
 			TSessionId sessionId;
 			CShardNames::getInstance().parseRelativeName(charInfo.getHomeSessionId(), charInfo.getCharName(), charName, sessionId);
 
-			// only a name the name manager accepts goes into the database
-			if (_NameManager.isNameUsable(charName, userId, uint8(charIndex), charInfo.getHomeSessionId()) != CHARSYNC::TCharacterNameResult::cnr_ok)
-			{
-				nlwarning("CharacterSync::addCharacter : character %u use name '%s' (parsed from '%s') that is not usable, character will not be added",
-					charId,
-					charName.c_str(),
-					charInfo.getCharName().c_str());
-				return;
-			}
-
 			// load the user
 			CRingUserPtr ru = CRingUser::load(_RingDB, userId, __FILE__, __LINE__);
 			if (ru == NULL)
@@ -866,13 +856,14 @@ namespace CHARSYNC
 
 				uint32 eraseSeries = _RingDB.getLastGeneratedId();
 
-				// second, update the erase series in all active mail
-				query = "UPDATE mfs_mail SET erase_series = "+toString(eraseSeries)+" WHERE erase_series = 0";
+				// second, update the erase series in the active mail of this character
+				// (without the character, the mail of every player went into the series)
+				query = "UPDATE mfs_mail SET erase_series = "+toString(eraseSeries)+" WHERE erase_series = 0 AND dest_char_id = "+toString(charId);
 				DROP_IF(!_RingDB.query(query), "ERROR : failed to associate mail with the erase series "+toString(eraseSeries), break;);
 			}
 
 			// we found it, so remove it
-			WARN_IF(!character->remove(_RingDB), ("Failed to remove char %u from the database", charId));
+			WARN_IF(!character->remove(_RingDB), "Failed to remove char " << charId << " from the database");
 
 			// liberate the name in the name manager
 			_NameManager.liberateName(charId);
@@ -931,7 +922,7 @@ namespace CHARSYNC
 
 			// retrieve the character
 			CCharacterPtr character = lookupChar(ru, charId);
-			DROP_IF(character == NULL, ("CharacterSync::updateCharGuild: Failed to find the character '%s', character will not be updated", charEId.toString().c_str()), return);
+			DROP_IF(character == NULL, "CharacterSync::updateCharGuild: Failed to find the character '" << charEId.toString() << "', character will not be updated", return);
 
 			// update the char and save
 			character->setGuildId(guildId);
@@ -959,7 +950,7 @@ namespace CHARSYNC
 
 			// retrieve the character
 			CCharacterPtr character = lookupChar(ru, charId);
-			DROP_IF(character == NULL, ("CharacterSync::updateCharRespawnPoints: Failed to find the character '%s', character will not be updated", charEId.toString().c_str()), return);
+			DROP_IF(character == NULL, "CharacterSync::updateCharRespawnPoints: Failed to find the character '" << charEId.toString() << "', character will not be updated", return);
 
 
 			string ringAccess = makeRingAccessString(respawnPoints);
@@ -1008,7 +999,7 @@ namespace CHARSYNC
 
 				// retrieve the character
 				CCharacterPtr character = lookupChar(ru, charId);
-				DROP_IF(character == NULL, ("CharacterSync::updateCharsBestLevel: Failed to find the character '%s', character will not be updated", cbli.getCharEId().toString().c_str()), continue);
+				DROP_IF(character == NULL, "CharacterSync::updateCharsBestLevel: Failed to find the character '" << cbli.getCharEId().toString() << "', character will not be updated", continue);
 
 				// update the char
 				character->setBestCombatLevel(cbli.getBestCombatLevel());
@@ -1162,11 +1153,15 @@ namespace CHARSYNC
 					// the character already exist, just update the record
 					character->setBestCombatLevel(charInfo.getBestCombatLevel());
 					character->setGuildId(charInfo.getGuildId());
-					character->setRingAccess(makeRingAccessString(charInfo.getRespawnPoints()));
+					// a shard that cannot find every respawn point (a Ring shard) leaves the ring access stored
+					if (charInfo.getRespawnPointsKnown())
+						character->setRingAccess(makeRingAccessString(charInfo.getRespawnPoints()));
 					character->setRace(charInfo.getRace());
 					character->setCivilisation(charInfo.getCivilisation());
 					character->setCult(charInfo.getCult());
-					character->setNewcomer(charInfo.getNewcomer());
+					// a shard that cannot tell the newcomer flag (a Ring shard) leaves the one stored
+					if (charInfo.getNewcomerKnown())
+						character->setNewcomer(charInfo.getNewcomer());
 					
 
 
@@ -1204,6 +1199,8 @@ namespace CHARSYNC
 					character->setBestCombatLevel(charInfo.getBestCombatLevel());
 					character->setGuildId(charInfo.getGuildId());
 					character->setHomeMainlandSessionId(charInfo.getHomeSessionId());
+					// a new record has no ring access to keep: from a shard that could not find the respawn points (a
+					// Ring shard, RespawnPointsKnown false) it is the least one, "A1:", until a mainland shard syncs it
 					character->setRingAccess(makeRingAccessString(charInfo.getRespawnPoints()));
 					character->setRace(charInfo.getRace());
 					character->setCivilisation(charInfo.getCivilisation());

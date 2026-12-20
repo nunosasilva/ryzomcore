@@ -1,5 +1,5 @@
 // Ryzom - MMORPG Framework <http://dev.ryzom.com/projects/ryzom/>
-// Copyright (C) 2010-2020  Winch Gate Property Limited
+// Copyright (C) 2010-2021  Winch Gate Property Limited
 //
 // This source file has been modified by the following contributors:
 // Copyright (C) 2013-2014  Laszlo KIS-ADAM (dfighter) <dfighter1985@gmail.com>
@@ -297,7 +297,7 @@ namespace NLGUI
 		  */
 
 		void setExternalTexture(const std::string &sGlobalTextureName,
-								NL3D::UTexture	*externalTexture = NULL,
+								NL3D::UTexture	*externalTexture = nullptr,
 								uint32			 externalTexWidth = 1,
 								uint32			 externalTexHeight = 1,
 								uint32			 defaultTexWidth = 1,
@@ -334,7 +334,7 @@ namespace NLGUI
 		sint32 getTextureIdFromName (const std::string &sName) const;
 		std::string getTextureNameFromId (sint32 TxID);
 		void getTextureSizeFromId (sint32 id, sint32 &width, sint32 &height);
-		float getTextureScaleFromId (sint32 id) const;
+		float getTextureScaleFromId(sint32 id) const;
 		NLMISC::CRGBA getTextureColor(sint32 id, sint32 x, sint32 y);
 
 
@@ -505,7 +505,7 @@ namespace NLGUI
 			return &(*(_SImageIterators[textureId]));
 		}
 
-		SImage	*getSImage(sint32 textureId) const
+		SImage *getSImage(sint32 textureId) const
 		{
 			return &(*(_SImageIterators[textureId]));
 		}

@@ -36,11 +36,7 @@ namespace NL3D
 
 
 // ***************************************************************************
-//NLMISC::CBlockMemory<CTransform*, false>		CPointLight::_LightedModelListMemory(NL3D_LIGHTED_MODEL_ALLOC_BLOCKSIZE);
-
-
-// ***************************************************************************
-CPointLight::CPointLight() : _LightedModels(/*&_LightedModelListMemory*/)
+CPointLight::CPointLight() : _LightedModels()
 {
 	_Position= CVector::Null;
 	_Ambient= CRGBA::Black;
@@ -85,13 +81,19 @@ CPointLight::CPointLight() : _LightedModels(/*&_LightedModelListMemory*/)
 	}
 
 	_AddAmbientWithSun= false;
+	_TableIndex= -1;
 }
 
 
 // ***************************************************************************
-CPointLight::CPointLight(const CPointLight &o) : _LightedModels(/*&_LightedModelListMemory*/)
+CPointLight::CPointLight(const CPointLight &o) : _LightedModels()
 {
-	// copy (no need to init)
+	// A new light is in no light table, whatever the light it copies (operator= leaves the index of a
+	// light as it is). The render traversal takes a light with an index for one it put in its table,
+	// and lights the models with the entry of that index.
+	_TableIndex = -1;
+
+	// copy the rest
 	operator=(o);
 }
 
@@ -120,6 +122,9 @@ CPointLight &CPointLight::operator=(const CPointLight &o)
 	_SpotExponent= o._SpotExponent;
 
 	_AddAmbientWithSun= o._AddAmbientWithSun;
+
+	// Note: _TableIndex is NOT copied — it is specific to the light instance's position in the table
+	// _TableIndex= o._TableIndex;
 
 	return *this;
 }
@@ -355,8 +360,8 @@ void			CPointLight::setupDriverLight(CLight &light, uint8 factor)
 	// expand 0..255 to 0..256, to avoid loss of precision.
 	uint	ufactor= factor + (factor>>7);	// add 0 or 1.
 
-	// modulate with factor
-	CRGBA	ambient, diffuse, specular;
+	// modulate with factor (the alpha, which modulateFromuiRGBOnly leaves, is opaque)
+	CRGBA ambient(0, 0, 0, 255), diffuse(0, 0, 0, 255), specular(0, 0, 0, 255);
 	ambient.modulateFromuiRGBOnly(_Ambient, ufactor);
 	diffuse.modulateFromuiRGBOnly(_Diffuse, ufactor);
 	specular.modulateFromuiRGBOnly(_Specular, ufactor);
@@ -383,8 +388,8 @@ void			CPointLight::setupDriverLightUserAttenuation(CLight &light, uint8 factor)
 	// expand 0..255 to 0..256, to avoid loss of precision.
 	uint	ufactor= factor + (factor>>7);	// add 0 or 1.
 
-	// modulate with factor
-	CRGBA	ambient, diffuse, specular;
+	// modulate with factor (the alpha, which modulateFromuiRGBOnly leaves, is opaque)
+	CRGBA ambient(0, 0, 0, 255), diffuse(0, 0, 0, 255), specular(0, 0, 0, 255);
 	ambient.modulateFromuiRGBOnly(_Ambient, ufactor);
 	diffuse.modulateFromuiRGBOnly(_Diffuse, ufactor);
 	specular.modulateFromuiRGBOnly(_Specular, ufactor);
@@ -393,6 +398,25 @@ void			CPointLight::setupDriverLightUserAttenuation(CLight &light, uint8 factor)
 	// NB: setup a pointLight even if it is a SpotLight because already attenuated
 	light.setupPointLight(ambient, diffuse, specular, _Position, CVector::Null,
 		1, 0, 0);
+}
+
+
+// ***************************************************************************
+void			CPointLight::setupDriverLightRaw(CLight &light) const
+{
+	// setup the pointLight without any factor modulation (raw colors)
+	if(_Type == SpotLight )
+	{
+		light.setupSpotLight(_Ambient, _Diffuse, _Specular, _Position, _SpotDirection,
+			_SpotExponent, float(NLMISC::Pi/2) ,
+			_ConstantAttenuation, _LinearAttenuation, _QuadraticAttenuation);
+	}
+	// PointLight or AmbientLight
+	else
+	{
+		light.setupPointLight(_Ambient, _Diffuse, _Specular, _Position, CVector::Null,
+			_ConstantAttenuation, _LinearAttenuation, _QuadraticAttenuation);
+	}
 }
 
 
@@ -430,7 +454,6 @@ void			CPointLight::removeLightedModel(ItTransformList it)
 // ***************************************************************************
 void			CPointLight::purge ()
 {
-	//_LightedModelListMemory.purge();
 }
 
 // ***************************************************************************

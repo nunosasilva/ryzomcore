@@ -104,10 +104,10 @@ public:
 	 *	\zoneAdded name of the zone added, without extension (eg: "150_EM"). "" if none.
 	 *  \validZones subset of zones that can be loaded (NULL for default set)
 	 */
-	virtual	void	refreshZonesAround(const CVector &pos, float radius, std::string &zoneAdded, std::string &zoneRemoved, const std::vector<uint16> *validZoneIds = NULL) =0;
+	virtual	void	refreshZonesAround(const CVector &pos, float radius, std::string &zoneAdded, std::string &zoneRemoved, const std::vector<uint16> *validZoneIds = nullptr) =0;
 	/// Delete old zones, or load new zones, around a position, until it is finished. This is a blocking call.
 	virtual	void	refreshAllZonesAround(const CVector &pos, float radius, std::vector<std::string> &zonesAdded,
-		std::vector<std::string> &zonesRemoved, NLMISC::IProgressCallback &progress, const std::vector<uint16> *validZoneIds = NULL) =0;
+		std::vector<std::string> &zonesRemoved, NLMISC::IProgressCallback &progress, const std::vector<uint16> *validZoneIds = nullptr) =0;
 	/** Get list of zones currently loaded in landscape.
 	 *	\zonesLoaded array of name of the zones added, without extension (eg: "150_EM").
 	 */
@@ -131,6 +131,26 @@ public:
 	  */
 	virtual	void	setupStaticLight (const CRGBA &diffuse, const CRGBA &ambiant, float multiply) =0;
 
+	/**
+	 *  Scale the light on the ground when the landscape is drawn. The default is 1, which costs nothing: the
+	 *  landscape is then drawn exactly as without a scale.
+	 *
+	 *  Unlike setupStaticLight(), which reaches the patches only as their lighting is updated
+	 *  (setUpdateLightingFrequency(), updateLightingAll()), the scale applies to the whole landscape from the next
+	 *  render, and a change of it costs nothing: for a light that changes fast (the weather).
+	 *
+	 *  Scaled: the tile and far textures, hence all the light they receive: the light of setupStaticLight(), the
+	 *  static point lights and, on the near tiles, the dynamic lights.
+	 *  Not scaled: the dynamic lights on the far tiles (they are added after the scale), the additive tiles, the
+	 *  vegetation and the water.
+	 *
+	 *  \param scale from 0 (black) to 1.
+	 */
+	virtual void setLightScale(float scale) = 0;
+	/**	 \see setLightScale
+	 */
+	virtual float getLightScale() const = 0;
+
 	/**	 Setup the equivalent material diffuse component used for both Static and Dynamic PointLights.
 	  *	 Default is White.
 	  */
@@ -152,6 +172,24 @@ public:
 	 *	setup with ULandscape::setupVegetableLighting(), before calling updateLightingAll().
 	 */
 	virtual	void	updateLightingAll() =0;
+
+	/** Tell whether the lighting pass of the last setupStaticLight() has covered all the patches: the incremental
+	 *	update (setUpdateLightingFrequency()) has walked a full cycle of the far textures and of the near patches
+	 *	since. A caller that stops the incremental update when the static light no longer changes should ask this
+	 *	first: the cycle is complete only when the update actually ran, and the update runs in UScene::render(),
+	 *	which a window without frames (minimized, or with the driver lost) does not call, while the hour of the
+	 *	static light keeps advancing without it. A new zone loaded in between takes the light of the hour at its
+	 *	load, hence is covered too.
+	 */
+	virtual	bool	isUpdateLightingComplete() const =0;
+
+	/** Advance the incremental lighting by the real time since the last advance, whether a scene render calls it
+	 *	or not. The renders of the scene advance it once per frame; an application whose window shows nothing
+	 *	(minimized) may advance it at its own pace, so the lighting keeps its rate without frames, and
+	 *	UDriver::flushTextureUploads() can then bring what it touched to the GPU. Both take the same real clock,
+	 *	so the calls of the render and of the application split the time of one frame between them.
+	 */
+	virtual	void	updateLighting() =0;
 
 
 	/** Set additive Lighting. Disabled by default.
