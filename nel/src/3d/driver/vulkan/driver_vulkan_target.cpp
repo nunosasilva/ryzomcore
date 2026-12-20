@@ -597,10 +597,16 @@ bool CDriverVulkan::setRenderTarget(ITexture *tex, uint32 x, uint32 y, uint32 wi
 	// so a different face always starts a new pass.
 	if (target == _RenderTargetInfo && cubeFace == _RenderTargetFace)
 	{
-		CViewport vp;
-		vp.init((float)x / targetWidth, (float)y / targetHeight,
-			(float)width / targetWidth, (float)height / targetHeight);
-		_Viewport = vp;
+		// Legacy CTextureMem targets keep the caller's viewport, like the GL
+		// legacy path. Only CTextureOffscreen targets install a viewport from
+		// the requested rect (GL3's FBO path).
+		if (tex->isOffscreenTexture())
+		{
+			CViewport vp;
+			vp.init((float)x / targetWidth, (float)y / targetHeight,
+				(float)width / targetWidth, (float)height / targetHeight);
+			_Viewport = vp;
+		}
 		applyViewportScissor(cmd, currentTargetExtent());
 		return true;
 	}
@@ -660,12 +666,19 @@ bool CDriverVulkan::setRenderTarget(ITexture *tex, uint32 x, uint32 y, uint32 wi
 		_FrameClearedTargets.insert(clearKey);
 	}
 
-	// The engine usually calls setupViewport() with the region it wants, but a
-	// target bound without one still has to render into the requested rect.
-	CViewport vp;
-	vp.init((float)x / targetWidth, (float)y / targetHeight,
-		(float)width / targetWidth, (float)height / targetHeight);
-	_Viewport = vp;
+	// GL3 sets a viewport for CTextureOffscreen FBOs, but its legacy path for
+	// CTextureMem (shadow maps, clouds) keeps the viewport the caller set
+	// before setRenderTarget(). The shadow-map blur relies on that: it sets a
+	// full-atlas viewport and binds the target with the used-region rect, then
+	// draws full-atlas quads. Installing that sub-rect here would shrink the
+	// blur cell on every pass (the mini-shadow bug).
+	if (tex->isOffscreenTexture())
+	{
+		CViewport vp;
+		vp.init((float)x / targetWidth, (float)y / targetHeight,
+			(float)width / targetWidth, (float)height / targetHeight);
+		_Viewport = vp;
+	}
 	applyViewportScissor(cmd, extent);
 	return true;
 }

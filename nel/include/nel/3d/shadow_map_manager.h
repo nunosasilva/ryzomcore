@@ -94,6 +94,10 @@ public:
 	/// Get the typical Material for Caster
 	CMaterial		&getCasterShadowMaterial() {return _CasterShadowMaterial;}
 
+	/// Total margin added around a caster bbox in light space, in shadow-map texels
+	/// (2 = 1 texel on each side, 8 = 4 texels on each side).
+	uint			getCasterMargin() const {return _CasterMargin;}
+
 
 	/// \name Texture Allocation
 	// @{
@@ -129,6 +133,7 @@ private:
 	void			setBlurQuadFakeGaussian(uint index, sint x, sint y, sint w, sint h);
 
 	bool						_PolySmooth;
+	uint						_CasterMargin;
 
 	// For clearing
 	CVertexBuffer				_FillQuads;

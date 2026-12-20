@@ -133,9 +133,10 @@ void			CShadowMap::buildCasterCameraMatrix(const CVector &lightDir, const CMatri
 	CAABBox		bbLocal;
 	bbLocal= CAABBox::transformAABBox(cameraMatrix.inverted() * localPosMatrix, bbShape);
 
-	// Enlarge for 1 pixel left and right.
+	// Enlarge by the manager's total margin: 2 texels (1 on each side) on
+	// GL, 8 texels (4 on each side) on Vulkan's 128px maps.
 	float	scaleSize= (float)getTextureSize();
-	scaleSize= (scaleSize+2)/scaleSize;
+	scaleSize= (scaleSize+(float)_ShadowMapManager->getCasterMargin())/scaleSize;
 	CVector		hs= bbLocal.getHalfSize();
 	hs.x*= scaleSize;
 	hs.z*= scaleSize;

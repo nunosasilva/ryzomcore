@@ -30,6 +30,7 @@
 #include "nel/misc/hierarchical_timer.h"
 #include "nel/misc/fast_floor.h"
 
+#include <cstring>
 
 using namespace NLMISC;
 using namespace std;
@@ -39,6 +40,15 @@ using namespace std;
 #endif
 
 namespace NL3D {
+
+// ***************************************************************************
+static bool	isVulkanDriver(IDriver *driver)
+{
+	if(!driver)
+		return false;
+	const char	*info= driver->getDriverInformation();
+	return info && strcmp(info, "Vulkan")==0;
+}
 
 
 // ***************************************************************************
@@ -66,6 +76,7 @@ CShadowMapManager::CShadowMapManager()
 	_ShadowCasters.reserve(256);
 	_GenerateShadowCasters.reserve(256);
 	_PolySmooth= true;
+	_CasterMargin= 2;
 
 	// **** Setup Fill
 	_FillQuads.setVertexFormat(CVertexBuffer::PositionFlag);
@@ -257,6 +268,10 @@ void			CShadowMapManager::renderGenerate(CScene *scene)
 
 	IDriver *driverForShadowGeneration= scene->getRenderTrav().getAuxDriver();
 	nlassert(driverForShadowGeneration);
+	// 128px Vulkan cells use a total margin of 8 texels (4 on each side) so
+	// the blurred silhouette and the projection do not touch the cell border.
+	// GL keeps the upstream total margin of 2 texels (1 on each side).
+	_CasterMargin= isVulkanDriver(driverForShadowGeneration) ? 8u : 2u;
 	CSmartPtr<NL3D::ITexture> previousRenderTarget = driverForShadowGeneration->getRenderTarget();
 
 	// Init
@@ -1064,8 +1079,10 @@ struct	CShadowMapSort
 // ***************************************************************************
 void			CShadowMapManager::selectShadowMapsToGenerate(CScene *scene)
 {
-	// TODO: Scene option.
-	const uint		maxPerFrame= 8;
+	// Vulkan refreshes all eligible casters every frame (up to 24). Upstream's
+	// 8 leaves the extra casters' maps stale, which shows as flicker in busy
+	// spots. GL/GL3 keep the upstream limit.
+	const uint		maxPerFrame= isVulkanDriver(scene->getDriver()) ? 24 : 8;
 	const float		minCamDist= 10;
 	const CVector	&camPos= scene->getRenderTrav().CamPos;
 	uint			i;
