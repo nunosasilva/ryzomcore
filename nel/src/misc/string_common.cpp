@@ -59,6 +59,55 @@ string removeSlashR(const string &str)
 	return formatedStr;
 }
 
+// length of the password key that ends with '=' at pos (the '=' included), 0 if there is none
+static size_t passwordKeyLength(const string &str, size_t pos)
+{
+	static const char *keys[] = { "password=", "pass=", "pwd=" };
+	for (size_t k = 0; k < sizeof(keys) / sizeof(keys[0]); ++k)
+	{
+		size_t len = strlen(keys[k]);
+		if (str.size() - pos >= len && strnicmp(str.c_str() + pos, keys[k], len) == 0)
+			return len;
+	}
+	return 0;
+}
+
+string maskPasswords(const string &str)
+{
+	string masked;
+	size_t i = 0;
+	while (i < str.size())
+	{
+		size_t keyLen = passwordKeyLength(str, i);
+		if (keyLen == 0)
+		{
+			masked += str[i];
+			++i;
+			continue;
+		}
+
+		// keep the key, then skip the value
+		masked.append(str, i, keyLen);
+		i += keyLen;
+		if (i < str.size() && str[i] == '"')
+		{
+			// quoted value: up to the closing quote, a backslash escapes the next character
+			++i;
+			while (i < str.size() && str[i] != '"')
+				i += (str[i] == '\\' && i + 1 < str.size()) ? 2 : 1;
+			if (i < str.size())
+				++i;
+		}
+		else
+		{
+			while (i < str.size() && str[i] != ' ' && str[i] != '\t' && str[i] != ')' && str[i] != ',')
+				++i;
+		}
+		masked += "***";
+	}
+	return masked;
+}
+
 bool fromString(const std::string &str, bool &val)
 {
 	if (str.length() == 1)

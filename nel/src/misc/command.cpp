@@ -256,7 +256,7 @@ bool ICommand::execute (const std::string &commandWithArgs, CLog &log, bool quie
 	}
 	catch(const exception &e)
 	{
-		log.displayNL("Command '%s' thrown an exception :", commandWithArgs.c_str());
+		log.displayNL("Command '%s' thrown an exception :", maskPasswords(commandWithArgs).c_str());
 		log.displayNL("%s", e.what());
 
 		return false;
@@ -307,7 +307,7 @@ bool CCommandRegistry::execute (const std::string &commandWithArgs, CLog &log, b
 {
 	if (!quiet)
 	{
-		log.displayNL ("Executing command : '%s'", commandWithArgs.c_str());
+		log.displayNL ("Executing command : '%s'", maskPasswords(commandWithArgs).c_str());
 	}
 
 	// nothing runs when the line cannot be read
@@ -339,7 +339,7 @@ bool CCommandRegistry::parseCommandLine(const std::string &commandLine, std::vec
 bool CCommandRegistry::executeParsed(const CParsedCommand &command, CLog &log, bool quiet, bool human)
 {
 	if (!quiet)
-		log.displayNL("Executing command : '%s'", command.RawCommandString.c_str());
+		log.displayNL("Executing command : '%s'", maskPasswords(command.RawCommandString).c_str());
 	return executeParams(command, log, quiet, human);
 }
 
@@ -596,7 +596,7 @@ bool CCommandRegistry::executeArgs(const std::string &commandName, const std::ve
 	// reads the raw string rather than the arguments gets the same values
 	composeCommandLine(commandName, args, cp.RawCommandString);
 	if (!quiet)
-		log.displayNL("Executing command : '%s'", cp.RawCommandString.c_str());
+		log.displayNL("Executing command : '%s'", maskPasswords(cp.RawCommandString).c_str());
 	return executeParams(cp, log, quiet, human);
 }
 

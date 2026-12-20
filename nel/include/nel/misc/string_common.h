@@ -36,6 +36,16 @@ std::string addSlashR (const std::string &str);
 std::string removeSlashR (const std::string &str);
 
 /**
+ * Returns a copy of \a str where the value of every password key is replaced by "***", to log a
+ * command line or a module parameter string without writing a secret.
+ * A key is "password=", "pass=" or "pwd=", matched without case and anywhere in a word
+ * ("mypassword=x" is masked too, "bypass=1" as well: masking too much is the safe side).
+ * The value is quoted ("a b", a backslash escapes the next character; an unclosed quote runs to the
+ * end of the string) or ends at the first space, tab, ')' or ','. Only the logged text must use it.
+ */
+std::string maskPasswords(const std::string &str);
+
+/**
  * \def MaxCStringSize
  *
  * The maximum size allowed for C string (zero terminated string) buffer.
