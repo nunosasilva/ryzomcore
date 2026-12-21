@@ -2109,17 +2109,415 @@ bool CDriverVulkan::uploadTextureRegions(ITexture &tex, CTextureVulkan &out, con
 // Driver texture infos
 // ---------------------------------------------------------------------------
 
-void CDriverVulkan::setTextureImage(CTextureDrvInfosVulkan &info, CTextureVulkan &created)
+/// True when two images were created with identical properties. Only the
+/// VkImage creation shape is compared: the pooled image keeps its original
+/// VkImageView, so cached descriptors referring to it stay valid.
+static bool sameVersionImageCreateProps(const CTextureVulkan &a, const CTextureVulkan &b)
+{
+	return a.Width == b.Width && a.Height == b.Height &&
+		a.MipLevels == b.MipLevels && a.Layers == b.Layers &&
+		a.Cube == b.Cube && a.Usage == b.Usage && a.Format == b.Format;
+}
+
+bool CDriverVulkan::isVersionImagePoolable(const CTextureVulkan &tex) const
+{
+	if (tex.Image == VK_NULL_HANDLE || tex.Memory == VK_NULL_HANDLE || tex.View == VK_NULL_HANDLE)
+		return false;
+	if (tex.Width == 0 || tex.Height == 0 || tex.MipLevels == 0)
+		return false;
+	// Plain 2D upload images only: no cube/array layers, framebuffer or face
+	// views, and no colour-attachment usage.
+	if (tex.Cube || tex.Layers != 1)
+		return false;
+	if (tex.Framebuffer != VK_NULL_HANDLE || tex.DepthTarget >= 0)
+		return false;
+	for (uint i = 0; i < 6; ++i)
+		if (tex.FaceViews[i] != VK_NULL_HANDLE || tex.FaceFramebuffers[i] != VK_NULL_HANDLE)
+			return false;
+	const VkImageUsageFlags need = VK_IMAGE_USAGE_SAMPLED_BIT | VK_IMAGE_USAGE_TRANSFER_DST_BIT |
+		VK_IMAGE_USAGE_TRANSFER_SRC_BIT;
+	if ((tex.Usage & need) != need)
+		return false;
+	if (tex.Usage & VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT)
+		return false;
+	return true;
+}
+
+bool CDriverVulkan::canGpuCopyTextureVersion(const ITexture &tex, const CTextureVulkan &old) const
+{
+	if (!_FrameOpen || !_UploadRecording)
+		return false;
+	if (!isVersionImagePoolable(old))
+		return false;
+	// The copy path assumes a fully uploaded image currently in the sampled
+	// layout (the restore barrier below returns it there for the frame's
+	// earlier draws); anything else takes the full-upload fallback.
+	if (!old.Uploaded || old.Layout != VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL)
+		return false;
+	// Only uncompressed RGBA8 with one mip and one layer is copied directly;
+	// compressed/mipmapped data, cubes and render targets take the full upload.
+	if (old.Compressed || old.CompressFromRGBA)
+		return false;
+	if (old.Format != NL_VK_TEXTURE_FORMAT)
+		return false;
+	if (old.MipLevels != 1 || old.Layers != 1 || old.Cube)
+		return false;
+	// createTextureImage() always creates single-sample images; the check here
+	// is only for the usage bit pair vkCmdCopyImage needs.
+	if ((old.Usage & VK_IMAGE_USAGE_TRANSFER_SRC_BIT) == 0 ||
+		(old.Usage & VK_IMAGE_USAGE_TRANSFER_DST_BIT) == 0)
+		return false;
+	if (tex.getRenderTarget() || tex.isTextureCube())
+		return false;
+	return true;
+}
+
+bool CDriverVulkan::acquireVersionImage(const CTextureVulkan &like, CTextureVulkan &out)
+{
+	for (size_t i = 0; i < _VersionImagePool.size(); ++i)
+	{
+		if (!sameVersionImageCreateProps(_VersionImagePool[i], like))
+			continue;
+		out = _VersionImagePool[i];
+		_VersionImagePool[i] = _VersionImagePool.back();
+		_VersionImagePool.pop_back();
+		_VersionImagePoolMemory = _VersionImagePoolMemory >= (uint64)out.MemorySize
+			? _VersionImagePoolMemory - (uint64)out.MemorySize : 0;
+		if (_StatsEnabled)
+			++_StatsVersionPoolHits;
+		return true;
+	}
+	if (!createTextureImage(like.Width, like.Height, like.MipLevels, like.Usage, like.Format,
+		out, like.Layers, like.Cube))
+	{
+		// createTextureImage() can leave a partially created image behind.
+		freeTextureObjects(out);
+		return false;
+	}
+	if (_StatsEnabled)
+		++_StatsVersionImageAllocs;
+	return true;
+}
+
+void CDriverVulkan::releaseUnusedVersionImage(CTextureVulkan &tex)
+{
+	if (tex.Image == VK_NULL_HANDLE && tex.Memory == VK_NULL_HANDLE && tex.View == VK_NULL_HANDLE)
+	{
+		tex = CTextureVulkan();
+		return;
+	}
+	// The image was just acquired (pool memory already subtracted) or freshly
+	// created, so it is not counted in _VersionImagePoolMemory yet.
+	_VersionImagePoolMemory += (uint64)tex.MemorySize;
+	if (!isVersionImagePoolable(tex) || _VersionImagePool.size() >= MaxVersionImagePoolSize)
+	{
+		_VersionImagePoolMemory = _VersionImagePoolMemory >= (uint64)tex.MemorySize
+			? _VersionImagePoolMemory - (uint64)tex.MemorySize : 0;
+		freeTextureObjects(tex);
+		if (_StatsEnabled)
+			++_StatsVersionImagesDestroyed;
+		return;
+	}
+	_VersionImagePool.push_back(tex);
+	tex = CTextureVulkan();
+}
+
+void CDriverVulkan::retireVersionImage(CTextureVulkan &tex)
+{
+	if (tex.Image == VK_NULL_HANDLE && tex.Memory == VK_NULL_HANDLE && tex.View == VK_NULL_HANDLE)
+	{
+		tex = CTextureVulkan();
+		return;
+	}
+	if (!isVersionImagePoolable(tex))
+	{
+		// Render targets, cubes and other non-upload images keep the existing
+		// deferred destroy path.
+		destroyTexture(tex);
+		return;
+	}
+	// The image leaves a texture's info (and its TextureMemory accounting) and
+	// is counted as pooled while it waits in the pending list.
+	_VersionImagePoolMemory += (uint64)tex.MemorySize;
+	_PendingVersionImagePool.push_back(std::make_pair(_SwapBufferCounter, tex));
+	tex = CTextureVulkan();
+	if (_StatsEnabled)
+		++_StatsVersionImagesRetired;
+}
+
+void CDriverVulkan::drainPendingVersionImages(bool allSafe)
+{
+	for (size_t i = 0; i < _PendingVersionImagePool.size(); )
+	{
+		if (!allSafe && _PendingVersionImagePool[i].first + 3 > _SwapBufferCounter)
+		{
+			++i;
+			continue;
+		}
+		CTextureVulkan tex = _PendingVersionImagePool[i].second;
+		_PendingVersionImagePool[i] = _PendingVersionImagePool.back();
+		_PendingVersionImagePool.pop_back();
+		if (!isVersionImagePoolable(tex) || _VersionImagePool.size() >= MaxVersionImagePoolSize)
+		{
+			_VersionImagePoolMemory = _VersionImagePoolMemory >= (uint64)tex.MemorySize
+				? _VersionImagePoolMemory - (uint64)tex.MemorySize : 0;
+			freeTextureObjects(tex);
+			if (_StatsEnabled)
+				++_StatsVersionImagesDestroyed;
+		}
+		else
+		{
+			// Already counted in _VersionImagePoolMemory.
+			_VersionImagePool.push_back(tex);
+		}
+	}
+}
+
+void CDriverVulkan::destroyVersionImagePool()
+{
+	for (size_t i = 0; i < _VersionImagePool.size(); ++i)
+	{
+		CTextureVulkan tex = _VersionImagePool[i];
+		if (_StatsEnabled)
+			++_StatsVersionImagesDestroyed;
+		freeTextureObjects(tex);
+	}
+	_VersionImagePool.clear();
+	for (size_t i = 0; i < _PendingVersionImagePool.size(); ++i)
+	{
+		CTextureVulkan tex = _PendingVersionImagePool[i].second;
+		if (_StatsEnabled)
+			++_StatsVersionImagesDestroyed;
+		freeTextureObjects(tex);
+	}
+	_PendingVersionImagePool.clear();
+	_VersionImagePoolMemory = 0;
+}
+
+bool CDriverVulkan::recordTextureImageCopy(CTextureVulkan &old, CTextureVulkan &created)
+{
+	if (!_UploadRecording || old.Image == VK_NULL_HANDLE || created.Image == VK_NULL_HANDLE ||
+		old.Image == created.Image)
+		return false;
+	if (old.Layout != VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL)
+		return false;
+	// Defensive checks: the copy path is only valid for a same-size,
+	// single-mip/layer, uncompressed RGBA upload pair with transfer usages.
+	if (old.Width == 0 || old.Height == 0 || old.Width != created.Width || old.Height != created.Height)
+		return false;
+	if (old.MipLevels != 1 || created.MipLevels != 1 || old.Layers != 1 || created.Layers != 1 ||
+		old.Cube || created.Cube)
+		return false;
+	if (old.Compressed || created.Compressed || old.CompressFromRGBA || created.CompressFromRGBA)
+		return false;
+	if (old.Format != NL_VK_TEXTURE_FORMAT || created.Format != old.Format)
+		return false;
+	if ((old.Usage & VK_IMAGE_USAGE_TRANSFER_SRC_BIT) == 0 ||
+		(created.Usage & VK_IMAGE_USAGE_TRANSFER_DST_BIT) == 0)
+		return false;
+
+	VkCommandBuffer cmd = _UploadCommandBuffers[_FrameIndex];
+	VkImageMemoryBarrier barriers[2];
+	memset(barriers, 0, sizeof(barriers));
+
+	// Old active version: declared layout -> TRANSFER_SRC. The source scope
+	// matches recordTextureCopy() so prior frame sampling and any upload write
+	// recorded earlier in this frame's upload batch are covered.
+	barriers[0].sType = VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER;
+	barriers[0].oldLayout = old.Layout;
+	barriers[0].newLayout = VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL;
+	barriers[0].srcQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
+	barriers[0].dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
+	barriers[0].image = old.Image;
+	barriers[0].subresourceRange.aspectMask = VK_IMAGE_ASPECT_COLOR_BIT;
+	barriers[0].subresourceRange.levelCount = 1;
+	barriers[0].subresourceRange.layerCount = 1;
+	barriers[0].srcAccessMask = VK_ACCESS_SHADER_READ_BIT | VK_ACCESS_TRANSFER_WRITE_BIT;
+	barriers[0].dstAccessMask = VK_ACCESS_TRANSFER_READ_BIT;
+
+	// New version image: fresh/previous layout -> TRANSFER_DST. A pooled image
+	// may be SHADER_READ_ONLY, a new one UNDEFINED; the full-image copy below
+	// overwrites every texel, so stale contents are never visible.
+	barriers[1].sType = VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER;
+	barriers[1].oldLayout = created.Layout;
+	barriers[1].newLayout = VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL;
+	barriers[1].srcQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
+	barriers[1].dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
+	barriers[1].image = created.Image;
+	barriers[1].subresourceRange.aspectMask = VK_IMAGE_ASPECT_COLOR_BIT;
+	barriers[1].subresourceRange.levelCount = 1;
+	barriers[1].subresourceRange.layerCount = 1;
+	barriers[1].srcAccessMask = created.Layout == VK_IMAGE_LAYOUT_UNDEFINED ? 0
+		: (VK_ACCESS_SHADER_READ_BIT | VK_ACCESS_TRANSFER_WRITE_BIT);
+	barriers[1].dstAccessMask = VK_ACCESS_TRANSFER_WRITE_BIT;
+
+	vkCmdPipelineBarrier(cmd,
+		VK_PIPELINE_STAGE_VERTEX_SHADER_BIT | VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT |
+			VK_PIPELINE_STAGE_TRANSFER_BIT,
+		VK_PIPELINE_STAGE_TRANSFER_BIT, 0, 0, NULL, 0, NULL, 2, barriers);
+
+	VkImageCopy region;
+	memset(&region, 0, sizeof(region));
+	region.srcSubresource.aspectMask = VK_IMAGE_ASPECT_COLOR_BIT;
+	region.srcSubresource.mipLevel = 0;
+	region.srcSubresource.baseArrayLayer = 0;
+	region.srcSubresource.layerCount = 1;
+	region.dstSubresource = region.srcSubresource;
+	region.extent.width = old.Width;
+	region.extent.height = old.Height;
+	region.extent.depth = 1;
+	vkCmdCopyImage(cmd, old.Image, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL,
+		created.Image, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, 1, &region);
+
+	// Old image back to the layout the earlier draws of this frame sample it
+	// in (this upload command buffer executes before the frame command buffer);
+	// new image ready for this version's draws and any dirty-rect overlay.
+	memset(barriers, 0, sizeof(barriers));
+	barriers[0].sType = VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER;
+	barriers[0].oldLayout = VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL;
+	barriers[0].newLayout = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
+	barriers[0].srcQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
+	barriers[0].dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
+	barriers[0].image = old.Image;
+	barriers[0].subresourceRange.aspectMask = VK_IMAGE_ASPECT_COLOR_BIT;
+	barriers[0].subresourceRange.levelCount = 1;
+	barriers[0].subresourceRange.layerCount = 1;
+	barriers[0].srcAccessMask = VK_ACCESS_TRANSFER_READ_BIT;
+	barriers[0].dstAccessMask = VK_ACCESS_SHADER_READ_BIT;
+
+	barriers[1].sType = VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER;
+	barriers[1].oldLayout = VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL;
+	barriers[1].newLayout = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
+	barriers[1].srcQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
+	barriers[1].dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
+	barriers[1].image = created.Image;
+	barriers[1].subresourceRange.aspectMask = VK_IMAGE_ASPECT_COLOR_BIT;
+	barriers[1].subresourceRange.levelCount = 1;
+	barriers[1].subresourceRange.layerCount = 1;
+	barriers[1].srcAccessMask = VK_ACCESS_TRANSFER_WRITE_BIT;
+	barriers[1].dstAccessMask = VK_ACCESS_SHADER_READ_BIT;
+	vkCmdPipelineBarrier(cmd, VK_PIPELINE_STAGE_TRANSFER_BIT,
+		VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT | VK_PIPELINE_STAGE_VERTEX_SHADER_BIT,
+		0, 0, NULL, 0, NULL, 2, barriers);
+
+	old.Layout = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
+	created.Layout = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
+	// The upload batch must be submitted even when this copy is the only
+	// command in it (empty dirty-rect list). _StatsTextureCopies keeps its
+	// meaning (recordTextureCopy() commands); the image copy has its own stat.
+	++_UploadCopyCount;
+	if (_StatsEnabled)
+		++_StatsVersionGpuCopies;
+	return true;
+}
+
+void CDriverVulkan::setTextureImage(CTextureDrvInfosVulkan &info, CTextureVulkan &created, bool recycleOld)
 {
 	if (_AllocatedTextureMemory >= info.TextureMemory)
 		_AllocatedTextureMemory -= info.TextureMemory;
 	else
 		_AllocatedTextureMemory = 0;
-	destroyTexture(info.Texture);
+	if (recycleOld)
+		retireVersionImage(info.Texture);
+	else
+		destroyTexture(info.Texture);
 	info.Texture = created;
 	info.TextureMemory = (uint32)created.MemorySize;
 	_AllocatedTextureMemory += info.TextureMemory;
 	created = CTextureVulkan();
+}
+
+bool CDriverVulkan::setInFrameTextureVersion(ITexture &tex, CTextureDrvInfosVulkan &info, bool &bAllUploaded)
+{
+	bAllUploaded = false;
+	const bool allInvalidated = tex.isAllInvalidated();
+	const bool gpuCopy = !allInvalidated && canGpuCopyTextureVersion(tex, info.Texture);
+	// A whole-texture invalidation needs no copy from the old image, but can
+	// still build the new version directly in a recycled image of the same
+	// shape. Outside a recording upload batch fall back like every other case.
+	const bool recycle = (allInvalidated || gpuCopy) && _FrameOpen && _UploadRecording &&
+		isVersionImagePoolable(info.Texture);
+
+	bool installed = false;
+	if (recycle)
+	{
+		CTextureVulkan created;
+		if (acquireVersionImage(info.Texture, created))
+		{
+			created.HasAlpha = info.Texture.HasAlpha;
+			created.Compressed = info.Texture.Compressed;
+			created.CompressFromRGBA = info.Texture.CompressFromRGBA;
+			created.SourceFormat = tex.getPixelFormat();
+			created.Sampler = info.Texture.Sampler;
+			created.SamplerState = info.Texture.SamplerState;
+			created.Uploaded = false;
+
+			if (allInvalidated)
+			{
+				// All pixels are regenerated: upload the full bitmap straight
+				// into the new version, without copying the obsolete old image.
+				if (uploadTexturePixels(tex, created))
+				{
+					created.Layout = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
+					created.Uploaded = true;
+					setTextureImage(info, created, true);
+					installed = true;
+					if (_StatsEnabled)
+						++_StatsVersionFullUploads;
+				}
+				else
+				{
+					releaseUnusedVersionImage(created);
+				}
+			}
+			else if (recordTextureImageCopy(info.Texture, created))
+			{
+				// Overlay only the dirty rects of this version. An empty list is
+				// valid too: the GPU copy alone is the complete new version.
+				if (tex._ListInvalidRect.empty() ||
+					uploadTextureRegions(tex, created, tex._ListInvalidRect, 0))
+				{
+					created.Layout = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
+					created.Uploaded = true;
+					setTextureImage(info, created, true);
+					installed = true;
+				}
+				else
+				{
+					// The copy command in this frame's upload batch already
+					// references `created`, so it can only be reused after the
+					// three-frame safety window; fall back to a full upload.
+					retireVersionImage(created);
+				}
+			}
+			else
+			{
+				releaseUnusedVersionImage(created);
+			}
+		}
+	}
+
+	if (!installed)
+	{
+		// Existing full CPU upload path: incompatible texture properties, old
+		// layout UNDEFINED, acquisition failure or a failed copy/overlay.
+		CTextureVulkan created;
+		if (!uploadTextureVulkan(tex, created, true))
+		{
+			// No command references this half-built image: uploadTextureVulkan()
+			// only fails before recording any copy. Free any partial objects now.
+			freeTextureObjects(created);
+			return false;
+		}
+		setTextureImage(info, created, true);
+		if (_StatsEnabled)
+			++_StatsVersionFullUploads;
+	}
+
+	info.LastUploadStagedFrame = _SwapBufferCounter;
+	tex.clearTouched();
+	bAllUploaded = true;
+	return true;
 }
 
 CTextureDrvInfosVulkan *CDriverVulkan::getTextureDrvInfos(ITexture &tex, bool *created)
@@ -2269,7 +2667,8 @@ bool CDriverVulkan::flushTextureUploads()
 	if (_FrameOpen || _UploadRecording)
 		return ok;
 	const bool hasPendingCopies = !_PendingTextureCopies.empty();
-	const bool hasRetiredResources = !_PendingBufferDestroy.empty() || !_PendingTextureDestroy.empty();
+	const bool hasRetiredResources = !_PendingBufferDestroy.empty() || !_PendingTextureDestroy.empty() ||
+		!_PendingVersionImagePool.empty();
 	if (!hasPendingCopies && !hasRetiredResources)
 		return ok;
 
@@ -2299,6 +2698,8 @@ bool CDriverVulkan::flushTextureUploads()
 			freeTextureObjects(tex);
 		}
 		_PendingTextureDestroy.clear();
+		// The device is idle: every retired version image is safe to reuse.
+		drainPendingVersionImages(true);
 	};
 	if (!hasPendingCopies)
 	{
@@ -2471,22 +2872,17 @@ bool CDriverVulkan::setupTextureEx(ITexture &tex, bool bUpload, bool &bAllUpload
 			// vegetable passes) must not overwrite the image the frame's earlier
 			// draws already reference. The upload command buffer is submitted
 			// before the frame's draws, so an in-place update would give every
-			// draw of the frame the LAST content. Give this version a fresh
-			// image instead; the old one is retired after the in-flight frames.
-			// Only when a frame is actually recording: between frames (including
-			// the minimized-window flush, where the swap counter does not move)
-			// no draw can reference the earlier content, and allocating a fresh
-			// image per flush would only retire images nothing drains.
+			// draw of the frame the LAST content. Give this version a separate
+			// image instead (a pooled image plus a GPU copy of the old content
+			// when compatible); the old one is retired after the in-flight
+			// frames. Only when a frame is actually recording: between frames
+			// (including the minimized-window flush, where the swap counter does
+			// not move) no draw can reference the earlier content, and
+			// allocating a fresh image per flush would only retire images
+			// nothing drains.
 			if (_FrameOpen && tex.requiresInFrameVersions() && info->LastUploadStagedFrame == _SwapBufferCounter)
 			{
-				CTextureVulkan created;
-				if (!uploadTextureVulkan(tex, created, true))
-					return false;
-				setTextureImage(*info, created); // retires the old image
-				info->LastUploadStagedFrame = _SwapBufferCounter;
-				tex.clearTouched();
-				bAllUploaded = true;
-				return true;
+				return setInFrameTextureVersion(tex, *info, bAllUploaded);
 			}
 
 			// A texture that was fully invalidated, and any mipmapped texture

@@ -1344,8 +1344,22 @@ private:
 	uint64					_StatsStagingPeak;
 	/// Time at which the current frame started recording (0 outside a frame).
 	uint64					_FrameCpuStartNs;
-	/// Texture copies recorded and bytes staged, per NLVK_STATS window.
+	/// Texture copies (buffer -> image commands and layout-only transitions)
+	/// recorded per NLVK_STATS window. The in-frame version image copy has its
+	/// own counter below and is deliberately excluded from this one.
 	uint64					_StatsTextureCopies;
+	/// Per NLVK_STATS window: in-frame version image path activity. `pool hits`
+	/// and `new` are acquired version images, `retired` are old active images
+	/// entering the pending pool, `destroyed` are pooled images freed because
+	/// the pool was full, and `gpu copies` / `full uploads` split the version
+	/// replacements between the GPU image copy and the full-upload path
+	/// (all-invalidated upload or fallback).
+	uint64					_StatsVersionPoolHits;
+	uint64					_StatsVersionImageAllocs;
+	uint64					_StatsVersionImagesRetired;
+	uint64					_StatsVersionImagesDestroyed;
+	uint64					_StatsVersionGpuCopies;
+	uint64					_StatsVersionFullUploads;
 	/// CpuReadWrite vertex-buffer snapshots taken by CVBDrvInfosVulkan::lock()
 	/// (bytes and count) in the current stat window.
 	uint64					_StatsVBSnapshots;
@@ -1473,9 +1487,43 @@ private:
 	/// Destroy the Vulkan objects of a texture immediately. Only for objects
 	/// no submitted command can reference any more.
 	void					freeTextureObjects(CTextureVulkan &tex);
-	/// Install a freshly uploaded image in `info`, retiring the previous one
-	/// and keeping the texture-memory counter in sync.
-	void					setTextureImage(CTextureDrvInfosVulkan &info, CTextureVulkan &created);
+	/// Install a newly uploaded image in `info`, retiring the previous one
+	/// and keeping the texture-memory counter in sync. With `recycleOld` set,
+	/// a poolable previous image is moved to the pending version image pool
+	/// instead of being destroyed.
+	void					setTextureImage(CTextureDrvInfosVulkan &info, CTextureVulkan &created, bool recycleOld = false);
+	/// Replace the image of a texture that is updated again in the same frame
+	/// (requiresInFrameVersions): acquire a pooled image with the same shape,
+	/// GPU-copy the old pixels and overlay the touched rects, or fall back to
+	/// uploadTextureVulkan(). The previous image goes to the pending pool.
+	bool					setInFrameTextureVersion(ITexture &tex, CTextureDrvInfosVulkan &info, bool &bAllUploaded);
+	/// True for a plain 2D upload image (no cube layers, framebuffer or face
+	/// views, no colour-attachment usage) that can be pooled and reused.
+	bool					isVersionImagePoolable(const CTextureVulkan &tex) const;
+	/// True when the in-frame version path can GPU-copy `old` into a new image:
+	/// defined layout, uncompressed RGBA, one mip and layer, non-cube upload
+	/// image with both transfer usages.
+	bool					canGpuCopyTextureVersion(const ITexture &tex, const CTextureVulkan &old) const;
+	/// Reuse a pooled image matching every creation property of `like`, or
+	/// create a new one. `out` is not counted in _VersionImagePoolMemory yet.
+	bool					acquireVersionImage(const CTextureVulkan &like, CTextureVulkan &out);
+	/// Return an image no recorded command references to the available pool
+	/// (or destroy it when the pool is full).
+	void					releaseUnusedVersionImage(CTextureVulkan &tex);
+	/// Retire an image that may still be referenced by recorded commands: it
+	/// waits in _PendingVersionImagePool for the three-frame safety window,
+	/// then joins _VersionImagePool for reuse.
+	void					retireVersionImage(CTextureVulkan &tex);
+	/// Move retired version images whose safety window has elapsed into the
+	/// available pool, destroying any excess. `allSafe` skips the frame check
+	/// when called after vkDeviceWaitIdle().
+	void					drainPendingVersionImages(bool allSafe);
+	/// Destroy every pooled version image (after vkDeviceWaitIdle at shutdown).
+	void					destroyVersionImagePool();
+	/// Record a full-image GPU copy from the old active image into the new
+	/// version image in the upload command buffer, with layout transitions
+	/// back to SHADER_READ_ONLY for both images.
+	bool					recordTextureImageCopy(CTextureVulkan &old, CTextureVulkan &created);
 	/// Sampler state `tex` asks for, with the requested anisotropy clamped to
 	/// the device limit (and dropped when the feature is unavailable).
 	CSamplerState			textureSamplerState(const ITexture &tex) const;
@@ -1541,6 +1589,9 @@ private:
 	/// Device memory of every live texture, for texture profiling and the
 	/// driver's used-memory counter.
 	uint64						_AllocatedTextureMemory;
+	/// Device memory held by the version image pool (both lists below). Kept
+	/// separate from _AllocatedTextureMemory, which stays the live texture sum.
+	uint64						_VersionImagePoolMemory;
 	std::set<CTextureDrvInfosVulkan *>	_TextureUsed;
 	/// Offscreen colour targets already cleared in this frame. Vulkan does not
 	/// zero-initialise colour images, so a target the engine never clears (the
@@ -1681,6 +1732,15 @@ private:
 	/// slots later, without a device-wide wait (see beginFrame()).
 	std::vector<std::pair<uint64, CTextureVulkan> >	_PendingTextureDestroy;
 	std::vector<std::pair<uint64, std::pair<VkBuffer, VkDeviceMemory> > >	_PendingBufferDestroy;
+	/// In-frame version images retired from active texture infos, waiting for
+	/// the same three-frame safety window as _PendingTextureDestroy before they
+	/// join _VersionImagePool. Keeping their VkImageView alive lets persistent
+	/// mega descriptor cache entries keyed by it stay valid across reuse.
+	std::vector<std::pair<uint64, CTextureVulkan> >	_PendingVersionImagePool;
+	/// Reusable upload-version images, grouped only by the exact creation
+	/// properties (shape, layers, cube flag, usage and format).
+	std::vector<CTextureVulkan>	_VersionImagePool;
+	static const uint32		MaxVersionImagePoolSize = 8;
 
 	// --- Texture uploads ---
 	// Every texture copy (the pixels of a new image, an in-place update of an

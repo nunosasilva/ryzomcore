@@ -215,6 +215,7 @@ CDriverVulkan::CDriverVulkan()
 	_MaxAnisotropy = 1;
 	_SamplerAnisotropy = false;
 	_AllocatedTextureMemory = 0;
+	_VersionImagePoolMemory = 0;
 	_UsedTextureMemorySumEnabled = false;
 	_VertexRing = VK_NULL_HANDLE;
 	_VertexRingMemory = VK_NULL_HANDLE;
@@ -366,6 +367,12 @@ CDriverVulkan::CDriverVulkan()
 	_StatsStagingPeak = 0;
 	_FrameCpuStartNs = 0;
 	_StatsTextureCopies = 0;
+	_StatsVersionPoolHits = 0;
+	_StatsVersionImageAllocs = 0;
+	_StatsVersionImagesRetired = 0;
+	_StatsVersionImagesDestroyed = 0;
+	_StatsVersionGpuCopies = 0;
+	_StatsVersionFullUploads = 0;
 	_StatsUploadBytes = 0;
 	_StatsVBSnapshots = 0;
 	_StatsVBSnapshotBytes = 0;
@@ -1728,6 +1735,7 @@ void CDriverVulkan::shutdownVulkan()
 	{
 		for (uint i = 0; i < _PendingTextureDestroy.size(); ++i)
 			freeTextureObjects(_PendingTextureDestroy[i].second);
+		destroyVersionImagePool();
 		for (uint i = 0; i < _PendingBufferDestroy.size(); ++i)
 		{
 			vkDestroyBuffer(_Device, _PendingBufferDestroy[i].second.first, NULL);
@@ -2421,6 +2429,9 @@ bool CDriverVulkan::beginFrame()
 			_PendingTextureDestroy[i] = _PendingTextureDestroy.back();
 			_PendingTextureDestroy.pop_back();
 		}
+		// Retired version images follow the same three-frame window; once safe
+		// they move to the reuse pool (or are destroyed when the pool is full).
+		drainPendingVersionImages(false);
 		for (size_t i = 0; i < _PendingBufferDestroy.size(); )
 		{
 			if (_PendingBufferDestroy[i].first + 3 > _SwapBufferCounter)
@@ -2913,6 +2924,16 @@ bool CDriverVulkan::swapBuffers()
 				(double)_StatsUploadBytes / (1024.0 * 1024.0) / (double)_StatsWindowFrames,
 				(double)_StatsStagingPeak / (1024.0 * 1024.0),
 				_StagingRingSize / 1024);
+			nlinfo("Vulkan stats: version images: %llu pool hits, %llu new, %llu retired, %llu destroyed; %llu gpu copies, %llu full uploads; pool %u, pending %u (%llu KiB total)",
+				(unsigned long long)_StatsVersionPoolHits,
+				(unsigned long long)_StatsVersionImageAllocs,
+				(unsigned long long)_StatsVersionImagesRetired,
+				(unsigned long long)_StatsVersionImagesDestroyed,
+				(unsigned long long)_StatsVersionGpuCopies,
+				(unsigned long long)_StatsVersionFullUploads,
+				(uint)_VersionImagePool.size(),
+				(uint)_PendingVersionImagePool.size(),
+				(unsigned long long)(_VersionImagePoolMemory / 1024));
 			nlinfo("Vulkan stats: vb snapshots %llu/frame, %.2f MiB/frame, ring %u KiB, stale stream draws %llu, snapshot fails %llu",
 				(unsigned long long)(_StatsVBSnapshots / _StatsWindowFrames),
 				(double)_StatsVBSnapshotBytes / (1024.0 * 1024.0) / (double)_StatsWindowFrames,
@@ -3039,6 +3060,12 @@ bool CDriverVulkan::swapBuffers()
 			_StatsGpuSamples = 0;
 			_StatsStagingPeak = 0;
 			_StatsTextureCopies = 0;
+			_StatsVersionPoolHits = 0;
+			_StatsVersionImageAllocs = 0;
+			_StatsVersionImagesRetired = 0;
+			_StatsVersionImagesDestroyed = 0;
+			_StatsVersionGpuCopies = 0;
+			_StatsVersionFullUploads = 0;
 			_StatsUploadBytes = 0;
 			_StatsVBSnapshots = 0;
 			_StatsVBSnapshotBytes = 0;
