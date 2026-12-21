@@ -478,7 +478,7 @@ class CTextureDrvInfosVulkan : public ITextureDrvInfos
 {
 public:
 	CTextureDrvInfosVulkan(IDriver *drv, ItTexDrvInfoPtrMap it, CDriverVulkan *driver)
-		: ITextureDrvInfos(drv, it), _Driver(driver), TextureMemory(0) {}
+		: ITextureDrvInfos(drv, it), _Driver(driver), TextureMemory(0), LastUploadStagedFrame(~0ull) {}
 	~CTextureDrvInfosVulkan() NL_OVERRIDE;
 
 	/// For Debug info. Return the memory cost of this texture.
@@ -488,6 +488,12 @@ public:
 	CTextureVulkan			Texture;
 	/// Device memory used by Texture (sum of all mip levels).
 	uint32					TextureMemory;
+	/// _SwapBufferCounter of the last upload staged for this texture. When a
+	/// texture that requiresInFrameVersions() is updated again in the same
+	/// frame, the new content goes to a fresh image instead of overwriting the
+	/// one the frame's earlier draws already reference (Vulkan submits all
+	/// texture copies before the frame's draws).
+	uint64					LastUploadStagedFrame;
 };
 
 /// Depth/stencil attachment shared by every offscreen target of a given size,

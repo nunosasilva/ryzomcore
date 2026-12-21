@@ -27,6 +27,8 @@
 #include "nel/3d/landscape.h"
 #include "nel/misc/system_info.h"
 
+#include <stdlib.h>
+
 
 using namespace NLMISC;
 using namespace NL3D;
@@ -37,6 +39,12 @@ using namespace std;
 #endif
 
 namespace NL3D {
+
+/// One-shot warning flags for the far-bank coverage checks in rebuildPatch().
+/// A zone/bank mismatch hits thousands of tiles per relight cycle, so a plain
+/// nlwarning() flooded the log (14k lines in one session). Tile ids are uint16.
+static bool	_WarnedTile128[0x10000];
+static bool	_WarnedTileMissing[0x10000];
 
 CRGBA CTextureFar::_LightmapExpanded[NL_NUM_PIXELS_ON_FAR_TILE_EDGE*NL_MAX_TILES_BY_PATCH_EDGE*NL_NUM_PIXELS_ON_FAR_TILE_EDGE*NL_MAX_TILES_BY_PATCH_EDGE];
 uint8 CTextureFar::_LumelExpanded[(NL_MAX_TILES_BY_PATCH_EDGE*NL_LUMEL_BY_TILE+1)*(NL_MAX_TILES_BY_PATCH_EDGE*NL_LUMEL_BY_TILE+1)];
@@ -84,6 +92,7 @@ CTextureFar::CTextureFar()
 
 	// reset
 	_ItULPatch= _PatchToPosMap.end();
+	_AtlasClearedForRebuild= false;
 }
 
 // ***************************************************************************
@@ -417,11 +426,87 @@ bool	CTextureFar::endPatchULTouch() const
 // Generate the texture. See ITexture::doGenerate().
 void CTextureFar::doGenerate (bool async)
 {
-	// Resize. But don't need to fill with 0!!
-	CBitmap::resize (NL_FAR_TEXTURE_EDGE_SIZE, NL_FAR_TEXTURE_EDGE_SIZE, RGBA, false);
+	// Resize only when the atlas does not have its size yet. A partial update
+	// (the normal case: _ListInvalidRect holds the patch rects touched since
+	// the last generate) rebuilds only those rectangles, so reallocating here
+	// would leave every other patch in whatever memory the allocator returns.
+	// The Vulkan driver used to re-upload the whole bitmap on each update and
+	// that showed as rainbow/garbage patches at distance until relog.
+	//
+	// A released bitmap (GL drivers call release() after upload) keeps its
+	// dimensions but frees the pixels; a partial allocation can also leave
+	// the dimensions set. Check the pixel array itself, and rebuild every
+	// patch when the storage is new: the rectangles in _ListInvalidRect are
+	// not enough to fill a freshly allocated atlas.
+	bool reallocated = false;
+	if (getWidth() != NL_FAR_TEXTURE_EDGE_SIZE ||
+		getHeight() != NL_FAR_TEXTURE_EDGE_SIZE ||
+		getPixels().size() != NL_FAR_TEXTURE_EDGE_SIZE * NL_FAR_TEXTURE_EDGE_SIZE * sizeof(CRGBA))
+	{
+		CBitmap::resize (NL_FAR_TEXTURE_EDGE_SIZE, NL_FAR_TEXTURE_EDGE_SIZE, RGBA, false);
+		reallocated = true;
+	}
 
+	if (reallocated)
+	{
+		// Start from a defined colour. The atlas is packed with patch rects and
+		// rebuildPatch() only writes the tiles the far bank can feed, so any
+		// texel it does not write keeps whatever the allocator returned: that
+		// is the rainbow far terrain seen after a map load or a teleport
+		// (a fresh page is black, a recycled 1 MiB block is the previous
+		// atlas/lightmap). Black is what the far material expects for an
+		// unlit / unavailable tile; uninitialised heap never is.
+		//
+		// RYZOM_FARDBG=1 fills with a sentinel instead and reports how many
+		// texels stayed unwritten, which is the only way to tell a healthy
+		// atlas from one fed by the wrong tile bank.
+		static const bool farDbg = getenv("RYZOM_FARDBG") != NULL;
+		CRGBA *pixels = (CRGBA*)&(getPixels()[0]);
+		const uint atlasPixels = NL_FAR_TEXTURE_EDGE_SIZE * NL_FAR_TEXTURE_EDGE_SIZE;
+		const CRGBA sentinel (255, 0, 255, 255);
+		const CRGBA initColour = farDbg ? sentinel : CRGBA::Black;
+		for (uint i = 0; i < atlasPixels; ++i)
+			pixels[i] = initColour;
+
+		// The whole atlas is new (or was released): rebuild every patch, not
+		// only the invalid rectangles. Otherwise the untouched patches keep
+		// uninitialised heap bytes, and the bilinear edge of each patch
+		// samples the uninitialised texel next to it. The atlas was just
+		// cleared above, so rebuildPatch() does not need to clear each tile
+		// again (and the RYZOM_FARDBG sentinel must survive for its count).
+		_AtlasClearedForRebuild = true;
+		TPosToPatchMap::iterator itPosToPid = _PosToPatchMap.begin();
+		while (itPosToPid != _PosToPatchMap.end())
+		{
+			rebuildPatch (itPosToPid->first, itPosToPid->second);
+			++itPosToPid;
+		}
+		_AtlasClearedForRebuild = false;
+
+		if (farDbg)
+		{
+			uint unwritten = 0;
+			for (uint i = 0; i < atlasPixels; ++i)
+			{
+				const CRGBA &p = pixels[i];
+				if (p.R == sentinel.R && p.G == sentinel.G && p.B == sentinel.B)
+					++unwritten;
+			}
+			nlwarning("RYZOM_FARDBG: %ux%u far atlas with %u patch rects: %u/%u texels never written (%.1f%%)",
+				(uint)NL_FAR_TEXTURE_EDGE_SIZE, (uint)NL_FAR_TEXTURE_EDGE_SIZE, (uint)_PosToPatchMap.size(),
+				unwritten, atlasPixels, 100.f * unwritten / atlasPixels);
+		}
+
+		// Everything the bitmap holds was just rebuilt, so the driver has to
+		// upload all of it, not only the rectangles that happened to be
+		// invalidated since the last generate (the partial-upload path, which
+		// is the normal one for this texture, would leave the GPU image with
+		// the previous storage's content). touch() clears the rect list, which
+		// is what IDriver::isAllInvalidated() reports.
+		ITexture::touch();
+	}
 	// Rectangle invalidate ?
-	if (_ListInvalidRect.begin()!=_ListInvalidRect.end())
+	else if (_ListInvalidRect.begin()!=_ListInvalidRect.end())
 	{
 		// Yes, rebuild only those rectangles.
 
@@ -607,6 +692,28 @@ void CTextureFar::rebuildPatch (const CVector2s texturePos, const CPatchIdent &p
 			// Lightmap pointer
 			TileFar.SrcLightingPixels=_LightmapExpanded+(s*tileSize)+(t*nS*tileSize*tileSize);
 
+			// Define the destination tile before drawing any layer. The atlas is
+			// only cleared when its storage is (re)allocated, so a partial update
+			// that reuses a rectangle would otherwise keep the previous patch's
+			// pixels wherever this tile has no usable layer (missing tile id,
+			// wrong bank, or a 256 element whose bank layout is absent). Black is
+			// the value the far material treats as "no colour". The fill uses the
+			// same rotated destination steps as the tile draw.
+			if (!_AtlasClearedForRebuild)
+			{
+				CRGBA *pDstLine = TileFar.DstPixels;
+				for (uint dy = 0; dy < tileSize; ++dy)
+				{
+					CRGBA *pDst = pDstLine;
+					for (uint dx = 0; dx < tileSize; ++dx)
+					{
+						*pDst = CRGBA::Black;
+						pDst += TileFar.DstDeltaX;
+					}
+					pDstLine += TileFar.DstDeltaY;
+				}
+			}
+
 			// For each layer of the tile
 			for (sint l=0; l<3; l++)
 			{
@@ -643,18 +750,30 @@ void CTextureFar::rebuildPatch (const CVector2s texturePos, const CPatchIdent &p
 					// If the tile exist
 					if (pTile)
 					{
+						// The far bank is read from a file: the tile must hold every pixel read below for this order (a
+						// 256x256 tile holds four 128x128 ones). The 256x256 flag is a property of the tile *element*,
+						// not of the tile in this layer: a 256 element can carry a 128 tile in one layer (a transition
+						// or alpha overlay), and zone data authored against another tile bank can disagree entirely with
+						// the loaded far bank. Ask the bank what it actually holds instead of trusting the element flag;
+						// reading the missing quadrant would run past the array, and skipping the tile leaves the
+						// uninitialised atlas visible on screen. The 128 layout is exactly tileSize x tileSize, so it can
+						// always be drawn, just without the quadrant selection.
+						const uint tilePixels = tileSize * tileSize;
+						const uint nbDiffuse = pTile->getSize (CTileFarBank::diffuse, orderX);
+						const bool hasAdditive = pTile->isFill (CTileFarBank::additive);
+						const uint nbAdditive = hasAdditive ? pTile->getSize (CTileFarBank::additive, orderX) : 0;
+						const bool has256 = nbDiffuse >= tilePixels * 4 && (!hasAdditive || nbAdditive >= tilePixels * 4);
+						const bool use256 = is256x256 && has256;
+
 						// Tile exist ?
-						if (pTile->isFill (CTileFarBank::diffuse))
+						if (pTile->isFill (CTileFarBank::diffuse) && nbDiffuse >= tilePixels
+						    && (!hasAdditive || nbAdditive >= tilePixels))
 						{
-							// The far bank is read from a file: the tile must hold every pixel read below for this order (a
-							// 256x256 tile holds four 128x128 ones)
-							uint nbSourcePixels = tileSize * tileSize * (is256x256 ? 4 : 1);
-							if (pTile->getSize(CTileFarBank::diffuse, orderX) < nbSourcePixels
-							    || (pTile->isFill(CTileFarBank::additive) && pTile->getSize(CTileFarBank::additive, orderX) < nbSourcePixels))
+							if (is256x256 && !has256 && !_WarnedTile128[tile & 0xFFFF])
 							{
-								nlwarning("ASSET ERROR: far bank tile %d is too small for a %s tile at order %d (needs %u pixels)", tile, is256x256 ? "256x256" : "128x128", (sint)orderX, nbSourcePixels);
-								// Stop, do not read outside of the tile
-								break;
+								_WarnedTile128[tile & 0xFFFF] = true;
+								nlwarning ("ASSET ERROR: far bank tile %d only has the 128x128 layout (%u pixels at order %d), but the zone flags its element as 256x256; drawing the 128 tile instead. Check that the far bank matches the zone tile bank.",
+									tile, nbDiffuse, (sint)orderX);
 							}
 
 							// Get rotation of the tile in this layer
@@ -680,8 +799,8 @@ void CTextureFar::rebuildPatch (const CVector2s texturePos, const CPatchIdent &p
 							// Source offset (for 256)
 							uint sourceOffset=0;
 
-							// 256 ?
-							if (is256x256)
+							// 256 ? (only when the bank really holds the quadrants)
+							if (use256)
 							{
 								// On the left ?
 								if (uvOff&0x02)
@@ -769,6 +888,21 @@ void CTextureFar::rebuildPatch (const CVector2s texturePos, const CPatchIdent &p
 								else	// No additive layer
 									NL3D_drawFarTileInFarTexture (&TileFar);
 							}
+						}
+						else
+						{
+							// Not even the 128 layout: this far bank does not
+							// describe this tile at all (the zone was authored
+							// against another tile bank, or the bank is
+							// truncated). Leave the rect black (the atlas is
+							// cleared before the rebuild) and say it once.
+							if (!_WarnedTileMissing[tile & 0xFFFF])
+							{
+								_WarnedTileMissing[tile & 0xFFFF] = true;
+								nlwarning ("ASSET ERROR: far bank tile %d has no usable pixels at order %d (%u diffuse, %u additive); the tile is left black. The loaded far bank does not match the zone tile bank.",
+									tile, (sint)orderX, nbDiffuse, nbAdditive);
+							}
+							break;
 						}
 					}
 				}

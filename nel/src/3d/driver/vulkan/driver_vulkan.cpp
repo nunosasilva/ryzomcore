@@ -2456,8 +2456,11 @@ bool CDriverVulkan::beginFrame()
 	// previous frame and this one (a texture the engine set up outside a frame);
 	// those copies are replayed into this frame, so their bytes must survive.
 	_StagingRingFrameBase = _FrameIndex * _StagingRingHalf;
+	// `>` rather than `>=`: a full half (offset == end) still belongs to this
+	// slot; new allocations will then grow the ring or use a dedicated buffer
+	// instead of overwriting the bytes already staged there.
 	if (_StagingRingOffset < _StagingRingFrameBase ||
-		_StagingRingOffset >= _StagingRingFrameBase + _StagingRingHalf)
+		_StagingRingOffset > _StagingRingFrameBase + _StagingRingHalf)
 		_StagingRingOffset = _StagingRingFrameBase;
 	// The vertex ring restarts at this frame's half. NB: a vertex buffer the
 	// engine locks before the first draw of the frame (a stream fill, or a

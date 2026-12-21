@@ -78,6 +78,11 @@ public:
 		// Do nothing. texture still in memory... :o)
 	}
 
+	/// The landscape compiles this texture for the near, far and vegetable
+	/// passes of the same frame, and each pass samples the version it wrote.
+	/// See ITexture::requiresInFrameVersions().
+	bool			requiresInFrameVersions() const NL_OVERRIDE { return true; }
+
 	/// TextureDLM are system. Do not need to serialize them...
 	// default ctor is required for compilation with NLMISC_DECLARE_CLASS, but never called...
 	CTextureDLM() {nlstop;}

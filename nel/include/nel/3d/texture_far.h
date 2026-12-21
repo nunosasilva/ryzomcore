@@ -179,6 +179,14 @@ private:
 	uint	getFreeListId(uint width, uint height);
 	void	recursSplitNext(uint width, uint height);
 
+	/** True while doGenerate() rebuilds patches after clearing the whole atlas.
+	 *  A tile the far bank cannot feed is already defined (black, or the debug
+	 *  sentinel) in that case, so rebuildPatch() must not overwrite it with the
+	 *  normal per-tile black fill: the RYZOM_FARDBG coverage count relies on
+	 *  seeing the sentinel, and the extra fill is useless.
+	 */
+	bool	_AtlasClearedForRebuild;
+
 	/**
 	 *  Rebuild the patch passed in parameter
 	 */

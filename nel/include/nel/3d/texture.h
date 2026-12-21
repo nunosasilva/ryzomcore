@@ -342,6 +342,20 @@ public:
 	 */
 	virtual bool			supportSharing() const {return false;}
 
+	/** True when this texture is updated several times per frame and the draws
+	 *  between two updates must each see the version current at their own draw
+	 *  time. Immediate-upload drivers (GL) get that for free, but a driver that
+	 *  batches texture copies into one submission before the frame's draws (the
+	 *  Vulkan driver) must keep a separate image per in-frame version.
+	 *
+	 *  CTextureDLM opts in: CLandscape::render() fills it with a different
+	 *  modulation for the near pass, the far pass and the vegetable pass of the
+	 *  same frame (landscape.cpp compileLighting calls), and each pass samples
+	 *  it. Without this contract the later modulation would be used by every
+	 *  draw of the frame (wrong lightmaps on patch-lit terrain).
+	 */
+	virtual bool			requiresInFrameVersions() const {return false;}
+
 	/**
 	 * Return the Unique ident/name of the texture, used for Driver sharing caps.
 	 * Deriver should add a prefix for their texture type. eg "file::pipoland", "noise::4-4-2" etc....

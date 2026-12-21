@@ -42,6 +42,10 @@ namespace NL3D
 // ***************************************************************************
 // ***************************************************************************
 
+/// One-shot warning flags for the far-bank coverage check in computeTextureFar().
+/// Tile ids are uint16; a zone/bank mismatch must not flood the log every patch.
+static bool		_WarnedFarDlmTile[0x10000];
+
 
 // ***************************************************************************
 void		CPatchDLMPointLight::compile(const CPointLight &pl, NLMISC::CRGBA landDiffMat, float maxAttEnd)
@@ -1005,7 +1009,11 @@ void			CPatchDLMContext::computeTextureFar()
 			// For all layers
 			for(uint l=0; l<3;l++)
 			{
-				uint16		tileId= tileElm.Tile[0];
+				// Each layer has its own tile id: a 256 element can carry a 128
+				// transition tile in layer 1/2. Reading Tile[0] for every layer
+				// made the far DLM take the base tile's colours for the overlays
+				// and hid the per-layer size mismatch from the warning below.
+				uint16		tileId= tileElm.Tile[l];
 				if (tileId!=NL_TILE_ELM_LAYER_EMPTY)
 				{
 					// Get the read only pointer on the far tile
@@ -1020,11 +1028,17 @@ void			CPatchDLMContext::computeTextureFar()
 						tileElm.getTile256Info(is256x256, uvOff);
 
 						// The far bank is read from a file: the tile must hold every pixel read below (2x2 at order1 for a
-						// 128x128 tile, four times more for a 256x256 one)
-						uint nbSourcePixels = is256x256 ? 16 : 4;
-						if (pTile->getSize(CTileFarBank::diffuse, CTileFarBank::order1) < nbSourcePixels)
+						// 128x128 tile, four times more for a 256x256 one). The 256 flag belongs to the tile element, not
+						// to this layer's tile, so only use the quadrant layout when the bank really has it.
+						const uint nbDiffuse = pTile->getSize(CTileFarBank::diffuse, CTileFarBank::order1);
+						const bool use256 = is256x256 && nbDiffuse >= 16;
+						if (nbDiffuse < 4)
 						{
-							nlwarning("ASSET ERROR: far bank tile %u is too small for a %s tile at order 1 (needs %u pixels)", (uint)tileId, is256x256 ? "256x256" : "128x128", nbSourcePixels);
+							if (!_WarnedFarDlmTile[tileId & 0xFFFF])
+							{
+								_WarnedFarDlmTile[tileId & 0xFFFF] = true;
+								nlwarning("ASSET ERROR: far bank tile %u has no usable pixels at order 1 (needs 4); it is left black. The loaded far bank does not match the zone tile bank.", (uint)tileId);
+							}
 							// go to next tile.
 							break;
 						}
@@ -1034,7 +1048,7 @@ void			CPatchDLMContext::computeTextureFar()
 						// compute src info, for this tile rot and 256x256 context.
 						sint srcDeltaX = 0;
 						sint srcDeltaY = 0;
-						srcPixel= computeTileFarSrcDeltas(nRot, is256x256, uvOff, srcPixel, srcDeltaX, srcDeltaY);
+						srcPixel= computeTileFarSrcDeltas(nRot, use256, uvOff, srcPixel, srcDeltaX, srcDeltaY);
 
 						// compute dst coordinate. start writing at pixel (1,1)
 						CRGBA	*dstPixel= dst + (y*2+1)*tfWidth + x*2+1;

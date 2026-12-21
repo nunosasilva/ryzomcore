@@ -2889,9 +2889,10 @@ bool CDriverVulkan::renderRawTriangles(CMaterial &mat, uint32 startIndex, uint32
 	for (sint pass = 0; pass < passes; ++pass)
 	{
 		setupMaterialPass((uint)pass);
-		// The engine's index is a triangle index (GL3 passes startIndex*3 to
-		// glDrawArrays); CWaterModel::fillVBHard starts at startTri*vtx*3.
-		if (!drawArrays(mat, startIndex * 3, numTris * 3, VK_PRIMITIVE_TOPOLOGY_TRIANGLE_LIST))
+		// startIndex is the first vertex, as in the other drivers (GL3 passes
+		// it straight to glDrawArrays); the engine already multiplied the
+		// water's first triangle by 3.
+		if (!drawArrays(mat, startIndex, numTris * 3, VK_PRIMITIVE_TOPOLOGY_TRIANGLE_LIST))
 		{
 			ok = false;
 			break;
@@ -2910,8 +2911,9 @@ bool CDriverVulkan::renderRawLines(CMaterial &mat, uint32 startIndex, uint32 num
 	for (sint pass = 0; pass < passes; ++pass)
 	{
 		setupMaterialPass((uint)pass);
-		// Line index, like GL3's startIndex << 1.
-		if (!drawArrays(mat, startIndex * 2, numLines * 2, VK_PRIMITIVE_TOPOLOGY_LINE_LIST))
+		// startIndex is the first vertex, as in the other drivers (GL3 passes
+		// it straight to glDrawArrays).
+		if (!drawArrays(mat, startIndex, numLines * 2, VK_PRIMITIVE_TOPOLOGY_LINE_LIST))
 		{
 			ok = false;
 			break;

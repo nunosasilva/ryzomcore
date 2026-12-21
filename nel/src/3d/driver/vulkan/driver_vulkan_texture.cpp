@@ -1381,8 +1381,12 @@ bool CDriverVulkan::allocTextureStaging(VkDeviceSize size, STextureStaging &out)
 	// updated _StagingRingFrameBase; always use this slot's base, not the
 	// member, or the first such upload would grow the ring for no reason.
 	const uint32 frameBase = _StagingRingHalf ? _FrameIndex * _StagingRingHalf : 0;
+	// An offset sitting exactly at the end of the half is a full half, not a
+	// wrap: the next allocation has to grow or fall back to a dedicated buffer.
+	// Resetting it here would reuse the half and overwrite the staged copies
+	// of the frame being recorded.
 	if (_StagingRingHalf &&
-		(_StagingRingOffset < frameBase || _StagingRingOffset >= frameBase + _StagingRingHalf))
+		(_StagingRingOffset < frameBase || _StagingRingOffset > frameBase + _StagingRingHalf))
 		_StagingRingOffset = frameBase;
 	VkDeviceSize offset = ((VkDeviceSize)_StagingRingOffset + alignment - 1) & ~(alignment - 1);
 	if (_StagingRing == VK_NULL_HANDLE || offset + size > (VkDeviceSize)frameBase + _StagingRingHalf)
@@ -1407,6 +1411,34 @@ bool CDriverVulkan::allocTextureStaging(VkDeviceSize size, STextureStaging &out)
 		}
 		offset = ((VkDeviceSize)_StagingRingOffset + alignment - 1) & ~(alignment - 1);
 	}
+
+	// Uploads can arrive after swapBuffers() advanced _FrameIndex but before the
+	// next beginFrame() waits that slot's fence. The bytes of this half belong
+	// to the submission made two frames ago, which beginFrame() has not waited
+	// yet; writing them here would race the GPU that may still be reading that
+	// half for the previous upload batch, and the recorded copies would later
+	// commit the overwritten bytes. beginFrame() does the same wait moments
+	// later, so this only moves it before the first between-frame write.
+	if (_StagingRingHalf && !_UploadRecording && _SwapBufferCounter > _FrameIndex)
+	{
+		VkResult fence;
+		uint32 stalled = 0;
+		for (;;)
+		{
+			fence = vkWaitForFences(_Device, 1, &_Fences[_FrameIndex], VK_TRUE, 5000000000ull);
+			if (fence != VK_TIMEOUT)
+				break;
+			++stalled;
+			nlwarning("Vulkan: staging upload fence for frame %u still unsignalled after %u s - the GPU is not making progress",
+				_FrameIndex, stalled * 5);
+		}
+		if (fence != VK_SUCCESS)
+		{
+			nlwarning("Vulkan: staging upload fence wait failed (%d)", (int)fence);
+			return false;
+		}
+	}
+
 	out.Buffer = _StagingRing;
 	out.Offset = offset;
 	out.Mapped = (uint8 *)_StagingRingMapped + offset;
@@ -2138,14 +2170,53 @@ bool CDriverVulkan::setupTextureEx(ITexture &tex, bool bUpload, bool &bAllUpload
 	if (vk.Image != VK_NULL_HANDLE && !bMustRecreateSharedTexture && !tex.touched())
 		return true;
 
+	// The in-place branch reuses the image's format and mip chain. A streamed
+	// texture can change either without changing its base size (a DDS reloaded
+	// with another mip count, or a file swapped between compressed and RGBA),
+	// and uploadTexturePixels() would then commit the new bitmap with the old
+	// representation. Compare what the texture wants with what the image holds;
+	// on a mismatch fall through and recreate the image below.
+	const uint32 wantedMipLevels = tex.mipMapOn() ? max(1u, (uint)tex.getMipMapCount()) : 1u;
+	const bool compressedNow = tex.getUploadFormat() == ITexture::Auto &&
+		compressedTextureFormat(tex.getPixelFormat()) != VK_FORMAT_UNDEFINED;
+	const bool compressFromRGBANow = !compressedNow && _ForceDXTCCompression && _SupportsBC &&
+		tex.getUploadFormat() == ITexture::Auto && tex.getPixelFormat() == CBitmap::RGBA &&
+		tex.allowDegradation();
 	if (vk.Image != VK_NULL_HANDLE && !bMustRecreateSharedTexture &&
-		vk.Width == tex.getWidth() && vk.Height == tex.getHeight())
+		vk.Width == tex.getWidth() && vk.Height == tex.getHeight() &&
+		vk.MipLevels == wantedMipLevels &&
+		vk.Compressed == compressedNow && vk.CompressFromRGBA == compressFromRGBANow)
 	{
 		// Same size: update the pixels in place so that nothing is destroyed
 		// while commands reference it (animated textures hit this path a lot).
+		// Even when the caller does not want an upload (the shape bank linking
+		// a streamed texture), a touched texture must be generated here: GL3's
+		// partial path does the same, and clearing the touched flag without
+		// regenerating makes the later uploadTexture() copy stale or released
+		// bitmap data.
+		if (bUpload || tex.touched())
+			tex.generate();
 		if (bUpload)
 		{
-			tex.generate();
+
+			// A texture whose intermediate versions are sampled within a frame
+			// (CTextureDLM: the landscape compiles it for the near, far and
+			// vegetable passes) must not overwrite the image the frame's earlier
+			// draws already reference. The upload command buffer is submitted
+			// before the frame's draws, so an in-place update would give every
+			// draw of the frame the LAST content. Give this version a fresh
+			// image instead; the old one is retired after the in-flight frames.
+			if (tex.requiresInFrameVersions() && info->LastUploadStagedFrame == _SwapBufferCounter)
+			{
+				CTextureVulkan created;
+				if (!uploadTextureVulkan(tex, created, true))
+					return false;
+				setTextureImage(*info, created); // retires the old image
+				info->LastUploadStagedFrame = _SwapBufferCounter;
+				tex.clearTouched();
+				bAllUploaded = true;
+				return true;
+			}
 
 			// A texture that was fully invalidated, and any mipmapped texture
 			// (touching it rebuilds the mip chain from the whole bitmap), needs
@@ -2167,6 +2238,7 @@ bool CDriverVulkan::setupTextureEx(ITexture &tex, bool bUpload, bool &bAllUpload
 						return false;
 				}
 			}
+			info->LastUploadStagedFrame = _SwapBufferCounter;
 		}
 		tex.clearTouched();
 		bAllUploaded = bUpload;
@@ -2177,6 +2249,8 @@ bool CDriverVulkan::setupTextureEx(ITexture &tex, bool bUpload, bool &bAllUpload
 	if (!uploadTextureVulkan(tex, created, bUpload))
 		return false;
 	setTextureImage(*info, created);
+	if (bUpload)
+		info->LastUploadStagedFrame = _SwapBufferCounter;
 	tex.clearTouched();
 	bAllUploaded = bUpload;
 	return true;
@@ -2251,6 +2325,7 @@ void CDriverVulkan::swapTextureHandle(ITexture &tex0, ITexture &tex1)
 	CTextureDrvInfosVulkan *b = getTextureDrvInfos(tex1);
 	swap(a->Texture, b->Texture);
 	swap(a->TextureMemory, b->TextureMemory);
+	swap(a->LastUploadStagedFrame, b->LastUploadStagedFrame);
 }
 
 } /* namespace NLVULKAN */
