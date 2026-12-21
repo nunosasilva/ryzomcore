@@ -1392,6 +1392,10 @@ private:
 	/// VkFormat for a DXTC bitmap, or VK_FORMAT_UNDEFINED when the texture is
 	/// not compressed (or the device has no BC support).
 	VkFormat				compressedTextureFormat(CBitmap::TType format) const;
+	/// Decide the GPU representation for a generated texture (BC when the
+	/// bitmap is compressed or ForceDXTC asks for it, RGBA8 otherwise).
+	/// Returns true when `format` is a block-compressed VkFormat.
+	bool					resolveTextureUploadFormat(const ITexture &tex, VkFormat &format, bool &compressFromRGBA) const;
 	void					destroyTexture(CTextureVulkan &tex);
 	/// Destroy the Vulkan objects of a texture immediately. Only for objects
 	/// no submitted command can reference any more.
@@ -1647,6 +1651,10 @@ private:
 	void					*_StagingRingMapped;
 	uint32					_StagingRingSize;
 	uint32					_StagingRingOffset;
+	/// Slot (frame index) whose half _StagingRingOffset belongs to. An offset
+	/// alone cannot tell a full slot 0 (offset == half) from an empty slot 1
+	/// starting at its base (also == half).
+	uint32					_StagingRingOffsetSlot;
 	uint32					_StagingRingFrameBase;
 	uint32					_StagingRingHalf;
 

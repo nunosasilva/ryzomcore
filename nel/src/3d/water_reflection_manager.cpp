@@ -40,6 +40,7 @@
 #include "nel/3d/viewport.h"
 
 #include <algorithm>
+#include <cstring>
 
 using namespace NLMISC;
 
@@ -65,9 +66,10 @@ static const float WATER_REFLECTION_MARGIN = 0.02f;
 static const uint WATER_REFLECTION_SNAP = 32;
 // Minimum height of the camera above the plane for a reflection
 static const float WATER_REFLECTION_MIN_CAM_HEIGHT = 0.05f;
-// Water covering fewer pixels than this does not justify a full scene render
-// per frame (a distant pond or fountain can project to a tiny sliver while
-// still costing a complete reflection pass). Such planes keep the envmap look.
+// Vulkan: water covering fewer pixels than this does not justify a full scene
+// render per frame (a distant pond or fountain can project to a tiny sliver
+// while still costing a complete reflection pass). Such planes keep the
+// envmap look. The GL/D3D drivers keep their upstream behaviour.
 static const float WATER_REFLECTION_MIN_PIXELS = 256.f;
 // Hysteresis: a challenger plane must beat an incumbent by this factor
 static const float WATER_REFLECTION_HYSTERESIS = 1.25f;
@@ -348,7 +350,10 @@ uint CWaterReflectionManager::beginPasses()
 
 	uint32 passWinW, passWinH;
 	getPassWindowSize(gateDrv, passWinW, passWinH);
+	const CViewport viewport = _Scene->getViewport();
 	const float windowPixels = (float)passWinW * (float)passWinH;
+	const float viewportPixels = windowPixels * viewport.getWidth() * viewport.getHeight();
+	const bool vulkanDriver = strcmp(gateDrv->getDriverInformation(), "Vulkan") == 0;
 
 	// Build candidate list: allowed planes with the camera above them.
 	// Hysteresis: planes admitted last frame get a sticky area bonus so a
@@ -359,7 +364,7 @@ uint CWaterReflectionManager::beginPasses()
 		const CPlaneStats &st = m_FrameStats[i];
 		if (!(st.Allowed || _ForceReflections)) continue;
 		if (camZ <= st.PlaneZ + WATER_REFLECTION_MIN_CAM_HEIGHT) continue; // underwater / grazing: envmap fallback
-		if (st.Area * windowPixels < WATER_REFLECTION_MIN_PIXELS) continue; // negligible on screen
+		if (vulkanDriver && !_ForceReflections && st.Area * viewportPixels < WATER_REFLECTION_MIN_PIXELS) continue; // negligible on screen
 		float effArea = st.Area;
 		if (std::find(_PrevAdmitted.begin(), _PrevAdmitted.end(), st.Key) != _PrevAdmitted.end())
 			effArea *= WATER_REFLECTION_HYSTERESIS;
@@ -390,11 +395,7 @@ uint CWaterReflectionManager::beginPasses()
 	// counted. It is not rendered, and its plane draws as a plane without a
 	// reflection pass.
 	if (m_PassesFixedSize)
-	{
-		uint32 winW, winH;
-		getPassWindowSize(gateDrv, winW, winH);
-		planTiles(_Scene->getViewport(), winW, winH);
-	}
+		planTiles(viewport, passWinW, passWinH);
 
 	return (uint)_Passes.size();
 }

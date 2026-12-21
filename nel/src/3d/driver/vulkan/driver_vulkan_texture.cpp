@@ -952,6 +952,20 @@ static void copyTextureRect(ITexture &tex, uint mipLevel, const NLMISC::CRect &r
 	const uint bytesPerPixel = sourcePixelSize(format);
 	const uint srcWidth = tex.getWidth(mipLevel);
 	const uint8 *src = (const uint8 *)tex.getPixels(mipLevel).getPtr();
+	if (format == CBitmap::RGBA)
+	{
+		if (rect.X == 0 && rect.Width == (sint)srcWidth)
+		{
+			memcpy(dst, src + (size_t)rect.Y * srcWidth * 4, (size_t)rect.Width * rect.Height * 4);
+			return;
+		}
+		for (sint y = 0; y < rect.Height; ++y)
+		{
+			const uint8 *row = src + ((size_t)(rect.Y + y) * srcWidth + rect.X) * 4;
+			memcpy(dst + (size_t)y * rect.Width * 4, row, (size_t)rect.Width * 4);
+		}
+		return;
+	}
 	for (sint y = 0; y < rect.Height; ++y)
 	{
 		const uint8 *row = src + ((size_t)(rect.Y + y) * srcWidth + rect.X) * bytesPerPixel;
@@ -986,7 +1000,7 @@ static bool clampTextureRect(NLMISC::CRect &rect, uint width, uint height)
 // uploaded, plus every share-name hit and every streaming region. This is what
 // is needed to tell a partially-uploaded shared image from a wrong bind.
 // ---------------------------------------------------------------------------
-static bool texDbgEnabled(const std::string &name)
+static const char *texDbgEnv()
 {
 	static const char *env = NULL;
 	static bool init = false;
@@ -995,7 +1009,18 @@ static bool texDbgEnabled(const std::string &name)
 		env = getenv("NLVK_TEXDBG");
 		init = true;
 	}
-	if (!env || !*env)
+	return (env && *env) ? env : NULL;
+}
+
+static bool texDbgActive()
+{
+	return texDbgEnv() != NULL;
+}
+
+static bool texDbgEnabled(const std::string &name)
+{
+	const char *env = texDbgEnv();
+	if (!env)
 		return false;
 	if (!strcmp(env, "1"))
 		return true;
@@ -1149,6 +1174,41 @@ bool CDriverVulkan::clearTextureImage(CTextureVulkan &out, uint32 mipCount)
 	return recordTextureCopy(copy);
 }
 
+bool CDriverVulkan::resolveTextureUploadFormat(const ITexture &tex, VkFormat &format, bool &compressFromRGBA) const
+{
+	format = VK_FORMAT_UNDEFINED;
+	compressFromRGBA = false;
+	const ITexture::TUploadFormat uploadFormat = tex.getUploadFormat();
+	const CBitmap::TType pixelFormat = tex.getPixelFormat();
+
+	// Compressed textures stay compressed all the way to the GPU when the
+	// device can sample BC images. Automatic format takes whatever the bitmap
+	// holds. An explicit DXTC5 also keeps BC3 when the bitmap really is DXTC5
+	// (landscape tiles are DXT5 DDS files); an explicit format on an RGBA
+	// bitmap (UI textures set DXTC5 without being compressed) stays RGBA8.
+	if (uploadFormat == ITexture::Auto ||
+	    (uploadFormat == ITexture::DXTC5 && pixelFormat == CBitmap::DXTC5))
+		format = compressedTextureFormat(pixelFormat);
+	if (format != VK_FORMAT_UNDEFINED)
+		return true;
+
+	// ForceDXTCCompression: the client asks for runtime DXT compression of
+	// uncompressed RGBA textures (client.cfg ForceDXTC). The engine has no
+	// RGBA->DXT compressor (CBitmap::convertToDXTC5 only rewrites DXT1 data),
+	// so the driver encodes BC3 here when the device can sample BC images.
+	if (_ForceDXTCCompression && _SupportsBC &&
+		uploadFormat == ITexture::Auto && pixelFormat == CBitmap::RGBA &&
+		tex.allowDegradation())
+	{
+		format = VK_FORMAT_BC3_UNORM_BLOCK;
+		compressFromRGBA = true;
+		return true;
+	}
+
+	format = NL_VK_TEXTURE_FORMAT;
+	return false;
+}
+
 bool CDriverVulkan::uploadTextureVulkan(ITexture &tex, CTextureVulkan &out, bool upload)
 {
 	destroyTexture(out);
@@ -1158,7 +1218,12 @@ bool CDriverVulkan::uploadTextureVulkan(ITexture &tex, CTextureVulkan &out, bool
 	// render targets get six layers and one view per face.
 	const bool renderTarget = tex.getRenderTarget();
 	if (!renderTarget)
+	{
+		// A fresh image uploads the whole bitmap: a texture that normally
+		// regenerates only invalid rects must rebuild all of it (CTextureFar).
+		tex.requestFullGenerate();
 		tex.generate();
+	}
 	if (renderTarget)
 		return createRenderTargetImage(tex, out);
 
@@ -1172,34 +1237,16 @@ bool CDriverVulkan::uploadTextureVulkan(ITexture &tex, CTextureVulkan &out, bool
 	if (width == 0 || height == 0)
 		return false;
 
-	// Compressed textures stay compressed all the way to the GPU when the
-	// device can sample BC images: the bitmap is not expanded to RGBA on the
-	// CPU, which used to multiply the client's texture memory by 4 to 8 (DXT1
-	// is 4 bits per texel, RGBA is 32) and quadrupled the upload bandwidth.
-	// An explicit upload format means the engine wants that representation
-	// (alpha-only fonts, luminance masks, forced RGBA), so only the automatic
-	// case keeps the BC data.
-	VkFormat format = VK_FORMAT_UNDEFINED;
-	if (tex.getUploadFormat() == ITexture::Auto)
-		format = compressedTextureFormat(tex.getPixelFormat());
-	bool compressed = (format != VK_FORMAT_UNDEFINED);
+	VkFormat format = NL_VK_TEXTURE_FORMAT;
+	bool compressFromRGBA = false;
+	const bool compressed = resolveTextureUploadFormat(tex, format, compressFromRGBA);
 
 	std::string dbgName;
-	texDbgName(tex, dbgName);
-	const bool dbg = texDbgEnabled(dbgName);
-
-	// ForceDXTCCompression: the client asks for runtime DXT compression of
-	// uncompressed RGBA textures (client.cfg ForceDXTC). The engine has no
-	// RGBA->DXT compressor (CBitmap::convertToDXTC5 only rewrites DXT1 data),
-	// so the driver encodes BC3 here when the device can sample BC images.
-	bool compressFromRGBA = false;
-	if (!compressed && _ForceDXTCCompression && _SupportsBC &&
-		tex.getUploadFormat() == ITexture::Auto && tex.getPixelFormat() == CBitmap::RGBA &&
-		tex.allowDegradation())
+	bool dbg = false;
+	if (texDbgActive())
 	{
-		format = VK_FORMAT_BC3_UNORM_BLOCK;
-		compressed = true;
-		compressFromRGBA = true;
+		texDbgName(tex, dbgName);
+		dbg = texDbgEnabled(dbgName);
 	}
 
 	uint mipCount = 1;
@@ -1217,9 +1264,6 @@ bool CDriverVulkan::uploadTextureVulkan(ITexture &tex, CTextureVulkan &out, bool
 			mipCount = max(1u, (uint)tex.getMipMapCount());
 		}
 	}
-	if (!compressed)
-		format = NL_VK_TEXTURE_FORMAT;
-
 	// TRANSFER_SRC is always on so any texture can be the source of
 	// stretchRect()'s vkCmdBlitImage (the engine also stretches plain textures).
 	VkImageUsageFlags usage = VK_IMAGE_USAGE_SAMPLED_BIT | VK_IMAGE_USAGE_TRANSFER_DST_BIT |
@@ -1236,7 +1280,7 @@ bool CDriverVulkan::uploadTextureVulkan(ITexture &tex, CTextureVulkan &out, bool
 			dbgName.c_str(), (void *)out.Image, width, height, (int)out.SourceFormat, (int)tex.getUploadFormat(),
 			(int)compressed, (int)format, mipCount, (int)upload);
 	if (compressFromRGBA)
-		nlinfo("Vulkan: ForceDXTC: compressing RGBA texture %ux%u (%u mips) to BC3", width, height, mipCount);
+		nldebug("Vulkan: ForceDXTC: compressing RGBA texture %ux%u (%u mips) to BC3", width, height, mipCount);
 
 	if (compressed)
 		nldebug("Vulkan: compressed texture %ux%u %u mips format=%d uploaded as BC",
@@ -1328,6 +1372,7 @@ bool CDriverVulkan::createStagingRing(uint32 size)
 	_StagingRingHalf = size / 2;
 	_StagingRingFrameBase = _FrameIndex * _StagingRingHalf;
 	_StagingRingOffset = _StagingRingFrameBase;
+	_StagingRingOffsetSlot = _FrameIndex;
 	_StagingRingIdleFrames = 0;
 	return true;
 }
@@ -1381,13 +1426,17 @@ bool CDriverVulkan::allocTextureStaging(VkDeviceSize size, STextureStaging &out)
 	// updated _StagingRingFrameBase; always use this slot's base, not the
 	// member, or the first such upload would grow the ring for no reason.
 	const uint32 frameBase = _StagingRingHalf ? _FrameIndex * _StagingRingHalf : 0;
-	// An offset sitting exactly at the end of the half is a full half, not a
-	// wrap: the next allocation has to grow or fall back to a dedicated buffer.
-	// Resetting it here would reuse the half and overwrite the staged copies
-	// of the frame being recorded.
+	// Claim this slot's half only if the current offset belongs to the other
+	// slot (or is out of range). An offset sitting exactly at the end of our
+	// own half is a full half: the next allocation grows the ring or uses a
+	// dedicated buffer rather than wrapping and overwriting staged copies.
 	if (_StagingRingHalf &&
-		(_StagingRingOffset < frameBase || _StagingRingOffset > frameBase + _StagingRingHalf))
+		(_StagingRingOffsetSlot != _FrameIndex ||
+		 _StagingRingOffset < frameBase || _StagingRingOffset > frameBase + _StagingRingHalf))
+	{
 		_StagingRingOffset = frameBase;
+		_StagingRingOffsetSlot = _FrameIndex;
+	}
 	VkDeviceSize offset = ((VkDeviceSize)_StagingRingOffset + alignment - 1) & ~(alignment - 1);
 	if (_StagingRing == VK_NULL_HANDLE || offset + size > (VkDeviceSize)frameBase + _StagingRingHalf)
 	{
@@ -1700,7 +1749,18 @@ bool CDriverVulkan::uploadTexturePixels(ITexture &tex, CTextureVulkan &out)
 		if (out.CompressFromRGBA)
 			totalSize += bc3DataSize(tex.getWidth(i), tex.getHeight(i));
 		else if (out.Compressed)
-			totalSize += tex.getPixels(i).size();
+		{
+			VkExtent3D levelExtent;
+			VkDeviceSize levelBytes = 0;
+			if (!textureLevelLayout(out.Format, tex.getWidth(i), tex.getHeight(i), levelExtent, levelBytes) ||
+				tex.getPixels(i).size() < levelBytes)
+			{
+				nlwarning("Vulkan: compressed texture %ux%u mip %u does not hold its %u bytes (has %u) for format %d",
+					tex.getWidth(), tex.getHeight(), i, (uint)levelBytes, (uint)tex.getPixels(i).size(), (int)out.Format);
+				return false;
+			}
+			totalSize += levelBytes;
+		}
 		else
 			totalSize += (VkDeviceSize)tex.getWidth(i) * tex.getHeight(i) * 4;
 	}
@@ -1731,7 +1791,9 @@ bool CDriverVulkan::uploadTexturePixels(ITexture &tex, CTextureVulkan &out)
 		}
 		else if (out.Compressed)
 		{
-			size = tex.getPixels(i).size();
+			VkExtent3D levelExtent;
+			if (!textureLevelLayout(out.Format, w, h, levelExtent, size))
+				return false;
 			memcpy((uint8 *)staging.Mapped + offset, tex.getPixels(i).getPtr(), (size_t)size);
 		}
 		else
@@ -2036,8 +2098,13 @@ bool CDriverVulkan::flushTextureUploads()
 	}
 
 	// No frame is open to carry the upload command buffer: submit the queued
-	// copies synchronously so they reach the GPU now.
-	if (_PendingTextureCopies.empty() || _FrameOpen || _UploadRecording)
+	// copies synchronously so they reach the GPU now. When a frame is open its
+	// own submission carries the uploads and drains retired resources.
+	if (_FrameOpen || _UploadRecording)
+		return ok;
+	const bool hasPendingCopies = !_PendingTextureCopies.empty();
+	const bool hasRetiredResources = !_PendingBufferDestroy.empty() || !_PendingTextureDestroy.empty();
+	if (!hasPendingCopies && !hasRetiredResources)
 		return ok;
 
 	if (vkDeviceWaitIdle(_Device) != VK_SUCCESS)
@@ -2046,17 +2113,35 @@ bool CDriverVulkan::flushTextureUploads()
 		return false;
 	}
 
-	// The device is idle: every submission is finished, so retired buffers
-	// can be released and the staging ring reused from its current half.
-	for (size_t i = 0; i < _PendingBufferDestroy.size(); ++i)
+	// The device is idle: every prior submission is finished, so the staging
+	// ring can be reused from its current half. Retired resources are freed
+	// only after the pending copies below have been submitted and waited:
+	// those copies may still reference an old ring, a dedicated staging
+	// buffer, or an old clear buffer sitting in _PendingBufferDestroy.
+	auto freeRetiredResources = [this]()
 	{
-		vkDestroyBuffer(_Device, _PendingBufferDestroy[i].second.first, NULL);
-		if (_PendingBufferDestroy[i].second.second)
-			vkFreeMemory(_Device, _PendingBufferDestroy[i].second.second, NULL);
+		for (size_t i = 0; i < _PendingBufferDestroy.size(); ++i)
+		{
+			vkDestroyBuffer(_Device, _PendingBufferDestroy[i].second.first, NULL);
+			if (_PendingBufferDestroy[i].second.second)
+				vkFreeMemory(_Device, _PendingBufferDestroy[i].second.second, NULL);
+		}
+		_PendingBufferDestroy.clear();
+		for (size_t i = 0; i < _PendingTextureDestroy.size(); ++i)
+		{
+			CTextureVulkan tex = _PendingTextureDestroy[i].second;
+			freeTextureObjects(tex);
+		}
+		_PendingTextureDestroy.clear();
+	};
+	if (!hasPendingCopies)
+	{
+		freeRetiredResources();
+		return ok;
 	}
-	_PendingBufferDestroy.clear();
 	_StagingRingOffset = _StagingRingHalf ? _FrameIndex * _StagingRingHalf : 0;
 	_StagingRingFrameBase = _StagingRingOffset;
+	_StagingRingOffsetSlot = _FrameIndex;
 	if (_StagingRingSize > NL_VK_STAGING_RING_INITIAL)
 		shrinkStagingRing();
 
@@ -2079,12 +2164,14 @@ bool CDriverVulkan::flushTextureUploads()
 	if (_UploadEndFailed)
 	{
 		vkDestroyFence(_Device, fence, NULL);
+		freeRetiredResources();
 		nlwarning("Vulkan: flushTextureUploads could not record the upload batch");
 		return false;
 	}
 	if (!uploadsPending)
 	{
 		vkDestroyFence(_Device, fence, NULL);
+		freeRetiredResources();
 		return ok;
 	}
 
@@ -2095,7 +2182,8 @@ bool CDriverVulkan::flushTextureUploads()
 	si.pCommandBuffers = &_UploadCommandBuffers[_FrameIndex];
 
 	VkResult result = vkQueueSubmit(_GraphicsQueue, 1, &si, fence);
-	if (result == VK_SUCCESS)
+	const bool submitted = (result == VK_SUCCESS);
+	if (submitted)
 	{
 		for (;;)
 		{
@@ -2110,21 +2198,21 @@ bool CDriverVulkan::flushTextureUploads()
 	if (result != VK_SUCCESS)
 	{
 		nlwarning("Vulkan: flushTextureUploads submit failed (%d)", (int)result);
+		// Nothing reached the GPU when the submit itself failed, so the
+		// retired resources can be released; after a wait failure they may
+		// still be in use and are left to the normal frame path.
+		if (!submitted)
+			freeRetiredResources();
 		return false;
 	}
 
 	// All copies were submitted and completed: their staging bytes can be
-	// reused immediately even though no frame advanced the ring offsets.
+	// reused immediately even though no frame advanced the ring offsets, and
+	// every retired buffer/texture is now unreferenced.
 	_StagingRingOffset = _StagingRingHalf ? _FrameIndex * _StagingRingHalf : 0;
 	_StagingRingFrameBase = _StagingRingOffset;
-	for (size_t i = 0; i < _PendingBufferDestroy.size(); )
-	{
-		vkDestroyBuffer(_Device, _PendingBufferDestroy[i].second.first, NULL);
-		if (_PendingBufferDestroy[i].second.second)
-			vkFreeMemory(_Device, _PendingBufferDestroy[i].second.second, NULL);
-		_PendingBufferDestroy[i] = _PendingBufferDestroy.back();
-		_PendingBufferDestroy.pop_back();
-	}
+	_StagingRingOffsetSlot = _FrameIndex;
+	freeRetiredResources();
 	return ok;
 }
 
@@ -2170,32 +2258,45 @@ bool CDriverVulkan::setupTextureEx(ITexture &tex, bool bUpload, bool &bAllUpload
 	if (vk.Image != VK_NULL_HANDLE && !bMustRecreateSharedTexture && !tex.touched())
 		return true;
 
-	// The in-place branch reuses the image's format and mip chain. A streamed
-	// texture can change either without changing its base size (a DDS reloaded
-	// with another mip count, or a file swapped between compressed and RGBA),
-	// and uploadTexturePixels() would then commit the new bitmap with the old
-	// representation. Compare what the texture wants with what the image holds;
-	// on a mismatch fall through and recreate the image below.
-	const uint32 wantedMipLevels = tex.mipMapOn() ? max(1u, (uint)tex.getMipMapCount()) : 1u;
-	const bool compressedNow = tex.getUploadFormat() == ITexture::Auto &&
-		compressedTextureFormat(tex.getPixelFormat()) != VK_FORMAT_UNDEFINED;
-	const bool compressFromRGBANow = !compressedNow && _ForceDXTCCompression && _SupportsBC &&
-		tex.getUploadFormat() == ITexture::Auto && tex.getPixelFormat() == CBitmap::RGBA &&
-		tex.allowDegradation();
+	// Generate before inspecting the bitmap: doGenerate() can change its
+	// dimensions, pixel format or mip count (a reloaded file, an emboss
+	// texture resetting its mip chain, ...), and both the representation check
+	// and the upload below must see the generated bitmap. Even when the caller
+	// does not want an upload (the shape bank linking a streamed texture), a
+	// touched texture must be generated here: GL3's partial path does the same,
+	// and clearing the touched flag without regenerating makes the later
+	// uploadTexture() copy stale or released bitmap data.
+	const bool needsNewImage = (vk.Image == VK_NULL_HANDLE || bMustRecreateSharedTexture);
+	if (needsNewImage)
+		tex.requestFullGenerate();
+	if (bUpload || tex.touched() || needsNewImage)
+		tex.generate();
+
+	// The in-place branch reuses the image's format and mip chain. Compare what
+	// the generated texture needs with what the image holds; on a mismatch fall
+	// through and recreate the image below. Prepare the mip chain exactly as
+	// uploadTextureVulkan() does so the count and upload agree.
+	VkFormat wantedFormat = NL_VK_TEXTURE_FORMAT;
+	bool compressFromRGBANow = false;
+	const bool compressedWanted = resolveTextureUploadFormat(tex, wantedFormat, compressFromRGBANow);
+	uint32 wantedMipLevels = 1;
+	if (tex.mipMapOn())
+	{
+		if (compressedWanted && !compressFromRGBANow)
+			wantedMipLevels = max(1u, (uint)tex.getMipMapCount());
+		else
+		{
+			tex.buildMipMaps();
+			wantedMipLevels = max(1u, (uint)tex.getMipMapCount());
+		}
+	}
 	if (vk.Image != VK_NULL_HANDLE && !bMustRecreateSharedTexture &&
 		vk.Width == tex.getWidth() && vk.Height == tex.getHeight() &&
-		vk.MipLevels == wantedMipLevels &&
-		vk.Compressed == compressedNow && vk.CompressFromRGBA == compressFromRGBANow)
+		vk.MipLevels == wantedMipLevels && vk.Format == wantedFormat &&
+		vk.Compressed == compressedWanted && vk.CompressFromRGBA == compressFromRGBANow)
 	{
 		// Same size: update the pixels in place so that nothing is destroyed
 		// while commands reference it (animated textures hit this path a lot).
-		// Even when the caller does not want an upload (the shape bank linking
-		// a streamed texture), a touched texture must be generated here: GL3's
-		// partial path does the same, and clearing the touched flag without
-		// regenerating makes the later uploadTexture() copy stale or released
-		// bitmap data.
-		if (bUpload || tex.touched())
-			tex.generate();
 		if (bUpload)
 		{
 
@@ -2206,7 +2307,11 @@ bool CDriverVulkan::setupTextureEx(ITexture &tex, bool bUpload, bool &bAllUpload
 			// before the frame's draws, so an in-place update would give every
 			// draw of the frame the LAST content. Give this version a fresh
 			// image instead; the old one is retired after the in-flight frames.
-			if (tex.requiresInFrameVersions() && info->LastUploadStagedFrame == _SwapBufferCounter)
+			// Only when a frame is actually recording: between frames (including
+			// the minimized-window flush, where the swap counter does not move)
+			// no draw can reference the earlier content, and allocating a fresh
+			// image per flush would only retire images nothing drains.
+			if (_FrameOpen && tex.requiresInFrameVersions() && info->LastUploadStagedFrame == _SwapBufferCounter)
 			{
 				CTextureVulkan created;
 				if (!uploadTextureVulkan(tex, created, true))
@@ -2238,7 +2343,8 @@ bool CDriverVulkan::setupTextureEx(ITexture &tex, bool bUpload, bool &bAllUpload
 						return false;
 				}
 			}
-			info->LastUploadStagedFrame = _SwapBufferCounter;
+			if (_FrameOpen)
+				info->LastUploadStagedFrame = _SwapBufferCounter;
 		}
 		tex.clearTouched();
 		bAllUploaded = bUpload;
@@ -2249,7 +2355,7 @@ bool CDriverVulkan::setupTextureEx(ITexture &tex, bool bUpload, bool &bAllUpload
 	if (!uploadTextureVulkan(tex, created, bUpload))
 		return false;
 	setTextureImage(*info, created);
-	if (bUpload)
+	if (bUpload && _FrameOpen)
 		info->LastUploadStagedFrame = _SwapBufferCounter;
 	tex.clearTouched();
 	bAllUploaded = bUpload;
@@ -2260,12 +2366,15 @@ bool CDriverVulkan::uploadTexture(ITexture &tex, CRect &rect, uint8 nNumMipMap)
 {
 	CTextureDrvInfosVulkan *info = getTextureDrvInfos(tex);
 
-	std::string dbgName;
-	texDbgName(tex, dbgName);
-	if (texDbgEnabled(dbgName))
-		nlinfo("VulkanTexDbg: '%s' region upload mip=%u rect=(%d,%d)-(%d,%d) image=%s",
-			dbgName.c_str(), (uint)nNumMipMap, rect.left(), rect.top(), rect.right(), rect.bottom(),
-			(info->Texture.Image == VK_NULL_HANDLE) ? "new" : "existing");
+	if (texDbgActive())
+	{
+		std::string dbgName;
+		texDbgName(tex, dbgName);
+		if (texDbgEnabled(dbgName))
+			nlinfo("VulkanTexDbg: '%s' region upload mip=%u rect=(%d,%d)-(%d,%d) image=%s",
+				dbgName.c_str(), (uint)nNumMipMap, rect.left(), rect.top(), rect.right(), rect.bottom(),
+				(info->Texture.Image == VK_NULL_HANDLE) ? "new" : "existing");
+	}
 
 	// Create the image without pixels if this is the first use: the caller is
 	// streaming one rectangle of a mip level in (shape bank / async texture

@@ -113,6 +113,10 @@ public:
 	 */
 	virtual void				doGenerate(bool async = false) NL_OVERRIDE;
 
+	/** A whole-bitmap upload is imminent (fresh Vulkan image): rebuild and
+	 *  initialise the complete atlas instead of only the invalid rects. */
+	virtual void				requestFullGenerate() NL_OVERRIDE { _FullRebuildRequested = true; }
+
 	/**
 	 *	Touch a patch (call touchRect()) and iterate to next .
 	 *	\return number of pixels touched. 0 if end() (empty).
@@ -186,6 +190,7 @@ private:
 	 *  seeing the sentinel, and the extra fill is useless.
 	 */
 	bool	_AtlasClearedForRebuild;
+	bool	_FullRebuildRequested;
 
 	/**
 	 *  Rebuild the patch passed in parameter

@@ -356,6 +356,14 @@ public:
 	 */
 	virtual bool			requiresInFrameVersions() const {return false;}
 
+	/** Called by a driver that is about to upload the whole bitmap of a
+	 *  procedurally generated texture (a fresh GPU image). A texture that
+	 *  normally regenerates only its invalid rectangles can use this to rebuild
+	 *  and initialise its full content before that upload; the GL drivers keep
+	 *  their incremental path and never call it.
+	 */
+	virtual void			requestFullGenerate() {}
+
 	/**
 	 * Return the Unique ident/name of the texture, used for Driver sharing caps.
 	 * Deriver should add a prefix for their texture type. eg "file::pipoland", "noise::4-4-2" etc....

@@ -93,6 +93,7 @@ CTextureFar::CTextureFar()
 	// reset
 	_ItULPatch= _PatchToPosMap.end();
 	_AtlasClearedForRebuild= false;
+	_FullRebuildRequested= false;
 }
 
 // ***************************************************************************
@@ -446,8 +447,13 @@ void CTextureFar::doGenerate (bool async)
 		CBitmap::resize (NL_FAR_TEXTURE_EDGE_SIZE, NL_FAR_TEXTURE_EDGE_SIZE, RGBA, false);
 		reallocated = true;
 	}
+	// Only a driver uploading the whole bitmap asks for the full rebuild; a
+	// releasable-bitmap driver (GL2/GL3/D3D) regenerating a partial relight
+	// after release() must rebuild only its invalid rectangles (old path).
+	const bool fullRebuild = reallocated && (_FullRebuildRequested || _ListInvalidRect.empty());
+	_FullRebuildRequested = false;
 
-	if (reallocated)
+	if (fullRebuild)
 	{
 		// Start from a defined colour. The atlas is packed with patch rects and
 		// rebuildPatch() only writes the tiles the far bank can feed, so any
@@ -497,13 +503,13 @@ void CTextureFar::doGenerate (bool async)
 				unwritten, atlasPixels, 100.f * unwritten / atlasPixels);
 		}
 
-		// Everything the bitmap holds was just rebuilt, so the driver has to
-		// upload all of it, not only the rectangles that happened to be
-		// invalidated since the last generate (the partial-upload path, which
-		// is the normal one for this texture, would leave the GPU image with
-		// the previous storage's content). touch() clears the rect list, which
-		// is what IDriver::isAllInvalidated() reports.
-		ITexture::touch();
+		// The bitmap now holds valid content for the whole atlas. Do not call
+		// touch() here: _ListInvalidRect is the caller's request for what to
+		// upload. Drivers whose bitmap was released (GL2/GL3/D3D) generate()
+		// on a partial update and then upload only those rectangles; clearing
+		// the list would make them upload nothing. A driver uploading the
+		// whole bitmap (Vulkan's fresh-image path) reads the rebuilt atlas as a
+		// whole anyway.
 	}
 	// Rectangle invalidate ?
 	else if (_ListInvalidRect.begin()!=_ListInvalidRect.end())
@@ -744,8 +750,13 @@ void CTextureFar::rebuildPatch (const CVector2s texturePos, const CPatchIdent &p
 					const CTileFarBank::CTileFar*	pTile=_Bank->getTile (tile);
 
 					// This pointer must not be null, else the farBank is not valid!
-					if (pTile == nullptr)
-						nlwarning ("FarBank is not valid!");
+					// Report it once per tile id: a truncated/mismatched far bank can
+					// hit this for every patch of every relight.
+					if (pTile == nullptr && !_WarnedTileMissing[tile & 0xFFFF])
+					{
+						_WarnedTileMissing[tile & 0xFFFF] = true;
+						nlwarning ("FarBank is not valid for tile %d: the loaded far bank does not match the zone tile bank; the tile is left black.", tile);
+					}
 
 					// If the tile exist
 					if (pTile)

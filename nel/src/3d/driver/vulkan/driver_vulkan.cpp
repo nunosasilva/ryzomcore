@@ -482,6 +482,7 @@ CDriverVulkan::CDriverVulkan()
 	_StagingRingMapped = NULL;
 	_StagingRingSize = 0;
 	_StagingRingOffset = 0;
+	_StagingRingOffsetSlot = 0;
 	_StagingRingFrameBase = 0;
 	_StagingRingHalf = 0;
 	_StagingRingIdleFrames = 0;
@@ -2456,12 +2457,18 @@ bool CDriverVulkan::beginFrame()
 	// previous frame and this one (a texture the engine set up outside a frame);
 	// those copies are replayed into this frame, so their bytes must survive.
 	_StagingRingFrameBase = _FrameIndex * _StagingRingHalf;
-	// `>` rather than `>=`: a full half (offset == end) still belongs to this
-	// slot; new allocations will then grow the ring or use a dedicated buffer
-	// instead of overwriting the bytes already staged there.
-	if (_StagingRingOffset < _StagingRingFrameBase ||
-		_StagingRingOffset > _StagingRingFrameBase + _StagingRingHalf)
+	// A full half (offset == end) still belongs to its slot; new allocations
+	// grow the ring or use a dedicated buffer instead of overwriting staged
+	// copies. The owner slot is tracked separately because slot 0 full and
+	// slot 1 at its base are both exactly `_StagingRingHalf`.
+	if (_StagingRingHalf &&
+		(_StagingRingOffsetSlot != _FrameIndex ||
+		 _StagingRingOffset < _StagingRingFrameBase ||
+		 _StagingRingOffset > _StagingRingFrameBase + _StagingRingHalf))
+	{
 		_StagingRingOffset = _StagingRingFrameBase;
+		_StagingRingOffsetSlot = _FrameIndex;
+	}
 	// The vertex ring restarts at this frame's half. NB: a vertex buffer the
 	// engine locks before the first draw of the frame (a stream fill, or a
 	// CpuReadWrite geomorph) allocates its slice before this runs, so that slice
@@ -2595,7 +2602,7 @@ bool CDriverVulkan::swapBuffers()
 	VkCommandBuffer cmd = _CommandBuffers[frame];
 	// Bytes of the staging ring used by this frame, for the peak report and
 	// for the idle shrink.
-	const uint32 stagedBytes = _StagingRingOffset > _StagingRingFrameBase
+	const uint32 stagedBytes = (_StagingRingOffsetSlot == _FrameIndex && _StagingRingOffset > _StagingRingFrameBase)
 		? _StagingRingOffset - _StagingRingFrameBase : 0;
 	if (_StatsEnabled && stagedBytes > _StatsStagingPeak)
 		_StatsStagingPeak = stagedBytes;
