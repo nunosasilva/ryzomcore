@@ -340,7 +340,15 @@ void CPeopleInterraction::release()
 	ChatInput.Tell.removeListeningPeopleList(&TeamList);
 	ChatInput.Team.removeListeningPeopleList(&TeamList);
 
-	FriendList.saveContactGroups();
+	// the friends whose names did not come from the server yet keep their groups in the file
+	bool friendNamesPending = false;
+	for (uint i = 0; i < WaitingContacts.size(); ++i)
+	{
+		if (WaitingContacts[i].List == 0)
+			friendNamesPending = true;
+	}
+	FriendList.saveContactGroups(friendNamesPending);
+	WaitingContacts.clear();
 	
 	CChatWindowManager &cwm = getChatWndMgr();
 
@@ -1346,7 +1354,13 @@ void CPeopleInterraction::addContactInList(uint32 contactId, const string &nameI
 	sint index = pl.getIndexFromName(name);
 	// try to create if not found
 	if (index == -1)
+	{
 		index = pl.addPeople(name);
+
+		// a friend whose name comes after the file of the contact groups was read
+		if (index != -1 && nList == 0)
+			pl.applySavedGroup(index);
+	}
 
 	if (index != -1)
 	{

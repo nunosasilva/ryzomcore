@@ -56,7 +56,8 @@ CPeopleList::CPeopleList() : _ChatWindow(nullptr)
     ,
 			     _ContactType(CPeopleListDesc::Unknown),
 			     _CurrPeopleID(0),
-			     _Savable(false)
+			     _Savable(false),
+			     _ContactGroupsRead(false)
 
 {
 	// Construct
@@ -494,6 +495,7 @@ void CPeopleList::removePeople(uint index)
 	CInterfaceGroup *pRoot = dynamic_cast<CInterfaceGroup*>(CWidgetManager::getInstance()->getElementFromId("ui:interface"));
 
 	pRoot->delGroup (_Peoples[index].Container);
+	_SavedGroups.erase(toLowerAscii(_Peoples[index].getName()));
 	_Peoples.erase(_Peoples.begin() + index);
 
 	_BaseContainer->setTitle(_BaseContainer->getTitle());
@@ -591,7 +593,10 @@ void CPeopleList::readContactGroups()
 	_BaseContainer->attachContainer(gc);
 	
 	_GroupContainers.push_back(make_pair("", gc));
-	
+
+	_SavedGroups.clear();
+	_ContactGroupsRead = true;
+
 	const std::string filename = CInterfaceManager::getInstance()->getSaveFileName("contactgroups", "xml");
 	try
 	{
@@ -610,8 +615,13 @@ void CPeopleList::readContactGroups()
 			uint nb = 0;
 			while (node)
 			{
-				std::string propName = (char*) xmlGetProp(node, (xmlChar*)"name");
-				std::string propGroup = (char*) xmlGetProp(node, (xmlChar*)"group");
+				std::string propName = CIXml::getStringProperty(node, "name", "");
+				std::string propGroup = CIXml::getStringProperty(node, "group", "");
+				// The name of a contact that is not in the string cache comes from the server after this: its
+				// group is kept for then (applySavedGroup). Without it the contact stayed without group, and
+				// the file was written without its group when the client was closed.
+				if (!propName.empty() && !propGroup.empty())
+					_SavedGroups[toLowerAscii(propName)] = make_pair(propName, propGroup);
 				if (true)
 				{
 				    sint index = getIndexFromName(propName);
@@ -666,8 +676,24 @@ void CPeopleList::readContactGroups()
 }
 
 //==================================================================
-void CPeopleList::saveContactGroups()
+void CPeopleList::applySavedGroup(uint index)
 {
+	if (index >= _Peoples.size())
+		return;
+
+	std::map<std::string, std::pair<std::string, std::string> >::const_iterator it = _SavedGroups.find(toLowerAscii(_Peoples[index].getName()));
+	if (it != _SavedGroups.end() && _Peoples[index].Group != it->second.second)
+		changeGroup(index, it->second.second);
+}
+
+//==================================================================
+void CPeopleList::saveContactGroups(bool namesPending)
+{
+	// The file was not read: the contact list did not come from the server, and the list here is empty. Written
+	// now, the file would lose every group.
+	if (!_ContactGroupsRead)
+		return;
+
         const std::string filename = CInterfaceManager::getInstance()->getSaveFileName("contactgroups", "xml");
 	try
 	{
@@ -687,6 +713,21 @@ void CPeopleList::saveContactGroups()
 				
 				xmlSetProp(newNode, (const xmlChar*)"name", (const xmlChar*)_Peoples[k].getName().c_str());
 				xmlSetProp(newNode, (const xmlChar*)"group", (const xmlChar*)_Peoples[k].Group.c_str());
+			}
+
+			// the contacts whose names did not come yet keep the group the file had for them
+			if (namesPending)
+			{
+				for (std::map<std::string, std::pair<std::string, std::string> >::const_iterator it = _SavedGroups.begin(); it != _SavedGroups.end(); ++it)
+				{
+					if (getIndexFromName(it->second.first) != -1)
+						continue;
+
+					xmlNodePtr newNode = xmlNewChild(node, NULL, (const xmlChar*)"contact", NULL);
+
+					xmlSetProp(newNode, (const xmlChar*)"name", (const xmlChar*)it->second.first.c_str());
+					xmlSetProp(newNode, (const xmlChar*)"group", (const xmlChar*)it->second.second.c_str());
+				}
 			}
 			stream.flush();
 			fd.close();
@@ -871,6 +912,8 @@ void CPeopleList::removeAllPeoples()
 	}
 	NLMISC::contReset(_Peoples);
 	NLMISC::contReset(_GroupContainers);
+	_SavedGroups.clear();
+	_ContactGroupsRead = false;
 }
 
 //==================================================================
