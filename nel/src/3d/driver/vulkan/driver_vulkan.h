@@ -43,7 +43,6 @@
 #include <cstring>
 #include <cstdlib>
 #include <set>
-#include <unordered_map>
 #include <vector>
 
 namespace NLVULKAN {
@@ -556,6 +555,68 @@ struct CPipelineKey
 
 	bool operator==(const CPipelineKey &o) const { return memcmp(this, &o, sizeof(*this)) == 0; }
 	bool operator<(const CPipelineKey &o) const { return memcmp(this, &o, sizeof(*this)) < 0; }
+};
+
+/// Derived draw state of one material, kept per material pointer. A 64-bit
+/// fingerprint of the raw material fields (plus the pointer itself) guards
+/// the hit, so an unchanged material skips re-reading and re-converting every
+/// field on each draw.
+struct SMaterialStateCache
+{
+	const CMaterial			*Material;
+	/// Fingerprint of the raw material fields the derived state comes from.
+	/// Besides detecting a missed touched flag, this guards against a new
+	/// material constructed at an address that a destroyed one used.
+	uint64					Signature;
+	uint8					BlendEnabled;
+	uint8					SrcBlend;
+	uint8					DstBlend;
+	uint8					DepthWrite;
+	uint8					TwoSided;
+	uint8					Lighting;
+	uint8					LightedVertexColor;
+	uint8					AlphaTest;
+	uint32					DepthFunc;
+	float					AlphaRef;
+	float					ZBias;
+	CMaterial::TShader		Shader;
+	CRGBA					Color;
+	uint32					TexEnv[4];
+};
+
+/// Key of a cached mega descriptor set: the sampler views/samplers bound for
+/// the eight stages, plus the buffers/ranges of the user program bindings
+/// (4-6). All uniform buffers use dynamic offsets, so their per-draw offsets
+/// are not part of the key.
+struct SMegaDescCacheKey
+{
+	const void *Views[NL_VK_MEGA_SAMPLER_COUNT];
+	const void *Samplers[NL_VK_MEGA_SAMPLER_COUNT];
+	/// User vertex/pixel/skeleton block buffers and ranges (bindings 4-6).
+	/// The offsets are dynamic; the buffer (the uniform ring or the dummy
+	/// user buffer) and the range are part of the descriptor itself.
+	const void *UBBuffers[3];
+	uint32 UBRanges[3];
+	bool operator==(const SMegaDescCacheKey &o) const
+	{
+		for (uint i = 0; i < NL_VK_MEGA_SAMPLER_COUNT; ++i)
+			if (Views[i] != o.Views[i] || Samplers[i] != o.Samplers[i])
+				return false;
+		for (uint i = 0; i < 3; ++i)
+			if (UBBuffers[i] != o.UBBuffers[i] || UBRanges[i] != o.UBRanges[i])
+				return false;
+		return true;
+	}
+};
+/// Open-addressed cache slot. Generation invalidates all entries without
+/// clearing the key memory; an entry from an older generation is empty.
+struct SMegaDescCacheEntry
+{
+	SMegaDescCacheKey Key;
+	VkDescriptorSet Set;
+	uint64 Hash;
+	uint32 Generation;
+	uint32 _pad;
 };
 
 /// A compiled pipeline for a given key.
@@ -1113,7 +1174,18 @@ private:
 	/// Allocate one descriptor set for the current frame, adding a larger
 	/// descriptor pool to that frame slot when the current one is full.
 	VkDescriptorSet			allocDescriptorSet(VkDescriptorSetLayout layout);
+	VkDescriptorSet			allocDescriptorSetFromPool(VkDescriptorPool pool, VkDescriptorSetLayout layout);
 	bool					createDescriptorPool(uint32 frame, uint32 maxSets);
+	/// Long-lived descriptor pool for cached mega descriptor sets: the sets
+	/// only hold sampler views and the ring/user buffer handles (the per-draw
+	/// offsets are dynamic), so they survive across frames until the uniform
+	/// ring grows or a referenced image view is destroyed.
+	bool					createMegaDescriptorCachePool(uint32 maxSets);
+	void					invalidateMegaDescriptorCache();
+	/// Drop cached mega descriptor sets that sample `view`, before the view
+	/// is destroyed: a later texture may reuse the handle, and the old set
+	/// still holds the destroyed view.
+	void					purgeMegaDescCacheView(VkImageView view);
 	bool					createSwapchain();
 	void					destroySwapchain();
 	bool					createDepthResources();
@@ -1545,6 +1617,21 @@ private:
 	VkDeviceMemory				_MegaUserBufferMemory;
 	CCameraUBOData				_MegaCameraData;
 	bool						_MegaCameraDirty;
+	/// Per-frame cached camera UBO block offsets in the uniform ring (plain and
+	/// fog-black override). Camera data is scene state, not per-draw state.
+	uint32						_MegaCameraBlockOffset;
+	uint32						_MegaCameraBlockFogBlackOffset;
+	bool						_MegaCameraBlockValid;
+	bool						_MegaCameraBlockFogBlackValid;
+	/// Persistent mega descriptor set cache keyed by sampler views/samplers and
+	/// the bindings 4-6 buffers/ranges. All UBO bindings use dynamic offsets,
+	/// so draws sharing the same textures reuse one set across frames instead
+	/// of calling vkAllocateDescriptorSets/vkUpdateDescriptorSets per draw.
+	std::vector<SMegaDescCacheEntry> _MegaDescSetCache;
+	uint32					_MegaDescCacheGeneration;
+	VkDescriptorPool			_MegaDescCachePool;
+	uint32					_MegaDescCachePoolSets;
+	std::vector<std::pair<uint64, VkDescriptorPool> > _PendingDescriptorPoolDestroy;
 
 	// --- User vertex programs (driver_vulkan_vp.cpp) ---
 	// The active program replaces the mega vertex stage for every draw made
@@ -1833,7 +1920,26 @@ private:
 	bool					_IndexRingDropReported;
 
 	// --- Cached draw state ---
+	/// Last viewport sent to the current command buffer, so material changes
+	/// with the same zBias do not re-emit vkCmdSetViewport.
+	VkViewport				_LastViewport;
+	bool						_LastViewportValid;
+	/// Last pipeline key -> pipeline hit (most consecutive draws share it).
+	bool						_LastPipelineLookupValid;
+	CPipelineKey				_LastPipelineLookupKey;
+	VkPipeline					_LastPipelineLookupPipeline;
+	/// Small direct-mapped pipeline lookup cache in front of _PipelineCache.
+	struct SPipelineLookupEntry
+	{
+		CPipelineKey Key;
+		VkPipeline Pipeline;
+		bool Valid;
+	};
+	static const uint			PipelineLookupCacheSize = 256;
+	SPipelineLookupEntry		_PipelineLookupCache[PipelineLookupCacheSize];
 	CMatrix					_GLProjMat;
+	/// _GLProjMat * _ChangeBasis, refreshed when the projection changes.
+	CMatrix					_ProjChangeBasis;
 	CMatrix					_ChangeBasis;
 	CMatrix					_ModelViewMatrix;
 	CVertexBuffer			*_CurrentVB;
@@ -1875,6 +1981,7 @@ private:
 	CMaterial::TShader		_MaterialShader;
 	bool					_TexturesDirty;
 	uint32					_ClearColorMask;
+	SMaterialStateCache		_MaterialStateCache[4096];
 
 
 public:

@@ -139,13 +139,19 @@ VkViewport CDriverVulkan::computeViewport(VkExtent2D extent) const
 void CDriverVulkan::applyDepthRange(VkCommandBuffer cmd)
 {
 	VkViewport vkViewport = computeViewport(currentTargetExtent());
+	if (_LastViewportValid && memcmp(&_LastViewport, &vkViewport, sizeof(vkViewport)) == 0)
+		return;
 	vkCmdSetViewport(cmd, 0, 1, &vkViewport);
+	_LastViewport = vkViewport;
+	_LastViewportValid = true;
 }
 
 void CDriverVulkan::applyViewportScissor(VkCommandBuffer cmd, VkExtent2D extent)
 {
 	VkViewport vkViewport = computeViewport(extent);
 	vkCmdSetViewport(cmd, 0, 1, &vkViewport);
+	_LastViewport = vkViewport;
+	_LastViewportValid = true;
 
 	VkRect2D scissor;
 	scissor.offset.x = (sint32)(_Scissor.X * extent.width);

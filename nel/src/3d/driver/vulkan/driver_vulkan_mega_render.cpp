@@ -181,7 +181,7 @@ bool CDriverVulkan::initMega()
 	for (uint i = 0; i < 4; ++i)
 	{
 		bindings[count].binding = i;
-		bindings[count].descriptorType = VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER;
+		bindings[count].descriptorType = VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER_DYNAMIC;
 		bindings[count].descriptorCount = 1;
 		bindings[count].stageFlags = VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT;
 		++count;
@@ -189,7 +189,7 @@ bool CDriverVulkan::initMega()
 	for (uint i = NL_VK_MEGA_BINDING_USER_VERTEX_PROGRAM; i <= NL_VK_MEGA_BINDING_USER_SKELETON; ++i)
 	{
 		bindings[count].binding = i;
-		bindings[count].descriptorType = VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER;
+		bindings[count].descriptorType = VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER_DYNAMIC;
 		bindings[count].descriptorCount = 1;
 		bindings[count].stageFlags = VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT;
 		++count;
@@ -465,6 +465,8 @@ const CCameraUBOData &CDriverVulkan::stageMegaCameraUBO()
 {
 	if (!_MegaCameraDirty)
 		return _MegaCameraData;
+	_MegaCameraBlockValid = false;
+	_MegaCameraBlockFogBlackValid = false;
 
 	CCameraUBOData &data = _MegaCameraData;
 	memset(&data, 0, sizeof(data));
@@ -545,7 +547,7 @@ void CDriverVulkan::stageMegaObjectUBO(CVertexBuffer &vb, CObjectUBOData &data)
 		&& !isLightMapDraw()) ? 1 : 0;
 
 	// Matrices
-	CMatrix mvp = _GLProjMat * _ChangeBasis * _ModelViewMatrix;
+	CMatrix mvp = _ProjChangeBasis * _ModelViewMatrix;
 	memcpy(data.modelViewProjection, mvp.get(), 16 * sizeof(float));
 	memcpy(data.modelView, _ModelViewMatrix.get(), 16 * sizeof(float));
 
@@ -731,7 +733,22 @@ void CDriverVulkan::stageMegaObjectUBO(CVertexBuffer &vb, CObjectUBOData &data)
 
 void CDriverVulkan::stageMegaMaterialUBO(CMaterial &mat, CMaterialUBOData &data)
 {
-	memset(&data, 0, sizeof(data));
+	// Base template: all zero, identity texture matrices and the default
+	// TexEnv in constant[0..3]. Most material draws only override a few fields.
+	static const CMaterialUBOData base = []()
+	{
+		CMaterialUBOData d;
+		memset(&d, 0, sizeof(d));
+		CMaterial::CTexEnv def;
+		for (uint stage = 0; stage < IDRV_MAT_MAXTEXTURES; ++stage)
+		{
+			d.nlTexEnvMode[stage] = def.EnvPacked;
+			convColor(def.ConstantColor, d.constant[stage]);
+			memcpy(d.texMatrix[stage], CMatrix::Identity.get(), 16 * sizeof(float));
+		}
+		return d;
+	}();
+	memcpy(&data, &base, sizeof(data));
 
 	const CMaterial::TShader shader = getSupportedShader(mat.getShader());
 	convColor(mat.getColor(), data.materialColor);
@@ -744,9 +761,6 @@ void CDriverVulkan::stageMegaMaterialUBO(CMaterial &mat, CMaterialUBOData &data)
 	data.nlLightMapScale = 1.f;
 
 	uint32 textureActive = 0;
-	// LightMap passes can bind their lightmaps on the stages above the
-	// material's four (up to one per mega sampler), so every sampler stage
-	// has to be reported here.
 	for (uint stage = 0; stage < NL_VK_MEGA_SAMPLER_COUNT; ++stage)
 	{
 		if (_StageTextures[stage])
@@ -755,37 +769,23 @@ void CDriverVulkan::stageMegaMaterialUBO(CMaterial &mat, CMaterialUBOData &data)
 	data.nlTextureActive = (sint32)textureActive;
 
 	// getTexEnvMode() asserts that the material is a Normal/UserColor shader;
-	// Specular, LightMap and Water materials get the default TexEnv and
-	// identity texture matrices, matching the upstream GL3 material setup.
+	// Specular, LightMap and Water materials keep the template's default TexEnv
+	// and identity texture matrices, matching the upstream GL3 material setup.
 	const bool texEnvShader = mat.getShader() == CMaterial::Normal || mat.getShader() == CMaterial::UserColor;
-	CMaterial::CTexEnv defaultTexEnv;
-	defaultTexEnv.setDefault();
-	for (uint stage = 0; stage < IDRV_MAT_MAXTEXTURES; ++stage)
+	if (texEnvShader)
 	{
-		if (texEnvShader)
+		for (uint stage = 0; stage < IDRV_MAT_MAXTEXTURES; ++stage)
 		{
 			data.nlTexEnvMode[stage] = mat.getTexEnvMode(stage);
 			convColor(mat._TexEnvs[stage].ConstantColor, data.constant[stage]);
 		}
-		else
+		// constant[4-7] hold the EMBM matrices; this driver does not stage EMBM.
+		const uint texMatMask = (mat.getFlags() & IDRV_MAT_USER_TEX_MAT_ALL) >> IDRV_MAT_USER_TEX_FIRST_BIT;
+		for (uint stage = 0; stage < IDRV_MAT_MAXTEXTURES; ++stage)
 		{
-			data.nlTexEnvMode[stage] = defaultTexEnv.EnvPacked;
-			convColor(defaultTexEnv.ConstantColor, data.constant[stage]);
+			if (texMatMask & (1 << stage))
+				memcpy(data.texMatrix[stage], mat.getUserTexMat(stage).get(), 16 * sizeof(float));
 		}
-	}
-
-	// constant[4-7] hold the EMBM matrices; this driver does not stage EMBM.
-	for (uint stage = IDRV_MAT_MAXTEXTURES; stage < IDRV_PROGRAM_MAXSAMPLERS; ++stage)
-		memset(data.constant[stage], 0, 4 * sizeof(float));
-
-	// Texture matrices (identity unless the material uses a user matrix)
-	const uint texMatMask = texEnvShader ? ((mat.getFlags() & IDRV_MAT_USER_TEX_MAT_ALL) >> IDRV_MAT_USER_TEX_FIRST_BIT) : 0;
-	for (uint stage = 0; stage < IDRV_MAT_MAXTEXTURES; ++stage)
-	{
-		if (texMatMask & (1 << stage))
-			memcpy(data.texMatrix[stage], mat.getUserTexMat(stage).get(), 16 * sizeof(float));
-		else
-			memcpy(data.texMatrix[stage], CMatrix::Identity.get(), 16 * sizeof(float));
 	}
 
 	if (_MegaPassOverrideActive)
@@ -820,7 +820,8 @@ uint32 CDriverVulkan::allocUniformBlock(const void *data, uint32 size)
 			return 0xFFFFFFFF;
 		offset = (_UniformRingOffset + align - 1) & ~(align - 1);
 	}
-	memcpy((uint8 *)_UniformRingMapped + offset, data, size);
+	if (data)
+		memcpy((uint8 *)_UniformRingMapped + offset, data, size);
 	_UniformRingOffset = offset + size;
 	return offset;
 }
@@ -904,9 +905,14 @@ bool CDriverVulkan::growUniformRing(uint32 required)
 	// Cached user-block offsets referred to the old buffer.
 	memset(_UserUBStageCache, 0, sizeof(_UserUBStageCache));
 	memset(_UserUBStageSize, 0, sizeof(_UserUBStageSize));
-	// The frame's light table block lives in the old buffer too.
+	// The frame's light table/camera blocks lived in the old buffer too.
 	_MegaLightTableValid = false;
 	_MegaLightMapDynTableValid = false;
+	_MegaCameraBlockValid = false;
+	_MegaCameraBlockFogBlackValid = false;
+	// Cached mega descriptor sets reference the old ring buffer; they must not
+	// be reused with offsets into the new ring.
+	invalidateMegaDescriptorCache();
 	nlinfo("Vulkan: uniform ring grown to %u bytes", newSize);
 	return true;
 }
@@ -914,6 +920,48 @@ bool CDriverVulkan::growUniformRing(uint32 required)
 // ---------------------------------------------------------------------------
 // Per-draw descriptor set
 // ---------------------------------------------------------------------------
+
+
+void CDriverVulkan::invalidateMegaDescriptorCache()
+{
+	++_MegaDescCacheGeneration;
+	if (_MegaDescCacheGeneration == 0)
+	{
+		_MegaDescCacheGeneration = 1;
+		for (size_t i = 0; i < _MegaDescSetCache.size(); ++i)
+		{
+			_MegaDescSetCache[i].Generation = 0;
+			_MegaDescSetCache[i].Set = VK_NULL_HANDLE;
+		}
+	}
+	if (_MegaDescCachePool != VK_NULL_HANDLE)
+	{
+		_PendingDescriptorPoolDestroy.push_back(std::make_pair(_SwapBufferCounter, _MegaDescCachePool));
+		_MegaDescCachePool = VK_NULL_HANDLE;
+		_MegaDescCachePoolSets = 0;
+	}
+}
+
+void CDriverVulkan::purgeMegaDescCacheView(VkImageView view)
+{
+	if (view == VK_NULL_HANDLE || _MegaDescSetCache.empty())
+		return;
+	for (size_t idx = 0; idx < _MegaDescSetCache.size(); ++idx)
+	{
+		SMegaDescCacheEntry &e = _MegaDescSetCache[idx];
+		if (e.Generation != _MegaDescCacheGeneration || e.Set == VK_NULL_HANDLE)
+			continue;
+		for (uint i = 0; i < NL_VK_MEGA_SAMPLER_COUNT; ++i)
+		{
+			if ((VkImageView)e.Key.Views[i] == view)
+			{
+				e.Generation = 0;
+				e.Set = VK_NULL_HANDLE;
+				break;
+			}
+		}
+	}
+}
 
 bool CDriverVulkan::bindMegaDescriptors(VkCommandBuffer cmd, CVertexBuffer &vb)
 {
@@ -965,17 +1013,23 @@ bool CDriverVulkan::bindMegaDescriptors(VkCommandBuffer cmd, CVertexBuffer &vb)
 			return false;
 		_MegaLightTableValid = true;
 	}
-	CCameraUBOData cameraData = stageMegaCameraUBO();
-	if (_MegaPassFogBlack || _FogColorOverrideBlack)
+	const bool fogBlack = _MegaPassFogBlack || _FogColorOverrideBlack;
+	uint32 &cameraOffset = fogBlack ? _MegaCameraBlockFogBlackOffset : _MegaCameraBlockOffset;
+	bool &cameraValid = fogBlack ? _MegaCameraBlockFogBlackValid : _MegaCameraBlockValid;
+	if (!cameraValid)
 	{
-		// Additive passes must not add fog again: LightMap passes > 0 and any
-		// additive-blended material get a black fog colour (GL3 behaviour).
-		cameraData.fogColor[0] = 0.f;
-		cameraData.fogColor[1] = 0.f;
-		cameraData.fogColor[2] = 0.f;
+		CCameraUBOData cameraData = stageMegaCameraUBO();
+		if (fogBlack)
+		{
+			// Additive passes must not add fog again: LightMap passes > 0 and any
+			// additive-blended materials get a black fog colour (GL3 behaviour).
+			cameraData.fogColor[0] = 0.f;
+			cameraData.fogColor[1] = 0.f;
+			cameraData.fogColor[2] = 0.f;
+		}
+		cameraOffset = allocUniformBlock(&cameraData, sizeof(cameraData));
+		cameraValid = true;
 	}
-
-	const uint32 cameraOffset = allocUniformBlock(&cameraData, sizeof(cameraData));
 	const uint32 lightTableOffset = lightMapDyn ? _MegaLightMapDynTableOffset : _MegaLightTableOffset;
 	const uint32 objectOffset = allocUniformBlock(&objectData, sizeof(objectData));
 	const uint32 materialOffset = allocUniformBlock(&materialData, sizeof(materialData));
@@ -1003,24 +1057,23 @@ bool CDriverVulkan::bindMegaDescriptors(VkCommandBuffer cmd, CVertexBuffer &vb)
 		return false;
 	}
 
-	// Bindings 0-3 point into `ring`, the buffer the offsets above were
-	// allocated in - not necessarily _UniformRing any more: the water and user
-	// program staging below may grow the ring, and the blocks already written
-	// stay in the old one (which is kept alive until the frame is retired).
+	// Bindings 0-6 are all dynamic-offset uniform buffers:
+	// 0 camera, 1 light table, 2 object, 3 material, 4 user vertex block,
+	// 5 user pixel block (or the water block), 6 skeleton. Offsets are passed
+	// at bind time, so a descriptor set depends only on its sampler views and
+	// on the buffers/ranges of bindings 4-6.
 	VkDescriptorBufferInfo bufferInfos[7];
-	memset(bufferInfos, 0, sizeof(bufferInfos));
-	bufferInfos[0].buffer = ring;
-	bufferInfos[0].offset = cameraOffset;
-	bufferInfos[0].range = sizeof(cameraData);
-	bufferInfos[1].buffer = ring;
-	bufferInfos[1].offset = lightTableOffset;
-	bufferInfos[1].range = lightTableBytes;
-	bufferInfos[2].buffer = ring;
-	bufferInfos[2].offset = objectOffset;
-	bufferInfos[2].range = sizeof(objectData);
-	bufferInfos[3].buffer = ring;
-	bufferInfos[3].offset = materialOffset;
-	bufferInfos[3].range = sizeof(materialData);
+	const VkDeviceSize dynRanges[4] = {
+		sizeof(CCameraUBOData), (VkDeviceSize)lightTableBytes,
+		sizeof(CObjectUBOData), sizeof(CMaterialUBOData)
+	};
+	uint32 dynOffsets[7] = { cameraOffset, lightTableOffset, objectOffset, materialOffset, 0, 0, 0 };
+	for (uint i = 0; i < 4; ++i)
+	{
+		bufferInfos[i].buffer = ring;
+		bufferInfos[i].offset = 0;
+		bufferInfos[i].range = dynRanges[i];
+	}
 	for (uint i = 4; i < 7; ++i)
 	{
 		bufferInfos[i].buffer = _MegaUserBuffer;
@@ -1052,20 +1105,36 @@ bool CDriverVulkan::bindMegaDescriptors(VkCommandBuffer cmd, CVertexBuffer &vb)
 		if (waterOffset == 0xFFFFFFFF)
 			return false;
 		bufferInfos[5].buffer = _UniformRing;
-		bufferInfos[5].offset = waterOffset;
+		bufferInfos[5].offset = 0;
 		bufferInfos[5].range = sizeof(waterData);
+		dynOffsets[5] = waterOffset;
 	}
 	// The user vertex program reads its own block at binding 4: the
 	// NlNelvpConstants registers for a converted nelvp program, or the UBO the
 	// engine bound for a GLSL program. glsl3vi insert programs also read the
 	// skeleton bones at binding 6 (bound once per skeleton before the draws).
+	// A user pixel program reads its own block at binding 5 (FXAA's NlFXAA).
 	if (_ActiveUserVP && !stageUserUB(UBBindingVertexProgram, bufferInfos[4]))
 		return false;
-	// A user pixel program reads its own block at binding 5 (FXAA's NlFXAA).
+	if (_ActiveUserVP)
+	{
+		dynOffsets[4] = (uint32)bufferInfos[4].offset;
+		bufferInfos[4].offset = 0;
+	}
 	if (_ActiveUserPP && !stageUserUB(UBBindingPixelProgram, bufferInfos[5]))
 		return false;
-	if (_ActiveUserVP && _ActiveUserVP->IsInsertProgram && !stageUserUB(UBBindingSkeleton, bufferInfos[6]))
-		return false;
+	if (_ActiveUserPP)
+	{
+		dynOffsets[5] = (uint32)bufferInfos[5].offset;
+		bufferInfos[5].offset = 0;
+	}
+	if (_ActiveUserVP && _ActiveUserVP->IsInsertProgram)
+	{
+		if (!stageUserUB(UBBindingSkeleton, bufferInfos[6]))
+			return false;
+		dynOffsets[6] = (uint32)bufferInfos[6].offset;
+		bufferInfos[6].offset = 0;
+	}
 	if (_ActiveUserVP && !_ActiveUserVP->FirstDrawLogged)
 	{
 		_ActiveUserVP->FirstDrawLogged = true;
@@ -1080,6 +1149,8 @@ bool CDriverVulkan::bindMegaDescriptors(VkCommandBuffer cmd, CVertexBuffer &vb)
 	const bool cubeStage1 = stage1Tex && stage1Tex->isTextureCube() &&
 		_StageTextures[1] && _StageTextures[1]->Cube;
 	VkDescriptorImageInfo imageInfos[NL_VK_MEGA_SAMPLER_COUNT];
+	SMegaDescCacheKey descKey;
+	uint64 descHash = 1469598103934665603ull;
 	for (uint stage = 0; stage < NL_VK_MEGA_SAMPLER_COUNT; ++stage)
 	{
 		CTextureVulkan *tex = _StageTextures[stage];
@@ -1089,41 +1160,109 @@ bool CDriverVulkan::bindMegaDescriptors(VkCommandBuffer cmd, CVertexBuffer &vb)
 			return false;
 		imageInfos[stage].imageView = tex ? tex->View : (cubeStage ? _WhiteCubeTexture.View : getWhiteTexture());
 		imageInfos[stage].sampler = tex ? tex->Sampler : (cubeStage ? _WhiteCubeTexture.Sampler : _WhiteTexture.Sampler);
+		descKey.Views[stage] = imageInfos[stage].imageView;
+		descKey.Samplers[stage] = imageInfos[stage].sampler;
+		descHash = (descHash ^ (uint64)(uintptr_t)descKey.Views[stage]) * 1099511628211ull;
+		descHash = (descHash ^ (uint64)(uintptr_t)descKey.Samplers[stage]) * 1099511628211ull;
 	}
-
-	VkDescriptorSet descriptorSet = allocDescriptorSet(_MegaDescriptorSetLayout);
+	for (uint i = 0; i < 3; ++i)
+	{
+		descKey.UBBuffers[i] = bufferInfos[4 + i].buffer;
+		descKey.UBRanges[i] = (uint32)bufferInfos[4 + i].range;
+		descHash = (descHash ^ (uint64)(uintptr_t)descKey.UBBuffers[i]) * 1099511628211ull;
+		descHash = (descHash ^ (uint64)descKey.UBRanges[i]) * 1099511628211ull;
+	}
+	// A draw whose staging grew the uniform ring has bindings 0-3 in the old
+	// ring and binding 5 in the new one. It is valid for this frame, but its
+	// descriptor set must not be cached under a sampler-only key.
+	const bool cacheable = (_UniformRing == ring);
+	VkDescriptorSet descriptorSet = VK_NULL_HANDLE;
+	size_t descInsertSlot = 0;
+	if (cacheable)
+	{
+		const size_t mask = _MegaDescSetCache.size() - 1;
+		size_t idx = (size_t)descHash & mask;
+		for (uint probe = 0; probe < 16; ++probe, idx = (idx + 1) & mask)
+		{
+			SMegaDescCacheEntry &e = _MegaDescSetCache[idx];
+			if (e.Generation != _MegaDescCacheGeneration || e.Set == VK_NULL_HANDLE)
+			{
+				descInsertSlot = idx;
+				break;
+			}
+			if (e.Hash == descHash && e.Key == descKey)
+			{
+				descriptorSet = e.Set;
+				break;
+			}
+			if (probe == 15)
+				descInsertSlot = (size_t)descHash & mask;
+		}
+	}
 	if (descriptorSet == VK_NULL_HANDLE)
-		return false;
-	if (_StatsEnabled)
-		++_StatsDescriptorSets;
-
-	VkWriteDescriptorSet writes[15];
-	memset(writes, 0, sizeof(writes));
-	uint writeCount = 0;
-	for (uint i = 0; i < 7; ++i)
 	{
-		writes[writeCount].sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET;
-		writes[writeCount].dstSet = descriptorSet;
-		writes[writeCount].dstBinding = i;
-		writes[writeCount].descriptorCount = 1;
-		writes[writeCount].descriptorType = VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER;
-		writes[writeCount].pBufferInfo = &bufferInfos[i];
-		++writeCount;
+		if (cacheable)
+		{
+			if (_MegaDescCachePool == VK_NULL_HANDLE)
+			{
+				if (!createMegaDescriptorCachePool(8192))
+					return false;
+			}
+			descriptorSet = allocDescriptorSetFromPool(_MegaDescCachePool, _MegaDescriptorSetLayout);
+			if (descriptorSet == VK_NULL_HANDLE)
+			{
+				// The persistent pool filled up: retire it and start a larger
+				// one with a fresh cache instead of dropping draws.
+				const uint32 nextSets = _MegaDescCachePoolSets ? std::min(_MegaDescCachePoolSets * 2, 65536u) : 8192u;
+				invalidateMegaDescriptorCache();
+				if (!createMegaDescriptorCachePool(nextSets))
+					return false;
+				descriptorSet = allocDescriptorSetFromPool(_MegaDescCachePool, _MegaDescriptorSetLayout);
+				descInsertSlot = (size_t)descHash & (_MegaDescSetCache.size() - 1);
+			}
+		}
+		else
+			descriptorSet = allocDescriptorSet(_MegaDescriptorSetLayout);
+		if (descriptorSet == VK_NULL_HANDLE)
+			return false;
+		if (_StatsEnabled)
+			++_StatsDescriptorSets;
+		VkWriteDescriptorSet writes[15];
+		memset(writes, 0, sizeof(writes));
+		uint writeCount = 0;
+		for (uint i = 0; i < 7; ++i)
+		{
+			writes[writeCount].sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET;
+			writes[writeCount].dstSet = descriptorSet;
+			writes[writeCount].dstBinding = i;
+			writes[writeCount].descriptorCount = 1;
+			writes[writeCount].descriptorType = VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER_DYNAMIC;
+			writes[writeCount].pBufferInfo = &bufferInfos[i];
+			++writeCount;
+		}
+		for (uint i = 0; i < NL_VK_MEGA_SAMPLER_COUNT; ++i)
+		{
+			writes[writeCount].sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET;
+			writes[writeCount].dstSet = descriptorSet;
+			writes[writeCount].dstBinding = NL_VK_MEGA_BINDING_SAMPLER_BASE + i;
+			writes[writeCount].descriptorCount = 1;
+			writes[writeCount].descriptorType = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER;
+			writes[writeCount].pImageInfo = &imageInfos[i];
+			++writeCount;
+		}
+		if (_StatsEnabled)
+			_StatsMegaDescWrites += writeCount;
+		vkUpdateDescriptorSets(_Device, writeCount, writes, 0, NULL);
+		if (cacheable)
+		{
+			SMegaDescCacheEntry &e = _MegaDescSetCache[descInsertSlot];
+			e.Key = descKey;
+			e.Set = descriptorSet;
+			e.Hash = descHash;
+			e.Generation = _MegaDescCacheGeneration;
+		}
 	}
-	for (uint i = 0; i < NL_VK_MEGA_SAMPLER_COUNT; ++i)
-	{
-		writes[writeCount].sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET;
-		writes[writeCount].dstSet = descriptorSet;
-		writes[writeCount].dstBinding = NL_VK_MEGA_BINDING_SAMPLER_BASE + i;
-		writes[writeCount].descriptorCount = 1;
-		writes[writeCount].descriptorType = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER;
-		writes[writeCount].pImageInfo = &imageInfos[i];
-		++writeCount;
-	}
-	if (_StatsEnabled)
-		_StatsMegaDescWrites += writeCount;
-	vkUpdateDescriptorSets(_Device, writeCount, writes, 0, NULL);
-	vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, _MegaPipelineLayout, 0, 1, &descriptorSet, 0, NULL);
+	vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, _MegaPipelineLayout, 0, 1, &descriptorSet, 7, dynOffsets);
 
 	// The mega pipelines declare VK_DYNAMIC_STATE_BLEND_CONSTANTS like the
 	// simple ones, so the state must be set on both paths.

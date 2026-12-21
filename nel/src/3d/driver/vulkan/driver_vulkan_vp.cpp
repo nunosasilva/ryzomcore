@@ -1890,7 +1890,7 @@ void CDriverVulkan::setUniformMatrix(TProgram program, uint index, TMatrix matri
 		break;
 	case IDriver::ModelViewProjection:
 	default:
-		mat = _GLProjMat * _ChangeBasis * _ModelViewMatrix;
+		mat = _ProjChangeBasis * _ModelViewMatrix;
 		break;
 	}
 

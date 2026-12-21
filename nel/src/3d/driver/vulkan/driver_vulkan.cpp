@@ -456,6 +456,19 @@ CDriverVulkan::CDriverVulkan()
 	_MegaVertexShader = VK_NULL_HANDLE;
 	_MegaUserBuffer = VK_NULL_HANDLE;
 	_MegaUserBufferMemory = VK_NULL_HANDLE;
+	_MegaCameraBlockOffset = 0xFFFFFFFFu;
+	_MegaCameraBlockFogBlackOffset = 0xFFFFFFFFu;
+	_MegaCameraBlockValid = false;
+	_MegaCameraBlockFogBlackValid = false;
+	_MegaDescSetCache.resize(4096);
+	_MegaDescCacheGeneration = 1;
+	_MegaDescCachePool = VK_NULL_HANDLE;
+	_MegaDescCachePoolSets = 0;
+	memset(_MaterialStateCache, 0, sizeof(_MaterialStateCache));
+	_LastViewportValid = false;
+	_LastPipelineLookupValid = false;
+	for (uint i = 0; i < PipelineLookupCacheSize; ++i)
+		_PipelineLookupCache[i].Valid = false;
 	_MegaCameraDirty = true;
 	memset(&_MegaCameraData, 0, sizeof(_MegaCameraData));
 	_MegaMultiPassActive = false;
@@ -498,6 +511,7 @@ CDriverVulkan::CDriverVulkan()
 		CVector K(0, 1, 0);
 		_ChangeBasis.identity();
 		_ChangeBasis.setRot(I, J, K, true);
+		_ProjChangeBasis = _GLProjMat * _ChangeBasis;
 	}
 }
 
@@ -651,29 +665,74 @@ bool CDriverVulkan::pickPhysicalDevice()
 /// more adds another, larger pool (see allocDescriptorSet()).
 static const uint32 NL_VK_DESCRIPTOR_POOL_SETS = 4096;
 /// Descriptors one set of either layout can use: the simple layout allocates
-/// 1 UBO and 4 samplers, the mega layout 7 UBOs and 8 samplers. Sizing the
-/// pool for the larger one lets both layouts share it.
+/// 1 static UBO and 4 samplers, the mega layout 7 dynamic UBOs (camera, light
+/// table, object, material and the three user program blocks) and 8 samplers.
+/// Sizing the pool for the larger one lets both layouts share it; the dynamic
+/// and static UBO types need separate pool sizes.
 static const uint32 NL_VK_DESCRIPTOR_SET_SAMPLERS = (uint32)NL_VK_MEGA_SAMPLER_COUNT;
-static const uint32 NL_VK_DESCRIPTOR_SET_UNIFORMS = 7;
+static const uint32 NL_VK_DESCRIPTOR_SET_UNIFORMS = 1;
+static const uint32 NL_VK_DESCRIPTOR_SET_DYNAMIC_UNIFORMS = 7;
 
 bool CDriverVulkan::createDescriptorPool(uint32 frame, uint32 maxSets)
 {
-	VkDescriptorPoolSize poolSize[2];
+	VkDescriptorPoolSize poolSize[3];
 	poolSize[0].type = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER;
 	poolSize[0].descriptorCount = NL_VK_DESCRIPTOR_SET_SAMPLERS * maxSets;
 	poolSize[1].type = VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER;
 	poolSize[1].descriptorCount = NL_VK_DESCRIPTOR_SET_UNIFORMS * maxSets;
+	poolSize[2].type = VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER_DYNAMIC;
+	poolSize[2].descriptorCount = NL_VK_DESCRIPTOR_SET_DYNAMIC_UNIFORMS * maxSets;
 	VkDescriptorPoolCreateInfo dpci;
 	memset(&dpci, 0, sizeof(dpci));
 	dpci.sType = VK_STRUCTURE_TYPE_DESCRIPTOR_POOL_CREATE_INFO;
 	dpci.maxSets = maxSets;
-	dpci.poolSizeCount = 2;
+	dpci.poolSizeCount = 3;
 	dpci.pPoolSizes = poolSize;
 	VkDescriptorPool pool = VK_NULL_HANDLE;
 	if (!checkVk(vkCreateDescriptorPool(_Device, &dpci, NULL, &pool), "vkCreateDescriptorPool"))
 		return false;
 	_DescriptorPools[frame].push_back(pool);
 	return true;
+}
+
+bool CDriverVulkan::createMegaDescriptorCachePool(uint32 maxSets)
+{
+	VkDescriptorPoolSize poolSize[3];
+	poolSize[0].type = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER;
+	poolSize[0].descriptorCount = NL_VK_DESCRIPTOR_SET_SAMPLERS * maxSets;
+	poolSize[1].type = VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER;
+	poolSize[1].descriptorCount = NL_VK_DESCRIPTOR_SET_UNIFORMS * maxSets;
+	poolSize[2].type = VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER_DYNAMIC;
+	poolSize[2].descriptorCount = NL_VK_DESCRIPTOR_SET_DYNAMIC_UNIFORMS * maxSets;
+	VkDescriptorPoolCreateInfo dpci;
+	memset(&dpci, 0, sizeof(dpci));
+	dpci.sType = VK_STRUCTURE_TYPE_DESCRIPTOR_POOL_CREATE_INFO;
+	dpci.maxSets = maxSets;
+	dpci.poolSizeCount = 3;
+	dpci.pPoolSizes = poolSize;
+	VkDescriptorPool pool = VK_NULL_HANDLE;
+	if (!checkVk(vkCreateDescriptorPool(_Device, &dpci, NULL, &pool), "vkCreateDescriptorPool"))
+		return false;
+	if (_MegaDescCachePool != VK_NULL_HANDLE)
+		_PendingDescriptorPoolDestroy.push_back(std::make_pair(_SwapBufferCounter, _MegaDescCachePool));
+	_MegaDescCachePool = pool;
+	_MegaDescCachePoolSets = maxSets;
+	return true;
+}
+
+VkDescriptorSet CDriverVulkan::allocDescriptorSetFromPool(VkDescriptorPool pool, VkDescriptorSetLayout layout)
+{
+	VkDescriptorSetAllocateInfo dsai;
+	memset(&dsai, 0, sizeof(dsai));
+	dsai.sType = VK_STRUCTURE_TYPE_DESCRIPTOR_SET_ALLOCATE_INFO;
+	dsai.descriptorPool = pool;
+	dsai.descriptorSetCount = 1;
+	dsai.pSetLayouts = &layout;
+	VkDescriptorSet set = VK_NULL_HANDLE;
+	VkResult result = vkAllocateDescriptorSets(_Device, &dsai, &set);
+	if (result != VK_SUCCESS)
+		return VK_NULL_HANDLE;
+	return set;
 }
 
 VkDescriptorSet CDriverVulkan::allocDescriptorSet(VkDescriptorSetLayout layout)
@@ -1675,6 +1734,15 @@ void CDriverVulkan::shutdownVulkan()
 		_PendingTextureDestroy.clear();
 		_PendingBufferDestroy.clear();
 		_PendingTextureCopies.clear();
+		for (size_t i = 0; i < _PendingDescriptorPoolDestroy.size(); ++i)
+			vkDestroyDescriptorPool(_Device, _PendingDescriptorPoolDestroy[i].second, NULL);
+		_PendingDescriptorPoolDestroy.clear();
+		if (_MegaDescCachePool != VK_NULL_HANDLE)
+		{
+			vkDestroyDescriptorPool(_Device, _MegaDescCachePool, NULL);
+			_MegaDescCachePool = VK_NULL_HANDLE;
+		}
+		_MegaDescSetCache.clear();
 	}
 
 	// Destroy the window system objects first: the swapchain must go before the
@@ -1727,6 +1795,12 @@ void CDriverVulkan::shutdownVulkan()
 		for (map<CPipelineKey, CPipelineVulkan>::iterator it = _PipelineCache.begin(); it != _PipelineCache.end(); ++it)
 			if (it->second.Pipeline) vkDestroyPipeline(_Device, it->second.Pipeline, NULL);
 		_PipelineCache.clear();
+		_LastPipelineLookupValid = false;
+		for (uint i = 0; i < PipelineLookupCacheSize; ++i)
+		{
+			_PipelineLookupCache[i].Valid = false;
+			_PipelineLookupCache[i].Pipeline = VK_NULL_HANDLE;
+		}
 		if (_TestPipeline) { vkDestroyPipeline(_Device, _TestPipeline, NULL); _TestPipeline = VK_NULL_HANDLE; }
 		// All pipelines are gone: the cache can be written and destroyed.
 		savePipelineCache();
@@ -2356,6 +2430,17 @@ bool CDriverVulkan::beginFrame()
 			_PendingBufferDestroy[i] = _PendingBufferDestroy.back();
 			_PendingBufferDestroy.pop_back();
 		}
+		for (size_t i = 0; i < _PendingDescriptorPoolDestroy.size(); )
+		{
+			if (_PendingDescriptorPoolDestroy[i].first + 3 > _SwapBufferCounter)
+			{
+				++i;
+				continue;
+			}
+			vkDestroyDescriptorPool(_Device, _PendingDescriptorPoolDestroy[i].second, NULL);
+			_PendingDescriptorPoolDestroy[i] = _PendingDescriptorPoolDestroy.back();
+			_PendingDescriptorPoolDestroy.pop_back();
+		}
 	}
 
 	// Acquire an image. A window resize often shows up here first: the surface
@@ -2440,6 +2525,9 @@ bool CDriverVulkan::beginFrame()
 
 	_FrameOpen = true;
 	_FrameClearedTargets.clear();
+	_MegaCameraBlockValid = false;
+	_MegaCameraBlockFogBlackValid = false;
+	_LastViewportValid = false;
 	// Dynamic state is per command buffer: it starts from the defaults.
 	forgetDrawState();
 	_MegaLightTableValid = false;

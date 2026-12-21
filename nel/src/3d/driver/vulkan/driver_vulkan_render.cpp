@@ -55,6 +55,7 @@ static uint64 nowNs()
 	return (uint64)std::chrono::duration_cast<std::chrono::nanoseconds>(
 		std::chrono::steady_clock::now().time_since_epoch()).count();
 }
+
 using namespace NL3D;
 
 namespace NLVULKAN {
@@ -651,11 +652,42 @@ static VkCompareOp toVkCompare(CMaterial::ZFunc func)
 	}
 }
 
+static uint32 pipelineKeyHash(const CPipelineKey &key)
+{
+	const uint32 *words = (const uint32 *)&key;
+	const uint count = (uint)(sizeof(key) / sizeof(uint32));
+	uint32 h = 2166136261u;
+	for (uint i = 0; i < count; ++i)
+		h = (h ^ words[i]) * 16777619u;
+	return h;
+}
+
 VkPipeline CDriverVulkan::getPipeline(const CPipelineKey &key)
 {
+	if (_LastPipelineLookupValid && key == _LastPipelineLookupKey)
+		return _LastPipelineLookupPipeline;
+	// Most frames repeat a small set of pipeline keys; a direct-mapped cache
+	// keeps them off the std::map lookup.
+	const uint32 keyHash = pipelineKeyHash(key);
+	SPipelineLookupEntry &lookup = _PipelineLookupCache[keyHash & (PipelineLookupCacheSize - 1)];
+	if (lookup.Valid && lookup.Key == key)
+	{
+		_LastPipelineLookupValid = true;
+		_LastPipelineLookupKey = key;
+		_LastPipelineLookupPipeline = lookup.Pipeline;
+		return lookup.Pipeline;
+	}
 	map<CPipelineKey, CPipelineVulkan>::iterator it = _PipelineCache.find(key);
 	if (it != _PipelineCache.end())
+	{
+		_LastPipelineLookupValid = true;
+		_LastPipelineLookupKey = key;
+		_LastPipelineLookupPipeline = it->second.Pipeline;
+		lookup.Key = key;
+		lookup.Pipeline = it->second.Pipeline;
+		lookup.Valid = true;
 		return it->second.Pipeline;
+	}
 
 	// The simple vertex shader source depends on exactly these vertex flags:
 	// PrimaryColorFlag picks the colour source of the unlit path, NormalFlag
@@ -968,6 +1000,12 @@ VkPipeline CDriverVulkan::getPipeline(const CPipelineKey &key)
 	CPipelineVulkan entry;
 	entry.Pipeline = pipeline;
 	_PipelineCache[k] = entry;
+	_LastPipelineLookupValid = true;
+	_LastPipelineLookupKey = k;
+	_LastPipelineLookupPipeline = pipeline;
+	lookup.Key = k;
+	lookup.Pipeline = pipeline;
+	lookup.Valid = true;
 	return pipeline;
 }
 
@@ -1918,40 +1956,107 @@ VkBuffer CDriverVulkan::getIndexUploadBuffer(const void *data, uint32 size, uint
 // Materials and draw state
 // ---------------------------------------------------------------------------
 
+/// Fingerprint of every raw CMaterial field updateMaterialState derives its
+/// cached draw state from. Unlike the touched bits alone this also catches a
+/// fresh material constructed at an address a destroyed one used (the
+/// constructor initializes its fields directly with _Touched == 0).
+static uint64 materialStateSignature(const CMaterial &mat)
+{
+	uint64 h = 1469598103934665603ull;
+	const uint32 flags = mat.getFlags();
+	h = (h ^ flags) * 1099511628211ull;
+	h = (h ^ (uint32)mat.getSrcBlend()) * 1099511628211ull;
+	h = (h ^ (uint32)mat.getDstBlend()) * 1099511628211ull;
+	h = (h ^ (uint32)mat.getZFunc()) * 1099511628211ull;
+	h = (h ^ (uint32)mat.getShader()) * 1099511628211ull;
+	h = (h ^ mat.getColor().getPacked()) * 1099511628211ull;
+	const float zbias = mat.getZBias();
+	const float alphaRef = mat.getAlphaTestThreshold();
+	uint32 bits;
+	memcpy(&bits, &zbias, sizeof(bits));
+	h = (h ^ bits) * 1099511628211ull;
+	memcpy(&bits, &alphaRef, sizeof(bits));
+	h = (h ^ bits) * 1099511628211ull;
+	for (uint stage = 0; stage < 4; ++stage)
+		h = (h ^ mat._TexEnvs[stage].EnvPacked) * 1099511628211ull;
+	return h;
+}
+
 void CDriverVulkan::updateMaterialState(CMaterial &mat)
 {
-	_BlendEnabled = (mat.getFlags() & IDRV_MAT_BLEND) != 0;
-	_SrcBlend = toVkBlend(mat.getSrcBlend());
-	_DstBlend = toVkBlend(mat.getDstBlend());
+	const uint64 signature = materialStateSignature(mat);
+	const uint32 matHash = (uint32)((uintptr_t)&mat >> 4) * 2654435761u;
+	SMaterialStateCache &entry = _MaterialStateCache[matHash >> (32 - 12)];
+	const bool cacheHit = entry.Material == &mat && entry.Signature == signature;
+	if (cacheHit)
+	{
+		_BlendEnabled = entry.BlendEnabled != 0;
+		_SrcBlend = entry.SrcBlend;
+		_DstBlend = entry.DstBlend;
+		_DepthWriteEnabled = entry.DepthWrite != 0;
+		_DepthTestEnabled = true;
+		_DepthFunc = entry.DepthFunc;
+		_MaterialTwoSided = entry.TwoSided != 0;
+		_MaterialLighting = entry.Lighting != 0;
+		_MaterialLightedVertexColor = entry.LightedVertexColor != 0;
+		_MaterialAlphaTest = entry.AlphaTest != 0;
+		_MaterialAlphaRef = entry.AlphaRef;
+		_MaterialZBias = entry.ZBias * _OODeltaZ;
+		_MaterialShader = entry.Shader;
+		_MaterialColor = entry.Color;
+		memcpy(_TexEnv, entry.TexEnv, sizeof(_TexEnv));
+	}
+	else
+	{
+		_BlendEnabled = (mat.getFlags() & IDRV_MAT_BLEND) != 0;
+		_SrcBlend = toVkBlend(mat.getSrcBlend());
+		_DstBlend = toVkBlend(mat.getDstBlend());
+		_DepthWriteEnabled = (mat.getFlags() & IDRV_MAT_ZWRITE) != 0;
+		_DepthTestEnabled = true;
+		_DepthFunc = toVkCompare(mat.getZFunc());
+		_MaterialTwoSided = (mat.getFlags() & IDRV_MAT_DOUBLE_SIDED) != 0;
+		_MaterialLighting = (mat.getFlags() & IDRV_MAT_LIGHTING) != 0;
+		_MaterialLightedVertexColor = (mat.getFlags() & IDRV_MAT_LIGHTED_VERTEX_COLOR) != 0;
+		_MaterialAlphaTest = (mat.getFlags() & IDRV_MAT_ALPHA_TEST) != 0;
+		_MaterialAlphaRef = mat.getAlphaTestThreshold();
+		// Same conversion as the GL3 driver: getZBias() is in NDC units, the
+		// viewport depth range is what actually moves the geometry.
+		_MaterialZBias = mat.getZBias() * _OODeltaZ;
+		_MaterialShader = mat.getShader();
+		_MaterialColor = mat.getColor();
+		// Lightmapped and specular materials ignore the material colour: the
+		// result comes from the textures (and the lightmaps for LightMap).
+		if (_MaterialShader == CMaterial::LightMap || _MaterialShader == CMaterial::Specular)
+			_MaterialColor = CRGBA(255, 255, 255, _MaterialColor.A);
+		// getTexEnvMode() is only valid for Normal and UserColor shaders; the
+		// other material classes use the default TexEnv, as upstream GL3 does.
+		const bool texEnvShader = _MaterialShader == CMaterial::Normal || _MaterialShader == CMaterial::UserColor;
+		static const CMaterial::CTexEnv defaultTexEnv;
+		for (uint stage = 0; stage < 4; ++stage)
+			_TexEnv[stage] = texEnvShader ? mat.getTexEnvMode(stage) : defaultTexEnv.EnvPacked;
+
+		entry.Material = &mat;
+		entry.Signature = signature;
+		entry.BlendEnabled = _BlendEnabled ? 1 : 0;
+		entry.SrcBlend = (uint8)_SrcBlend;
+		entry.DstBlend = (uint8)_DstBlend;
+		entry.DepthWrite = _DepthWriteEnabled ? 1 : 0;
+		entry.DepthFunc = _DepthFunc;
+		entry.TwoSided = _MaterialTwoSided ? 1 : 0;
+		entry.Lighting = _MaterialLighting ? 1 : 0;
+		entry.LightedVertexColor = _MaterialLightedVertexColor ? 1 : 0;
+		entry.AlphaTest = _MaterialAlphaTest ? 1 : 0;
+		entry.AlphaRef = _MaterialAlphaRef;
+		entry.ZBias = mat.getZBias();
+		entry.Shader = _MaterialShader;
+		entry.Color = _MaterialColor;
+		memcpy(entry.TexEnv, _TexEnv, sizeof(entry.TexEnv));
+	}
 	// Additive blended passes must not add the fog colour on top of the scene:
 	// with a fully fogged fragment they would otherwise add fogColor and wash
 	// out (or tint) everything behind them. GL3 overrides the fog colour with
 	// black for these draws.
 	_FogColorOverrideBlack = _BlendEnabled && _DstBlend == VK_BLEND_FACTOR_ONE && _FogEnabled;
-	_DepthWriteEnabled = (mat.getFlags() & IDRV_MAT_ZWRITE) != 0;
-	_DepthTestEnabled = true;
-	_DepthFunc = toVkCompare(mat.getZFunc());
-	_MaterialTwoSided = (mat.getFlags() & IDRV_MAT_DOUBLE_SIDED) != 0;
-	_MaterialLighting = (mat.getFlags() & IDRV_MAT_LIGHTING) != 0;
-	_MaterialLightedVertexColor = (mat.getFlags() & IDRV_MAT_LIGHTED_VERTEX_COLOR) != 0;
-	_MaterialAlphaTest = (mat.getFlags() & IDRV_MAT_ALPHA_TEST) != 0;
-	_MaterialAlphaRef = mat.getAlphaTestThreshold();
-	// Same conversion as the GL3 driver: getZBias() is in NDC units, the
-	// viewport depth range is what actually moves the geometry.
-	_MaterialZBias = mat.getZBias() * _OODeltaZ;
-	_MaterialShader = mat.getShader();
-	_MaterialColor = mat.getColor();
-	// Lightmapped and specular materials ignore the material colour: the
-	// result comes from the textures (and the lightmaps for LightMap).
-	if (_MaterialShader == CMaterial::LightMap || _MaterialShader == CMaterial::Specular)
-		_MaterialColor = CRGBA(255, 255, 255, _MaterialColor.A);
-	// getTexEnvMode() is only valid for Normal and UserColor shaders; the
-	// other material classes use the default TexEnv, as upstream GL3 does.
-	const bool texEnvShader = _MaterialShader == CMaterial::Normal || _MaterialShader == CMaterial::UserColor;
-	CMaterial::CTexEnv defaultTexEnv;
-	defaultTexEnv.setDefault();
-	for (uint stage = 0; stage < 4; ++stage)
-		_TexEnv[stage] = texEnvShader ? mat.getTexEnvMode(stage) : defaultTexEnv.EnvPacked;
 	_CurrentMaterial = &mat;
 
 	// The water pixel program reads the bump maps' normalisation factors and
@@ -2242,7 +2347,7 @@ bool CDriverVulkan::commitPushConstants(const CPipelineKey &key, VkCommandBuffer
 	SSimpleUniforms u;
 	memset(&u, 0, sizeof(u));
 
-	CMatrix mvp = _GLProjMat * _ChangeBasis * _ModelViewMatrix;
+	CMatrix mvp = _ProjChangeBasis * _ModelViewMatrix;
 	memcpy(u.MVP, mvp.get(), sizeof(u.MVP));
 
 	const float *mv = _ModelViewMatrix.get();
@@ -2675,7 +2780,7 @@ bool CDriverVulkan::drawArrays(CMaterial &mat, uint32 firstVertex, uint32 count,
 	if (!_FrameOpen && !beginFrame())
 		return false;
 
-	CVBDrvInfosVulkan *info = dynamic_cast<CVBDrvInfosVulkan *>((IVBDrvInfos *)_CurrentVB->DrvInfos);
+	CVBDrvInfosVulkan *info = static_cast<CVBDrvInfosVulkan *>((IVBDrvInfos *)_CurrentVB->DrvInfos);
 	if (!info || !beginVertexDraw(*info))
 		return false;
 
@@ -2740,7 +2845,7 @@ bool CDriverVulkan::drawIndexed(CMaterial &mat, uint32 firstIndex, uint32 count,
 
 	const uint64 statsStart = _StatsEnabled ? nowNs() : 0;
 
-	CVBDrvInfosVulkan *info = dynamic_cast<CVBDrvInfosVulkan *>((IVBDrvInfos *)_CurrentVB->DrvInfos);
+	CVBDrvInfosVulkan *info = static_cast<CVBDrvInfosVulkan *>((IVBDrvInfos *)_CurrentVB->DrvInfos);
 	if (!info || !beginVertexDraw(*info))
 		return false;
 
@@ -2971,7 +3076,7 @@ bool CDriverVulkan::renderRawQuads(CMaterial &mat, uint32 startVertex, uint32 nu
 		return false;
 	if (!_FrameOpen && !beginFrame())
 		return false;
-	CVBDrvInfosVulkan *info = dynamic_cast<CVBDrvInfosVulkan *>((IVBDrvInfos *)_CurrentVB->DrvInfos);
+	CVBDrvInfosVulkan *info = static_cast<CVBDrvInfosVulkan *>((IVBDrvInfos *)_CurrentVB->DrvInfos);
 	if (!info || !beginVertexDraw(*info))
 		return false;
 
@@ -3273,12 +3378,14 @@ void CDriverVulkan::setFrustum(float left, float right, float bottom, float top,
 		_GLProjMat.ortho(left, right, bottom, top, znear, zfar);
 	if (zfar != znear)
 		_OODeltaZ = 1.f / (zfar - znear);
+	_ProjChangeBasis = _GLProjMat * _ChangeBasis;
 	_MegaCameraDirty = true;
 }
 
 void CDriverVulkan::setFrustumMatrix(CMatrix &frustumMatrix)
 {
 	_GLProjMat = frustumMatrix;
+	_ProjChangeBasis = _GLProjMat * _ChangeBasis;
 	_MegaCameraDirty = true;
 }
 
@@ -3375,6 +3482,8 @@ void CDriverVulkan::setupViewport(const CViewport &viewport)
 	{
 		VkViewport vk = computeViewport(currentTargetExtent());
 		vkCmdSetViewport(_CommandBuffers[_FrameIndex], 0, 1, &vk);
+		_LastViewport = vk;
+		_LastViewportValid = true;
 	}
 }
 
