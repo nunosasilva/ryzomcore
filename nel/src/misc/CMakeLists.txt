@@ -300,15 +300,22 @@ IF(WITH_BREAKPAD)
     HUNTER_ADD_PACKAGE(breakpad)
     FIND_PACKAGE(breakpad CONFIG REQUIRED)
     TARGET_LINK_LIBRARIES(nelmisc PRIVATE breakpad::libbreakpad_client)
-  ELSEIF(UNIX AND NOT APPLE)
-    FIND_PATH(BREAKPAD_INCLUDE_DIR client/linux/handler/exception_handler.h
-      PATHS /usr/local/include/breakpad
-      NO_DEFAULT_PATH
-    )
-    FIND_LIBRARY(BREAKPAD_CLIENT_LIB breakpad_client
-      PATHS /usr/local/lib
-      NO_DEFAULT_PATH
-    )
+  ELSE()
+    IF(UNIX AND NOT APPLE)
+      FIND_PATH(BREAKPAD_INCLUDE_DIR client/linux/handler/exception_handler.h
+        PATHS /usr/local/include/breakpad
+        NO_DEFAULT_PATH
+      )
+      FIND_LIBRARY(BREAKPAD_CLIENT_LIB breakpad_client
+        PATHS /usr/local/lib
+        NO_DEFAULT_PATH
+      )
+    ENDIF()
+    # Windows without Hunter: BREAKPAD_INCLUDE_DIR and BREAKPAD_CLIENT_LIB are given on the command line.
+    # Without them the client would be built with NL_HAVE_BREAKPAD and fail at the link: stop here.
+    IF(NOT BREAKPAD_INCLUDE_DIR OR NOT BREAKPAD_CLIENT_LIB)
+      MESSAGE(FATAL_ERROR "WITH_BREAKPAD needs BREAKPAD_INCLUDE_DIR and BREAKPAD_CLIENT_LIB")
+    ENDIF()
     TARGET_INCLUDE_DIRECTORIES(nelmisc PRIVATE ${BREAKPAD_INCLUDE_DIR})
     TARGET_LINK_LIBRARIES(nelmisc PRIVATE ${BREAKPAD_CLIENT_LIB})
   ENDIF()
