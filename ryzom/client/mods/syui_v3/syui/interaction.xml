@@ -3514,7 +3514,7 @@
   </group>
   <template name="chat_quote_preview" keep="true" edit_box="">
     <group id="#id" posref="BL BL" sizeref="w" w="0" h="44" active="false">
-      <instance template="inner_thin_border" posparent="#id" inherit_gc_alpha="true" />
+      <instance template="inner_thin_border" posparent="parent" inherit_gc_alpha="true" />
       <view type="text" id="author" posref="TL TL" x="6" y="-4" fontsize="10" sizeref="w" w="-28" hardtext="" global_color="false" />
       <view type="text"
             id="text"
