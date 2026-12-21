@@ -1594,9 +1594,10 @@ bool CDriverVulkan::activeVertexProgram(CVertexProgram *program)
 	_ActiveUserVP = drvInfo;
 	_NelvpActiveUB = drvInfo->IsNelvpConverted ? (CUniformBuffer *)drvInfo->NelvpConstantUB : NULL;
 	_VPSpecularOutput = drvInfo->OutputsSpecularColor;
-	// The bound user UBO is driver state, not program state: the landscape
-	// activates its program before every draw but only binds the shared
-	// NlLandscape block once per frame (GL3 keeps it bound the same way).
+	// Converted nelvp programs keep their constants in their own UBO, so
+	// callers that select per-program uniform state must set every program
+	// they use (see isUniformProgramState()). Non-nelvp programs bind a user
+	// UBO through bindUniformBuffer().
 	return true;
 }
 

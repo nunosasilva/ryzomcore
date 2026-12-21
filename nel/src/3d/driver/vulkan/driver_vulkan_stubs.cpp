@@ -311,7 +311,17 @@ bool CDriverVulkan::activeGeometryProgram(CGeometryProgram *program)
 
 bool CDriverVulkan::isUniformProgramState()
 {
-	return false;
+	// Each compiled nelvp program has its own constant UBO (like GL3's
+	// per-program uniform state), so uniforms must be set on every program
+	// that will be used, not once on a shared driver state.
+	//
+	// The landscape relies on this: when this returned false, it only set
+	// uniforms on the first tile program. With per-program UBOs, the tile
+	// lightmap program and every far0/far1 program kept a zero matrix, so the
+	// lightmap pass never darkened the ground (too bright at night, invariant
+	// with the hour) and the far landscape passes drew nothing (terrain
+	// disappeared beyond TileNear, making TileNear look like the far clip).
+	return true;
 }
 
 bool CDriverVulkan::supportCloudRenderSinglePass() const
