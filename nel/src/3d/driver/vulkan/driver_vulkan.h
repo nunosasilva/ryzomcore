@@ -590,12 +590,12 @@ struct SMaterialStateCache
 /// are not part of the key.
 struct SMegaDescCacheKey
 {
-	const void *Views[NL_VK_MEGA_SAMPLER_COUNT];
-	const void *Samplers[NL_VK_MEGA_SAMPLER_COUNT];
+	VkImageView Views[NL_VK_MEGA_SAMPLER_COUNT];
+	VkSampler Samplers[NL_VK_MEGA_SAMPLER_COUNT];
 	/// User vertex/pixel/skeleton block buffers and ranges (bindings 4-6).
 	/// The offsets are dynamic; the buffer (the uniform ring or the dummy
 	/// user buffer) and the range are part of the descriptor itself.
-	const void *UBBuffers[3];
+	VkBuffer UBBuffers[3];
 	uint32 UBRanges[3];
 	bool operator==(const SMegaDescCacheKey &o) const
 	{

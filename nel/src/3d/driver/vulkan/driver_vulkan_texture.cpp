@@ -290,18 +290,16 @@ void CDriverVulkan::freeTextureObjects(CTextureVulkan &tex)
 	if (!_Device)
 		return;
 	// A texture view recreated in place (createTextureImage) must also
-	// invalidate the per-stage texture bind cache; the views themselves are
-	// purged from the mega descriptor cache before they are destroyed below.
+	// invalidate the per-stage texture bind cache; the sampling view itself is
+	// purged from the mega descriptor cache before it is destroyed below.
 	if (tex.View != VK_NULL_HANDLE || tex.FaceViews[0] != VK_NULL_HANDLE)
 		++_TextureGeneration;
 	for (uint i = 0; i < 6; ++i)
 	{
 		if (tex.FaceFramebuffers[i]) vkDestroyFramebuffer(_Device, tex.FaceFramebuffers[i], NULL);
-		if (tex.FaceViews[i])
-		{
-			purgeMegaDescCacheView(tex.FaceViews[i]);
-			vkDestroyImageView(_Device, tex.FaceViews[i], NULL);
-		}
+		// Face views are only framebuffer attachments, never in the mega
+		// descriptor cache (that uses the cube sampling view in tex.View).
+		if (tex.FaceViews[i]) vkDestroyImageView(_Device, tex.FaceViews[i], NULL);
 	}
 	if (tex.Framebuffer) vkDestroyFramebuffer(_Device, tex.Framebuffer, NULL);
 	// tex.Sampler is a handle into the driver's sampler cache, shared with

@@ -922,6 +922,14 @@ bool CDriverVulkan::growUniformRing(uint32 required)
 // ---------------------------------------------------------------------------
 
 
+template <typename T>
+static uint64 vkHandleHashValue(T handle)
+{
+	uint64 value = 0;
+	memcpy(&value, &handle, sizeof(handle));
+	return value;
+}
+
 void CDriverVulkan::invalidateMegaDescriptorCache()
 {
 	++_MegaDescCacheGeneration;
@@ -953,8 +961,13 @@ void CDriverVulkan::purgeMegaDescCacheView(VkImageView view)
 			continue;
 		for (uint i = 0; i < NL_VK_MEGA_SAMPLER_COUNT; ++i)
 		{
-			if ((VkImageView)e.Key.Views[i] == view)
+			if (e.Key.Views[i] == view)
 			{
+				// The texture is destroyed at a frame-safe point (deferred
+				// three frames, or after vkDeviceWaitIdle), so its cached
+				// sets are no longer referenced by an in-flight command buffer.
+				if (_MegaDescCachePool != VK_NULL_HANDLE)
+					vkFreeDescriptorSets(_Device, _MegaDescCachePool, 1, &e.Set);
 				e.Generation = 0;
 				e.Set = VK_NULL_HANDLE;
 				break;
@@ -1016,7 +1029,10 @@ bool CDriverVulkan::bindMegaDescriptors(VkCommandBuffer cmd, CVertexBuffer &vb)
 	const bool fogBlack = _MegaPassFogBlack || _FogColorOverrideBlack;
 	uint32 &cameraOffset = fogBlack ? _MegaCameraBlockFogBlackOffset : _MegaCameraBlockOffset;
 	bool &cameraValid = fogBlack ? _MegaCameraBlockFogBlackValid : _MegaCameraBlockValid;
-	if (!cameraValid)
+	// The camera can change inside a frame (water reflection frustum, clip
+	// planes, fog, shadow passes); _MegaCameraDirty makes the cached offset
+	// stale even when this frame already staged the camera once.
+	if (!cameraValid || _MegaCameraDirty)
 	{
 		CCameraUBOData cameraData = stageMegaCameraUBO();
 		if (fogBlack)
@@ -1162,14 +1178,14 @@ bool CDriverVulkan::bindMegaDescriptors(VkCommandBuffer cmd, CVertexBuffer &vb)
 		imageInfos[stage].sampler = tex ? tex->Sampler : (cubeStage ? _WhiteCubeTexture.Sampler : _WhiteTexture.Sampler);
 		descKey.Views[stage] = imageInfos[stage].imageView;
 		descKey.Samplers[stage] = imageInfos[stage].sampler;
-		descHash = (descHash ^ (uint64)(uintptr_t)descKey.Views[stage]) * 1099511628211ull;
-		descHash = (descHash ^ (uint64)(uintptr_t)descKey.Samplers[stage]) * 1099511628211ull;
+		descHash = (descHash ^ vkHandleHashValue(descKey.Views[stage])) * 1099511628211ull;
+		descHash = (descHash ^ vkHandleHashValue(descKey.Samplers[stage])) * 1099511628211ull;
 	}
 	for (uint i = 0; i < 3; ++i)
 	{
 		descKey.UBBuffers[i] = bufferInfos[4 + i].buffer;
 		descKey.UBRanges[i] = (uint32)bufferInfos[4 + i].range;
-		descHash = (descHash ^ (uint64)(uintptr_t)descKey.UBBuffers[i]) * 1099511628211ull;
+		descHash = (descHash ^ vkHandleHashValue(descKey.UBBuffers[i])) * 1099511628211ull;
 		descHash = (descHash ^ (uint64)descKey.UBRanges[i]) * 1099511628211ull;
 	}
 	// A draw whose staging grew the uniform ring has bindings 0-3 in the old
@@ -1178,6 +1194,7 @@ bool CDriverVulkan::bindMegaDescriptors(VkCommandBuffer cmd, CVertexBuffer &vb)
 	const bool cacheable = (_UniformRing == ring);
 	VkDescriptorSet descriptorSet = VK_NULL_HANDLE;
 	size_t descInsertSlot = 0;
+	bool descInsert = false;
 	if (cacheable)
 	{
 		const size_t mask = _MegaDescSetCache.size() - 1;
@@ -1188,6 +1205,7 @@ bool CDriverVulkan::bindMegaDescriptors(VkCommandBuffer cmd, CVertexBuffer &vb)
 			if (e.Generation != _MegaDescCacheGeneration || e.Set == VK_NULL_HANDLE)
 			{
 				descInsertSlot = idx;
+				descInsert = true;
 				break;
 			}
 			if (e.Hash == descHash && e.Key == descKey)
@@ -1195,13 +1213,11 @@ bool CDriverVulkan::bindMegaDescriptors(VkCommandBuffer cmd, CVertexBuffer &vb)
 				descriptorSet = e.Set;
 				break;
 			}
-			if (probe == 15)
-				descInsertSlot = (size_t)descHash & mask;
 		}
 	}
 	if (descriptorSet == VK_NULL_HANDLE)
 	{
-		if (cacheable)
+		if (descInsert)
 		{
 			if (_MegaDescCachePool == VK_NULL_HANDLE)
 			{
@@ -1253,7 +1269,7 @@ bool CDriverVulkan::bindMegaDescriptors(VkCommandBuffer cmd, CVertexBuffer &vb)
 		if (_StatsEnabled)
 			_StatsMegaDescWrites += writeCount;
 		vkUpdateDescriptorSets(_Device, writeCount, writes, 0, NULL);
-		if (cacheable)
+		if (descInsert)
 		{
 			SMegaDescCacheEntry &e = _MegaDescSetCache[descInsertSlot];
 			e.Key = descKey;

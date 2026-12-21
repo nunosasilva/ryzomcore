@@ -707,6 +707,9 @@ bool CDriverVulkan::createMegaDescriptorCachePool(uint32 maxSets)
 	VkDescriptorPoolCreateInfo dpci;
 	memset(&dpci, 0, sizeof(dpci));
 	dpci.sType = VK_STRUCTURE_TYPE_DESCRIPTOR_POOL_CREATE_INFO;
+	// Views may be destroyed while the pool (and other cached sets) stays
+	// alive; purging their entries frees the sets back into the pool.
+	dpci.flags = VK_DESCRIPTOR_POOL_CREATE_FREE_DESCRIPTOR_SET_BIT;
 	dpci.maxSets = maxSets;
 	dpci.poolSizeCount = 3;
 	dpci.pPoolSizes = poolSize;
