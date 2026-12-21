@@ -1,3 +1,12 @@
+# All jobs below only run on the wheel release branch. Without a workflow
+# rule GitLab creates an empty pipeline on every other push (and, with account
+# identity verification required for CI, marks it failed and emails about it).
+workflow:
+  rules:
+    - if: $CI_COMMIT_BRANCH == "main/forgery-release"
+      when: always
+    - when: never
+
 stages:
   - build
   - release
