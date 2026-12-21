@@ -1002,6 +1002,14 @@ static bool clampTextureRect(NLMISC::CRect &rect, uint width, uint height)
 	return true;
 }
 
+/// True when two valid rects share at least one texel. Regions passed to one
+/// vkCmdCopyBufferToImage must not overlap.
+static bool overlapTextureRects(const NLMISC::CRect &a, const NLMISC::CRect &b)
+{
+	return a.X < b.X + (sint32)b.Width && b.X < a.X + (sint32)a.Width &&
+		a.Y < b.Y + (sint32)b.Height && b.Y < a.Y + (sint32)a.Height;
+}
+
 
 // ---------------------------------------------------------------------------
 // Texture debug hook (NLVK_TEXDBG=<substring>|1)
@@ -1950,6 +1958,153 @@ bool CDriverVulkan::uploadTextureRegion(ITexture &tex, CTextureVulkan &out, cons
 	return true;
 }
 
+bool CDriverVulkan::uploadTextureRegions(ITexture &tex, CTextureVulkan &out, const std::list<NLMISC::CRect> &rects, uint mipLevel)
+{
+	if (rects.empty())
+		return true;
+	// Keep the common one-rect update (font glyph, single touch) on the
+	// allocation-free path.
+	if (rects.size() == 1)
+		return uploadTextureRegion(tex, out, *rects.begin(), mipLevel);
+	if (out.Image == VK_NULL_HANDLE || tex.getWidth(mipLevel) == 0 || tex.getHeight(mipLevel) == 0)
+		return false;
+
+	// A ForceDXTC texture is RGBA on the CPU and BC3 on the GPU: a rectangle
+	// would have to be recompressed in place, so just re-upload every mip once.
+	if (out.CompressFromRGBA)
+		return uploadTexturePixels(tex, out);
+
+	// Compressed textures use block-granular clipping in uploadTextureRegion();
+	// keep the single-region path for them.
+	if (out.Compressed)
+	{
+		for (list<CRect>::const_iterator r = rects.begin(); r != rects.end(); ++r)
+		{
+			if (!uploadTextureRegion(tex, out, *r, mipLevel))
+				return false;
+		}
+		return true;
+	}
+
+	// Clip, drop exact duplicates and split into batches of disjoint rects.
+	// Rect order is kept deterministic. A rect overlapping one already in the
+	// current batch starts a new batch so no single copy command has overlapping
+	// regions; copies of the same bitmap are idempotent, so overlapping rects
+	// in separate commands still write the same pixels in any order.
+	const uint width = tex.getWidth(mipLevel);
+	const uint height = tex.getHeight(mipLevel);
+	std::vector<CRect> seen;
+	std::vector< std::vector<CRect> > batches;
+	for (list<CRect>::const_iterator it = rects.begin(); it != rects.end(); ++it)
+	{
+		CRect clipped = *it;
+		if (!clampTextureRect(clipped, width, height))
+			continue;
+
+		bool duplicate = false;
+		for (size_t i = 0; i < seen.size(); ++i)
+		{
+			if (seen[i].X == clipped.X && seen[i].Y == clipped.Y &&
+				seen[i].Width == clipped.Width && seen[i].Height == clipped.Height)
+			{
+				duplicate = true;
+				break;
+			}
+		}
+		if (duplicate)
+			continue;
+		seen.push_back(clipped);
+
+		bool newBatch = batches.empty() || batches.back().size() >= MaxTextureCopyRegions;
+		if (!newBatch)
+		{
+			const std::vector<CRect> &current = batches.back();
+			for (size_t i = 0; i < current.size(); ++i)
+			{
+				if (overlapTextureRects(current[i], clipped))
+				{
+					newBatch = true;
+					break;
+				}
+			}
+		}
+		if (newBatch)
+			batches.push_back(std::vector<CRect>());
+		batches.back().push_back(clipped);
+	}
+
+	if (batches.empty())
+		return true;
+
+	// See the note in prepareTexturePixels(): keep Alpha/Luminance textures as
+	// they are, so CTextureFont can keep drawing into its atlas.
+	if (!prepareTexturePixels(tex))
+		return false;
+
+	// Match allocTextureStaging()'s alignment: every region's bufferOffset has
+	// to be a multiple of its texel block size (at most 16 bytes).
+	const VkDeviceSize alignment = 16;
+	VkImageLayout currentLayout = out.Layout;
+	for (size_t b = 0; b < batches.size(); ++b)
+	{
+		const std::vector<CRect> &batch = batches[b];
+		std::vector<VkDeviceSize> offsets(batch.size());
+		VkDeviceSize totalSize = 0;
+		VkDeviceSize stagedBytes = 0;
+		for (size_t i = 0; i < batch.size(); ++i)
+		{
+			totalSize = (totalSize + alignment - 1) & ~(alignment - 1);
+			offsets[i] = totalSize;
+			const VkDeviceSize bytes = (VkDeviceSize)batch[i].Width * batch[i].Height * 4;
+			totalSize += bytes;
+			stagedBytes += bytes;
+		}
+		if (totalSize == 0)
+			continue;
+
+		STextureStaging staging;
+		if (!allocTextureStaging(totalSize, staging))
+			return false;
+
+		STextureCopy copy;
+		copy.Image = out.Image;
+		copy.OldLayout = currentLayout;
+		copy.BaseLevel = mipLevel;
+		copy.LevelCount = 1;
+		copy.Staging = staging.Buffer;
+		copy.StagingBytes = stagedBytes;
+
+		for (size_t i = 0; i < batch.size(); ++i)
+		{
+			const CRect &r = batch[i];
+			copyTextureRect(tex, mipLevel, r, (uint8 *)staging.Mapped + offsets[i]);
+
+			VkBufferImageCopy &region = copy.Regions[copy.RegionCount];
+			memset(&region, 0, sizeof(region));
+			region.bufferOffset = staging.Offset + offsets[i];
+			region.imageSubresource.aspectMask = VK_IMAGE_ASPECT_COLOR_BIT;
+			region.imageSubresource.mipLevel = mipLevel;
+			region.imageSubresource.layerCount = 1;
+			region.imageOffset.x = r.X;
+			region.imageOffset.y = r.Y;
+			region.imageExtent.width = r.Width;
+			region.imageExtent.height = r.Height;
+			region.imageExtent.depth = 1;
+			++copy.RegionCount;
+		}
+
+		const bool recorded = recordTextureCopy(copy);
+		if (staging.Dedicated != VK_NULL_HANDLE)
+			deferDestroyBuffer(staging.Buffer, staging.Dedicated);
+		if (!recorded)
+			return false;
+		currentLayout = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
+		out.Layout = currentLayout;
+		out.Uploaded = true;
+	}
+	return true;
+}
+
 // ---------------------------------------------------------------------------
 // Driver texture infos
 // ---------------------------------------------------------------------------
@@ -2347,12 +2502,8 @@ bool CDriverVulkan::setupTextureEx(ITexture &tex, bool bUpload, bool &bAllUpload
 			}
 			else
 			{
-				const list<CRect> &rects = tex._ListInvalidRect;
-				for (list<CRect>::const_iterator r = rects.begin(); r != rects.end(); ++r)
-				{
-					if (!uploadTextureRegion(tex, vk, *r, 0))
-						return false;
-				}
+				if (!uploadTextureRegions(tex, vk, tex._ListInvalidRect, 0))
+					return false;
 			}
 			if (_FrameOpen)
 				info->LastUploadStagedFrame = _SwapBufferCounter;

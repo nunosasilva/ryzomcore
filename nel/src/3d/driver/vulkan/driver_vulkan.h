@@ -42,6 +42,7 @@
 
 #include <cstring>
 #include <cstdlib>
+#include <list>
 #include <set>
 #include <vector>
 
@@ -1701,8 +1702,8 @@ private:
 	bool					_UploadEndFailed;
 	/// Copies recorded in the current command buffer (0 = nothing to submit).
 	uint32					_UploadCopyCount;
-	/// Mip levels one copy command can span (16 covers any texture the engine
-	/// can produce: 2^16 texels are not representable anyway).
+	/// Maximum rects/mip spans one copy command can record (batched touched
+	/// rects and multi-level copies both share this array).
 	static constexpr uint	MaxTextureCopyRegions = 32;
 	/// One image copy: layout transitions around a vkCmdCopyBufferToImage, or a
 	/// layout-only transition when RegionCount is 0.
@@ -1792,6 +1793,10 @@ private:
 	/// Upload a sub-rectangle of one mip level, leaving the rest of the image
 	/// intact (used by touchRect() and uploadTexture()).
 	bool					uploadTextureRegion(ITexture &tex, CTextureVulkan &out, const NLMISC::CRect &rect, uint mipLevel);
+	/// Upload several sub-rectangles of one mip level, packing up to
+	/// MaxTextureCopyRegions disjoint rects into one staging allocation and one
+	/// copy command (the touched-rect path of setupTextureEx()).
+	bool					uploadTextureRegions(ITexture &tex, CTextureVulkan &out, const std::list<NLMISC::CRect> &rects, uint mipLevel);
 	/// stretchRect() implementation: scaled image blit between two NeL textures.
 	bool					stretchRectImage(ITexture *srcText, NLMISC::CRect &srcRect, ITexture *destText, NLMISC::CRect &destRect);
 	/// NLVK_TEXTEST=1: one-shot check of the compressed stretchRect paths (see
