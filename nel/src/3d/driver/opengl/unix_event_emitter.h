@@ -84,6 +84,9 @@ public:
 	/// The input method stopped and Xlib frees it: forget it, the next events open another one
 	void lostIM();
 
+	/// Posts the key up of every key that is down for the application, when their release does not come to this window
+	void releasePressedKeys(NLMISC::CEventServer *server);
+
 private:
 
 	/// The key of a key event, from its keycode, the keysym looked up for it and its modifier state
