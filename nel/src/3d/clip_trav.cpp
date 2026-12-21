@@ -66,6 +66,33 @@ CClipTrav::~CClipTrav()
 }
 
 // ***************************************************************************
+void CClipTrav::findClusters (vector<CCluster*>& vCluster, CInstanceGroup *clusterSystem, const CVector& pos)
+{
+	Accel.select (pos, pos);
+	CQuadGrid<CCluster*>::CIterator itAcc = Accel.begin();
+	while (itAcc != Accel.end())
+	{
+		CCluster *pCluster = *itAcc;
+		if (pCluster->Group == clusterSystem)
+		if (pCluster->isIn (pos))
+			vCluster.push_back (pCluster);
+		++itAcc;
+	}
+}
+
+// ***************************************************************************
+void CClipTrav::findCameraClusters (vector<CCluster*>& vCluster, CInstanceGroup *clusterSystem, const CVector& pos)
+{
+	vCluster.clear();
+	if (clusterSystem == (CInstanceGroup*)-1)
+		fullSearch (vCluster, pos);
+	else
+		findClusters (vCluster, clusterSystem, pos);
+	if (vCluster.empty())
+		vCluster.push_back (RootCluster);
+}
+
+// ***************************************************************************
 bool CClipTrav::fullSearch (vector<CCluster*>& vCluster, const CVector& pos)
 {
 	CQuadGrid<CCluster*>::CIterator itAcc;
@@ -284,36 +311,9 @@ void CClipTrav::traverse()
 	// In which cluster is the camera ?
 	const CVector &clusterPos = _UseClusterVisibilityPosOverride ? _ClusterVisibilityPosOverride : CamPos;
 	CQuadGrid<CCluster*>::CIterator itAcc;
-	if (Camera->getClusterSystem() == (CInstanceGroup*)-1)
-	{
-		fullSearch(vCluster, clusterPos);
-		for (i = 0; i < vCluster.size(); ++i)
-			sceneRoot->clipAddChild(vCluster[i]);
-	}
-	else
-	{
-		bool bInWorld = true;
-		Accel.select (clusterPos, clusterPos);
-		itAcc = Accel.begin();
-		while (itAcc != Accel.end())
-		{
-			CCluster *pCluster = *itAcc;
-			if (pCluster->Group == Camera->getClusterSystem())
-			if (pCluster->isIn (clusterPos))
-			{
-				sceneRoot->clipAddChild(pCluster);
-				vCluster.push_back (pCluster);
-				bInWorld = false;
-			}
-			++itAcc;
-		}
-
-		if (bInWorld)
-		{
-			sceneRoot->clipAddChild(RootCluster);
-			vCluster.push_back (RootCluster);
-		}
-	}
+	findCameraClusters (vCluster, Camera->getClusterSystem(), clusterPos);
+	for (i = 0; i < vCluster.size(); ++i)
+		sceneRoot->clipAddChild(vCluster[i]);
 
 	/// Flag all cluster to know if they are in camera or not.
 	for(i=0;i<vCluster.size();i++)
@@ -571,6 +571,14 @@ void	CClipTrav::clipShadowCasters()
 {
 	H_AUTO( NL3D_TravClip_ShadowCasters );
 
+	// Water reflection renders neither generate nor project shadow maps: their
+	// mirrored camera must not fade out or release the maps of the eye renders,
+	// nor take the frame's fade step from them. Casters registered there would
+	// also never be consumed and would duplicate into the eye renders' list
+	// (each duplicate re-modulates the shadow: near-black shadows).
+	if (Scene->getWaterReflectionManager().isRenderingReflection())
+		return;
+
 	CScene::ItShadowCasterList		itShadowCaster;
 
 	// Only accumulate shadow fades once per real frame (avoid double-accumulation in stereo)
@@ -649,12 +657,7 @@ void	CClipTrav::clipShadowCasters()
 			}
 
 			// If the ShadowMap is visible, add it to the List Of ShadowMap to Render.
-			// Not during water reflection renders: reflections neither
-			// generate nor project shadow maps, so casters registered there
-			// are never consumed and would duplicate into the eye renders'
-			// list (each duplicate re-modulates the shadow: near-black
-			// shadows).
-			if(visible && !Scene->getWaterReflectionManager().isRenderingReflection())
+			if(visible)
 				Scene->getRenderTrav().getShadowMapManager().addShadowCaster(sc);
 
 			// update Fading.
