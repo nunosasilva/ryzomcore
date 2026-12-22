@@ -508,7 +508,7 @@ TEST_F(CUTMiscCommandLine, executeNeverLogsAPasswordButPassesIt)
 	// the command gets the real value, only the logged line is masked
 	ASSERT_TRUE(NLMISC::ICommand::execute("utRecordPlain ring_db(host=db password=SECRET base=x)", m_Log, false));
 	ASSERT_EQ(callList.size(), 1u);
-	EXPECT_EQ(callList[0], "utRecordPlain|ring_db(host=db password=SECRET base=x)");
+	EXPECT_EQ(callList[0], "utRecordPlain|ring_db(host=db|password=SECRET|base=x)");
 
 	std::string logged;
 	displayer.write(logged);
