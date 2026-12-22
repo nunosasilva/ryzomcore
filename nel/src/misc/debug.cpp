@@ -25,11 +25,14 @@
 #ifdef NL_OS_WINDOWS
 #	include <direct.h>
 #	include <tchar.h>
-#	include <imagehlp.h>
-#	pragma comment(lib, "imagehlp.lib")
+// exception_handler.h of Breakpad includes <dbghelp.h>, which declares again everything <imagehlp.h> declares
+// (StackWalk64, IMAGEHLP_MODULE64...): only one of the two can be included
 #	ifdef NL_HAVE_BREAKPAD
 #		include "breakpad/client/windows/handler/exception_handler.h"
+#	else
+#		include <imagehlp.h>
 #	endif
+#	pragma comment(lib, "imagehlp.lib")
 #	ifndef getcwd
 #		define getcwd(_a, _b) (_getcwd(_a,_b))
 #	endif

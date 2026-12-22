@@ -402,8 +402,9 @@ void CConfigFile::reparse (bool lookupPaths)
 		{
 			fn = CPath::lookup(fn, true);
 		}
-		else
+		else if (fn.find('@') == string::npos)
 		{
+			// A file of a big file ("name.bnp@file") is no path on the disk: it is opened by the name the lookup gave
 			fn = NLMISC::CPath::getFullPath(fn, false);
 		}
 		nldebug ("CF: Adding config file '%s' in the config file", fn.c_str());
