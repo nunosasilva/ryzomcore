@@ -751,7 +751,7 @@ void CConfigFile::display (CLog *log) const
 				log->displayRaw ("%-20s { ", _Vars[i].Name.c_str());
 				for (int st=0; st < (int)_Vars[i].StrValues.size(); st++)
 				{
-					log->displayRaw ("\"%s\" ", _Vars[i].StrValues[st].c_str());
+					log->displayRaw ("\"%s\" ", maskPasswordValue(_Vars[i].Name, _Vars[i].StrValues[st]).c_str());
 				}
 				log->displayRawNL ("}");
 				break;
@@ -786,7 +786,7 @@ void CConfigFile::display (CLog *log) const
 				log->displayRawNL ("%-20s '%d'", _Vars[i].Name.c_str(), _Vars[i].IntValues[0]);
 				break;
 			case CConfigFile::CVar::T_STRING:
-				log->displayRawNL ("%-20s \"%s\"", _Vars[i].Name.c_str(), _Vars[i].StrValues[0].c_str());
+				log->displayRawNL ("%-20s \"%s\"", _Vars[i].Name.c_str(), maskPasswordValue(_Vars[i].Name, _Vars[i].StrValues[0]).c_str());
 				break;
 			case CConfigFile::CVar::T_REAL:
 				log->displayRawNL ("%-20s `%f`", _Vars[i].Name.c_str(), _Vars[i].RealValues[0]);

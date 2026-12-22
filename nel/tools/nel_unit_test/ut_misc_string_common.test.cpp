@@ -825,3 +825,13 @@ TEST_F(CUTMiscStringCommonTest, maskPasswordsKeysAndCase)
 	EXPECT_EQ("mypassword=***", NLMISC::maskPasswords("mypassword=x"));
 	EXPECT_EQ("bypass=***", NLMISC::maskPasswords("bypass=1"));
 }
+
+TEST_F(CUTMiscStringCommonTest, maskPasswordValueByName)
+{
+	EXPECT_EQ("***", NLMISC::maskPasswordValue("DatabasePassword", "SECRET"));
+	EXPECT_EQ("***", NLMISC::maskPasswordValue("DBNelPass", "SECRET"));
+	EXPECT_EQ("x", NLMISC::maskPasswordValue("DatabaseName", "x"));
+	EXPECT_EQ("20", NLMISC::maskPasswordValue("CompassFrequency", "20"));
+	// another name: a password inside the value is masked
+	EXPECT_EQ("ring_db(password=***)", NLMISC::maskPasswordValue("StartCommands", "ring_db(password=SECRET)"));
+}

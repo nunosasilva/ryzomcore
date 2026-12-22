@@ -159,14 +159,15 @@ public:
 			fromString (args[0], human);
 		}
 
-		// display the value
+		// display the value, never a password
+		std::string disp = NLMISC::maskPasswordValue(_CommandName, toString(human));
 		if (quiet)
 		{
-			log.displayNL("%s", toString(human).c_str());
+			log.displayNL("%s", disp.c_str());
 		}
 		else
 		{
-			log.displayNL("Variable %s = %s", _CommandName.c_str(), toString(human).c_str());
+			log.displayNL("Variable %s = %s", _CommandName.c_str(), disp.c_str());
 		}
 		return true;
 	}
@@ -470,8 +471,8 @@ public:
 		// convert the string from utf-8 to ascii (thrue unicode)
 		ucstring temp;
 		temp.fromUtf8(toString(human));
-		std::string disp = temp.toString();
-		// display the value
+		// display the value, never a password
+		std::string disp = NLMISC::maskPasswordValue(_CommandName, temp.toString());
 		if (quiet)
 		{
 			log.displayNL ("%s", disp.c_str());

@@ -46,6 +46,12 @@ std::string removeSlashR (const std::string &str);
 std::string maskPasswords(const std::string &str);
 
 /**
+ * Returns the text to log for the value of the variable or parameter \a name: "***" when the name
+ * ends with a password key ("DatabasePassword", "DBPass"), else \a value through maskPasswords().
+ */
+std::string maskPasswordValue(const std::string &name, const std::string &value);
+
+/**
  * \def MaxCStringSize
  *
  * The maximum size allowed for C string (zero terminated string) buffer.

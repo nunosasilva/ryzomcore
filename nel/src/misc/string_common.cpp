@@ -108,6 +108,14 @@ string maskPasswords(const string &str)
 	return masked;
 }
 
+string maskPasswordValue(const string &name, const string &value)
+{
+	const string key = name + "=";
+	if (maskPasswords(key) != key)
+		return "***";
+	return maskPasswords(value);
+}
+
 bool fromString(const std::string &str, bool &val)
 {
 	if (str.length() == 1)

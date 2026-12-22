@@ -516,3 +516,22 @@ TEST_F(CUTMiscCommandLine, executeNeverLogsAPasswordButPassesIt)
 	EXPECT_EQ(logged.find("SECRET"), std::string::npos);
 	EXPECT_NE(logged.find("password=***"), std::string::npos);
 }
+
+TEST_F(CUTMiscCommandLine, objectCommandNeverLogsAPassword)
+{
+	NLMISC::CMemDisplayer displayer;
+	m_Log.addDisplayer(&displayer);
+
+	// the line of the command handler of an object ("Execute command: ..."), as moduleManager.createModule
+	TTest object;
+	object.setName("utMaskedObject");
+	ASSERT_TRUE(NLMISC::ICommand::execute("utMaskedObject.theCommand1 ring_db(host=db password=SECRET base=x)", m_Log, false));
+	ASSERT_EQ(callList.size(), 1u);
+	EXPECT_EQ(callList[0], "utMaskedObject.theCommand1");
+
+	std::string logged;
+	displayer.write(logged);
+	m_Log.removeDisplayer(&displayer);
+	EXPECT_NE(logged.find("Execute command: "), std::string::npos);
+	EXPECT_EQ(logged.find("SECRET"), std::string::npos);
+}
