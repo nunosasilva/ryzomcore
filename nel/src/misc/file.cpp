@@ -59,10 +59,10 @@ static uint64 IFileAccessLogStartTime= 0;
 
 uint32 CIFile::_NbBytesSerialized = 0;
 uint32 CIFile::_NbBytesLoaded = 0;
-uint32 CIFile::_ReadFromFile = 0;
-uint32 CIFile::_ReadingFromFile = 0;
-uint32 CIFile::_FileOpened = 0;
-uint32 CIFile::_FileRead = 0;
+CAtomicInt CIFile::_ReadFromFile;
+CAtomicInt CIFile::_ReadingFromFile;
+CAtomicInt CIFile::_FileOpened;
+CAtomicInt CIFile::_FileRead;
 CSynchronized<std::deque<std::string> > CIFile::_OpenedFiles("");
 
 // ======================================================================================================
@@ -112,11 +112,11 @@ void		CIFile::loadIntoCache()
 	_Cache = new uint8[_FileSize];
 	if(!_IsAsyncLoading)
 	{
-		_ReadingFromFile += _FileSize;
+		_ReadingFromFile.fetchAdd((int)_FileSize);
 		int read = (int)fread (_Cache, _FileSize, 1, _F);
-		_FileRead++;
-		_ReadingFromFile -= _FileSize;
-		_ReadFromFile += read * _FileSize;
+		_FileRead.fetchAdd(1);
+		_ReadingFromFile.fetchAdd(-(int)_FileSize);
+		_ReadFromFile.fetchAdd(read * (int)_FileSize);
 	}
 	else
 	{
@@ -127,11 +127,11 @@ void		CIFile::loadIntoCache()
 			{
 				sint	n= READPACKETSIZE-_NbBytesLoaded;
 				n= max(n, 1);
-				_ReadingFromFile += n;
+				_ReadingFromFile.fetchAdd((int)n);
 				int read = (int)fread (_Cache+index, n, 1, _F);
-				_FileRead++;
-				_ReadingFromFile -= n;
-				_ReadFromFile += read * n;
+				_FileRead.fetchAdd(1);
+				_ReadingFromFile.fetchAdd(-(int)n);
+				_ReadFromFile.fetchAdd(read * (int)n);
 				index+= n;
 
 				nlSleep (INTERPACKETSLEEP);
@@ -140,11 +140,11 @@ void		CIFile::loadIntoCache()
 			else
 			{
 				uint	n= _FileSize-index;
-				_ReadingFromFile += n;
+				_ReadingFromFile.fetchAdd((int)n);
 				int read = (int)fread (_Cache+index, n, 1, _F);
-				_FileRead++;
-				_ReadingFromFile -= n;
-				_ReadFromFile += read * n;
+				_FileRead.fetchAdd(1);
+				_ReadingFromFile.fetchAdd(-(int)n);
+				_ReadFromFile.fetchAdd(read * (int)n);
 				_NbBytesLoaded+= n;
 				index+= n;
 			}
@@ -162,7 +162,7 @@ bool		CIFile::open(const std::string &path, bool text)
 		fileOpened.value().push_front (path);
 		if (fileOpened.value().size () > NLMISC_DONE_FILE_OPENED)
 			fileOpened.value().resize (NLMISC_DONE_FILE_OPENED);
-		_FileOpened++;
+		_FileOpened.fetchAdd(1);
 	}
 
 	close();
@@ -524,11 +524,11 @@ void		CIFile::serialBuffer(uint8 *buf, uint len)
 	else
 	{
 		int read;
-		_ReadingFromFile += len;
+		_ReadingFromFile.fetchAdd((int)len);
 		read=(int)fread(buf, len, 1, _F);
-		_FileRead++;
-		_ReadingFromFile -= len;
-		_ReadFromFile += /*read **/ len;
+		_FileRead.fetchAdd(1);
+		_ReadingFromFile.fetchAdd(-(int)len);
+		_ReadFromFile.fetchAdd(/*read **/ (int)len);
 		if (read != 1 /*< (int)len*/)
 			throw EReadError(_FileName);
 		_ReadPos += len;

@@ -203,8 +203,9 @@ function game:addSpawnShapesByZone(zone, continent, name, displayIcon, setup, fi
 	end
 
 	if game.spawnShapesByZone[continent][name] then
-		id1 = game.spawnShapesByZone[continent][name][9]
-		id2 = game.spawnShapesByZone[continent][name][10]
+		-- table.insert skips a nil, the entries after it would move up
+		id1 = game.spawnShapesByZone[continent][name][9] or -1
+		id2 = game.spawnShapesByZone[continent][name][10] or -1
 	end
 
 	table.insert(setup, id1) -- 3
@@ -233,11 +234,11 @@ function game:doSpawnShapesByZone(continent)
 	if game.spawnShapesByZone[continent] then
 		for name, shape in pairs(game.spawnShapesByZone[continent]) do
 
-			if shape[9] ~= nil and shape[9] > 0 then
+			if shape[9] ~= nil and shape[9] >= 0 then
 				deleteShape(shape[9])
 			end
 
-			if shape[10] ~= nil  and shape[9] > 0 then
+			if shape[10] ~= nil and shape[10] >= 0 then
 				deleteShape(shape[10])
 			end
 

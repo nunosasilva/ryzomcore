@@ -45,6 +45,16 @@ public:
 		SOURCE_STREAM_FILE
 	};
 
+	/// What a playing source waits for, ordered so that the stronger wait is the greater
+	enum TBankWait
+	{
+		BankWaitNone,
+		/// an owned source waits for a sample bank that is not loading, silently, until it loads
+		BankWaitNotComing,
+		/// a sample bank that it needs loads
+		BankWaitComing
+	};
+
 	/// When groupController is NULL it will use the groupcontroller specified in the TSoundId. You should manually specify the groupController if this source is a child of another source, so that the parent source controller of the user-specified .sound file is the one that will be used.
 	CSourceCommon(TSoundId id, bool spawn, TSpawnEndCallback cb, void *cbUserParam, NL3D::CCluster *cluster, CGroupController *groupController);
 
@@ -100,11 +110,22 @@ public:
 	virtual uint32					getTime() NL_OVERRIDE;
 
 	NL3D::CCluster					*getCluster() const { return _Cluster; }
+	/// The clustered sound moves a group source to a nearer cluster of its group; the children follow
+	virtual void					setCluster(NL3D::CCluster *cluster) { _Cluster = cluster; }
 
 	/** This method is called from backgroup sound to check if
 	 *	subsound need to be restarted (ie subsound in loop mode).
 	 */
 	virtual void					checkup() {}
+
+	TBankWait						getBankWait() const							{ return _BankWait; }
+	bool							isWaitingForBank() const					{ return _BankWait != BankWaitNone; }
+	/// A high priority source played without a free track, which the mixer starts once one is free
+	virtual bool					isWaitingForTrack() const					{ return false; }
+	/// Called by the mixer for a playing source that waits, after a sample bank loaded, failed or unloaded
+	virtual void					retryWaiting()								{ }
+	/// The spawn state of the source the game created, which a source created by another one gets from it
+	void							setRootSpawn(bool rootSpawn)				{ _RootSpawn = rootSpawn; }
 	
 	/// \name Streaming source controls
 	//@{
@@ -139,6 +160,8 @@ protected:
 
 	/// Gain not affected by setRelativeGain and used to compute _Gain.
 	float							_InitialGain;
+	/// The factor of setRelativeGain, kept apart so that a gain of 0 does not lose it
+	float							_RelativeGain;
 
 	// Playing start time
 	NLMISC::TTime					_PlayStart;
@@ -157,6 +180,19 @@ protected:
 
 	/// Group controller for gain
 	CGroupController				*_GroupController;
+
+	/// The source is in the mixer's list of sources waiting for a track; only the mixer changes it
+	bool							_QueuedForPlay;
+
+	/// The sample bank the playing source waits for, cleared at its retry and at stop
+	TBankWait						_BankWait;
+	/// Whether the source the game created is spawned: a spawned one waits only for a bank that loads, so it ends
+	bool							_RootSpawn;
+
+	/// A looping child that stopped plays again only while its sample is loaded: a missing one is not looked up at each check
+	static bool						isChildLoaded(USource *child);
+	/// A spawned source tells its end and deletes itself: nothing may use it afterwards
+	void							endSpawn();
 
 };
 

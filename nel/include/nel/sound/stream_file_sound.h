@@ -68,11 +68,14 @@ public:
 
 	inline bool			getAsync()							{ return m_Async; }
 
-	inline const std::string &getFilePath()					{ return m_FilePath; }
+	/// The file to play, looked up where the sheets load: CPath is not used on the sound thread
+	inline const std::string &getFilePath()					{ return m_LookedUpPath; }
 
 private:
 	/// Used by CSourceMusicChannel to set the filePath and default settings on other parameters.
 	void setMusicFilePath(const std::string &filePath, bool async = true, bool loop = false);
+
+	void lookupFilePath();
 
 private:
 	CStreamFileSound(const CStreamFileSound &);
@@ -81,6 +84,7 @@ private:
 private:
 	bool				m_Async;
 	std::string			m_FilePath;
+	std::string			m_LookedUpPath;
 
 }; /* class CStreamFileSound */
 

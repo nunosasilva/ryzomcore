@@ -22,7 +22,7 @@ rm -rf "$OUT"
 mkdir -p "$OUT/plugins" "$OUT/scripts/startup" "$OUT/macroscripts"
 
 # support DLLs from the build
-for f in object_viewer_dll_r.dll nel_3dsmax_shared_r.dll nel_drv_opengl_win_r.dll nel_drv_xaudio2_win_r.dll; do
+for f in object_viewer_dll_r.dll nel_3dsmax_shared_r.dll nel_drv_opengl_win_r.dll nel_drv_openal_win_r.dll; do
 	cp "$BIN/$f" "$OUT/"
 done
 # support DLLs from the externals archive

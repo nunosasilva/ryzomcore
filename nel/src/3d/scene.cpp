@@ -1726,8 +1726,12 @@ void CScene::updateWaterEnvMaps(TGlobalAnimationTime time)
 	if (_WaterEnvMap)
 	{
 		const bool recent = _WaterEnvMap->isRecent(time, *drv);
-		// Water shows the envmap: it used it in the last frame (or in this one, when the scene is
-		// animated after this call)
+		// Water the camera sees in this frame will show it: rendered before the water is drawn, not in
+		// the frame after
+		_WaterReflectionManager.planFrame();
+		if (_WaterReflectionManager.needsSceneWaterEnvMap())
+			m_WaterEnvMapUseFrameId = _FrameId;
+		// Water shows the envmap: it used it in the last frame, or will in this one
 		if (m_WaterEnvMapUseFrameId + 1 >= _FrameId)
 		{
 			// Its ticks, or all of it at once when it is older than they keep it

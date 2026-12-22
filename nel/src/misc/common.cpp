@@ -925,7 +925,7 @@ bool fromHexa(const char *hexa, uint8 *data)
 
 bool fromHexa(const char *hexa, std::string &str)
 {
-	str.resize(strlen(hexa) * 2);
+	str.resize(strlen(hexa) / 2);
 
 	return fromHexa(hexa, (uint8*)str.c_str());
 }
@@ -1633,6 +1633,9 @@ bool explodeArguments(const std::string &str, std::vector<std::string> &args)
 
 std::string joinArguments(const std::vector<std::string> &args)
 {
+	// the characters cmd wants between quotes (cmd /?), it takes the command line of a .bat file apart at some of them
+	static const char s_charsToQuote[] = " &()[]{}^=;!'+,`~|<>";
+
 	std::string res;
 
 	for(uint i = 0, len = (uint)args.size(); i < len; ++i)
@@ -1642,8 +1645,8 @@ std::string joinArguments(const std::vector<std::string> &args)
 		// prepend space
 		if (!res.empty()) res += " ";
 
-		// escape only if spaces or empty argument
-		if (arg.empty() || arg.find(' ') != std::string::npos)
+		// escape only if needed or empty argument
+		if (arg.empty() || arg.find_first_of(s_charsToQuote) != std::string::npos)
 		{
 			res += "\"" + arg + "\"";
 		}

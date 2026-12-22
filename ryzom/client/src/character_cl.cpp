@@ -1269,6 +1269,10 @@ void CCharacterCL::updateVisualPropertyMode(const NLMISC::TGameCycle &gameCycle,
 		nlwarning("CH:updtVPMode:%d: The mode '%s(%d)' sent is the same as the current one.", _Slot, modeToString(_TheoreticalMode).c_str(), _TheoreticalMode);
 		return;
 	}
+	// A dead bot's bars are only sent within THRESHOLD_BARS, but the mode comes at any distance.
+	if(_TheoreticalMode == MBEHAV::DEATH && !isPlayer())
+		CBarManager::getInstance()->updateBars(dataSetId(), CBarManager::CBarInfo(), gameCycle+1,
+			CBarManager::HpFlag | CBarManager::StaFlag | CBarManager::SapFlag | CBarManager::FocusFlag);
 	// If it is the first mode, set the mode.
 	if(_Mode == MBEHAV::UNKNOWN_MODE)
 	{
@@ -5909,7 +5913,7 @@ void CCharacterCL::animEventsProcessing(double startTime, double stopTime)
 		}
 		// Sound Process.
 		CSoundAnimManager* sndMngr = CSoundAnimManager::instance();
-		if(_SoundContext.Args[2] != 999 && sndMngr && (_SoundId[MOVE] != CSoundAnimationNoId))
+		if(_SoundContext.Args[2] != 999 && SoundMngr && sndMngr && (_SoundId[MOVE] != CSoundAnimationNoId))
 		{
 			_SoundContext.Position = pos();
 			// Look for the cluster(s) containing this character...
@@ -9368,15 +9372,6 @@ const CItemSheet *CCharacterCL::getLeftHandItemSheet() const
 {
 	if (_LHandInstIdx == CEntityCL::BadIndex) return nullptr;
 	return _Items[SLOTTYPE::LEFT_HAND_SLOT].Sheet;
-}
-
-// ***************************************************************************
-void	CCharacterCL::resetAllSoundAnimId()
-{
-	for(uint i=0;i<_SoundId.size();i++)
-	{
-		_SoundId[i]= CSoundAnimationNoId;
-	}
 }
 
 

@@ -494,8 +494,9 @@ void CPeopleList::removePeople(uint index)
 	CInterfaceManager *im = CInterfaceManager::getInstance();
 	CInterfaceGroup *pRoot = dynamic_cast<CInterfaceGroup*>(CWidgetManager::getInstance()->getElementFromId("ui:interface"));
 
-	pRoot->delGroup (_Peoples[index].Container);
+	// the name is the title of the container
 	_SavedGroups.erase(toLowerAscii(_Peoples[index].getName()));
+	pRoot->delGroup (_Peoples[index].Container);
 	_Peoples.erase(_Peoples.begin() + index);
 
 	_BaseContainer->setTitle(_BaseContainer->getTitle());
@@ -574,7 +575,7 @@ void CPeopleList::changeGroup(uint index, const std::string &groupName)
 }
 
 //==================================================================
-void CPeopleList::readContactGroups()
+void CPeopleList::readContactGroups(uint nbContacts)
 {
 	_GroupContainers.clear();
 
@@ -595,6 +596,7 @@ void CPeopleList::readContactGroups()
 	_GroupContainers.push_back(make_pair("", gc));
 
 	_SavedGroups.clear();
+	_SavedNames.clear();
 	_ContactGroupsRead = true;
 
 	const std::string filename = CInterfaceManager::getInstance()->getSaveFileName("contactgroups", "xml");
@@ -611,6 +613,7 @@ void CPeopleList::readContactGroups()
 
 			if (!root) return;
 
+			const bool sameContacts = CIXml::getIntProperty(root, "count", -1) == (int)nbContacts;
 			xmlNodePtr node = root->children;
 			uint nb = 0;
 			while (node)
@@ -620,52 +623,21 @@ void CPeopleList::readContactGroups()
 				// The name of a contact that is not in the string cache comes from the server after this: its
 				// group is kept for then (applySavedGroup). Without it the contact stayed without group, and
 				// the file was written without its group when the client was closed.
-				if (!propName.empty() && !propGroup.empty())
-					_SavedGroups[toLowerAscii(propName)] = make_pair(propName, propGroup);
-				if (true)
+				if (!propName.empty())
 				{
-				    sint index = getIndexFromName(propName);
-					if (index >=0 && index < _Peoples.size())
-					{
-						_Peoples[index].Group = propGroup;
+					_SavedGroups[toLowerAscii(propName)] = make_pair(propName, propGroup);
 
-						bool groupAlreadyAdded = false;
-						uint k;
-						for (k = 0; k < _GroupContainers.size(); k++)
-						{
-							if (_GroupContainers[k].first == propGroup)
-								groupAlreadyAdded = true;
-						}
-
-						if (!groupAlreadyAdded) {
-							vector<pair<string, string> > properties;
-							properties.push_back(make_pair(string("posparent"), string("parent")));
-							properties.push_back(make_pair(string("id"), _ContainerID + "_group_" + toString(_GroupContainers.size())));
-							if (propGroup == "")
-								properties.push_back(make_pair(string("title"), "General"));
-							else
-								properties.push_back(make_pair(string("title"), propGroup));
-
-							CInterfaceGroup *group = CWidgetManager::getInstance()->getParser()->createGroupInstance("people_list_group_header", "ui:interface", properties, false);
-							CGroupContainer *gc = dynamic_cast<CGroupContainer *>(group);
-							if (propGroup == "")
-								gc->setTitle("General");
-							else
-								gc->setTitle(propGroup);
-							gc->setSavable(false);
-
-							CInterfaceGroup *pRoot = dynamic_cast<CInterfaceGroup*>(CWidgetManager::getInstance()->getElementFromId("ui:interface"));
-							pRoot->addGroup (gc);
-							_BaseContainer->attachContainer(gc);
-
-							_GroupContainers.push_back(make_pair(propGroup, gc));
-						}
-					}
+					const int place = CIXml::getIntProperty(node, "place", -1);
+					if (sameContacts && place != -1)
+						_SavedNames[place] = toLowerAscii(propName);
 				}
 				node = node->next;
 				nb++;
 			}
 			fd.close();
+
+			for (uint k = 0; k < _Peoples.size(); ++k)
+				applySavedGroup(k);
 		}
 		std::sort(_GroupContainers.begin(), _GroupContainers.end());
 	}
@@ -681,13 +653,32 @@ void CPeopleList::applySavedGroup(uint index)
 	if (index >= _Peoples.size())
 		return;
 
-	std::map<std::string, std::pair<std::string, std::string> >::const_iterator it = _SavedGroups.find(toLowerAscii(_Peoples[index].getName()));
-	if (it != _SavedGroups.end() && _Peoples[index].Group != it->second.second)
+	std::map<std::string, std::pair<std::string, std::string> >::iterator it = _SavedGroups.find(toLowerAscii(_Peoples[index].getName()));
+	if (it == _SavedGroups.end())
+	{
+		std::map<uint32, std::string>::const_iterator itName = _SavedNames.find(_Peoples[index].ContactId);
+		if (itName == _SavedNames.end())
+			return;
+
+		// renamed: the entry stays, a contact that has this name may still wait for it
+		it = _SavedGroups.find(itName->second);
+		if (it == _SavedGroups.end() || getIndexFromName(it->second.first) != -1)
+			return;
+	}
+
+	if (_Peoples[index].Group != it->second.second)
 		changeGroup(index, it->second.second);
 }
 
 //==================================================================
-void CPeopleList::saveContactGroups(bool namesPending)
+// ids are sorted
+static uint getPlace(const std::vector<uint32> &ids, uint32 contactId)
+{
+	return (uint)(std::lower_bound(ids.begin(), ids.end(), contactId) - ids.begin());
+}
+
+//==================================================================
+void CPeopleList::saveContactGroups(const std::vector<uint32> &waitingIds)
 {
 	// The file was not read: the contact list did not come from the server, and the list here is empty. Written
 	// now, the file would lose every group.
@@ -706,6 +697,12 @@ void CPeopleList::saveContactGroups(bool namesPending)
 			xmlDocPtr doc = stream.getDocument();
 			xmlNodePtr node = xmlNewDocNode(doc, NULL, (const xmlChar*)"contact_groups", NULL);
 			xmlDocSetRootElement(doc, node);
+
+			std::vector<uint32> ids(waitingIds);
+			for (uint k = 0; k < _Peoples.size(); ++k)
+				ids.push_back(_Peoples[k].ContactId);
+			std::sort(ids.begin(), ids.end());
+			xmlSetProp(node, (const xmlChar*)"count", (const xmlChar*)toString((uint)ids.size()).c_str());
 			
 			for (uint k = 0; k < _Peoples.size(); ++k)
 			{
@@ -713,11 +710,20 @@ void CPeopleList::saveContactGroups(bool namesPending)
 				
 				xmlSetProp(newNode, (const xmlChar*)"name", (const xmlChar*)_Peoples[k].getName().c_str());
 				xmlSetProp(newNode, (const xmlChar*)"group", (const xmlChar*)_Peoples[k].Group.c_str());
+				xmlSetProp(newNode, (const xmlChar*)"place", (const xmlChar*)toString(getPlace(ids, _Peoples[k].ContactId)).c_str());
 			}
 
 			// the contacts whose names did not come yet keep the group the file had for them
-			if (namesPending)
+			if (!waitingIds.empty())
 			{
+				std::map<std::string, uint> places;
+				for (uint k = 0; k < waitingIds.size(); ++k)
+				{
+					std::map<uint32, std::string>::const_iterator itName = _SavedNames.find(waitingIds[k]);
+					if (itName != _SavedNames.end())
+						places[itName->second] = getPlace(ids, waitingIds[k]);
+				}
+
 				for (std::map<std::string, std::pair<std::string, std::string> >::const_iterator it = _SavedGroups.begin(); it != _SavedGroups.end(); ++it)
 				{
 					if (getIndexFromName(it->second.first) != -1)
@@ -727,6 +733,10 @@ void CPeopleList::saveContactGroups(bool namesPending)
 
 					xmlSetProp(newNode, (const xmlChar*)"name", (const xmlChar*)it->second.first.c_str());
 					xmlSetProp(newNode, (const xmlChar*)"group", (const xmlChar*)it->second.second.c_str());
+
+					std::map<std::string, uint>::const_iterator itPlace = places.find(it->first);
+					if (itPlace != places.end())
+						xmlSetProp(newNode, (const xmlChar*)"place", (const xmlChar*)toString(itPlace->second).c_str());
 				}
 			}
 			stream.flush();
@@ -913,6 +923,7 @@ void CPeopleList::removeAllPeoples()
 	NLMISC::contReset(_Peoples);
 	NLMISC::contReset(_GroupContainers);
 	_SavedGroups.clear();
+	_SavedNames.clear();
 	_ContactGroupsRead = false;
 }
 

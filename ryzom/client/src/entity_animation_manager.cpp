@@ -501,57 +501,6 @@ void CEntityAnimationManager::serial(NLMISC::IStream &/* f */)
 }// serial //
 
 
-// ***************************************************************************
-void	CEntityAnimationManager::resetAllSoundAnimId()
-{
-	TAnimSet::iterator	it(_AnimSet.begin()), last(_AnimSet.end());
-	for(;it!=last;it++)
-	{
-		CAnimationSet	&animSet= it->second;
-		uint	numAnimState= animSet.getNumAnimationState();
-		for(uint i=0;i<numAnimState;i++)
-		{
-			CAnimationState	*state= animSet.getAnimationStateByIndex(i);
-			if(state)
-			{
-				uint	numAnim= state->getNumAnimation();
-				for(uint j=0;j<numAnim;j++)
-				{
-					CAnimation *anim= state->getAnimationByIndex(j);
-					if(anim)
-						anim->resetSoundAnim();
-				}
-			}
-		}
-	}
-}
-
-// ***************************************************************************
-void	CEntityAnimationManager::reloadAllSoundAnim()
-{
-	TAnimSet::iterator	it(_AnimSet.begin()), last(_AnimSet.end());
-	for(;it!=last;it++)
-	{
-		CAnimationSet	&animSet= it->second;
-		uint	numAnimState= animSet.getNumAnimationState();
-		for(uint i=0;i<numAnimState;i++)
-		{
-			CAnimationState	*state= animSet.getAnimationStateByIndex(i);
-			if(state)
-			{
-				uint	numAnim= state->getNumAnimation();
-				for(uint j=0;j<numAnim;j++)
-				{
-					CAnimation *anim= state->getAnimationByIndex(j);
-					if(anim)
-						anim->reloadSoundAnim();
-				}
-			}
-		}
-	}
-}
-
-
 
 // \todo GUIGUI : A REFAIRE.
 /*

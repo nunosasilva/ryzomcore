@@ -46,7 +46,7 @@ CAdpcmXAudio2::~CAdpcmXAudio2()
 }
 
 /// Submit the next ADPCM buffer, only 1 buffer can be submitted at a time!
-void CAdpcmXAudio2::submitSourceBuffer(CBufferXAudio2 *buffer)
+bool CAdpcmXAudio2::submitSourceBuffer(CBufferXAudio2 *buffer)
 {
 	uint32 sourceSize = buffer->getSize();
 	// One ADPCM byte is two samples, and a chunk must fit one of the PCM buffers.
@@ -56,6 +56,7 @@ void CAdpcmXAudio2::submitSourceBuffer(CBufferXAudio2 *buffer)
 	enter();
 	bool replaced = _SourceData != NULL;
 	clearSample();
+	bool submitted = false;
 	if (valid)
 	{
 		// The reference keeps the ADPCM bytes while the audio thread decodes them, whatever happens to the buffer.
@@ -68,7 +69,7 @@ void CAdpcmXAudio2::submitSourceBuffer(CBufferXAudio2 *buffer)
 		// them. This fills the ones that are free, the others are filled at the pass in which they come free.
 		// The engine queues what this thread submits at its next pass, before the callbacks of that pass: these
 		// chunks stay ahead of the ones the audio thread submits after them.
-		processBuffers();
+		submitted = processBuffers();
 	}
 	m_Flag.clear();
 
@@ -78,6 +79,9 @@ void CAdpcmXAudio2::submitSourceBuffer(CBufferXAudio2 *buffer)
 		nlwarning(NLSOUND_XAUDIO2_PREFIX "Empty ADPCM buffer!");
 	else if (adpcmSize == 0)
 		nlwarning(NLSOUND_XAUDIO2_PREFIX "Invalid ADPCM buffer frequency %u!", (uint32)buffer->getFrequency());
+	else if (!submitted)
+		nlwarning(NLSOUND_XAUDIO2_PREFIX "FAILED SubmitSourceBuffer (0x%08x)", (uint32)m_SubmitError.exchange(0));
+	return submitted;
 }
 
 /// Reset the decoder, clear the queued buffer
@@ -143,7 +147,7 @@ void CAdpcmXAudio2::clearSample()
 	_AdpcmIndex = 0;
 }
 
-void CAdpcmXAudio2::processBuffers()
+bool CAdpcmXAudio2::processBuffers()
 {
 	// At most one chunk for each buffer, so the time this takes on the audio thread is bounded.
 	uint index = 0;
@@ -184,7 +188,7 @@ void CAdpcmXAudio2::processBuffers()
 				m_SubmitError.store((int)hr);
 				_SourceData = NULL;
 				m_Consumed.store(1);
-				return;
+				return false;
 			}
 
 			_AdpcmIndex += inbytes;
@@ -204,6 +208,7 @@ void CAdpcmXAudio2::processBuffers()
 			}
 		}
 	}
+	return true;
 }
 
 void CAdpcmXAudio2::OnVoiceProcessingPassStart(UINT32 /* BytesRequired */)

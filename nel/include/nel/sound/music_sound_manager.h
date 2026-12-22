@@ -54,6 +54,7 @@ public:
 
 	/// set false to avoid getMinimumPlayTime() and getTimeBeforeCanReplay() behavior. default to true
 	void		enableTimeConstraint(bool enable) {_TimeConstraintEnabled= enable;}
+	bool		isTimeConstraintEnabled() const {return _TimeConstraintEnabled;}
 
 private:
 	bool						_Enabled;

@@ -48,7 +48,7 @@ _EffectFilterLowFrequency(NLSOUND_DEFAULT_FILTER_PASS_LF), _EffectFilterHighFreq
 _IsPlaying(false), _IsPaused(false), _IsLooping(false), _Pitch(1.0f), 
 _Gain(1.0f), _MinDistance(1.0f), _MaxDistance(sqrt(numeric_limits<float>::max())),
 _AdpcmUtility(NULL), _Channels(0), _BitsPerSample(0), _BufferStreaming(false),
-m_SubmittedFirst(0), m_SubmittedCount(0)
+m_SubmittedFirst(0), m_SubmittedCount(0), m_StaticSamplesPlayed(0), m_Effect(NULL), m_PlayBase(0), m_PlayedBefore(0)
 {
 	// nlwarning(NLSOUND_XAUDIO2_PREFIX "Inititializing CSourceXAudio2");
 	nlassert(_SoundDriver->getListener());
@@ -110,6 +110,7 @@ CSourceXAudio2::~CSourceXAudio2()
 
 void CSourceXAudio2::release() // called by driver or destructor, whichever is first
 {
+	NLMISC::CAutoMutex<NLMISC::CMutex> lock(m_SubmittedMutex);
 	if (_AdpcmUtility) { _AdpcmUtility->flushSourceBuffers(); }
 	if (_SoundDriver) 
 	{
@@ -122,7 +123,7 @@ void CSourceXAudio2::release() // called by driver or destructor, whichever is f
 		}
 	}
 	if (_AdpcmUtility) { delete _AdpcmUtility; _AdpcmUtility = NULL; }
-	stop();
+	stopLocked();
 	_SoundDriver = NULL;
 }
 
@@ -180,7 +181,7 @@ void CSourceXAudio2::commit3DChanges()
 			// _MaxDistance not implemented (basically should cut off sound beyond maxdistance)
 		}
 		
-		X3DAudioCalculate(_SoundDriver->getX3DAudio(), 
+		CXAudio2Dll::get()->Calculate3D(_SoundDriver->getX3DAudio(),
 			_Relative 
 				? _SoundDriver->getEmptyListener() // position is relative to listener (we use 0pos listener)
 				: _SoundDriver->getListener()->getListener(), // position is absolute
@@ -237,6 +238,7 @@ void CSourceXAudio2::commit3DChanges()
 
 void CSourceXAudio2::update3DChanges()
 {
+	NLMISC::CAutoMutex<NLMISC::CMutex> lock(m_SubmittedMutex);
 	if (_IsPlaying)
 	{
 		commit3DChanges();
@@ -247,11 +249,15 @@ void CSourceXAudio2::updateState()
 {
 	// What the engine let go of is released here, for a source that does not play too: its last buffers were
 	// flushed when it was stopped, and the engine dropped them some time after.
-	uint queued;
+	NLMISC::CAutoMutex<NLMISC::CMutex> lock(m_SubmittedMutex);
+	syncSubmitted();
+	uint queued = countSubmitted();
+	// The engine of a lost device never plays a sound to its end: one that does not loop is over, as it would be by
+	// now or soon, and its track is free. A loop goes on on the next engine.
+	if (_IsPlaying && !_IsLooping && !_BufferStreaming && _SoundDriver->isAudioDeviceLost())
 	{
-		NLMISC::CAutoMutex<NLMISC::CMutex> lock(m_SubmittedMutex);
-		syncSubmitted();
-		queued = countSubmitted();
+		stopLocked();
+		return;
 	}
 	if (_IsPlaying)
 	{
@@ -342,20 +348,24 @@ void CSourceXAudio2::flushSubmitted(bool voiceRuns)
 		std::swap(m_Submitted[(m_SubmittedFirst + i) % SubmittedMax], m_Submitted[(m_SubmittedFirst + i + 1) % SubmittedMax]);
 }
 
-/// (Internal) Flush the buffers of the voice.
-void CSourceXAudio2::flushVoice()
+/// (Internal) Flush the buffers of the voice, false when the engine refused.
+bool CSourceXAudio2::flushVoice()
 {
-	NLMISC::CAutoMutex<NLMISC::CMutex> lock(m_SubmittedMutex);
 	// first drop what the engine is done with: the buffer a running voice keeps is chosen among the ones it holds
 	syncSubmitted();
 	if (FAILED(_SourceVoice->FlushSourceBuffers()))
+	{
+		// the buffers stay queued and play: they are not marked, the caller replaces the voice where they must not
 		nlwarning(NLSOUND_XAUDIO2_PREFIX "FAILED FlushSourceBuffers");
+		return false;
+	}
 	flushSubmitted(_IsPlaying && !_IsPaused);
 	syncSubmitted();
+	return true;
 }
 
-/// (Internal) Submit a buffer to the XAudio2 source voice.
-void CSourceXAudio2::submitBuffer(CBufferXAudio2 *ibuffer)
+/// (Internal) Submit a buffer to the XAudio2 source voice, false when it was not queued.
+bool CSourceXAudio2::submitBuffer(CBufferXAudio2 *ibuffer, UINT32 playBegin)
 {
 	// nldebug(NLSOUND_XAUDIO2_PREFIX "submitBuffer %u", (uint32)(void *)this);
 
@@ -378,47 +388,88 @@ void CSourceXAudio2::submitBuffer(CBufferXAudio2 *ibuffer)
 	if (_AdpcmUtility)
 	{
 		nlassert(!_BufferStreaming);
-		_AdpcmUtility->submitSourceBuffer(ibuffer);
+		// the utility takes the data and submits it in chunks while it plays
+		return _AdpcmUtility->submitSourceBuffer(ibuffer);
 	}
 	else
 	{
-		XAUDIO2_BUFFER buffer;
-		buffer.AudioBytes = ibuffer->getSize();
-		buffer.Flags = (_IsLooping || _BufferStreaming) ? 0 : XAUDIO2_END_OF_STREAM;
-		buffer.LoopBegin = 0;
-		buffer.LoopCount = (_IsLooping && !_BufferStreaming) ? XAUDIO2_LOOP_INFINITE : 0;
-		buffer.LoopLength = 0;
-		buffer.pAudioData = const_cast<BYTE *>(ibuffer->getData());
-		buffer.pContext = NULL;
-		buffer.PlayBegin = 0;
-		buffer.PlayLength = 0;
-		
-		NLMISC::CAutoMutex<NLMISC::CMutex> lock(m_SubmittedMutex);
-		syncSubmitted();
-		if (m_SubmittedCount == SubmittedMax)
-		{
-			// The callers queue three buffers at most, and the engine drops flushed buffers within one pass. A voice
-			// that is destroyed holds nothing.
-			nlwarning(NLSOUND_XAUDIO2_PREFIX "The voice still holds %u buffers, it is replaced by a new one", (uint32)m_SubmittedCount);
-			if (!restartVoice())
-				return;
-		}
-
-		// The engine reads the bytes until it lets go of the buffer, which can be after the buffer was deleted or
-		// locked again: the entry keeps them until then.
-		CSubmittedBuffer &submitted = m_Submitted[(m_SubmittedFirst + m_SubmittedCount) % SubmittedMax];
-		submitted.Data = ibuffer->getDataBlock();
-		submitted.Flushed = false;
-		++m_SubmittedCount;
-
-		HRESULT hr = _SourceVoice->SubmitSourceBuffer(&buffer);
-		if (FAILED(hr))
-		{
-			nlwarning(NLSOUND_XAUDIO2_PREFIX "FAILED SubmitSourceBuffer (0x%08x)", (uint32)hr);
-			submitted.Data = NULL;
-			--m_SubmittedCount;
-		}
+		return submitData(ibuffer->getDataBlock(), ibuffer->getSize(), playBegin);
 	}
+}
+
+/// (Internal) Submit PCM bytes to the voice, false when they were not queued.
+bool CSourceXAudio2::submitData(CBufferDataXAudio2 *data, uint bytes, UINT32 playBegin)
+{
+	uint32 frameSize = (uint32)_Channels * _BitsPerSample / 8;
+	XAUDIO2_BUFFER buffer;
+	buffer.AudioBytes = bytes;
+	buffer.Flags = (_IsLooping || _BufferStreaming) ? 0 : XAUDIO2_END_OF_STREAM;
+	buffer.LoopBegin = 0;
+	buffer.LoopCount = (_IsLooping && !_BufferStreaming) ? XAUDIO2_LOOP_INFINITE : 0;
+	buffer.LoopLength = 0;
+	buffer.pAudioData = data->getData();
+	buffer.pContext = NULL;
+	buffer.PlayBegin = playBegin;
+	// a length of 0 plays the whole buffer, which the engine only takes with a begin of 0
+	buffer.PlayLength = playBegin ? bytes / frameSize - playBegin : 0;
+
+	syncSubmitted();
+	// A static buffer queued behind one that still plays (setLooping(true) keeps the current pass) starts
+	// after that one's end of stream, where the engine counts the samples from zero again: its context tells
+	// it apart from the playing one, which keeps the position recorded when it was queued.
+	bool behindPlaying = !_BufferStreaming && countSubmitted() != 0;
+	buffer.pContext = behindPlaying ? (void *)this : NULL;
+	if (m_SubmittedCount == SubmittedMax)
+	{
+		// The callers queue three buffers at most, and the engine drops flushed buffers within one pass. A stream
+		// submits the buffer again later: a new voice would cut the buffers it plays. A static source holds only
+		// flushed ones then, and a voice that is destroyed holds nothing.
+		nlwarning(NLSOUND_XAUDIO2_PREFIX "The voice still holds %u buffers", (uint32)m_SubmittedCount);
+		if (_BufferStreaming || !restartVoice())
+			return false;
+	}
+
+	// The engine reads the bytes until it lets go of the buffer, which can be after the buffer was deleted or
+	// locked again: the entry keeps them until then.
+	CSubmittedBuffer &submitted = m_Submitted[(m_SubmittedFirst + m_SubmittedCount) % SubmittedMax];
+	submitted.Data = data;
+	submitted.Bytes = bytes;
+	submitted.Flushed = false;
+	++m_SubmittedCount;
+
+	HRESULT hr = _SourceVoice->SubmitSourceBuffer(&buffer);
+	if (FAILED(hr))
+	{
+		nlwarning(NLSOUND_XAUDIO2_PREFIX "FAILED SubmitSourceBuffer (0x%08x)", (uint32)hr);
+		submitted.Data = NULL;
+		--m_SubmittedCount;
+		return false;
+	}
+	if (_BufferStreaming)
+	{
+		// The buffers of a stream play one after the other. One queued while the voice had played all the others
+		// starts where the voice is: a starved voice does not count samples.
+		XAUDIO2_VOICE_STATE voiceState;
+		_SourceVoice->GetState(&voiceState);
+		sint64 start = (sint64)voiceState.SamplesPlayed;
+		for (uint i = m_SubmittedCount - 1; i-- > 0;)
+		{
+			const CSubmittedBuffer &previous = m_Submitted[(m_SubmittedFirst + i) % SubmittedMax];
+			if (!previous.Flushed)
+			{
+				start = std::max(start, previous.StartSample + (sint64)(previous.Bytes / frameSize));
+				break;
+			}
+		}
+		submitted.StartSample = start - playBegin;
+	}
+	else if (!behindPlaying)
+	{
+		XAUDIO2_VOICE_STATE voiceState;
+		_SourceVoice->GetState(&voiceState);
+		m_StaticSamplesPlayed = voiceState.SamplesPlayed - playBegin;
+	}
+	return true;
 }
 
 /// (Internal) Update the send descriptor
@@ -465,6 +516,7 @@ void CSourceXAudio2::setupVoiceSends()
 /// Enable or disable streaming mode. Source must be stopped to call this.
 void CSourceXAudio2::setStreaming(bool streaming)
 {
+	NLMISC::CAutoMutex<NLMISC::CMutex> lock(m_SubmittedMutex);
 	nlassert(!_IsPlaying);
 
 	// nldebug(NLSOUND_XAUDIO2_PREFIX "setStreaming %i", (uint32)streaming);
@@ -473,16 +525,12 @@ void CSourceXAudio2::setStreaming(bool streaming)
 	{
 		// The buffers stop() flushed can still be in the queue of the engine, they are not flushed again. What was
 		// queued since on the stopped voice is: the next user of the source does not play it.
-		bool queued;
-		{
-			NLMISC::CAutoMutex<NLMISC::CMutex> lock(m_SubmittedMutex);
-			syncSubmitted();
-			queued = countSubmitted() != 0;
-		}
-		if (queued)
+		syncSubmitted();
+		if (countSubmitted() != 0)
 		{
 			_SoundDriver->getXAudio2()->CommitChanges(_OperationSet);
-			flushVoice();
+			if (!flushVoice())
+				restartVoice();
 		}
 	}
 
@@ -494,6 +542,7 @@ void CSourceXAudio2::setStreaming(bool streaming)
 /// Set the buffer that will be played (no streaming)
 void CSourceXAudio2::setStaticBuffer(IBuffer *buffer)
 {
+	NLMISC::CAutoMutex<NLMISC::CMutex> lock(m_SubmittedMutex);
 	nlassert(!_BufferStreaming);
 
 	// nldebug(NLSOUND_XAUDIO2_PREFIX "setStaticBuffer");
@@ -516,10 +565,11 @@ IBuffer *CSourceXAudio2::getStaticBuffer()
 
 /// Add a buffer to the streaming queue.  A buffer of 100ms length is optimal for streaming.
 /// Should be called by a thread which checks countStreamingBuffers every 100ms.
-void CSourceXAudio2::submitStreamingBuffer(IBuffer *buffer)
+bool CSourceXAudio2::submitStreamingBuffer(IBuffer *buffer)
 {
 	// nldebug(NLSOUND_XAUDIO2_PREFIX "submitStreamingBuffer");
 
+	NLMISC::CAutoMutex<NLMISC::CMutex> lock(m_SubmittedMutex);
 	nlassert(_BufferStreaming);
 
 	// allow to change the format if not playing
@@ -532,11 +582,11 @@ void CSourceXAudio2::submitStreamingBuffer(IBuffer *buffer)
 		buffer->getFormat(bufferFormat, channels, bitsPerSample, frequency);
 		// without a voice (preparePlay has logged why), the buffer cannot be queued
 		if (!preparePlay(bufferFormat, channels, bitsPerSample, frequency))
-			return;
+			return false;
 		_LastPreparedBuffer = NULL;
 	}
 	
-	submitBuffer(static_cast<CBufferXAudio2 *>(buffer));
+	return submitBuffer(static_cast<CBufferXAudio2 *>(buffer));
 }
 
 /// Return the amount of buffers in the queue (playing and waiting). 3 buffers is optimal.
@@ -556,6 +606,7 @@ void CSourceXAudio2::setLooping(bool l)
 {
 	// nldebug(NLSOUND_XAUDIO2_PREFIX "setLooping %u", (uint32)l);
 
+	NLMISC::CAutoMutex<NLMISC::CMutex> lock(m_SubmittedMutex);
 	nlassert(!_BufferStreaming);
 
 	if (_IsLooping != l)
@@ -573,43 +624,67 @@ void CSourceXAudio2::setLooping(bool l)
 				{
 					if (l)
 					{
-						// loop requested while already playing, flush any trash
-						flushVoice();
-						// resubmit with updated looping settings
-						if (_LastPreparedBuffer == _StaticBuffer)
-							submitBuffer(_StaticBuffer);
+						// loop requested while already playing, flush any trash (a voice that keeps its buffers
+						// would play them before the loop); a new voice goes on from where the old one was
+						UINT32 playBegin = 0;
+						if (!flushVoice())
+						{
+							staticBufferPosition(playBegin);
+							restartVoice();
+						}
+						// resubmit with updated looping settings; a voice without its buffer does not play
+						if (!_SourceVoice || (_LastPreparedBuffer == _StaticBuffer && !submitBuffer(_StaticBuffer, playBegin)))
+							stopLocked();
 					}
-					else
+					else if (flushVoice())
 					{
 						// flush any queued buffers, keep playing current buffer
-						flushVoice();
 						// exit loop of current buffer
 						if (FAILED(_SourceVoice->ExitLoop()))
 							nlwarning(NLSOUND_XAUDIO2_PREFIX "FAILED ExitLoop");
+					}
+					else
+					{
+						// the queued buffers would play after the current pass: a new voice plays the rest of the
+						// pass from where the loop is, once
+						UINT32 playBegin = 0;
+						bool position = staticBufferPosition(playBegin);
+						if (!restartVoice() || !position || !submitBuffer(_StaticBuffer, playBegin))
+							stopLocked();
 					}
 				}
 				else
 				{
 					// not playing but buffer already queued (the buffers stop() flushed do not count: the engine can
 					// still report them, and queueing the buffer again for them would play it twice)
-					bool queued;
-					{
-						NLMISC::CAutoMutex<NLMISC::CMutex> lock(m_SubmittedMutex);
-						syncSubmitted();
-						queued = countSubmitted() != 0;
-					}
-					if (queued)
+					syncSubmitted();
+					if (countSubmitted() != 0)
 					{
 						// nlwarning(NLSOUND_XAUDIO2_PREFIX "Not playing but buffer already queued while switching loop mode!?! Flush and requeue");
-						flushVoice();
-						// queue buffer with correct looping parameters
-						if (_LastPreparedBuffer == _StaticBuffer)
-							submitBuffer(_StaticBuffer);
+						if (!flushVoice())
+							restartVoice();
+						// queue buffer with correct looping parameters; play() queues it again when it was not taken
+						if (!_SourceVoice || (_LastPreparedBuffer == _StaticBuffer && !submitBuffer(_StaticBuffer)))
+							stopLocked();
 					}
 				}
 			}
 		}
 	}
+}
+
+/// (Internal) Where the voice is in the static buffer, false when the static buffer is not the one it plays.
+bool CSourceXAudio2::staticBufferPosition(UINT32 &position) const
+{
+	uint32 frameSize = (uint32)_Channels * _BitsPerSample / 8;
+	uint32 length = (_LastPreparedBuffer == _StaticBuffer && frameSize) ? _StaticBuffer->getSize() / frameSize : 0;
+	if (!length)
+		return false;
+	XAUDIO2_VOICE_STATE voiceState;
+	_SourceVoice->GetState(&voiceState);
+	UINT64 played = voiceState.pCurrentBufferContext ? voiceState.SamplesPlayed : voiceState.SamplesPlayed - m_StaticSamplesPlayed;
+	position = (UINT32)(played % length);
+	return true;
 }
 
 /// Return the looping state
@@ -670,13 +745,6 @@ bool CSourceXAudio2::initFormat(IBuffer::TBufferFormat bufferFormat, uint8 chann
 /// (Internal) Destroy the voice and its adpcm utility.
 void CSourceXAudio2::destroyVoice()
 {
-	NLMISC::CAutoMutex<NLMISC::CMutex> lock(m_SubmittedMutex);
-	destroyVoiceLocked();
-}
-
-/// (Internal) Destroy the voice and its adpcm utility. m_SubmittedMutex is held by the caller.
-void CSourceXAudio2::destroyVoiceLocked()
-{
 	_SoundDriver->destroySourceVoice(_SourceVoice);
 	_SourceVoice = NULL;
 	// destroy adpcm utility (if it exists)
@@ -695,7 +763,7 @@ void CSourceXAudio2::destroyVoiceLocked()
 	}
 }
 
-/// (Internal) Replace the voice by a new one of the same format. m_SubmittedMutex is held by the caller.
+/// (Internal) Replace the voice by a new one of the same format.
 bool CSourceXAudio2::restartVoice()
 {
 	IBuffer::TBufferFormat bufferFormat = _Format;
@@ -703,19 +771,127 @@ bool CSourceXAudio2::restartVoice()
 	uint8 bitsPerSample = _BitsPerSample;
 	bool voiceRuns = _IsPlaying && !_IsPaused;
 	_SoundDriver->getXAudio2()->CommitChanges(_OperationSet);
-	destroyVoiceLocked();
+	destroyVoice();
 	if (initFormat(bufferFormat, channels, bitsPerSample)
 	    && SUCCEEDED(_SourceVoice->SetSourceSampleRate(_Frequency))
 	    && (!voiceRuns || SUCCEEDED(_SourceVoice->Start(0))))
 		return true;
 	nlwarning(NLSOUND_XAUDIO2_PREFIX "Fail to replace voice!");
 	if (_SourceVoice)
-		destroyVoiceLocked();
+		destroyVoice();
 	// the next preparePlay must set the rate of the voice it makes
 	_Frequency = 0;
 	_IsPlaying = false;
 	_IsPaused = false;
 	return false;
+}
+
+/// (Internal) Move the source to the engine the driver switched to. The old engine is frozen or dead and its voice
+/// plays nothing more: what it played goes on on a new voice, from where it was.
+void CSourceXAudio2::moveToEngine(bool deviceLost)
+{
+	NLMISC::CAutoMutex<NLMISC::CMutex> lock(m_SubmittedMutex);
+	// every source sends to the voices of the new engine, also one that has no voice yet
+	_DirectDryVoice = _SoundDriver->getListener()->getDryVoice();
+	_DirectFilterVoice = _SoundDriver->getListener()->getFilterVoice();
+	if (m_Effect)
+	{
+		_EffectDryVoice = m_Effect->getDryVoice();
+		_EffectFilterVoice = m_Effect->getFilterVoice();
+	}
+	if (!_SourceVoice)
+		return;
+
+	// what plays on, read before the old voice goes
+	syncSubmitted();
+	XAUDIO2_VOICE_STATE voiceState;
+	_SourceVoice->GetState(&voiceState);
+	CSubmittedBuffer kept[SubmittedMax];
+	uint keptCount = 0;
+	UINT32 playBegin = 0;
+	bool restore = _IsPlaying;
+	if (_IsPlaying)
+	{
+		if (_BufferStreaming)
+		{
+			// the buffers that were not flushed, the first one from the sample the voice is at
+			for (uint i = 0; i < m_SubmittedCount; ++i)
+			{
+				const CSubmittedBuffer &submitted = m_Submitted[(m_SubmittedFirst + i) % SubmittedMax];
+				if (!submitted.Flushed)
+					kept[keptCount++] = submitted;
+			}
+			if (keptCount)
+			{
+				sint64 frames = (sint64)(kept[0].Bytes / ((uint32)_Channels * _BitsPerSample / 8));
+				sint64 played = (sint64)voiceState.SamplesPlayed - kept[0].StartSample;
+				playBegin = (UINT32)std::max((sint64)0, std::min(played, frames - 1));
+			}
+		}
+		else if (_AdpcmUtility)
+		{
+			// the decoder keeps no position: a loop starts again, a sound that does not loop ends
+			restore = _IsLooping && _StaticBuffer && _LastPreparedBuffer == _StaticBuffer;
+		}
+		else
+		{
+			// A sound that does not loop ends with a lost device, as with OpenAL. When the output only follows a
+			// new default device it goes on, unless the engine played it to its end already.
+			restore = (_IsLooping || (!deviceLost && countSubmitted() != 0)) && staticBufferPosition(playBegin);
+		}
+		if (restore)
+		{
+			// the new voice counts its samples from zero
+			m_PlayedBefore += voiceState.SamplesPlayed - m_PlayBase;
+			m_PlayBase = 0;
+		}
+	}
+
+	IBuffer::TBufferFormat bufferFormat = _Format;
+	uint8 channels = _Channels;
+	uint8 bitsPerSample = _BitsPerSample;
+	// the old voice first, then its adpcm utility, then its buffers: the frozen engine reads nothing more
+	destroyVoice();
+	// a voice that never played has no rate of its own yet
+	bool moved = initFormat(bufferFormat, channels, bitsPerSample)
+	    && (!_Frequency || SUCCEEDED(_SourceVoice->SetSourceSampleRate(_Frequency)));
+	if (moved && restore)
+	{
+		if (_BufferStreaming)
+		{
+			for (uint i = 0; moved && i < keptCount; ++i)
+				moved = submitData(kept[i].Data, kept[i].Bytes, i ? 0 : playBegin);
+		}
+		else
+		{
+			moved = submitBuffer(_StaticBuffer, playBegin);
+		}
+		if (moved && !_IsPaused)
+			moved = SUCCEEDED(_SourceVoice->Start(0));
+	}
+	if (!moved)
+	{
+		nlwarning(NLSOUND_XAUDIO2_PREFIX "Fail to replace voice!");
+		if (_SourceVoice)
+			destroyVoice();
+		// the next preparePlay must set the rate of the voice it makes
+		_Frequency = 0;
+	}
+	if (!moved || !restore)
+	{
+		_IsPlaying = false;
+		_IsPaused = false;
+	}
+}
+
+/// (Internal) Count the samples played from here, before the voice is started.
+void CSourceXAudio2::markPlayStart()
+{
+	_PlayStart = CTime::getLocalTime();
+	XAUDIO2_VOICE_STATE voiceState;
+	_SourceVoice->GetState(&voiceState);
+	m_PlayBase = voiceState.SamplesPlayed;
+	m_PlayedBefore = 0;
 }
 
 /// (Internal) Prepare to play. Stop the currently playing buffers, and set the correct voice settings.
@@ -727,7 +903,7 @@ bool CSourceXAudio2::preparePlay(IBuffer::TBufferFormat bufferFormat, uint8 chan
 		// stop the currently playing voice if it's of the same type as we need
 		if (bufferFormat == _Format && channels == _Channels && bitsPerSample == _BitsPerSample) 
 			// cannot call stop directly before destroy voice, ms bug in xaudio2, see msdn docs
-			stop(); // sets _IsPlaying = false;
+			stopLocked(); // sets _IsPlaying = false;
 	}
 	if (_SourceVoice && (bufferFormat != _Format || channels != _Channels || bitsPerSample != _BitsPerSample))
 	{
@@ -801,6 +977,8 @@ bool CSourceXAudio2::play()
 {
 	// nldebug(NLSOUND_XAUDIO2_PREFIX "play");
 
+	NLMISC::CAutoMutex<NLMISC::CMutex> lock(m_SubmittedMutex);
+
 	// Commit 3D changes before starting play
 	if (_SourceVoice)
 		commit3DChanges();
@@ -808,9 +986,19 @@ bool CSourceXAudio2::play()
 
 	if (_IsPaused)
 	{
-		if (SUCCEEDED(_SourceVoice->Start(0))) _IsPaused = false;
-			else nlwarning(NLSOUND_XAUDIO2_PREFIX "FAILED Play");
-		return !_IsPaused;
+		// a voice paused before its first start plays from here
+		if (!_IsPlaying)
+			markPlayStart();
+		// Resumed also when the start fails, which an engine that lost its device does: the voice that replaces this
+		// one on the next engine starts, a paused one would stay paused for good
+		_IsPaused = false;
+		_IsPlaying = true;
+		if (FAILED(_SourceVoice->Start(0)))
+		{
+			nlwarning(NLSOUND_XAUDIO2_PREFIX "FAILED Play");
+			return false;
+		}
+		return true;
 	}
 	else
 	{
@@ -824,10 +1012,10 @@ bool CSourceXAudio2::play()
 			// without a voice (preparePlay has logged why), submitStreamingBuffer queued nothing and the source cannot play
 			if (!_SourceVoice)
 			{
-				stop();
+				stopLocked();
 				return false;
 			}
-			_PlayStart = CTime::getLocalTime();
+			markPlayStart();
 			if (SUCCEEDED(_SourceVoice->Start(0))) _IsPlaying = true;
 			else nlwarning(NLSOUND_XAUDIO2_PREFIX "FAILED Play (_BufferStreaming)");
 		}
@@ -841,24 +1029,23 @@ bool CSourceXAudio2::play()
 				        _StaticBuffer->getBitsPerSample(),
 				        _StaticBuffer->getFrequency()))
 				{
-					stop();
+					stopLocked();
 					return false;
 				}
 				_LastPreparedBuffer = _StaticBuffer;
-				submitBuffer(_StaticBuffer);
-				// submitBuffer has logged why it is left without a voice
-				if (!_SourceVoice)
+				// submitBuffer has logged why the buffer is not queued
+				if (!submitBuffer(_StaticBuffer))
 				{
-					stop();
+					stopLocked();
 					return false;
 				}
-				_PlayStart = CTime::getLocalTime();
+				markPlayStart();
 				if (SUCCEEDED(_SourceVoice->Start(0))) _IsPlaying = true;
 				else nlwarning(NLSOUND_XAUDIO2_PREFIX "FAILED Play");
 			}
 			else
 			{
-				stop();
+				stopLocked();
 			}
 		}
 		return _IsPlaying;
@@ -867,6 +1054,13 @@ bool CSourceXAudio2::play()
 
 /// Stop playing
 void CSourceXAudio2::stop()
+{
+	NLMISC::CAutoMutex<NLMISC::CMutex> lock(m_SubmittedMutex);
+	stopLocked();
+}
+
+/// (Internal) Stop playing.
+void CSourceXAudio2::stopLocked()
 {
 	// nldebug(NLSOUND_XAUDIO2_PREFIX "stop");
 
@@ -884,29 +1078,34 @@ void CSourceXAudio2::stop()
 			nlwarning(NLSOUND_XAUDIO2_PREFIX "FAILED ExitLoop");
 		if (FAILED(_SourceVoice->Stop(0))) 
 			nlwarning(NLSOUND_XAUDIO2_PREFIX "FAILED Stop");
-		flushVoice();
+		// buffers left queued would play at the next start
+		if (!flushVoice())
+			restartVoice();
 	}
 }
 
 /// Pause. Call play() to resume.
 void CSourceXAudio2::pause()
 {
+	NLMISC::CAutoMutex<NLMISC::CMutex> lock(m_SubmittedMutex);
 	// nldebug(NLSOUND_XAUDIO2_PREFIX "pause");
 
 	if (_IsPaused) nlwarning(NLSOUND_XAUDIO2_PREFIX "Called pause() while _IsPaused == true!");
 
-	if (_IsPlaying)
+	// a voice that did not start yet stays paused: play() starts it then
+	if (_SourceVoice)
 	{
 		_IsPaused = true;
 		if (FAILED(_SourceVoice->Stop(0))) 
 			nlwarning(NLSOUND_XAUDIO2_PREFIX "FAILED Stop");
 	}
-	else nlwarning(NLSOUND_XAUDIO2_PREFIX "Called pause() while _IsPlaying == false!");
+	else nlwarning(NLSOUND_XAUDIO2_PREFIX "Called pause() without a voice!");
 }
 
 /// Return true if play() or pause(), false if stop().
 bool CSourceXAudio2::isPlaying() const
 {
+	NLMISC::CAutoMutex<NLMISC::CMutex> lock(m_SubmittedMutex);
 	// nlinfo(NLSOUND_XAUDIO2_PREFIX "isPlaying?");
 
 	return _IsPlaying;
@@ -915,6 +1114,7 @@ bool CSourceXAudio2::isPlaying() const
 /// Return true if playing is finished or stop() has been called.
 bool CSourceXAudio2::isStopped() const
 {
+	NLMISC::CAutoMutex<NLMISC::CMutex> lock(m_SubmittedMutex);
 	// nldebug(NLSOUND_XAUDIO2_PREFIX "isStopped?");
 	
 	return !_IsPlaying;
@@ -923,6 +1123,7 @@ bool CSourceXAudio2::isStopped() const
 /// Return the paused state
 bool CSourceXAudio2::isPaused() const
 {
+	NLMISC::CAutoMutex<NLMISC::CMutex> lock(m_SubmittedMutex);
 	// nldebug(NLSOUND_XAUDIO2_PREFIX "isStopped?");
 
 	return _IsPaused;
@@ -931,6 +1132,7 @@ bool CSourceXAudio2::isPaused() const
 /// Returns the number of milliseconds the source has been playing
 uint32 CSourceXAudio2::getTime()
 {
+	NLMISC::CAutoMutex<NLMISC::CMutex> lock(m_SubmittedMutex);
 	// nldebug(NLSOUND_XAUDIO2_PREFIX "getTime");
 
 	// ----------------------------- todo
@@ -938,9 +1140,24 @@ uint32 CSourceXAudio2::getTime()
 	return _IsPlaying ? (uint32)(CTime::getLocalTime() - _PlayStart) : 0;
 }
 
+/// Sample frames played since play() started the source
+bool CSourceXAudio2::getPlayedFrames(uint64 &frames) const
+{
+	NLMISC::CAutoMutex<NLMISC::CMutex> lock(m_SubmittedMutex);
+	frames = 0;
+	if (_IsPlaying && _SourceVoice)
+	{
+		XAUDIO2_VOICE_STATE voiceState;
+		_SourceVoice->GetState(&voiceState);
+		frames = m_PlayedBefore + voiceState.SamplesPlayed - m_PlayBase;
+	}
+	return true;
+}
+
 /// Set the position vector (default: (0,0,0)).
 void CSourceXAudio2::setPos(const NLMISC::CVector& pos, bool /* deffered */) // note: deferred with a different spelling
 {
+	NLMISC::CAutoMutex<NLMISC::CMutex> lock(m_SubmittedMutex);
 	// nldebug(NLSOUND_XAUDIO2_PREFIX "setPos %f %f %f", pos.x, pos.y, pos.z);
 
 	_Pos = pos;
@@ -958,6 +1175,7 @@ const NLMISC::CVector &CSourceXAudio2::getPos() const
 /// Set the velocity vector (3D mode only, ignored in stereo mode) (default: (0,0,0))
 void CSourceXAudio2::setVelocity(const NLMISC::CVector& vel, bool /* deferred */)
 {
+	NLMISC::CAutoMutex<NLMISC::CMutex> lock(m_SubmittedMutex);
 	// nldebug(NLSOUND_XAUDIO2_PREFIX "setVelocity %f %f %f", vel.x, vel.y, vel.z);
 
 	NLSOUND_XAUDIO2_X3DAUDIO_VECTOR_FROM_VECTOR(_Emitter.Velocity, vel);
@@ -974,6 +1192,7 @@ void CSourceXAudio2::getVelocity(NLMISC::CVector& vel) const
 /// Set the direction vector (3D mode only, ignored in stereo mode) (default: (0,0,0) as non-directional)
 void CSourceXAudio2::setDirection(const NLMISC::CVector& dir)
 {
+	NLMISC::CAutoMutex<NLMISC::CMutex> lock(m_SubmittedMutex);
 	// nldebug(NLSOUND_XAUDIO2_PREFIX "setDirection %f %f %f", dir.x, dir.y, dir.z);
 
 	NLSOUND_XAUDIO2_X3DAUDIO_VECTOR_FROM_VECTOR(_Emitter.OrientFront, dir);
@@ -988,6 +1207,7 @@ void CSourceXAudio2::getDirection(NLMISC::CVector& dir) const
 /// Set the gain (volume value inside [0 , 1]). (default: 1)
 void CSourceXAudio2::setGain(float gain)
 {
+	NLMISC::CAutoMutex<NLMISC::CMutex> lock(m_SubmittedMutex);
 	// nldebug(NLSOUND_XAUDIO2_PREFIX "setGain %f", gain);
 
 	_Gain = std::min(std::max(gain, NLSOUND_MIN_GAIN), NLSOUND_MAX_GAIN);
@@ -1003,6 +1223,7 @@ float CSourceXAudio2::getGain() const
 /// Shift the frequency.
 void CSourceXAudio2::setPitch(float pitch)
 {
+	NLMISC::CAutoMutex<NLMISC::CMutex> lock(m_SubmittedMutex);
 	// nldebug(NLSOUND_XAUDIO2_PREFIX "setPitch %f", pitch);
 
 	_Pitch = std::min(std::max(pitch, NLSOUND_MIN_PITCH), NLSOUND_MAX_PITCH);
@@ -1022,6 +1243,7 @@ float CSourceXAudio2::getPitch() const
 /// Set the source relative mode. If true, positions are interpreted relative to the listener position
 void CSourceXAudio2::setSourceRelativeMode(bool mode)
 {
+	NLMISC::CAutoMutex<NLMISC::CMutex> lock(m_SubmittedMutex);
 	// nldebug(NLSOUND_XAUDIO2_PREFIX "setSourceRelativeMode %u", (uint32)mode);
 
 	_Relative = mode;
@@ -1036,6 +1258,7 @@ bool CSourceXAudio2::getSourceRelativeMode() const
 /// Set the min and max distances (default: 1, MAX_FLOAT) (3D mode only)
 void CSourceXAudio2::setMinMaxDistances(float mindist, float maxdist, bool /* deferred */)
 {
+	NLMISC::CAutoMutex<NLMISC::CMutex> lock(m_SubmittedMutex);
 	// nldebug(NLSOUND_XAUDIO2_PREFIX "setMinMaxDistances %f, %f", mindist, maxdist);
 	
 	static float maxSqrt = sqrt(std::numeric_limits<float>::max());
@@ -1060,6 +1283,7 @@ void CSourceXAudio2::getMinMaxDistances(float& mindist, float& maxdist) const
 /// Set the cone angles (in radian) and gain (in [0 , 1]) (default: 2PI, 2PI, 0)
 void CSourceXAudio2::setCone(float innerAngle, float outerAngle, float outerGain)
 {
+	NLMISC::CAutoMutex<NLMISC::CMutex> lock(m_SubmittedMutex);
 	// nldebug(NLSOUND_XAUDIO2_PREFIX "setCone %f, %f ,%f", innerAngle, outerAngle, outerGain);
 	
 	if (innerAngle >= 6.283185f && outerAngle >= 6.283185f)
@@ -1086,6 +1310,7 @@ void CSourceXAudio2::getCone(float& innerAngle, float& outerAngle, float& outerG
 /// Set the alpha value for the volume-distance curve
 void CSourceXAudio2::setAlpha(double a) 
 {  
+	NLMISC::CAutoMutex<NLMISC::CMutex> lock(m_SubmittedMutex);
 	nlassert(_SoundDriver->getOption(ISoundDriver::OptionManualRolloff));
 		
 	// if (a != 1.0) // nldebug(NLSOUND_XAUDIO2_PREFIX "setAlpha %f", (float)a);
@@ -1095,6 +1320,7 @@ void CSourceXAudio2::setAlpha(double a)
 /// Enable or disable direct output [true/false], default: true
 void CSourceXAudio2::setDirect(bool enable)
 {
+	NLMISC::CAutoMutex<NLMISC::CMutex> lock(m_SubmittedMutex);
 	if (_DirectDryEnabled != enable)
 	{
 		_DirectDryEnabled = enable;
@@ -1111,6 +1337,7 @@ bool CSourceXAudio2::getDirect() const
 /// Set the gain for the direct path
 void CSourceXAudio2::setDirectGain(float gain)
 {
+	NLMISC::CAutoMutex<NLMISC::CMutex> lock(m_SubmittedMutex);
 	_DirectGain = min(max(gain, NLSOUND_MIN_GAIN), NLSOUND_MAX_GAIN);
 }
 
@@ -1123,6 +1350,7 @@ float CSourceXAudio2::getDirectGain() const
 /// Enable or disable the filter for the direct channel
 void CSourceXAudio2::enableDirectFilter(bool enable)
 {
+	NLMISC::CAutoMutex<NLMISC::CMutex> lock(m_SubmittedMutex);
 	if (_DirectFilterEnabled != enable)
 	{
 		_DirectFilterEnabled = enable;
@@ -1175,6 +1403,7 @@ void CSourceXAudio2::setupDirectFilter()
 /// Set the filter parameters for the direct channel
 void CSourceXAudio2::setDirectFilter(TFilter filterType, float lowFrequency, float highFrequency, float passGain)
 {
+	NLMISC::CAutoMutex<NLMISC::CMutex> lock(m_SubmittedMutex);
 	switch (filterType)
 	{
 	case ISource::FilterLowPass:
@@ -1222,6 +1451,7 @@ void CSourceXAudio2::getDirectFilter(TFilter &filterType, float &lowFrequency, f
 /// Set the direct filter gain
 void CSourceXAudio2::setDirectFilterPassGain(float passGain)
 {
+	NLMISC::CAutoMutex<NLMISC::CMutex> lock(m_SubmittedMutex);
 	_DirectFilterPassGain = min(max(passGain, NLSOUND_MIN_GAIN), NLSOUND_MAX_GAIN);
 }
 
@@ -1234,8 +1464,10 @@ float CSourceXAudio2::getDirectFilterPassGain() const
 /// Set the effect send for this source, NULL to disable. [IEffect], default: NULL
 void CSourceXAudio2::setEffect(CEffectXAudio2 *effect)
 {
+	NLMISC::CAutoMutex<NLMISC::CMutex> lock(m_SubmittedMutex);
 	// if (_Effect != effect)
 	{
+		m_Effect = effect;
 		if (effect)
 		{
 			_EffectDryEnabled = true;
@@ -1267,6 +1499,7 @@ IEffect *CSourceXAudio2::getEffect() const
 /// Set the gain for the direct path
 void CSourceXAudio2::setEffectGain(float gain)
 {
+	NLMISC::CAutoMutex<NLMISC::CMutex> lock(m_SubmittedMutex);
 	_EffectGain = min(max(gain, NLSOUND_MIN_GAIN), NLSOUND_MAX_GAIN);
 }
 
@@ -1279,6 +1512,7 @@ float CSourceXAudio2::getEffectGain() const
 /// Enable or disable the filter for the effect channel
 void CSourceXAudio2::enableEffectFilter(bool enable)
 {
+	NLMISC::CAutoMutex<NLMISC::CMutex> lock(m_SubmittedMutex);
 	if (_EffectFilterEnabled != enable)
 	{
 		_EffectFilterEnabled = enable;
@@ -1330,6 +1564,7 @@ void CSourceXAudio2::setupEffectFilter()
 /// Set the filter parameters for the direct channel
 void CSourceXAudio2::setEffectFilter(TFilter filterType, float lowFrequency, float highFrequency, float passGain)
 {
+	NLMISC::CAutoMutex<NLMISC::CMutex> lock(m_SubmittedMutex);
 	switch (filterType)
 	{
 	case ISource::FilterLowPass:
@@ -1377,6 +1612,7 @@ void CSourceXAudio2::getEffectFilter(TFilter &filterType, float &lowFrequency, f
 /// Set the effect filter gain
 void CSourceXAudio2::setEffectFilterPassGain(float passGain)
 {
+	NLMISC::CAutoMutex<NLMISC::CMutex> lock(m_SubmittedMutex);
 	_EffectFilterPassGain = min(max(passGain, NLSOUND_MIN_GAIN), NLSOUND_MAX_GAIN);
 }
 

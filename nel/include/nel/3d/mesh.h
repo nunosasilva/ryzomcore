@@ -485,6 +485,11 @@ public:
 	bool			supportIntersectSkin() const {return _Skinned;}
 	bool			intersectSkin(CTransformShape	*mi, const CMatrix &toRaySpace, float &dist2D, float &distZ, bool computeDist2D);
 
+	/// Render the ShadowSkin (SkinGroup like)
+	bool			supportShadowSkinGrouping() const;
+	sint			renderShadowSkinGeom(CMeshInstance *mi, uint remainingVertices, uint8 *vbDest);
+	void			renderShadowSkinPrimitives(CMaterial &castMat, IDriver *drv, uint baseVertex);
+
 	// @}
 
 
@@ -883,6 +888,8 @@ private:
 	CShadowSkin				_ShadowSkin;
 	// build the shadow skin, from the VertexBuffer/IndexBuffer
 	void	buildShadowSkin();
+	// the bones of the skeleton the shadow skin uses
+	void	getShadowSkinMatrixInfluences(std::vector<uint32> &matInfs) const;
 
 	// @}
 

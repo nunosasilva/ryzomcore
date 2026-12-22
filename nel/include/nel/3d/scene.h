@@ -705,18 +705,20 @@ public:
 
 	// clang-format off
 	// Set a water envmap to be used with water surfaces in that scene. Water envmap may be shared accross several scenes.
-	void		  setWaterEnvMap(CWaterEnvMap *waterEnvMap) { _WaterEnvMap = waterEnvMap; m_WaterEnvMapUpdateFrameId = 0; m_WaterEnvMapShown = false; }
+	void		  setWaterEnvMap(CWaterEnvMap *waterEnvMap) { _WaterEnvMap = waterEnvMap; m_WaterEnvMapUpdateFrameId = 0; m_WaterEnvMapShown = false; _WaterReflectionManager.invalidatePlan(); }
 	// Get currenlty used water envmap for that scene.
 	CWaterEnvMap *getWaterEnvMap() const { return _WaterEnvMap; }
 	/** For water that shows the water envmap: marks it used in this frame, and returns it when it was
 	  * rendered for this frame (else NULL: the water shows its own envmap). */
 	CWaterEnvMap *useWaterEnvMap();
 	// Force all water surfaces to use the scene water envmap, regardless of per-shape flag
-	void		  setForceWaterEnvMap(bool force) { _ForceWaterEnvMap = force; }
+	void		  setForceWaterEnvMap(bool force) { _ForceWaterEnvMap = force; _WaterReflectionManager.invalidatePlan(); }
 	bool		  getForceWaterEnvMap() const { return _ForceWaterEnvMap; }
 	/** Update water envmaps. Water textures that need to be updated includes UWaterEnvMap textures & Day/Night textures (as defined in the water material).
-	  * Should be called at the beginning of the frame before anything is rendered.
-	  * The water envmap is rendered only while water shows it (useWaterEnvMap in the frame before), and
+	  * Should be called at the beginning of the frame before anything is rendered, after the camera is set
+	  * up for the frame and after animate().
+	  * The water envmap is rendered only while water shows it (useWaterEnvMap in the frame before, or water
+	  * the camera sees in this frame that will show it, see CWaterReflectionManager::planFrame), and
 	  * whole at once when water shows it again after longer than its update time. The scene that shows
 	  * it updates it: the uses of another scene that shares it are not counted.
 	  */

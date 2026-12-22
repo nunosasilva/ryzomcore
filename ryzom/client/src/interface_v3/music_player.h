@@ -23,6 +23,7 @@
 #define NL_MUSIC_PLAYER_H
 
 #include "nel/misc/types_nl.h"
+#include <set>
 #include "nel/misc/stream.h"
 #include "dbctrl_sheet.h"
 #include "nel/gui/group_container.h"
@@ -52,7 +53,7 @@ public:
 	};
 
 	void playSongs (const std::vector<std::string> &filenames);
-	void play (sint index = -1);						// Play the song at current position, if playing, restart. If paused, resume.
+	void play (sint index = -1);						// Play the song at current position, if playing, go on. If paused, resume.
 	void pause ();
 	void stop ();
 	void previous ();
@@ -61,6 +62,8 @@ public:
 	/* Update the playlist. Call it in the main loop */
 
 	void update ();
+	/// Before the sound manager is deleted: the silent song goes on from where the sound was, not from the clock
+	void takeSoundPosition();
 
 	// update currently playing song info/duration on main gui
 	void updatePlayingInfo(const std::string info);
@@ -68,11 +71,15 @@ public:
 
 	bool isRepeatEnabled() const;
 	bool isShuffleEnabled() const;
+	bool isPlaying() const { return _State == Playing; }
+	bool isStopped() const { return _State == Stopped; }
+	// a song selected by the player gives the failed files another try
+	void clearFailedSongs() { _FailedSongs.clear(); }
 
 	// Build playlist UI from songs
 	void rebuildPlaylist();
-	// Randomize playlist and rebuild the ui
-	void shuffleAndRebuildPlaylist();
+	// Randomize playlist and rebuild the ui, byPlayer when the player asked for it
+	void shuffleAndRebuildPlaylist(bool byPlayer = false);
 	// Update playlist active row
 	void updatePlaylist(sint prevIndex = -1);
 	// set/remove playlist highlight
@@ -80,6 +87,8 @@ public:
 
 	// Update single song title/duration on _Songs and on playlist
 	void updateSong(const CSongs &song);
+	// Show the title/duration of one playlist row
+	void updateSongRow(uint index, const CSongs &song);
 
 	// Update _Songs and playlist from _SongUpdateQueue
 	void updateSongs();
@@ -95,6 +104,12 @@ private:
 	// The playlist
 	CSongs								_CurrentSong;
 	uint								_CurrentSongIndex;	// If (!_Songs.empty()) must always be <_Songs.size()
+	// _CurrentSong is the one at _CurrentSongIndex: a refresh can drop it from the list
+	bool								_CurrentSongListed;
+	// files that ended without being heard, in a row
+	std::set<std::string>				_FailedSongs;
+	// the song is not in the sound manager: the sound was off, or it was made again
+	bool								_SongNeedsReplay;
 	std::vector<CSongs>					_Songs;
 	// updated info from worker thread
 	std::vector<CSongs>					_SongUpdateQueue;
@@ -104,6 +119,9 @@ private:
 
 	TTime _PlayStart;
 	TTime _PauseTime;
+
+	// the song after the current one: the next row, or the first one when the current song has no row
+	uint nextSongIndex() const;
 };
 
 extern CMusicPlayer MusicPlayer;

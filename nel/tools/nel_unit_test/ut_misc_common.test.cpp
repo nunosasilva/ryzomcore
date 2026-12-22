@@ -225,6 +225,40 @@ TEST_F(CUTMiscCommonTest, decodeURIComponent)
 	EXPECT_EQ("a%AX", NLMISC::decodeURIComponent("a%AX"));
 }
 
+TEST_F(CUTMiscCommonTest, fromHexaString)
+{
+	string decoded;
+	EXPECT_TRUE(NLMISC::fromHexa("50617373", decoded));
+	EXPECT_EQ("Pass", decoded);
+	EXPECT_TRUE(NLMISC::fromHexa(string("fF0a"), decoded));
+	EXPECT_EQ("\xff\n", decoded);
+
+	const string password = "p\xc3\xa4ss word\"%0x";
+	EXPECT_TRUE(NLMISC::fromHexa(NLMISC::toHexa(password), decoded));
+	EXPECT_EQ(password, decoded);
+
+	EXPECT_TRUE(NLMISC::fromHexa("", decoded));
+	EXPECT_EQ("", decoded);
+
+	EXPECT_FALSE(NLMISC::fromHexa("506", decoded));
+	EXPECT_FALSE(NLMISC::fromHexa("5g", decoded));
+}
+
+TEST_F(CUTMiscCommonTest, joinArguments)
+{
+	vector<string> arguments;
+	arguments.push_back("C:\\Games\\Ryzom\\");
+	arguments.push_back("two words");
+	arguments.push_back("");
+	arguments.push_back("C:\\this&that");
+	arguments.push_back("a;b");
+	EXPECT_EQ("C:\\Games\\Ryzom\\ \"two words\" \"\" \"C:\\this&that\" \"a;b\"", NLMISC::joinArguments(arguments));
+
+	vector<string> exploded;
+	EXPECT_TRUE(NLMISC::explodeArguments(NLMISC::joinArguments(arguments), exploded));
+	EXPECT_EQ(arguments, exploded);
+}
+
 TEST_F(CUTMiscCommonTest, splitStringEmptySeparator)
 {
 	vector<string> list;

@@ -62,8 +62,14 @@ public:
 
 	void							updateFilterValues(const float *filterValues);
 
+	void							checkup() NL_OVERRIDE;
+	void							setCluster(NL3D::CCluster *cluster) NL_OVERRIDE;
+	void							retryWaiting() NL_OVERRIDE;
 
 private:
+
+	/// Stop playing without the spawn end. Return false when the source was not playing.
+	bool stopInt();
 
 	/// Mixer update
 	void onUpdate() NL_OVERRIDE;
@@ -88,7 +94,12 @@ private:
 		TSubSourceStatus	Status;
 		/// Sub source filter.
 		UAudioMixer::TBackgroundFlags	Filter;
+		/// Why Source is NULL: the bank it waits for
+		TBankWait			Wait;
 	};
+
+	/// Create the sub source of a sound, or tell in its Wait that it waits for a bank
+	void							createSubSource(TSubSource &subSource, const NLMISC::TStringId &soundName);
 
 	/// The sound static data.
 	CBackgroundSound			*_BackgroundSound;

@@ -63,7 +63,9 @@ namespace NLQT
 		QTextCharFormat format;
 
 		if (args.Date != 0 && !_Raw) {
-			str += dateToHumanString(args.Date);
+			char date[25];
+			dateToHumanString(args.Date, date, 25);
+			str += date;
 			needSpace = true;
 		}
 

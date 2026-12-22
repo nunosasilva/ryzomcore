@@ -874,8 +874,6 @@ public:
 
 	// set ordering layer (for sorting with transparent surfaces)
 	void			setOrderingLayer(uint layer);
-	// reset all sound anim id this entity may own
-	virtual void	resetAllSoundAnimId() {}
 
 	// force to evaluate entity & ancestor anim (and snap to  ground if necessary)
 	void forceEvalAnim();

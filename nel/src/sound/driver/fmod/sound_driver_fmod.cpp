@@ -471,59 +471,6 @@ IMusicChannel *CSoundDriverFMod::createMusicChannel()
 	return static_cast<IMusicChannel *>(music_channel);
 }
 
-bool getTag (std::string &result, const char *tag, FSOUND_STREAM *stream)
-{
-	void *name;
-	int size;
-	char tmp[512];
-	int types[]=
-	{
-		FSOUND_TAGFIELD_ID3V1,
-		FSOUND_TAGFIELD_ID3V2,
-		FSOUND_TAGFIELD_VORBISCOMMENT,
-	};
-	uint i;
-	for (i=0; i<sizeof(types)/sizeof(int); i++)
-	{
-		if (FSOUND_Stream_FindTagField(stream, types[i], tag, &name, &size))
-		{
-			strncpy (tmp, (const char*)name, min((int)sizeof(tmp),size));
-			result = trim(string(tmp));
-			return true;
-		}
-	}
-	return false;
-}
-
-/** Get music info. Returns false if the song is not found or the function is not implemented. 
- *  \param filepath full path to file
- *  \param artist returns the song artist (empty if not available)
- *  \param title returns the title (empty if not available)
- */
-bool CSoundDriverFMod::getMusicInfo(const std::string &filepath, std::string &artist, std::string &title, float &length)
-{
-	if (filepath.empty() || !CFile::fileExists(filepath))
-	{
-		nlwarning("NLSOUND FMod Driver: Music file %s not found!", filepath.c_str());
-		return false;
-	}
-
-	uint32 fileOffset = 0, fileSize = 0;
-	FSOUND_STREAM *stream = FSOUND_Stream_Open(filepath.c_str(), FSOUND_2D, (sint)fileOffset, (sint)fileSize);
-	if (stream)
-	{
-		getTag(artist, "ARTIST", stream);
-		getTag(title, "TITLE", stream);
-		// get length of the music in seconds
-		length = (float)FSOUND_Stream_GetLengthMs(stream) / 1000.f;
-		FSOUND_Stream_Close(stream);
-		return true;
-	}
-	artist.clear();
-	title.clear();
-	return false;
-}
-
 void CSoundDriverFMod::updateMusic()
 {
 	set<CMusicChannelFMod *>::iterator it(_MusicChannels.begin()), end(_MusicChannels.end());

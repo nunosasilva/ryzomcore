@@ -79,7 +79,8 @@ private:
 	ALCcontext *_AlContext;
 
 	// device loss and device changes
-	/// The device that initDevice was asked by its name: the output stays on it. Empty when the default device is in use, which the output follows.
+	/// The device that initDevice was asked by its name: the output stays on it while it is there. Empty when the default
+	/// device is in use, which the output follows, also once the chosen device was lost.
 	std::string m_ChosenDevice;
 	/// The output device is lost, as updateDevice found it
 	bool m_DeviceLost;
@@ -89,8 +90,12 @@ private:
 	bool m_DeviceEvents;
 	/// Attempts to reopen the device that are due, one per second
 	uint m_ReopenAttempts;
+	/// The default device changed and the output is not on it yet
+	bool m_DefaultDevicePending;
 	/// Time of the last attempt to reopen the device
 	NLMISC::TTime m_ReopenTime;
+	/// Time the system last told a new default device
+	NLMISC::TTime m_DefaultDeviceTime;
 	/// Set by the event callback on a thread of the library, taken by updateDevice
 	NLMISC::CAtomicInt m_DefaultDeviceChanged;
 	NLMISC::CAtomicInt m_DeviceAdded;
@@ -132,6 +137,7 @@ public:
 	virtual void initDevice(const std::string &device, TSoundOptions options);
 	/// The device that is open, by its name of getDevices() if the devices are listed.
 	virtual std::string getDeviceName() const;
+	virtual bool isDeviceChosen() const { return !m_ChosenDevice.empty(); }
 
 	/// Return options that are enabled (including those that cannot be disabled on this driver).
 	virtual TSoundOptions getOptions();

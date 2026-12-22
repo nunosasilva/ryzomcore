@@ -76,6 +76,9 @@ public:
 	// skinning
 	void		applySkin(NLMISC::CVector *dst, std::vector<CMatrix3x4> &boneMat3x4);
 
+	/// render the triangles with the vertices skinned at baseVertex in the active VertexBuffer
+	void		renderPrimitives(class CMaterial &castMat, class IDriver *drv, uint baseVertex);
+
 	/** return ray intersection.
  	 *	\return false if no triangles, true if can do the test (even if don't intersect!)
 	 *	if intersect, dist2D=0, and distZ= Depth Distance

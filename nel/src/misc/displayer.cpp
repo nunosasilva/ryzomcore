@@ -83,12 +83,23 @@ const char *IDisplayer::dateToHumanString ()
 const char *IDisplayer::dateToHumanString (time_t date)
 {
 	static char cstime[25];
-	struct tm *tms = localtime(&date);
-	if (tms)
-		strftime (cstime, 25, "%Y/%m/%d %H:%M:%S", tms);
-	else
-		sprintf(cstime, "bad date %d", (uint32)date);
+	dateToHumanString (date, cstime, 25);
 	return cstime;
+}
+
+// The displayers of every thread format their dates here, each in a buffer of its own
+void IDisplayer::dateToHumanString (time_t date, char *buffer, uint size)
+{
+	struct tm tms;
+#ifdef NL_OS_WINDOWS
+	bool converted = localtime_s(&tms, &date) == 0;
+#else
+	bool converted = localtime_r(&date, &tms) != NULL;
+#endif
+	if (converted)
+		strftime (buffer, size, "%Y/%m/%d %H:%M:%S", &tms);
+	else
+		smprintf (buffer, size, "bad date %d", (uint32)date);
 }
 
 const char *IDisplayer::dateToComputerString (time_t date)
@@ -101,8 +112,15 @@ const char *IDisplayer::dateToComputerString (time_t date)
 const char *IDisplayer::HeaderString ()
 {
 	static char header[1024];
-	smprintf(header, 1024, "\nLog Starting [%s]\n", dateToHumanString());
+	HeaderString(header, 1024);
 	return header;
+}
+
+void IDisplayer::HeaderString (char *buffer, uint size)
+{
+	char date[25];
+	dateToHumanString(time(NULL), date, 25);
+	smprintf(buffer, size, "\nLog Starting [%s]\n", date);
 }
 
 
@@ -110,7 +128,6 @@ IDisplayer::IDisplayer(const char *displayerName)
 {
 	_Mutex = new CMutex (string(displayerName)+"DISP");
 	DisplayerName = displayerName;
-	m_DisplayingThread = 0;
 }
 
 IDisplayer::~IDisplayer()
@@ -127,24 +144,29 @@ namespace
 class CDisplayingThread
 {
 public:
-	CDisplayingThread(CMutex &mutex, volatile size_t &displayingThread, size_t thread)
+	CDisplayingThread(CMutex &mutex, CTDS &displayingThread, IDisplayer *displayer)
 	    : m_Mutex(mutex)
 	    , m_DisplayingThread(displayingThread)
 	{
 		m_Mutex.enter();
-		m_DisplayingThread = thread;
+		m_DisplayingThread.setPointer(displayer);
 	}
 	~CDisplayingThread()
 	{
-		m_DisplayingThread = 0;
+		m_DisplayingThread.setPointer(NULL);
 		m_Mutex.leave();
 	}
 
 private:
 	CMutex &m_Mutex;
-	volatile size_t &m_DisplayingThread;
+	CTDS &m_DisplayingThread;
 };
 
+}
+
+CMutex *IDisplayer::displayMutex()
+{
+	return m_DisplayingThread.getPointer() ? NULL : _Mutex;
 }
 
 /*
@@ -155,12 +177,11 @@ void IDisplayer::display ( const CLog::TDisplayInfo& args, const char *message )
 	// A message that doDisplay() logs (a displayer that sends its lines with code that logs) reaches this displayer
 	// again on the same thread, from inside doDisplay(): this displayer does not display that one, and the other
 	// displayers of its log do. The mutex would throw or block there, and one that let the thread in would recurse
-	// without end. The id there is this thread's only while this thread is in doDisplay(): the test needs no lock.
-	const size_t thread = getThreadId();
-	if (m_DisplayingThread == thread)
+	// without end. The slot is set for this thread only while this thread is in doDisplay(): the test needs no lock.
+	if (m_DisplayingThread.getPointer())
 		return;
 
-	CDisplayingThread displaying(*_Mutex, m_DisplayingThread, thread);
+	CDisplayingThread displaying(*_Mutex, m_DisplayingThread, this);
 	try
 	{
 		doDisplay( args, message );
@@ -464,7 +485,9 @@ void CFileDisplayer::doDisplay ( const CLog::TDisplayInfo& args, const char *mes
 
 	if (args.Date != 0 && !_Raw)
 	{
-		str += dateToHumanString(args.Date);
+		char date[25];
+		dateToHumanString(args.Date, date, 25);
+		str += date;
 		needSpace = true;
 	}
 
@@ -557,7 +580,8 @@ void CFileDisplayer::doDisplay ( const CLog::TDisplayInfo& args, const char *mes
 	{
 		if (_NeedHeader)
 		{
-			const char *hs = HeaderString();
+			char hs[1024];
+			HeaderString(hs, 1024);
 
 			if (fwrite(hs, strlen(hs), 1, _FilePointer) != 1)
 			{
@@ -611,7 +635,9 @@ void CMsgBoxDisplayer::doDisplay ( const CLog::TDisplayInfo& args, const char *m
 
 	if (args.Date != 0)
 	{
-		str += dateToHumanString(args.Date);
+		char date[25];
+		dateToHumanString(args.Date, date, 25);
+		str += date;
 		needSpace = true;
 	}
 
@@ -713,7 +739,9 @@ void CMsgBoxDisplayer::doDisplay ( const CLog::TDisplayInfo& args, const char *m
 
 		body += toString(LogTypeToString[2][args.LogType]) + "\n";
 		body += "ProcName: " + args.ProcessName + "\n";
-		body += "Date: " + string(dateToHumanString(args.Date)) + "\n";
+		char date[25];
+		dateToHumanString(args.Date, date, 25);
+		body += "Date: " + string(date) + "\n";
 		if(args.FileName == nullptr)
 			body += "File: <Unknown>\n";
 		else
