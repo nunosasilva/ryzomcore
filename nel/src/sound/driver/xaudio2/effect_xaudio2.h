@@ -36,11 +36,24 @@ protected:
 	IXAudio2SubmixVoice *_DryVoice;
 	IXAudio2SubmixVoice *_FilterVoice;
 	IUnknown *_Effect; // set by subclass
+	/// The voices and effect made on a new engine until they are used, then the old ones until they are destroyed.
+	IXAudio2SubmixVoice *m_PreparedDryVoice;
+	IXAudio2SubmixVoice *m_PreparedFilterVoice;
+	IUnknown *m_PreparedEffect;
+	/// Channels of the voices, 0 for those of the listener.
+	uint m_Channels;
 
 public:
 	CEffectXAudio2(CSoundDriverXAudio2 *soundDriver, uint channels);
 	virtual ~CEffectXAudio2();
 	virtual void release();
+
+	/// (Internal) Make the voices of the effect on an engine, sending to the dry voice of its listener, kept aside until swapVoices().
+	virtual bool prepareVoices(IXAudio2 *xaudio2, IXAudio2Voice *listenerDryVoice);
+	/// (Internal) Use the prepared voices, the ones in use become the prepared ones.
+	virtual void swapVoices();
+	/// (Internal) Destroy the prepared voices.
+	void releasePreparedVoices();
 
 	inline IUnknown *getEffect() { return _Effect; }
 	inline IXAudio2Voice *getDryVoice() { return _DryVoice; }
@@ -60,11 +73,20 @@ protected:
 	// user data
 	/// Parameters of the reverb (eax environment) effect.
 	XAUDIO2FX_REVERB_PARAMETERS _ReverbParams;
+	/// The environment and room size that were set, applied again on the voice of a new engine.
+	CEnvironment m_Environment;
+	float m_RoomSize;
+
+	/// (Internal) Make a reverb in the effect chain of a voice. NULL on failure.
+	static IUnknown *createReverb(IXAudio2SubmixVoice *voice);
 
 public:
 	CReverbEffectXAudio2(CSoundDriverXAudio2 *soundDriver);
 	virtual ~CReverbEffectXAudio2();
 	virtual void release();
+
+	virtual bool prepareVoices(IXAudio2 *xaudio2, IXAudio2Voice *listenerDryVoice);
+	virtual void swapVoices();
 	
 	/// Set the environment (you have full control now, have fun)
 	virtual void setEnvironment(const CEnvironment &environment = CEnvironment(), float roomSize = 100.0f);

@@ -319,6 +319,9 @@ private:
 	/// The random length (0 mean no random)
 	uint32						_Random;
 
+	/// init() ran: a sound it could not set up stays silent
+	bool						_InitDone;
+
 
 
 	/// container for all the candidate sounds

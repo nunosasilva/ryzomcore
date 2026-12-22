@@ -32,7 +32,7 @@
 // STL includes
 
 // NeL includes
-#include <nel/misc/thread.h>
+#include <nel/misc/time_nl.h>
 
 // Project includes
 #include <nel/sound/stream_source.h>
@@ -47,7 +47,7 @@ namespace NLSOUND {
  * \author Jan Boon (Kaetemi)
  * CStreamFileSource
  */
-class CStreamFileSource : public CStreamSource, private NLMISC::IRunnable
+class CStreamFileSource : public CStreamSource
 {
 public:
 	CStreamFileSource(CStreamFileSound *streamFileSound = nullptr, bool spawn = false, TSpawnEndCallback cb = nullptr, void *cbUserParam = nullptr, NL3D::CCluster *cluster = nullptr, CGroupController *groupController = nullptr);
@@ -64,31 +64,36 @@ public:
 	virtual void					stop() NL_OVERRIDE;
 	/// Get playing state. Return false even if the source has stopped on its own.
 	virtual bool					isPlaying() NL_OVERRIDE;
+	/// Set looping on/off, also for the current play
+	virtual void					setLooping(bool l) NL_OVERRIDE;
 	/// Pause (following legacy music channel implementation)
 	void pause();
 	/// Resume (following legacy music channel implementation)
 	void resume();
 	/// check if song ended (following legacy music channel implementation)
 	bool isEnded();
-	/// (following legacy music channel implementation)
-	float getLength();
 	/// check if still loading (following legacy music channel implementation)
 	bool isLoadingAsync();
 	//@}
 
-	/// \name Decoding thread
-	//@{
-	virtual void getName (std::string &result) const NL_OVERRIDE { result = "CStreamFileSource"; }
-	virtual void run() NL_OVERRIDE;
-	//@}
+	/// The next play() starts at this position of the file, in milliseconds
+	void setStartPosition(uint32 position) { m_StartPosition = position; }
+	/// Milliseconds of the file played so far, behind by at most one block
+	uint32 getPosition() const;
+	/// The last play reached the driver: a file that fails or gives no data never does
+	bool hasPlayed() const { return m_Played; }
 
-	// TODO: getTime
+	/// Move the decoded blocks to the driver and follow the play state. Called by the mixer on each update.
+	/// Return false when the source deleted itself.
+	bool updateStream();
 
 private:
-	bool prepareDecoder();
-	inline bool bufferMore(uint bytes);
-	/// Decoder thread check of the play state
-	bool isPlayingOrWaiting();
+	class CDecoding;
+	/// The decoding of the current play ends; its thread goes to the mixer, which deletes it once it has ended
+	void retireDecoding();
+	/// The play ends on its own: the decoder ended or failed, or the driver takes no more buffers.
+	/// Return false when the source deleted itself.
+	bool endPlay();
 
 private:
 	CStreamFileSource(const CStreamFileSource &);
@@ -97,14 +102,19 @@ private:
 private:
 	inline CStreamFileSound *getStreamFileSound() { return static_cast<CStreamFileSound *>(m_StreamSound); }
 
-	NLMISC::IThread *m_Thread;
-
-	IAudioDecoder *m_AudioDecoder;
-
-	std::string m_LookupPath;
-
+	/// The decoding of the current play, NULL when nothing plays
+	CDecoding *m_Decoding;
+	/// The play waits for its first block before it asks for a track
+	bool m_Starting;
+	/// When the play started: a synchronous play gives up when no data came in time
+	NLMISC::TTime m_PlayTime;
+	/// The driver buffers have the format of the current decoding
+	bool m_FormatApplied;
 	bool m_Paused;
-	bool m_DecodingEnded;
+	bool m_Played;
+	uint32 m_StartPosition;
+	/// Start position of the current play
+	uint32 m_PlayStartPosition;
 
 }; /* class CStreamFileSource */
 

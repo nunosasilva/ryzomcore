@@ -50,7 +50,7 @@ _DirectGain(NLSOUND_DEFAULT_DIRECT_GAIN), _EffectGain(NLSOUND_DEFAULT_EFFECT_GAI
 _DirectFilterType(ISource::FilterLowPass), _EffectFilterType(ISource::FilterLowPass), 
 _DirectFilterEnabled(false), _EffectFilterEnabled(false), 
 _DirectFilterPassGain(NLSOUND_DEFAULT_FILTER_PASS_GAIN), _EffectFilterPassGain(NLSOUND_DEFAULT_FILTER_PASS_GAIN)
-    , m_StoppedByLostDevice(false)
+    , m_StoppedByLostDevice(false), m_PausedOffset(0), m_UnqueuedFrames(0)
 {
 	// create the al source
 	alGenSources(1, &_Source);
@@ -118,12 +118,52 @@ void CSourceAL::updateManualRolloff()
 #endif
 }
 
+/// (Internal) Buffers in the queue of the library source. The results of the calls are read from the source: the
+/// error state can still hold the error of an earlier call.
+ALint CSourceAL::countQueuedBuffers() const
+{
+	ALint queued = 0;
+	alGetSourcei(_Source, AL_BUFFERS_QUEUED, &queued);
+	return queued;
+}
+
+/// Sample frames in a buffer
+static uint bufferFrames(const CBufferAL *buffer)
+{
+	IBuffer::TBufferFormat format;
+	uint8 channels;
+	uint8 bitsPerSample;
+	uint32 frequency;
+	buffer->getFormat(format, channels, bitsPerSample, frequency);
+	uint frameSize = (uint)channels * bitsPerSample / 8;
+	return frameSize ? buffer->getSize() / frameSize : 0;
+}
+
+/// (Internal) Start the library source of a streaming source with buffers queued.
+bool CSourceAL::startStreaming()
+{
+	alSourcePlay(_Source);
+	ALint state = AL_STOPPED;
+	alGetSourcei(_Source, AL_SOURCE_STATE, &state);
+	// the library starts no source on a lost device, the next buffer submitted after it is back starts it
+	if (state != AL_PLAYING && !_SoundDriver->isDeviceLost())
+	{
+		nlwarning("AL: MUSICBUG: Unknown error while trying to play streaming source.");
+		_IsPlaying = false;
+		return false;
+	}
+	return true;
+}
+
 /// Enable or disable streaming mode. Source must be stopped to call this.
 void CSourceAL::setStreaming(bool streaming)
 {
 	nlassert(isStopped());
 
-	// bring the source type to AL_UNDETERMINED
+	// bring the source type to AL_UNDETERMINED, and the state of a reused track to AL_INITIAL, so that the first
+	// buffers of the next stream are not reported processed
+	alSourceRewind(_Source);
+	alTestError();
 	alSourcei(_Source, AL_BUFFER, AL_NONE);
 	alTestError();
 	_Buffer = nullptr;
@@ -177,7 +217,7 @@ IBuffer *CSourceAL::getStaticBuffer()
 
 /// Add a buffer to the streaming queue.  A buffer of 100ms length is optimal for streaming.
 /// Should be called by a thread which checks countStreamingBuffers every 100ms.
-void CSourceAL::submitStreamingBuffer(IBuffer *buffer)
+bool CSourceAL::submitStreamingBuffer(IBuffer *buffer)
 {
 	CBufferAL *bufferAL = static_cast<CBufferAL *>(buffer);
 	ALuint bufferName = bufferAL->bufferName();
@@ -186,18 +226,25 @@ void CSourceAL::submitStreamingBuffer(IBuffer *buffer)
 	if (!bufferAL->isBufferLoaded())
 	{
 		nlwarning("AL: MUSICBUG: Streaming buffer was not loaded, skipping buffer. This should not happen.");
-		return;
+		return false;
 	}
 	
+	ALint queued = countQueuedBuffers();
 	alSourceQueueBuffers(_Source, 1, &bufferName);
-	alTestError();
+	if (countQueuedBuffers() == queued)
+	{
+		// a buffer the queue does not take is not counted, the caller submits it again
+		nlwarning("AL: Streaming buffer not queued (0x%x)", (uint32)alGetError());
+		return false;
+	}
 	_QueuedBuffers.push(bufferAL);
 	
 	// Resume playback if the internal OpenAL source stopped due to buffer underrun.
 	ALint srcstate;
 	alGetSourcei(_Source, AL_SOURCE_STATE, &srcstate);
 	alTestError();
-	if (_IsPlaying && (srcstate == AL_STOPPED || srcstate == AL_INITIAL))
+	// a paused stream rewound after a lost device is initial too: it starts with resume, at its paused offset
+	if (_IsPlaying && !_IsPaused && (srcstate == AL_STOPPED || srcstate == AL_INITIAL))
 	{
 		if (_SoundDriver->isDeviceLost())
 		{
@@ -208,12 +255,35 @@ void CSourceAL::submitStreamingBuffer(IBuffer *buffer)
 		else
 		{
 			if (m_StoppedByLostDevice)
+			{
 				m_StoppedByLostDevice = false;
+			}
 			else
+			{
 				nlwarning("AL: Streaming buffer underrun, resuming playback.");
-			play();
+				// a stopped source plays its whole queue again: the buffers before this one have played
+				while (srcstate == AL_STOPPED && _QueuedBuffers.size() > 1)
+				{
+					ALuint playedName = _QueuedBuffers.front()->bufferName();
+					ALint queued = countQueuedBuffers();
+					alSourceUnqueueBuffers(_Source, 1, &playedName);
+					if (countQueuedBuffers() == queued)
+					{
+						// started again, the source would play them once more; the mixer ends a track that does not play
+						nlwarning("AL: Played streaming buffers not unqueued after an underrun, the stream ends");
+						_IsPlaying = false;
+						return true;
+					}
+					m_UnqueuedFrames += bufferFrames(_QueuedBuffers.front());
+					_QueuedBuffers.pop();
+				}
+			}
+			// only the library source starts again: the mixer has set the position and gain that play() would
+			// apply; the mixer ends a track that does not play
+			startStreaming();
 		}
 	}
+	return true;
 }
 
 /// Return the amount of buffers in the queue (playing and waiting). 3 buffers is optimal.
@@ -237,10 +307,23 @@ uint CSourceAL::countStreamingBuffers() const
 	while (buffersProcessed && !_QueuedBuffers.empty())
 	{
 		ALuint bufferName = _QueuedBuffers.front()->bufferName();
+		ALint queued = countQueuedBuffers();
 		alSourceUnqueueBuffers(_Source, 1, &bufferName);
-		alTestError();
+		// the queue counts what the source still holds, a buffer it did not give back stays in it
+		if (countQueuedBuffers() == queued)
+			break;
+		m_UnqueuedFrames += bufferFrames(_QueuedBuffers.front());
+		// the library pauses at its next mix: a buffer can end after pause() read the offset
+		m_PausedOffset = std::max(m_PausedOffset - (ALint)bufferFrames(_QueuedBuffers.front()), 0);
 		const_cast<std::queue<CBufferAL *> &>(_QueuedBuffers).pop();
 		--buffersProcessed;
+	}
+	// a paused stream that ran dry is stopped, and tells the buffers it gets now as played at once: rewound, it holds
+	// them until it resumes
+	if (_IsPaused && _QueuedBuffers.empty())
+	{
+		alSourceRewind(_Source);
+		alTestError();
 	}
 	// return how many are left in the queue
 	//ALint buffersQueued;
@@ -284,6 +367,8 @@ bool CSourceAL::play()
 	{
 		// Static playing mode
 		_IsPaused = false;
+		// an error left by an earlier call is not one of this start (alTestError does not read it in a final build)
+		alGetError();
 		alSourcePlay(_Source);
 		_IsPlaying = (alGetError() == AL_NO_ERROR);
 		if (_IsPlaying)
@@ -296,15 +381,14 @@ bool CSourceAL::play()
 		/* NEW */
 		// called by user as well as by code to resume after buffer underrun
 		if (!_IsPlaying) // set start time if not playing yet
+		{
 			_StartTime = CTime::getLocalTime();
-		_IsPlaying = true; // this play always virtually succeed but may not actually be playing
+			m_UnqueuedFrames = 0;
+		}
+		_IsPlaying = true; // with no buffer queued yet this play virtually succeeds, the next submitted buffer starts it
 		if (!_QueuedBuffers.empty()) // ensure buffers have actually queued
 		{
-			alSourcePlay(_Source);
-			if (alGetError() != AL_NO_ERROR)
-			{
-				nlwarning("AL: MUSICBUG: Unknown error while trying to play streaming source.");
-			}
+			return startStreaming();
 		}
 		else
 		{
@@ -378,9 +462,12 @@ void CSourceAL::pause()
 	}
 	else
 	{
-		// TODO: Verify streaming mode?
 		_IsPaused = true;
 		alSourcePause(_Source);
+		alTestError();
+		// the offset counts from the first buffer in the queue: the played ones leave it first
+		countStreamingBuffers();
+		alGetSourcei(_Source, AL_SAMPLE_OFFSET, &m_PausedOffset);
 		alTestError();
 		// Streaming mode
 		//nlwarning("AL: Cannot pause null buffer; streaming not implemented" );
@@ -419,8 +506,27 @@ bool CSourceAL::isHeldForLostDevice() const
 /// (Internal) Called by the driver when a lost output device is back
 void CSourceAL::restoreAfterDeviceLoss()
 {
-	// A streaming source is used by the thread that fills it and starts again with the next buffer it submits
-	if (!_Buffer || !_IsPlaying || _IsPaused)
+	if (!_Buffer)
+	{
+		// A stopped stream tells all its buffers played. Rewound, it holds them again: a playing stream plays its
+		// queue from the first buffer, a paused one goes on from where it was paused once it resumes.
+		if (!_IsPlaying || _QueuedBuffers.empty())
+			return;
+		alSourceRewind(_Source);
+		alTestError();
+		m_StoppedByLostDevice = false;
+		if (_IsPaused)
+		{
+			alSourcei(_Source, AL_SAMPLE_OFFSET, m_PausedOffset);
+			alTestError();
+		}
+		else
+		{
+			startStreaming();
+		}
+		return;
+	}
+	if (!_IsPlaying || _IsPaused)
 		return;
 
 	ALint srcstate;
@@ -474,6 +580,26 @@ uint32 CSourceAL::getTime()
 {
 	if (!_StartTime) return 0;
 	return (uint32)(CTime::getLocalTime() - _StartTime);
+}
+
+/// Sample frames a stream played since play() started it
+bool CSourceAL::getPlayedFrames(uint64 &frames) const
+{
+	frames = 0;
+	if (!_IsStreaming)
+		return false;
+	if (!_IsPlaying)
+		return true;
+	// the offset counts from the first buffer in the queue, the played ones leave it first
+	countStreamingBuffers();
+	ALint offset = m_PausedOffset;
+	if (!_IsPaused)
+	{
+		alGetSourcei(_Source, AL_SAMPLE_OFFSET, &offset);
+		alTestError();
+	}
+	frames = m_UnqueuedFrames + (uint64)offset;
+	return true;
 }
 
 /// Set the position vector.

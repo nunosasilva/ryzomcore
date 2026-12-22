@@ -145,7 +145,8 @@ public:
 			EnableOcclusionObstruction(false), 
 			UseADPCM(false), 
 			ForceSoftware(false), 
-			ManualRolloff(true)
+			ManualRolloff(true),
+			Hrtf(false)
 		{ }
 
 		/// The number of allocated physical playback tracks. Default: 32.
@@ -166,6 +167,9 @@ public:
 		/// Use NeL's distance rolloff math. Default: true.
 		bool ManualRolloff;
 
+		/// Spatialize with HRTF for headphones, where the driver has it and the output is stereo. Default: false.
+		bool Hrtf;
+
 		/// I forgot what this does, but it's fairly important.
 		bool AutoLoadSample;
 	};
@@ -176,7 +180,11 @@ public:
 	//@{
 	//@name Init methods
 	/// Create the audio mixer singleton and return a pointer to its instance
-	static UAudioMixer	*createAudioMixer();
+	static UAudioMixer	*createAudioMixer(bool threaded = true);
+	/** Stop the sound thread of every mixer. Call it before the process exits, so static objects are not
+	 *	destroyed under a running thread; a mixer whose thread stopped runs its commands on the caller.
+	 */
+	static void			stopAudioThreads();
 	/// Build a sample bank from a directory containing .wav files, and return the path to the written file.
 	static std::string buildSampleBank(const std::string &wavDir, const std::string &bankDir, const std::string &bankName);
 	/// Build a sample bank from a list of .wav files, and return the path to the written file.
@@ -223,16 +231,24 @@ public:
 	 */
 	virtual void		init(uint maxTrack = 32, bool useEax = true, bool useADPCM = true, NLMISC::IProgressCallback *progressCallBack = nullptr, bool autoLoadSample = false, TDriver driverType = DriverAuto, bool forceSoftware = false, bool manualRolloff = true) = 0;
 
-	/// Initialize the NeL Sound Driver with given driverName.
+	/// Initialize the NeL Sound Driver with given driverName. XAudio2 that cannot be made (before Windows 10) gives OpenAL.
 	virtual void		initDriver(const std::string &driverName) = 0;
 	/// Get the available devices on the loaded driver.
 	virtual void		getDevices(std::vector<std::string> &devices) = 0;	
 	/** Initialize the selected device on the currently initialized driver. Leave deviceName empty to select the default device.
-	 *	A deviceName that is not one of getDevices() is refused: ESoundDriverDeviceNotFound is thrown
-	 *	(nel/sound/driver/sound_driver.h), the default device is not opened in its place. As for any other
-	 *	ESoundDriver thrown here, the driver is released: initDriver must be called again before a new try.
+	 *	A deviceName that is not one of getDevices() opens the default device, isDeviceChosen() is false then.
+	 *	As for any ESoundDriver thrown here, the driver is released: initDriver must be called again before a new try.
 	 */
 	virtual void		initDevice(const std::string &deviceName, const CInitInfo &initInfo, NLMISC::IProgressCallback *progressCallback = nullptr) = 0;
+	/** initDriver and initDevice without waiting for the device, which can take seconds to open: until isStarting()
+	 *	is false the mixer answers as one without driver. A device or sound data that does not load is logged and the
+	 *	mixer is given up as after a stall: isRestartDue() turns true. Without a sound thread it throws as initDevice.
+	 *	A mixer made while an earlier one, deleted with setCloseInBackground(true), still closes its device opens its
+	 *	own in isStarting() once that close ended; without a sound thread a failed open there gives it up as a stall.
+	 */
+	virtual void		startInit(const std::string &driverName, const std::string &deviceName, const CInitInfo &initInfo) = 0;
+	/// True while the device of startInit() opens; the call that finds it open loads the sound data, as initDevice does
+	virtual bool		isStarting() = 0;
 	/** The driver that initDriver made: the one that was chosen when "auto" was asked, never DriverAuto.
 	 *	NumDrivers when there is no driver (before initDriver, and after a failure of initDriver or initDevice).
 	 */
@@ -241,6 +257,10 @@ public:
 	 *	when the default device was asked. Empty when no device is open, and with a driver that does not tell.
 	 */
 	virtual std::string	getCurrentDeviceName() const = 0;
+	/** True while the output is on the device initDevice() was asked for by name: false with the default device,
+	 *	when the name was not one of getDevices(), and once the device asked for was lost
+	 */
+	virtual bool		isDeviceChosen() const = 0;
 
 	/** Initialisation of the clustered sound system.
 	  */
@@ -284,19 +304,17 @@ public:
 
 	 /// Resets the audio system (deletes all the sources, include envsounds)
 	virtual void		reset() = 0;
-	/// Disables or reenables the sound
-	virtual void		enable( bool b ) = 0;
 
 	//@{
 	//@name Sample banks related methods
 	/** Load buffers. Returns the number of buffers successfully loaded.
 	 *  If you specify a non null notfoundfiles vector, it is filled with the names of missing files if any.
-	 *	\param async If true, the sample are loaded in a background thread.
+	 *	\param async If true, the samples load in slices at each mixer update.
 	 *	\param filename Name of the directory that contains the samples to load.
 	 *	\param notfoundfiles An optional pointer to a vector that will be filled with the list of not found files.
 	 */
 	virtual uint32		loadSampleBank(bool async, const std::string &filename, std::vector<std::string> *notfoundfiles = nullptr) = 0;
-	/** Unload buffers. Return false if the bank can't be unloaded because an async loading is running.
+	/** Unload buffers. A load in progress ends first, with the samples it has.
 	*/
 	virtual bool		unloadSampleBank( const std::string &filename) = 0;
 	/** Reload all the sample bank.
@@ -339,10 +357,6 @@ public:
 	virtual UListener	*getListener() = 0;
 
 
-	/** Choose the environmental effect(s) corresponding to tag
-	 *	\deprecated
-	 */
-	virtual void		selectEnvEffects( const std::string &tag ) = 0;
 	/// Update audio mixer (call evenly)
 	virtual void		update() = 0;
 
@@ -442,26 +456,18 @@ public:
 	 *	\param xFadeTime if not 0 the old music played is not stopped immediately but a fade out of xFadeTime (in ms) is made
 	 */
 	virtual void	stopMusic(uint xFadeTime= 0) =0;
-	/** Pause the music previously loaded and played (the memory is not freed)
-	 */
-	virtual void	pauseMusic() =0;
-	/** Resume the music previously paused
-	 */
-	virtual void	resumeMusic() =0;
 	/** Return true if a song is finished.
 	 */
 	virtual bool	isMusicEnded() =0;
-	/** Return the length of the music currently played (0 if none)
-	 */
-	virtual float	getMusicLength() =0;
 	/** Set the music volume (if any music played). (volume value inside [0 , 1]) (default: 1)
 	 *	NB: the volume of music is NOT affected by IListener::setGain()
 	 */
 	virtual void	setMusicVolume(float gain) =0;
 	/** Get the song title. Returns false if the song is not found or the function is not implemented.
 	 * If the song as no name, result is filled with the filename.
+	 * It needs no mixer and runs on the calling thread, which reads the file: any thread, also while no mixer exists.
 	 */
-	virtual bool	getSongTitle(const std::string &filename, std::string &result, float &length) =0;
+	static bool		getSongTitle(const std::string &filename, std::string &result, float &length);
 	/** enable or disable the background music system. disable it when you want to play your own mp3 for instance
 	 */
 	virtual void	enableBackgroundMusic(bool enable) =0;
@@ -481,6 +487,41 @@ public:
 	/** true if the event music is ended
 	 */
 	virtual bool	isEventMusicEnded() =0;	
+
+	/** The user's own music (the music player): a channel of its own, never faded with the game. While it plays,
+	 *	the general music channel is ducked.
+	 *	\param startPosition milliseconds into the song, to go on with a song after the mixer was made again: the
+	 *		game music is ducked from the start then
+	 *	\param paused the song goes on paused, it ducks nothing
+	 */
+	virtual bool	playUserMusic(const std::string &fileName, bool loop, uint32 startPosition = 0, bool paused = false) =0;
+	virtual void	stopUserMusic() =0;
+	virtual void	pauseUserMusic() =0;
+	virtual void	resumeUserMusic() =0;
+	virtual bool	isUserMusicEnded() =0;
+	virtual void	setUserMusicVolume(float gain) =0;
+	/// Milliseconds of the user's song played so far, the start position of a playUserMusic() that goes on there
+	virtual uint32	getUserMusicPosition() =0;
+	/// The user's song played last was heard, also once it ended: false when its file failed or gave no data
+	virtual bool	hasUserMusicPlayed() =0;
+
+	/** Fade the general music channel and one group to their targets over timeMs, from the current values at
+	 *	1 / timeMs per ms; 0 sets them at once. The ramp runs with the mixer, also while the caller is blocked.
+	 *	Return the id of this request.
+	 */
+	virtual uint32	fadeGameSound(float musicTarget, UGroupController *group, float groupTarget, uint timeMs) =0;
+	/// Current fade values, and the id of the last fade request applied
+	virtual uint32	getGameFade(float &music, float &group) =0;
+	/** The sound thread hung and the sound is off: true once a new mixer can start, the caller then deletes this
+	 *	one and makes a new one. Never true for a mixer that works.
+	 */
+	virtual bool	isRestartDue() =0;
+	/** Let the delete of this mixer return at once: its sound thread frees the engine and closes the device on its
+	 *	own, which can take seconds, and a mixer made meanwhile opens its device once that thread ended. Off by
+	 *	default: the delete waits for it. The caller then lets the thread end, by stopAudioThreads(), before it
+	 *	frees what the engine uses, such as the file system or the log.
+	 */
+	virtual void	setCloseInBackground(bool closeInBackground) =0;
 	/// Get audio/container extensions that are currently supported by nel or the used driver implementation.
 	virtual void getMusicExtensions(std::vector<std::string> &extensions) = 0;
 	//@}

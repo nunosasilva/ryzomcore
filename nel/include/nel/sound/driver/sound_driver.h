@@ -105,6 +105,8 @@ public:
 		OptionReverbEffect = 0x40,
 		/// Enable occlusion & obstruction
 		OptionFilterEffect = 0x80,
+		/// Spatialize with HRTF for headphones, where the library has it and the output is stereo
+		OptionHrtf = 0x100,
 	};
 
 	/** The interface must be implemented and provided to the driver
@@ -125,7 +127,21 @@ public:
 	};
 
 	/// Version of the driver interface. To increment when the interface change.
-	static const uint32 InterfaceVersion;
+	/// Put your name in comment to make sure you don't commit with the same interface version number as someone else.
+	/// The value is in the header: a driver library tells the version it was built with, also when sound_lowlevel
+	/// is a shared library of a newer version.
+	static const uint32 InterfaceVersion = 0x19; // Xiao-rp
+
+	/// Time between two attempts to reopen a lost output device, in ms
+	static const uint32 DeviceReopenInterval = 1000;
+	/// Attempts to reopen a lost device that follow the loss and each device event at that pace.
+	/// More than one, because a device that was just added may not open at once.
+	static const uint DeviceReopenAttempts = 5;
+	/// Time between two attempts after those, where the system tells device events, in ms
+	static const uint32 DeviceReopenIdleInterval = 10000;
+	/// Time the output waits after the system tells a new default device, in ms. A device made default for several
+	/// roles is told once for each, the output moves once after the last of them.
+	static const uint32 DefaultDeviceSettleTime = 200;
 
 	/// Return driver name from type.
 	static const char *getDriverName(TDriver driverType);
@@ -171,6 +187,16 @@ public:
 	 * default device was asked. Empty when no device is open, and from a driver that does not tell.
 	 */
 	virtual std::string getDeviceName() const { return std::string(); }
+	/** True while the output is on the device asked for by name: false for the default device, also after a
+	 * device asked for by name was lost, and from a driver that does not tell.
+	 */
+	virtual bool isDeviceChosen() const { return false; }
+	/** True while the output device is lost and the driver keeps the sources on an output that plays nothing, until
+	 * a device can be opened. False from a driver that restarts its sources by itself.
+	 */
+	virtual bool isAudioDeviceLost() const { return false; }
+	/// Number of times the driver moved its sources to another output since it was created.
+	virtual uint32 getAudioDeviceLossCount() const { return 0; }
 
 	/// Return options that are enabled (including those that cannot be disabled on this driver).
 	virtual TSoundOptions getOptions() = 0;
@@ -210,12 +236,6 @@ public:
 	//@{
 	/// Create a native music channel, only supported by the FMod driver.
 	virtual IMusicChannel *createMusicChannel() { return nullptr; }
-	/** Get music info. Returns false if the song is not found or the function is not implemented.
-	 *  \param filepath full path to file
-	 *  \param artist returns the song artist (empty if not available)
-	 *  \param title returns the title (empty if not available)
-	 */
-	virtual bool getMusicInfo(const std::string &/* filepath */, std::string &artist, std::string &title, float &length) { artist.clear(); title.clear(); length = 0.f; return false; }
 	/// Get audio/container extensions that are supported natively by the driver implementation.
 	virtual void getMusicExtensions(std::vector<std::string> &extensions) const = 0;
 	/// Return if a music extension is supported by the driver's music channel.

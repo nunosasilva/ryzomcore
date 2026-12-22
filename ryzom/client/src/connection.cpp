@@ -300,7 +300,7 @@ void	CSoundGlobalMenu::updateSound()
 			_MusicPlayed= _MusicWanted;
 			// play the music
 			if (SoundMngr != nullptr)
-				SoundMngr->playMusic(_MusicPlayed, 500, _MusicWantedAsync, true, true);
+				SoundMngr->playMusic(_MusicPlayed, 500, _MusicWantedAsync, true);
 		}
 	}
 
@@ -1376,6 +1376,7 @@ TInterfaceState globalMenu()
 							{
 								Driver->systemMessageBox("You have no character for the current user.\nClient will exit.", "Char loading error", UDriver::okType, UDriver::exclamationIcon);
 								ClientCtrl::setExitReason("the account has no character, and the client was started to play one");
+								NLSOUND::UAudioMixer::stopAudioThreads();
 								exit(-1);
 							}
 							else
@@ -1387,6 +1388,7 @@ TInterfaceState globalMenu()
 									ClientCtrl::setExitReason(WindowDesktop::isRequested()
 									        ? "the character the client was started to play does not exist (on another virtual desktop the client asks nobody to take another one)"
 									        : "the character the client was started to play does not exist, and the user chose to quit");
+									NLSOUND::UAudioMixer::stopAudioThreads();
 									exit(-1);
 								}
 								else

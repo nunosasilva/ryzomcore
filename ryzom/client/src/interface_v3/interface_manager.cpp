@@ -1031,6 +1031,7 @@ void badXMLParseMessageBox()
 		ClientCtrl::setExitReason("the interface XML did not load, and the user chose to quit");
 		extern void quitCrashReport ();
 		quitCrashReport ();
+		NLSOUND::UAudioMixer::stopAudioThreads();
 		exit (EXIT_FAILURE);
 	}
 }

@@ -44,6 +44,8 @@ protected:
 	bool _IsSupported;
 	bool _Loop;
 	bool _IsMusicEnded;
+	// the decoder gave its last frame: the music ends once the resampler is empty
+	bool _IsFileEnded;
 	sint32 _StreamOffset;
 	sint32 _StreamSize;
 
@@ -69,6 +71,9 @@ private:
 
 	// resample the decoded frame into buffer, returns the number of bytes written
 	uint32 convertFrame(uint8 *buffer, uint32 maximum);
+
+	// write the samples the resampler holds into buffer, returns the number of bytes written
+	uint32 convertBuffered(uint8 *buffer, uint32 maximum);
 
 public:
 	CAudioDecoderFfmpeg(NLMISC::IStream *stream, bool loop);

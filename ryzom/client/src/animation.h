@@ -105,9 +105,6 @@ public:
 //	static void memoryCompress()	{ _FxNames.memoryCompress(); }
 //	static void memoryRelease()		{ _FxNames.clear(); }
 
-	void	resetSoundAnim();
-	void	reloadSoundAnim();
-
 	// true if this animation can be played according to the character job/race
 	bool	filterOk(uint32 jobSpecialisation, EGSPD::CPeople::TPeople race) const
 	{
@@ -132,9 +129,6 @@ public:
 private:
 	/// Id of the sound animation.
 	NLSOUND::TSoundAnimId	_SoundAnim;
-
-	/// Name of the sound animation, for SoundAnimManager Reload
-	std::string				_SoundAnimName;
 
 	/// Animation Id
 	uint					_Animation;

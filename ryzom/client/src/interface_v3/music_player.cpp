@@ -31,10 +31,43 @@
 
 #include "nel/misc/thread.h"
 #include "nel/misc/mutex.h"
+#include "nel/misc/atomic.h"
+#include "nel/misc/random.h"
+
+#ifdef NL_CPP11
+#include <random>
+#endif
 
 using namespace std;
 using namespace NLMISC;
 using namespace NL3D;
+
+#ifndef NL_CPP11
+namespace
+{
+
+// the random_shuffle generator, seeded once from the time
+class CShuffleRandom
+{
+public:
+	CShuffleRandom()
+	{
+		m_Random.srand((sint32)time(NULL));
+	}
+	ptrdiff_t operator()(ptrdiff_t n)
+	{
+		// n songs fit in [0, n) for any playlist size, rand(uint16) would cut at 65535 and include n
+		return (ptrdiff_t)((sint64)m_Random.rand() * n / (CRandom::RandMax + 1));
+	}
+
+private:
+	CRandom m_Random;
+};
+
+CShuffleRandom ShuffleRandom;
+
+}
+#endif
 
 #ifdef NL_OS_WINDOWS
 	extern HINSTANCE HInstance;
@@ -58,7 +91,8 @@ static NLMISC::CUnfairMutex MusicPlayerMutex;
 class CMusicPlayerWorker : public NLMISC::IRunnable
 {
 private:
-	bool _Running;
+	// set before the thread starts, so the player sees a scan that has not begun yet
+	CAtomicBool _Running;
 	IThread *_Thread;
 
 	std::vector<std::string> _Files;
@@ -70,40 +104,28 @@ public:
 
 	~CMusicPlayerWorker() NL_OVERRIDE
 	{
-		_Running = false;
-		if (_Thread)
-		{
-			_Thread->terminate();
-			delete _Thread;
-			_Thread = nullptr;
-		}
+		// the scan ends after the file it reads
+		stopThread();
 	}
-
-	bool isRunning() const { return _Running; }
 
 	void run() NL_OVERRIDE
 	{
-		_Running = true;
-
+		// the titles need no sound manager: the scan goes on while the sound is off
 		uint i = 0;
-		while(_Running && SoundMngr && i < _Files.size())
+		while(_Running.load() && i < _Files.size())
 		{
-			// get copy incase _Files changes
-			std::string filename(_Files[i]);
-
 			std::string title;
 			float length;
 
-			if (SoundMngr->getMixer()->getSongTitle(filename, title, length))
+			if (NLSOUND::UAudioMixer::getSongTitle(_Files[i], title, length))
 			{
-				MusicPlayer.updateSong(filename, title, length);
+				MusicPlayer.updateSong(_Files[i], title, length);
 			}
 
 			++i;
 		}
 
 		_Running = false;
-		_Files.clear();
 	}
 
 	// called from GUI
@@ -116,6 +138,7 @@ public:
 
 		_Files = filenames;
 
+		_Running = true;
 		_Thread = IThread::create(this);
 		nlassert(_Thread != NULL);
 		_Thread->start();
@@ -140,7 +163,9 @@ static CMusicPlayerWorker MusicPlayerWorker;
 CMusicPlayer::CMusicPlayer ()
 {
 	_CurrentSongIndex = 0;
+	_CurrentSongListed = false;
 	_State = Stopped;
+	_SongNeedsReplay = false;
 	_PlayStart = 0;
 	_PauseTime = 0;
 }
@@ -178,17 +203,18 @@ void CMusicPlayer::playSongs (const std::vector<std::string> &filenames)
 	}
 
 	// reset song index if out of bounds
-	if (_CurrentSongIndex > _Songs.size())
+	if (_CurrentSongIndex >= _Songs.size())
 		_CurrentSongIndex = 0;
+	_FailedSongs.clear();
 
 	if (isShuffleEnabled())
 		shuffleAndRebuildPlaylist();
 	else
 		rebuildPlaylist();
 
-	// If pause, stop, else play will resume
-	if (_State == Paused || _Songs.empty())
-		stop();
+	// a playing or paused song goes on, also when it is no longer in the list
+	if (_State == Stopped)
+		clearPlayingInfo();
 
 	// get song title/duration using worker thread
 	MusicPlayerWorker.getSongsInfo(filenames);
@@ -211,7 +237,9 @@ void CMusicPlayer::updatePlaylist(sint prevIndex)
 		updatePlaylist(prevIndex, false);
 	}
 
-	updatePlaylist(_CurrentSongIndex, true);
+	// a song that left the list has no row: its index is another song's now
+	if (_CurrentSongListed || _CurrentSong.Filename.empty())
+		updatePlaylist(_CurrentSongIndex, true);
 }
 
 // ***************************************************************************
@@ -241,24 +269,28 @@ void CMusicPlayer::updateSongs()
 // ***************************************************************************
 void CMusicPlayer::updateSong(const CSongs &song)
 {
-	uint index = 0;
-	while(index < _Songs.size())
-	{
-		if (_Songs[index].Filename == song.Filename)
-		{
-			_Songs[index].Title = song.Title;
-			_Songs[index].Length = song.Length;
-			break;
-		}
+	// without sound the playing song ends by its length
+	if (_CurrentSong.Filename == song.Filename)
+		_CurrentSong.Length = song.Length;
 
-		++index;
-	}
-	if (index == _Songs.size())
+	// the folder scan and a playlist can list one file more than once: every row gets it
+	bool known = false;
+	for (uint index = 0; index < _Songs.size(); ++index)
 	{
+		if (_Songs[index].Filename != song.Filename)
+			continue;
+		_Songs[index].Title = song.Title;
+		_Songs[index].Length = song.Length;
+		updateSongRow(index, song);
+		known = true;
+	}
+	if (!known)
 		nlwarning("Unknown song file '%s'", song.Filename.c_str());
-		return;
-	}
+}
 
+// ***************************************************************************
+void CMusicPlayer::updateSongRow(uint index, const CSongs &song)
+{
 	std::string rowId(toString("%s:s%d", MP3_PLAYER_PLAYLIST_LIST, index));
 	CInterfaceGroup *pIG = dynamic_cast<CInterfaceGroup*>(CWidgetManager::getInstance()->getElementFromId(rowId));
 	if (!pIG)
@@ -297,12 +329,17 @@ void CMusicPlayer::updateSong(const CSongs &song)
 }
 
 // ***************************************************************************
-void CMusicPlayer::shuffleAndRebuildPlaylist()
+void CMusicPlayer::shuffleAndRebuildPlaylist(bool byPlayer)
 {
-#ifndef NL_CPP17
-	std::random_shuffle(_Songs.begin(), _Songs.end());
+	// the shuffle at the end of the list does not give failed files another try, the shuffle button does
+	if (byPlayer)
+		_FailedSongs.clear();
+	// a default seeded engine made the same order every time
+#ifdef NL_CPP11
+	static std::mt19937 shuffleEngine((std::random_device())());
+	std::shuffle(_Songs.begin(), _Songs.end(), shuffleEngine);
 #else
-	std::shuffle(_Songs.begin(), _Songs.end(), std::default_random_engine());
+	std::random_shuffle(_Songs.begin(), _Songs.end(), ShuffleRandom);
 #endif
 	rebuildPlaylist();
 }
@@ -358,6 +395,8 @@ void CMusicPlayer::rebuildPlaylist()
 			}
 		}
 		pList->invalidateCoords();
+		// the next song after the current one is the one after its row, or the first one when it has none
+		_CurrentSongListed = found;
 	}
 
 	updatePlaylist();
@@ -368,16 +407,14 @@ void CMusicPlayer::rebuildPlaylist()
 
 void CMusicPlayer::play (sint index)
 {
-	if(!SoundMngr)
-		return;
-
-	if (_Songs.empty())
+	// a playing or paused song goes on with an empty list
+	if (_Songs.empty() && SoundMngr && _State == Stopped)
 	{
 		index = 0;
 		createPlaylistFromMusic();
 	}
 
-	if (_Songs.empty())
+	if (_Songs.empty() && _State == Stopped)
 	{
 		stop();
 		return;
@@ -393,46 +430,67 @@ void CMusicPlayer::play (sint index)
 		}
 
 		_CurrentSongIndex = index;
+		_CurrentSong = _Songs[_CurrentSongIndex];
+		_CurrentSongListed = true;
 		_PauseTime = 0;
 	}
-
-	if (!_Songs.empty())
+	else if (_State == Playing)
+	{
+		// the playing song goes on
+		return;
+	}
+	else if (_State == Stopped)
 	{
 		nlassert (_CurrentSongIndex<_Songs.size());
-
-		/* If the player is paused, resume, else, play the current song */
-		if (_State == Paused)
-		{
-			SoundMngr->resumeMusic();
-		}
-		else
-		{
-			SoundMngr->playMusic(_Songs[_CurrentSongIndex].Filename, 0, true, false, false);
-			_PauseTime = 0;
-		}
-
-		_State = Playing;
-		_PlayStart = CTime::getLocalTime() - _PauseTime;
-
 		_CurrentSong = _Songs[_CurrentSongIndex];
-
-		updatePlaylist(prevSongIndex);
-
-		NLGUI::CDBManager::getInstance()->getDbProp("UI:TEMP:MP3_PLAYING")->setValueBool(true);
+		_CurrentSongListed = true;
 	}
+
+	/* If the player is paused, resume, else, play the current song */
+	if (_State == Paused)
+	{
+		if (SoundMngr && !_SongNeedsReplay)
+			SoundMngr->resumeUserMusic();
+	}
+	else
+	{
+		_PauseTime = 0;
+		// without sound the song runs on silently, update() plays it from its place once the sound is back
+		_SongNeedsReplay = !SoundMngr;
+		if (SoundMngr)
+			SoundMngr->playUserMusic(_CurrentSong.Filename, false);
+	}
+
+	_State = Playing;
+	_PlayStart = CTime::getLocalTime() - _PauseTime;
+
+	updatePlaylist(prevSongIndex);
+
+	NLGUI::CDBManager::getInstance()->getDbProp("UI:TEMP:MP3_PLAYING")->setValueBool(true);
 }
 
 // ***************************************************************************
 
 void CMusicPlayer::pause ()
 {
-	if(!SoundMngr)
-		return;
-
 	// pause the music only if we are really playing (else risk to pause a background music!)
 	if(_State==Playing)
 	{
-		SoundMngr->pauseMusic();
+		if (SoundMngr && !_SongNeedsReplay)
+		{
+			// a song that ended in this frame would stay paused on nothing: the player stops at the song after it
+			if (SoundMngr->isUserMusicEnded())
+			{
+				uint next = nextSongIndex();
+				stop();
+				// the next play marks the song after it and unmarks no other row
+				if (_CurrentSongListed)
+					updatePlaylist(_CurrentSongIndex, false);
+				_CurrentSongIndex = next < _Songs.size() ? next : 0;
+				return;
+			}
+			SoundMngr->pauseUserMusic();
+		}
 		_State = Paused;
 
 		if (_PlayStart > 0)
@@ -446,14 +504,12 @@ void CMusicPlayer::pause ()
 
 void CMusicPlayer::stop ()
 {
-	if(!SoundMngr)
-		return;
-
 	// stop the music only if we are really playing (else risk to stop a background music!)
-	if (_State != Stopped)
-		SoundMngr->stopMusic(0);
+	if (SoundMngr && _State != Stopped && !_SongNeedsReplay)
+		SoundMngr->stopUserMusic();
 
 	_State = Stopped;
+	_SongNeedsReplay = false;
 	_PlayStart = 0;
 	_PauseTime = 0;
 
@@ -470,7 +526,9 @@ void CMusicPlayer::previous ()
 	{
 		// Point the previous song
 		sint index;
-		if (_CurrentSongIndex == 0)
+		if (!_CurrentSongListed)
+			index = 0;
+		else if (_CurrentSongIndex == 0)
 			index = (uint)_Songs.size()-1;
 		else
 			index = _CurrentSongIndex-1;
@@ -485,7 +543,7 @@ void CMusicPlayer::next ()
 {
 	if (!_Songs.empty())
 	{
-		sint index = _CurrentSongIndex+1;
+		uint index = nextSongIndex();
 		if (index == _Songs.size())
 			index = 0;
 
@@ -517,29 +575,42 @@ void CMusicPlayer::clearPlayingInfo()
 }
 
 // ***************************************************************************
+void CMusicPlayer::takeSoundPosition()
+{
+	uint32 position;
+	if (_State == Stopped || _SongNeedsReplay || !SoundMngr || !SoundMngr->getUserMusicPosition(position))
+		return;
+	if (_State == Paused)
+		_PauseTime = position;
+	else
+		_PlayStart = CTime::getLocalTime() - position;
+}
+
+// ***************************************************************************
 void CMusicPlayer::update ()
 {
-	if(!SoundMngr)
-	{
-		if (_State != Stopped)
-		{
-			_State = Stopped;
-			clearPlayingInfo();
-			// sound was turned off during a song: the play button must not stay on pause
-			NLGUI::CDBManager::getInstance()->getDbProp("UI:TEMP:MP3_PLAYING")->setValueBool(false);
-		}
-		return;
-	}
+	updateSongs();
 
-	if (MusicPlayerWorker.isRunning() || !_SongUpdateQueue.empty())
+	if (_State == Stopped)
+		return;
+
+	if (!SoundMngr)
 	{
-		updateSongs();
+		// sound off only mutes the song: it runs on and is played from its place once the sound is back
+		_SongNeedsReplay = true;
+	}
+	else if (_SongNeedsReplay)
+	{
+		_SongNeedsReplay = false;
+		TTime position = _State == Paused ? _PauseTime : CTime::getLocalTime() - _PlayStart;
+		SoundMngr->playUserMusic(_CurrentSong.Filename, false, (uint32)position, _State == Paused);
 	}
 
 	if (_State == Playing)
 	{
+		TTime played = CTime::getLocalTime() - _PlayStart;
 		{
-			TTime dur = (CTime::getLocalTime() - _PlayStart) / 1000;
+			TTime dur = played / 1000;
 			uint min = (dur / 60) % 60;
 			uint sec = dur % 60;
 			uint hour = dur / 3600;
@@ -550,11 +621,24 @@ void CMusicPlayer::update ()
 			updatePlayingInfo(title);
 		}
 
-		if (SoundMngr->isMusicEnded ())
+		// without sound the song ends by its length, when the title worker found it
+		bool ended = SoundMngr ? SoundMngr->isUserMusicEnded() : _CurrentSong.Length > 0 && played >= (TTime)(_CurrentSong.Length * 1000.f);
+		if (ended)
 		{
+			// a list of files that all fail is not tried for ever
+			if (!SoundMngr || SoundMngr->hasUserMusicPlayed())
+				_FailedSongs.clear();
+			else
+				_FailedSongs.insert(_CurrentSong.Filename);
+
+			uint failedListed = 0;
+			for (uint i = 0; i < _Songs.size(); ++i)
+				if (_FailedSongs.count(_Songs[i].Filename))
+					++failedListed;
+
 			// select next song from playlist
-			sint index = _CurrentSongIndex + 1;
-			if (isRepeatEnabled() || index < _Songs.size())
+			uint index = nextSongIndex();
+			if (failedListed < _Songs.size() && (isRepeatEnabled() || index < _Songs.size()))
 			{
 				if (index == _Songs.size())
 				{
@@ -573,11 +657,20 @@ void CMusicPlayer::update ()
 
 				stop();
 
-				// restart from top on next 'play'
+				// restart from top on next 'play', which tries every file again
+				_FailedSongs.clear();
 				_CurrentSongIndex = 0;
+				_CurrentSong = CSongs();
+				_CurrentSongListed = false;
 			}
 		}
 	}
+}
+
+// ***************************************************************************
+uint CMusicPlayer::nextSongIndex() const
+{
+	return _CurrentSongListed ? _CurrentSongIndex + 1 : 0;
 }
 
 // ***************************************************************************
@@ -591,13 +684,31 @@ static void addFromPlaylist(const std::string &playlist, const std::vector<std::
 	string basePlaylist = CFile::getPath (playlist);
 	FILE *file = nlfopen (playlist, "r");
 
-	bool useUtf8 = CFile::getExtension(playlist) == "m3u8";
+	bool useUtf8 = toLowerAscii(CFile::getExtension(playlist)) == "m3u8";
 	if (file)
 	{
-		char line[512];
-		while (fgets (line, 512, file))
+		char piece[512];
+		string readLine;
+		bool more = true;
+		while (more)
 		{
-			string lineStr = trim(std::string(line));
+			// a line longer than the buffer comes in pieces, and the last line can end without a newline
+			more = fgets (piece, sizeof(piece), file) != nullptr;
+			if (more)
+			{
+				readLine += piece;
+				if (readLine.empty() || readLine[readLine.size() - 1] != '\n')
+					continue;
+			}
+			else if (readLine.empty())
+			{
+				break;
+			}
+			string wholeLine;
+			wholeLine.swap(readLine);
+			const char *line = wholeLine.c_str();
+
+			string lineStr = trim(wholeLine);
 
 			// id a UTF-8 BOM header is present, parse as UTF-8
 			if (!useUtf8 && lineStr.length() >= 3 && memcmp(line, utf8Header, 3) == 0)
@@ -703,13 +814,23 @@ public:
 	{
 		if(!SoundMngr)
 		{
-			// Do not show warning on volume change as its restored at startup, nor on pause or stop: the play button
-			// pauses right after playing once the flag below is put back
-			if (Params.find("volume") == std::string::npos && Params != "pause" && Params != "stop")
+			// the player keeps its song while the sound is off: it runs on silently and is played on once the sound is back
+			if (Params == "stop")
+				MusicPlayer.stop();
+			else if (Params == "pause")
+				MusicPlayer.pause();
+			else if (!MusicPlayer.isStopped() && Params == "play")
+				MusicPlayer.play();
+			else if (!MusicPlayer.isStopped() && Params == "next")
+				MusicPlayer.next();
+			else if (!MusicPlayer.isStopped() && Params == "previous")
+				MusicPlayer.previous();
+			// Do not show warning on volume change as its restored at startup
+			else if (Params.find("volume") == std::string::npos)
 				CInterfaceManager::getInstance()->messageBox (CI18N::get ("uiMP3SoundDisabled"));
 
-			// the play button flipped the flag before calling here: nothing plays without sound, put the button back
-			NLGUI::CDBManager::getInstance()->getDbProp("UI:TEMP:MP3_PLAYING")->setValueBool(false);
+			// the play button flipped the flag before calling here: it shows what the player does
+			NLGUI::CDBManager::getInstance()->getDbProp("UI:TEMP:MP3_PLAYING")->setValueBool(MusicPlayer.isPlaying());
 			return;
 		}
 
@@ -720,7 +841,7 @@ public:
 		else if (Params == "update_playlist")
 		{
 			if (MusicPlayer.isShuffleEnabled())
-				MusicPlayer.shuffleAndRebuildPlaylist();
+				MusicPlayer.shuffleAndRebuildPlaylist(true);
 
 			MusicPlayer.rebuildPlaylist();
 		}
@@ -756,6 +877,7 @@ public:
 			{
 				sint index=0;
 				fromString(song, index);
+				MusicPlayer.clearFailedSongs();
 				MusicPlayer.play(index);
 			}
 		}

@@ -26,9 +26,10 @@ SOURCE_GROUP(efx FILES
 		
 NL_TARGET_DRIVER(nel_drv_xaudio2_win ${SRC})
 
-TARGET_INCLUDE_DIRECTORIES(nel_drv_xaudio2_win BEFORE PRIVATE ${DXSDK_INCLUDE_DIR})
+# XAudio2 2.9 of the Windows 10 SDK; xaudio2_9.dll is loaded at run time, so nothing links against it
+TARGET_COMPILE_DEFINITIONS(nel_drv_xaudio2_win PRIVATE _WIN32_WINNT=0x0A00)
 
-TARGET_LINK_LIBRARIES(nel_drv_xaudio2_win NeL::misc NeL::snd_lowlevel ${DXSDK_XAUDIO_LIBRARY})
+TARGET_LINK_LIBRARIES(nel_drv_xaudio2_win NeL::misc NeL::snd_lowlevel)
 
 NL_DEFAULT_PROPS(nel_drv_xaudio2_win "NeL, Driver, Sound: XAudio2")
 NL_ADD_RUNTIME_FLAGS(nel_drv_xaudio2_win)

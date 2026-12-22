@@ -5913,7 +5913,7 @@ void CCharacterCL::animEventsProcessing(double startTime, double stopTime)
 		}
 		// Sound Process.
 		CSoundAnimManager* sndMngr = CSoundAnimManager::instance();
-		if(_SoundContext.Args[2] != 999 && sndMngr && (_SoundId[MOVE] != CSoundAnimationNoId))
+		if(_SoundContext.Args[2] != 999 && SoundMngr && sndMngr && (_SoundId[MOVE] != CSoundAnimationNoId))
 		{
 			_SoundContext.Position = pos();
 			// Look for the cluster(s) containing this character...
@@ -9372,15 +9372,6 @@ const CItemSheet *CCharacterCL::getLeftHandItemSheet() const
 {
 	if (_LHandInstIdx == CEntityCL::BadIndex) return nullptr;
 	return _Items[SLOTTYPE::LEFT_HAND_SLOT].Sheet;
-}
-
-// ***************************************************************************
-void	CCharacterCL::resetAllSoundAnimId()
-{
-	for(uint i=0;i<_SoundId.size();i++)
-	{
-		_SoundId[i]= CSoundAnimationNoId;
-	}
 }
 
 

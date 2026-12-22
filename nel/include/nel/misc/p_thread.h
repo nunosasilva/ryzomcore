@@ -25,6 +25,7 @@
 #ifdef NL_OS_UNIX
 
 #include "thread.h"
+#include "atomic.h"
 #include <pthread.h>
 
 
@@ -69,7 +70,8 @@ public:
 	/// Internal use
 	IRunnable	*Runnable;
 
-	TThreadState	_State;
+	/// Set to finished by the thread itself, read by the owner in isRunning()
+	CAtomicEnum<TThreadState>	_State;
 	pthread_t	_ThreadHandle;
 
 private:

@@ -125,20 +125,30 @@ void initSound2()
 			nlerror("SoundDriver value '%s' is invalid.", driverName.c_str());
 	}
 
-	AudioMixer->init(
-	    ConfigFile->exists("SoundMaxTracks")
-	        ? ConfigFile->getVar("SoundMaxTracks").asInt()
-	        : 32,
-	    ConfigFile->exists("SoundUseEax")
-	        ? ConfigFile->getVar("SoundUseEax").asBool()
-	        : true,
-	    ConfigFile->exists("SoundUseADPCM")
-	        ? ConfigFile->getVar("SoundUseADPCM").asBool()
-	        : true,
-	    NULL, true, driverType,
-	    ConfigFile->exists("SoundForceSoftware")
-	        ? ConfigFile->getVar("SoundForceSoftware").asBool()
-	        : true);
+	try
+	{
+		AudioMixer->init(
+		    ConfigFile->exists("SoundMaxTracks")
+		        ? ConfigFile->getVar("SoundMaxTracks").asInt()
+		        : 32,
+		    ConfigFile->exists("SoundUseEax")
+		        ? ConfigFile->getVar("SoundUseEax").asBool()
+		        : true,
+		    ConfigFile->exists("SoundUseADPCM")
+		        ? ConfigFile->getVar("SoundUseADPCM").asBool()
+		        : true,
+		    NULL, true, driverType,
+		    ConfigFile->exists("SoundForceSoftware")
+		        ? ConfigFile->getVar("SoundForceSoftware").asBool()
+		        : true);
+	}
+	catch (...)
+	{
+		// sound stays off: releaseSound only deletes an enabled mixer
+		delete AudioMixer;
+		AudioMixer = NULL;
+		throw;
+	}
 
 	ConfigFile->setCallback("SoundMaxTracks", cbConfigFileSoundMaxTracks);
 	ConfigFile->setCallback("SoundUseEax", cbConfigFileFail);

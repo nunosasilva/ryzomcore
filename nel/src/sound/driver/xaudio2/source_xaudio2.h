@@ -120,9 +120,14 @@ private:
 		NLMISC::CSmartPtr<CBufferDataXAudio2> Data;
 		/// FlushSourceBuffers was called after this submission: it does not play, the engine drops it at its next pass.
 		bool Flushed;
+		/// The number of bytes submitted.
+		uint Bytes;
+		/// For a stream, the samples the voice had played where this submission starts, minus where in it the
+		/// voice starts: the samples played since, are where the voice is in it.
+		sint64 StartSample;
 
 		CSubmittedBuffer()
-		    : Flushed(false)
+		    : Flushed(false), Bytes(0), StartSample(0)
 		{
 		}
 	};
@@ -142,22 +147,42 @@ private:
 	mutable uint m_SubmittedFirst;
 	/// Number of entries in m_Submitted.
 	mutable uint m_SubmittedCount;
-	/// Guards the three members above and the calls on the voice that must match them. The decoder thread of a
-	/// stream submits and counts buffers while the main thread updates the source. The audio thread never takes it.
+	/// Samples the voice had played when the static buffer was submitted, minus where in the buffer it started:
+	/// the position in a looping buffer is the samples played since, modulo its length.
+	UINT64 m_StaticSamplesPlayed;
+	/// Taken by the public functions that use the voice or the submitted buffers, and held for all the internal ones
+	/// they call: the sound thread submits and counts the buffers of a stream, updates the source and makes a new voice
+	/// for a new device. Those functions do not call each other, the lock is not recursive. The audio thread
+	/// never takes it.
 	mutable NLMISC::CMutex m_SubmittedMutex;
 
-	/// (Internal) Drop the submitted buffers the engine let go of. m_SubmittedMutex is held by the caller.
+	/// (Internal) Drop the submitted buffers the engine let go of.
 	void syncSubmitted() const;
-	/// (Internal) Number of submitted buffers that were not flushed. m_SubmittedMutex is held by the caller.
+	/// (Internal) Number of submitted buffers that were not flushed.
 	uint countSubmitted() const;
-	/// (Internal) Mark the submitted buffers as flushed. m_SubmittedMutex is held by the caller.
+	/// (Internal) Mark the submitted buffers as flushed.
 	void flushSubmitted(bool voiceRuns);
-	/// (Internal) Destroy the voice and its adpcm utility. m_SubmittedMutex is held by the caller.
-	void destroyVoiceLocked();
-	/// (Internal) Replace the voice by a new one of the same format. m_SubmittedMutex is held by the caller.
+	/// (Internal) Destroy the voice and its adpcm utility.
+	void destroyVoice();
+	/// (Internal) Replace the voice by a new one of the same format.
 	bool restartVoice();
-	/// (Internal) Flush the buffers of the voice.
-	void flushVoice();
+	/// (Internal) Flush the buffers of the voice, false when the engine refused.
+	bool flushVoice();
+	/// (Internal) Where the voice is in the static buffer, false when the static buffer is not the one it plays.
+	bool staticBufferPosition(UINT32 &position) const;
+	/// (Internal) Stop playing.
+	void stopLocked();
+	/// (Internal) Submit PCM bytes to the voice, false when they were not queued.
+	bool submitData(CBufferDataXAudio2 *data, uint bytes, UINT32 playBegin);
+	/// (Internal) Count the samples played from here, before the voice is started.
+	void markPlayStart();
+
+	/// The effect the effect send goes to, NULL without one.
+	CEffectXAudio2 *m_Effect;
+	/// Samples the voice had played when play() started the source.
+	UINT64 m_PlayBase;
+	/// Samples played on earlier voices since play() started the source.
+	uint64 m_PlayedBefore;
 
 	// -- Combined vars --
 	// _FreqRatio = (float)_StaticBuffer->getFreq() / _FreqVoice;
@@ -175,12 +200,14 @@ public:
 	
 	/// (Internal) Initialize voice with this format, if no voice has been created yet.
 	bool initFormat(IBuffer::TBufferFormat bufferFormat, uint8 channels, uint8 bitsPerSample);
-	/// (Internal) Destroy the voice and its adpcm utility.
-	void destroyVoice();
+	/// (Internal) Move the source to the engine the driver switched to, the old engine is frozen or dead.
+	void moveToEngine(bool deviceLost);
 	/// (Internal) Returns the XAudio2 source voice.
 	inline IXAudio2SourceVoice * getSourceVoice() { return _SourceVoice; }
-	/// (Internal) Submit a buffer to the XAudio2 source voice.
-	void submitBuffer(CBufferXAudio2 *ibuffer);
+	/// (Internal) True in streaming mode, set from the sound thread only.
+	inline bool isStreaming() const { return _BufferStreaming; }
+	/// (Internal) Submit a buffer to the XAudio2 source voice, false when it was not queued.
+	bool submitBuffer(CBufferXAudio2 *ibuffer, UINT32 playBegin = 0);
 	/// (Internal) Prepare to play. Stop the currently playing buffers, and set the correct voice settings.
 	bool preparePlay(IBuffer::TBufferFormat bufferFormat, uint8 channels, uint8 bitsPerSample, uint32 frequency);
 	/// (Internal) Set the effect send for this source, NULL to disable.
@@ -205,7 +232,7 @@ public:
 	virtual IBuffer *getStaticBuffer();
 	/// Add a buffer to the streaming queue.  A buffer of 100ms length is optimal for streaming.
 	/// Should be called by a thread which checks countStreamingBuffers every 100ms.
-	virtual void submitStreamingBuffer(IBuffer *buffer);
+	virtual bool submitStreamingBuffer(IBuffer *buffer);
 	/// Return the amount of buffers in the queue (playing and waiting). 3 buffers is optimal.
 	virtual uint countStreamingBuffers() const;
 	//@}
@@ -233,6 +260,8 @@ public:
 	virtual bool isPaused() const;
 	/// Returns the number of milliseconds the source has been playing
 	virtual uint32 getTime();
+	/// Sample frames played since play() started the source.
+	virtual bool getPlayedFrames(uint64 &frames) const;
 	//@}
 	
 	/// \name Source properties

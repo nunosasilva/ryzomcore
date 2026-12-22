@@ -40,6 +40,7 @@
 #include "nel/misc/system_utils.h"
 #include "nel/3d/stereo_hmd.h"
 #include "client_ctrl.h"
+#include "nel/sound/u_audio_mixer.h"
 
 using namespace std;
 using namespace NLMISC;
@@ -463,6 +464,7 @@ void CProgress::internalProgress (float value)
 		// Leave the application
 		extern void quitCrashReport ();
 		quitCrashReport ();
+		NLSOUND::UAudioMixer::stopAudioThreads();
 		exit(EXIT_SUCCESS);
 	}
 

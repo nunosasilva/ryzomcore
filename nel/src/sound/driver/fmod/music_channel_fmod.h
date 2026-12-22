@@ -105,8 +105,6 @@ public:
 	/// Return true if the song is still loading asynchronously and hasn't started playing yet (false if not async), used to delay fading
 	virtual bool isLoadingAsync();
 	
-	/// Return the total length (in second) of the music currently played
-	virtual float getLength();
 	
 	/** Set the music volume (if any music played). (volume value inside [0 , 1]) (default: 1)
 	 *	NB: the volume of music is NOT affected by IListener::setGain()

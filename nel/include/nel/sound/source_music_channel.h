@@ -75,8 +75,9 @@ public:
 	/// Return true if the song is still loading asynchronously and hasn't started playing yet (false if not async), used to delay fading
 	virtual bool isLoadingAsync() NL_OVERRIDE;
 	
-	/// Return the total length (in second) of the music currently played
-	virtual float getLength() NL_OVERRIDE;
+	virtual void setStartPosition(uint32 position) NL_OVERRIDE;
+	virtual uint32 getPosition() NL_OVERRIDE;
+	virtual bool hasPlayed() NL_OVERRIDE;
 	
 	/** Set the music volume (if any music played). (volume value inside [0 , 1]) (default: 1)
 	 *	NB: the volume of music is NOT affected by IListener::setGain()
@@ -87,6 +88,9 @@ private:
 	CStreamFileSound m_Sound;
 	CStreamFileSource *m_Source;
 	float m_Gain;
+	uint32 m_StartPosition;
+	/// hasPlayed() of the source deleted last
+	bool m_Played;
 
 }; /* class CSourceMusicChannel */
 

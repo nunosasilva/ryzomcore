@@ -98,7 +98,7 @@ IBuffer*			CSimpleSound::getBuffer()
 		CAudioMixerUser *audioMixer = CAudioMixerUser::instance();
 		_Buffer = audioMixer->getSampleBankManager()->get(_Buffername);
 		audioMixer->getSoundBank()->registerBufferAssoc(this, _Buffer);
-		_Registered = true;
+		_Registered = (_Buffer != nullptr);
 	}
 	return _Buffer;
 }

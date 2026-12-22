@@ -502,6 +502,7 @@ CClientConfig::CClientConfig()
 	SampleBankDir		= "data/sound/samplebanks";	// Default path for samples
 	UserEntitySoundLevel = 0.5f;					// Default volume for sound in 1st person
 	UseEax				= true;						// Default to use EAX;
+	UseHrtf				= false;
 	UseADPCM			= false;					// Defualt to PCM sample, NO ADPCM
 	MaxTrack			= 32;						// Default to 32 track
 
@@ -1430,6 +1431,8 @@ void CClientConfig::setValues()
 	READ_FLOAT_FV(UserEntitySoundLevel)
 	// Use EAX
 	READ_BOOL_FV(UseEax)
+	// Use HRTF
+	READ_BOOL_FV(UseHrtf)
 	// UseADPCM
 	READ_BOOL_DEV(UseADPCM)
 	// Max track

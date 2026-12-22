@@ -19,8 +19,15 @@ hunter_config(luabind
   SHA1 "e5cc27cf7af89e360bc52867b95eea01c45dc5a0"
 )
 
+# needs C++20, and does not configure without the embedded HRTF data
 hunter_config(OpenAL
-  VERSION "1.24.3"
-  URL "https://github.com/kcat/openal-soft/archive/1.24.3.tar.gz"
-  SHA1 "5d311a0ed6acded10e1a5eab44de8c18ec5790c5"
+  VERSION "1.25.2"
+  URL "https://github.com/kcat/openal-soft/archive/1.25.2.tar.gz"
+  SHA1 "22fcefb486d598f748c021296a5d7b683e78069c"
+  CMAKE_ARGS
+    ALSOFT_ENABLE_MODULES=OFF
+    ALSOFT_EMBED_HRTF_DATA=ON
+    ALSOFT_INSTALL_CONFIG=OFF
+    ALSOFT_INSTALL_HRTF_DATA=OFF
+    ALSOFT_INSTALL_AMBDEC_PRESETS=OFF
 )

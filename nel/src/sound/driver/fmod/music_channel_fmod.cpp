@@ -302,14 +302,6 @@ bool CMusicChannelFMod::isLoadingAsync()
 	return _MusicStream && _MusicBuffer == NULL && _MusicChannel == -1;
 }
 
-/// Return the total length (in second) of the music currently played
-float CMusicChannelFMod::getLength()
-{
-	if (_MusicStream && _MusicChannel != -1)
-		return FSOUND_Stream_GetLengthMs(_MusicStream) / 1000.f;
-	return 0.f;
-}
-
 /** Set the music volume (if any music played). (volume value inside [0 , 1]) (default: 1)
  *	NB: the volume of music is NOT affected by IListener::setGain()
  */

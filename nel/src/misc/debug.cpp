@@ -87,6 +87,8 @@ static google_breakpad::ExceptionHandler *DumpHandler = NULL;
 #include "nel/misc/variable.h"
 #include "nel/misc/system_info.h"
 #include "nel/misc/system_utils.h"
+#include "nel/misc/atomic.h"
+#include "nel/misc/tds.h"
 
 #define NL_NO_DEBUG_FILES 1
 
@@ -202,10 +204,40 @@ protected:
 static CStdErrDisplayer *ed = nullptr;
 #endif // !DEFAULT_DISPLAYER
 
+// set by the main thread, read by the thread that crashed; the flag needs no constructor, so an assert in another
+// static constructor or destructor still finds a usable lock
 static TCrashCallback CrashCallback = nullptr;
+static CAtomicFlag CrashCallbackLock;
+// set while this thread runs the user crash callback: two threads may crash at once, each one stops its own recursion
+static CTDS *CrashCallbackRunning = new CTDS();
+// a report from a static constructor before the thread data exists, or from a static destructor after it was freed,
+// guards the callback process wide, as a plain bool needs no construction
+static bool CrashCallbackRunningOutside = false;
+static struct CCrashCallbackRunningOwner
+{
+	~CCrashCallbackRunningOwner()
+	{
+		delete CrashCallbackRunning;
+		CrashCallbackRunning = NULL;
+	}
+} CrashCallbackRunningOwner;
+
+static bool isCrashCallbackRunning()
+{
+	return CrashCallbackRunning ? CrashCallbackRunning->getPointer() != NULL : CrashCallbackRunningOutside;
+}
+
+static void setCrashCallbackRunning(bool running)
+{
+	if (CrashCallbackRunning)
+		CrashCallbackRunning->setPointer(running ? CrashCallbackRunning : NULL);
+	else
+		CrashCallbackRunningOutside = running;
+}
 
 void setCrashCallback(TCrashCallback crashCallback)
 {
+	CAtomicLockSpin lock(CrashCallbackLock);
 	CrashCallback = crashCallback;
 }
 
@@ -1810,21 +1842,33 @@ void getCallStackAndLog (string &result, sint skipNFirst)
 	result += "-------------------------------\n";
 
 	// add specific information about the application
-	if(CrashCallback)
+	TCrashCallback crashCallback;
+	{
+		CAtomicLockSpin lock(CrashCallbackLock);
+		crashCallback = CrashCallback;
+	}
+	if(crashCallback)
 	{
 		result += "User Crash Callback:\n";
 		result += "-------------------------------\n";
-		static bool looping = false;
-		if(looping)
+		if(isCrashCallbackRunning())
 		{
+			// the outer report clears it once its callback returned
 			result += "******* WARNING: crashed in the user crash callback *******\n";
-			looping = false;
 		}
 		else
 		{
-			looping = true;
-			result += CrashCallback();
-			looping = false;
+			setCrashCallbackRunning(true);
+			try
+			{
+				result += crashCallback();
+			}
+			catch (...)
+			{
+				setCrashCallbackRunning(false);
+				throw;
+			}
+			setCrashCallbackRunning(false);
 		}
 		result += "-------------------------------\n";
 	}
