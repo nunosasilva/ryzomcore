@@ -142,10 +142,11 @@ bool CDriverVulkan::canUseMegaPath(bool &cube, bool allowUnsupportedMaterial)
 		ITexture *tex = _CurrentMaterial->getTexture(stage);
 		if (tex && tex->isTextureCube())
 		{
-			// A non-square cube was uploaded from its first face as a plain 2D
-			// texture (see uploadTextureCubeVulkan), so it is not a cube image
-			// and can be sampled with the 2D sampler whether it is stage 1 or
-			// another stage. A real cube image is only usable on stage 1.
+			// A non-square cube cannot be a cube image: GL's upload fails and
+			// it samples opaque black, which Vulkan mirrors with a 1x1 black
+			// 2D image (uploadTextureCubeVulkan), so uploadedCube is false and
+			// it is sampled as black with the 2D sampler on any stage. A real
+			// cube image is only usable on stage 1.
 			const bool uploadedCube = _StageTextures[stage] && _StageTextures[stage]->Cube;
 			if (!uploadedCube)
 				continue;
@@ -179,7 +180,7 @@ void CDriverVulkan::fillMegaPipelineKey(CPipelineKey &key)
 		// takes mega for every material class it can be drawn with, exactly
 		// like GL3's getSupportedShader() mapping. Real cube views on other
 		// stages are substituted with a white 2D fallback by
-		// bindMegaDescriptors(); non-square cubes are already 2D uploads.
+		// bindMegaDescriptors(); non-square cubes are opaque black 2D uploads.
 		materialOk = canUseMegaPath(cube, true);
 	}
 	// The mega path is the default for every draw whose material class and

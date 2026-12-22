@@ -1685,6 +1685,8 @@ private:
 	static void				renderTargetSize(ITexture &tex, uint32 &width, uint32 &height);
 	/// Upload all six faces of a CTextureCube into one cube image. The mega
 	/// pixel program samples stage 1 of a Specular material as a cube map.
+	/// Non-square faces cannot form a Vulkan cube image: match GL3's failed
+	/// upload/incomplete texture by creating a 1x1 opaque black 2D image.
 	bool					uploadTextureCubeVulkan(ITexture &tex, CTextureVulkan &out);
 	bool					createTextureImage(uint32 width, uint32 height, uint mipCount,
 								VkImageUsageFlags usage, VkFormat format, CTextureVulkan &out,

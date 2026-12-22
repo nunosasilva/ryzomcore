@@ -1737,15 +1737,62 @@ bool CDriverVulkan::uploadTextureCubeVulkan(ITexture &tex, CTextureVulkan &out)
 	if (width == 0 || height == 0)
 		return false;
 
-	// Vulkan requires square cube faces. A few engine cube textures (generated
-	// character specular maps) have non-square faces; they cannot be a cube
-	// image, so upload the first face as a plain 2D texture. The mega path
-	// samples it with its 2D sampler (reflection texgen supplies the lookup
-	// coordinates), matching GL3's 2D reflection texture.
+	// Vulkan requires square cube faces. GL keeps the same rule: its
+	// glTexImage2D on a non-square cube face fails with GL_INVALID_VALUE, so
+	// the cube texture stays incomplete (stages are still activated) and
+	// samples as opaque black (0,0,0,1). A few authored event/object
+	// specular cube maps (ge_partylamp_*, xmas_ginger*) have non-square
+	// faces; give them a 1x1 opaque black 2D image so the sampler2D path
+	// returns the same black instead of sampling face 0 with reflection-vector
+	// coordinates.
 	if (width != height)
 	{
-		nldebug("Vulkan: cube texture with non-square faces %ux%u, using face 0 as 2D", width, height);
-		return uploadTextureVulkan(*firstFace, out, true);
+		nldebug("Vulkan: cube texture with non-square faces %ux%u cannot be a cube image; sampling opaque black like GL3",
+			width, height);
+		const VkImageUsageFlags usage = VK_IMAGE_USAGE_SAMPLED_BIT | VK_IMAGE_USAGE_TRANSFER_DST_BIT |
+			VK_IMAGE_USAGE_TRANSFER_SRC_BIT;
+		if (!createTextureImage(1, 1, 1, usage, NL_VK_TEXTURE_FORMAT, out, 1, false))
+			return false;
+
+		STextureStaging staging;
+		if (!allocTextureStaging(4, staging))
+			return false;
+		uint8 *pixel = (uint8 *)staging.Mapped;
+		pixel[0] = 0; pixel[1] = 0; pixel[2] = 0; pixel[3] = 255;
+
+		STextureCopy copy;
+		memset(&copy, 0, sizeof(copy));
+		copy.Image = out.Image;
+		copy.OldLayout = out.Layout;
+		copy.BaseLevel = 0;
+		copy.LevelCount = 1;
+		copy.BaseLayer = 0;
+		copy.LayerCount = 1;
+		copy.Staging = staging.Buffer;
+		copy.StagingBytes = 4;
+		VkBufferImageCopy &region = copy.Regions[0];
+		memset(&region, 0, sizeof(region));
+		region.bufferOffset = staging.Offset;
+		region.imageSubresource.aspectMask = VK_IMAGE_ASPECT_COLOR_BIT;
+		region.imageSubresource.mipLevel = 0;
+		region.imageSubresource.layerCount = 1;
+		region.imageExtent.width = 1;
+		region.imageExtent.height = 1;
+		region.imageExtent.depth = 1;
+		copy.RegionCount = 1;
+		const bool recorded = recordTextureCopy(copy);
+		if (staging.Dedicated != VK_NULL_HANDLE)
+			deferDestroyBuffer(staging.Buffer, staging.Dedicated);
+		if (!recorded)
+			return false;
+
+		out.SourceFormat = CBitmap::RGBA;
+		out.HasAlpha = true;
+		out.Compressed = false;
+		out.CompressFromRGBA = false;
+		out.Layout = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
+		out.Uploaded = true;
+		return true;
 	}
 
 	// Reflection cube maps are sampled at the top mip only; keeping one mip
