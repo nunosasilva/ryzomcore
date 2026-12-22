@@ -1462,7 +1462,7 @@ private:
 	VkShaderModule			getMegaPixelShader(bool cube, bool specular);
 	/// Water pixel stage, one variant per (calculated reflectivity, colour map).
 	VkShaderModule			getWaterPixelShader(bool calcReflectivity, bool diffuse);
-	bool					canUseMegaPath(bool &cube);
+	bool					canUseMegaPath(bool &cube, bool allowUnsupportedMaterial = false);
 	void					fillMegaPipelineKey(CPipelineKey &key);
 	bool					bindMegaDescriptors(VkCommandBuffer cmd, CVertexBuffer &vb, EMegaDescLayout layout);
 	const CCameraUBOData	&stageMegaCameraUBO();
@@ -1795,6 +1795,7 @@ private:
 	/// (NLVK_NOVP, NLVK_GPUSKIN, NLVK_NOUBO, NLVK_NOCLIP, NLVK_NOQUERIES).
 	/// getenv() scans environ, and supportVertexProgram() alone runs hundreds of
 	/// times per frame on a crowded scene, so they are read once here.
+	/// _GpuSkin is on unless NLVK_GPUSKIN=0.
 	bool						_NoVP;
 	bool						_GpuSkin;
 	bool						_NoUBO;
@@ -2096,7 +2097,7 @@ private:
 		// the coordinates.
 		float	TexGenPlane[4][4][4];	// 400
 		float	TexMatrix[4][16];		// 656 (user texture matrix per stage)
-		float	SpecularTexMtx[16];		// 912 (inverse view rotation, reflection texgen)
+		float	SpecularTexMtx[16];		// 912 (GL eye-space reflection -> GL world, reflection texgen)
 		float	ModelView[16];			// 976 (eye-space position for texgen and fog)
 		float	TexEnvConstant[4][4];	// 1040 (TexEnv stage constant colours)
 		sint32	ClipPlaneMask;			// 1104 (bit i = user clip plane i enabled)

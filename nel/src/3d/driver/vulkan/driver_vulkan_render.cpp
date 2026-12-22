@@ -182,6 +182,7 @@ static std::string buildVertexShader(uint32 flags, bool writeClip, bool cube0)
 		"    // Eye-space position: fog depth and the eye-linear texgen modes use it\n"
 		"    // exactly like the mega vertex program (NeL eye space is Y = into screen).\n"
 		"    vec4 eyePos = nl.modelView * objPos;\n"
+		"    vec4 eyePosGL = vec4(eyePos.x, eyePos.z, -eyePos.y, eyePos.w);\n"
 		"    vFogDepth = abs(eyePos.y / eyePos.w);\n";
 	if (writeClip)
 	{
@@ -260,6 +261,7 @@ static std::string buildVertexShader(uint32 flags, bool writeClip, bool cube0)
 		"        vec3 n = normalize(nl.normalMatrix * attrNormal);\n"
 		"        vec3 u = normalize(eyePos.xyz);\n"
 		"        reflR = reflect(u, n);\n"
+		"        reflR = vec3(reflR.x, reflR.z, -reflR.y); // OpenGL eye space\n"
 		"    }\n";
 	else
 		src += "    vec3 reflR = vec3(0.0, 0.0, -1.0);\n";
@@ -279,8 +281,8 @@ static std::string buildVertexShader(uint32 flags, bool writeClip, bool cube0)
 			"        }\n"
 			"        else if (nl.texGenMode[%u] == %d)\n"
 			"        {\n"
-			"            vec4 tg = vec4(dot(nl.texGenPlane[%u][0], eyePos), dot(nl.texGenPlane[%u][1], eyePos),\n"
-			"                           dot(nl.texGenPlane[%u][2], eyePos), dot(nl.texGenPlane[%u][3], eyePos));\n"
+			"            vec4 tg = vec4(dot(nl.texGenPlane[%u][0], eyePosGL), dot(nl.texGenPlane[%u][1], eyePosGL),\n"
+			"                           dot(nl.texGenPlane[%u][2], eyePosGL), dot(nl.texGenPlane[%u][3], eyePosGL));\n"
 			"            uv = nl.texMatrix[%u] * tg;\n"
 			"        }\n"
 			"        else if (nl.texGenMode[%u] == %d)\n"
@@ -290,7 +292,7 @@ static std::string buildVertexShader(uint32 flags, bool writeClip, bool cube0)
 			"        }\n"
 			"        else if (nl.texGenMode[%u] == %d)\n"
 			"        {\n"
-			"            uv = nl.specularTexMtx * vec4(reflR, 0.0);\n"
+			"            uv = nl.texMatrix[%u] * (nl.specularTexMtx * vec4(reflR, 1.0));\n"
 			"        }\n"
 			"        else\n"
 			"        {\n"
@@ -304,8 +306,7 @@ static std::string buildVertexShader(uint32 flags, bool writeClip, bool cube0)
 			i, (int)SimpleTexGenEyeLinear,
 			i, i, i, i, i,
 			i, (int)SimpleTexGenSphereMap, i,
-			i, (int)SimpleTexGenReflectionMap,
-			i,
+			i, (int)SimpleTexGenReflectionMap, i, i,
 			i);
 		src += line;
 	}
@@ -539,7 +540,27 @@ VkShaderModule CDriverVulkan::createShaderModule(const std::vector<uint32> &code
 // Vertex layout
 // ---------------------------------------------------------------------------
 
-static VkFormat vertexFormatForType(CVertexBuffer::TType type, uint &numComponents)
+/// Whether an integral vertex attribute is normalized when the vertex program
+/// reads it. Matches GL3's ARBVertexProgramMustNormalizeAttrib table
+/// (driver_opengl3_vertex.cpp): normals, colours and skin weights are
+/// normalized; positions, texture coordinates (including the packed MRM morph
+/// targets in TexCoord4..7), bone indices (PaletteSkin), fog and tangents stay
+/// raw values that the shader scales or casts.
+static bool attributeMustNormalize(uint value)
+{
+	switch (value)
+	{
+	case CVertexBuffer::Normal:
+	case CVertexBuffer::PrimaryColor:
+	case CVertexBuffer::SecondaryColor:
+	case CVertexBuffer::Weight:
+		return true;
+	default:
+		return false;
+	}
+}
+
+static VkFormat vertexFormatForType(CVertexBuffer::TType type, bool normalize, uint &numComponents)
 {
 	switch (type)
 	{
@@ -547,11 +568,21 @@ static VkFormat vertexFormatForType(CVertexBuffer::TType type, uint &numComponen
 	case CVertexBuffer::Float2: numComponents = 2; return VK_FORMAT_R32G32_SFLOAT;
 	case CVertexBuffer::Float3: numComponents = 3; return VK_FORMAT_R32G32B32_SFLOAT;
 	case CVertexBuffer::Float4: numComponents = 4; return VK_FORMAT_R32G32B32A32_SFLOAT;
-	case CVertexBuffer::UChar4: numComponents = 4; return VK_FORMAT_R8G8B8A8_UNORM;
-	case CVertexBuffer::Short1: numComponents = 1; return VK_FORMAT_R16_SNORM;
-	case CVertexBuffer::Short2: numComponents = 2; return VK_FORMAT_R16G16_SNORM;
-	case CVertexBuffer::Short3: numComponents = 3; return VK_FORMAT_R16G16B16_SNORM;
-	case CVertexBuffer::Short4: numComponents = 4; return VK_FORMAT_R16G16B16A16_SNORM;
+	case CVertexBuffer::UChar4:
+		numComponents = 4;
+		return normalize ? VK_FORMAT_R8G8B8A8_UNORM : VK_FORMAT_R8G8B8A8_USCALED;
+	case CVertexBuffer::Short1:
+		numComponents = 1;
+		return normalize ? VK_FORMAT_R16_SNORM : VK_FORMAT_R16_SSCALED;
+	case CVertexBuffer::Short2:
+		numComponents = 2;
+		return normalize ? VK_FORMAT_R16G16_SNORM : VK_FORMAT_R16G16_SSCALED;
+	case CVertexBuffer::Short3:
+		numComponents = 3;
+		return normalize ? VK_FORMAT_R16G16B16_SNORM : VK_FORMAT_R16G16B16_SSCALED;
+	case CVertexBuffer::Short4:
+		numComponents = 4;
+		return normalize ? VK_FORMAT_R16G16B16A16_SNORM : VK_FORMAT_R16G16B16A16_SSCALED;
 	default:
 		numComponents = 4;
 		return VK_FORMAT_R32G32B32A32_SFLOAT;
@@ -581,9 +612,17 @@ static const uint s_AttributeLocation[CVertexBuffer::NumValue] =
 
 static uint32 makeVertexLayoutHash(CVertexBuffer &vb)
 {
-	uint32 hash = vb.getVertexFormat();
+	const uint16 format = vb.getVertexFormat();
+	uint32 hash = format;
 	for (uint i = 0; i < CVertexBuffer::NumValue; ++i)
+	{
+		// Only include values present in the format: CVertexBuffer leaves the
+		// type of absent values uninitialized, and reading it would make the
+		// hash (and therefore pipeline cache hits) nondeterministic.
+		if (!(format & (1u << i)))
+			continue;
 		hash = hash * 33 + (uint32)vb.getValueType(i);
+	}
 	return hash;
 }
 
@@ -601,13 +640,7 @@ static void buildVertexLayout(CVertexBuffer &vb, vector<VkVertexInputAttributeDe
 		attribute.binding = 0;
 		attribute.offset = vb.getValueOffEx((CVertexBuffer::TValue)i);
 		uint components = 0;
-		attribute.format = vertexFormatForType(vb.getValueType(i), components);
-		// GPU skinning stores raw bone indices in UChar4. GL3 binds that
-		// attribute as an integer attribute (GL_FALSE normalize), so the shader
-		// reads 0..255 in a vec4; the Vulkan equivalent is a scaled format,
-		// which converts the raw bytes to float without normalizing them.
-		if (i == CVertexBuffer::PaletteSkin && vb.getValueType(i) == CVertexBuffer::UChar4)
-			attribute.format = VK_FORMAT_R8G8B8A8_USCALED;
+		attribute.format = vertexFormatForType(vb.getValueType(i), attributeMustNormalize(i), components);
 		// Drop components that the format does not provide.
 		(void)components;
 		attributes.push_back(attribute);
@@ -983,6 +1016,8 @@ VkPipeline CDriverVulkan::getPipeline(const CPipelineKey &key)
 	{
 		nlwarning("Vulkan: vkCreateGraphicsPipelines failed (%d)%s", (int)res,
 			key.Mega ? ", retrying on the simple path" : "");
+		if (key.Mega && key.UserVP != 0 && key.UserVPInsert != 0)
+			_GpuSkin = false; // insert pipelines unavailable: CPU-skin from now on
 		if (key.Mega && key.UserVP == 0)
 			_MegaEnabled = false;
 		if (key.Mega && key.UserVP == 0 && key.UserPP == 0 && key.WaterPP == 0)
@@ -2242,12 +2277,22 @@ void CDriverVulkan::deriveMaterialObjectState(const CMaterial &mat, SMaterialObj
 	memset(&state, 0, sizeof(state));
 	state.Ambient = CRGBAF(mat.getAmbient());
 	state.Emissive = CRGBAF(mat.getEmissive());
-	state.AddEmissive = (getSupportedShader(mat.getShader()) != CMaterial::LightMap) ? 1 : 0;
+	const CMaterial::TShader shader = getSupportedShader(mat.getShader());
+	state.AddEmissive = (shader != CMaterial::LightMap) ? 1 : 0;
 	for (uint stage = 0; stage < IDRV_MAT_MAXTEXTURES; ++stage)
 	{
 		state.TexGenMode[stage] = -1;
 		const ITexture *tex = mat.getTexture(stage);
-		if (tex && mat.getTexCoordGen(stage))
+		// GL3 forces reflection texgen on stage 1 for every Specular material
+		// (driver_opengl3_material.cpp, setupSpecularBegin), whether or not the
+		// material's own texcoord-generation flag is set, because the specular
+		// texture is the reflection map, not UV1. Stage 0 is never generated.
+		if (shader == CMaterial::Specular)
+		{
+			if (stage == 1 && tex)
+				state.TexGenMode[stage] = 0; // ReflectionMap
+		}
+		else if (tex && mat.getTexCoordGen(stage))
 		{
 			switch (mat.getTexCoordGenMode(stage))
 			{
@@ -2850,7 +2895,15 @@ bool CDriverVulkan::commitPushConstants(const CPipelineKey &key, VkCommandBuffer
 	{
 		sint32 texGenMode = -1;
 		const ITexture *texture = _CurrentMaterial->getTexture(stage);
-		if (texture && _CurrentMaterial->getTexCoordGen(stage))
+		if (_CurrentMaterial->getShader() == CMaterial::Specular)
+		{
+			// As GL3 (setupSpecularBegin): stage 1 is always the reflection
+			// map, whether the texture is a cube or a 2D fallback, and even
+			// when the vertex buffer has UV1.
+			if (stage == 1 && texture)
+				texGenMode = SimpleTexGenReflectionMap;
+		}
+		else if (texture && _CurrentMaterial->getTexCoordGen(stage))
 		{
 			switch (_CurrentMaterial->getTexCoordGenMode(stage))
 			{
@@ -2867,7 +2920,11 @@ bool CDriverVulkan::commitPushConstants(const CPipelineKey &key, VkCommandBuffer
 		}
 		u.TexGenMode[stage] = texGenMode;
 		memcpy(u.TexGenPlane[stage], identityPlane, sizeof(identityPlane));
-		if (uintTexMatMask & (1u << stage))
+		// Like the mega material UBO (and GL3 setupSpecularMaterial), user
+		// texture matrices belong to Normal/UserColor TexEnv stages only.
+		const bool texEnvShader = _CurrentMaterial->getShader() == CMaterial::Normal
+			|| _CurrentMaterial->getShader() == CMaterial::UserColor;
+		if (texEnvShader && (uintTexMatMask & (1u << stage)))
 			memcpy(u.TexMatrix[stage], _CurrentMaterial->getUserTexMat(stage).get(), 16 * sizeof(float));
 		else
 			memcpy(u.TexMatrix[stage], CMatrix::Identity.get(), 16 * sizeof(float));

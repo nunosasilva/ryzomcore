@@ -1351,13 +1351,9 @@ bool CDriverVulkan::supportVertexProgram(CVertexProgram::TProfile profile) const
 	case IProgram::glsl330v:
 		return true;
 	case IProgram::glsl3vi:
-		// GPU skinning / MRM geomorph through the insert vertex program is
-		// OPT-IN until it is validated. With the insert path enabled, the
-		// character's equipment meshes (head, hair, gloves) are drawn displaced
-		// and rotated while the CPU-skinned body is correct, and the MRM
-		// geomorph path is equally unverified. The CPU path is the one both
-		// reference drivers use and it is known-correct, so it is the default.
-		// Run with NLVK_GPUSKIN=1 to exercise the insert path.
+		// GPU skinning / MRM geomorph through the insert vertex programs is
+		// enabled by default on Vulkan. NLVK_GPUSKIN=0 restores the CPU
+		// skinning fallback for A/B testing (see the constructor).
 		return _GpuSkin;
 	default:
 		return false;
@@ -1372,8 +1368,10 @@ bool CDriverVulkan::compileInsertVertexProgram(CVertexProgram *program, IProgram
 	const std::string insertSource(insertSrc->SourcePtr, insertSrc->SourceLen);
 	if (insertSource.empty())
 	{
-		nlwarning("Vulkan: insert vertex program '%s' has an empty source", insertSrc->DisplayName.c_str());
+		nlwarning("Vulkan: insert vertex program '%s' has an empty source; disabling GPU skinning (CPU fallback)",
+			insertSrc->DisplayName.c_str());
 		program->m_CompileFailed = true;
+		_GpuSkin = false;
 		return false;
 	}
 
@@ -1390,18 +1388,20 @@ bool CDriverVulkan::compileInsertVertexProgram(CVertexProgram *program, IProgram
 	std::string source;
 	if (!assembleMegaSource(body, &insertSrc->UniformBufferFormats, source))
 	{
-		nlwarning("Vulkan: insert vertex program '%s' could not be assembled for Vulkan",
+		nlwarning("Vulkan: insert vertex program '%s' could not be assembled for Vulkan; disabling GPU skinning (CPU fallback)",
 			insertSrc->DisplayName.c_str());
 		program->m_CompileFailed = true;
+		_GpuSkin = false;
 		return false;
 	}
 
 	VkShaderModule module = VK_NULL_HANDLE;
 	if (!compileShader(source.c_str(), &module, true))
 	{
-		nlwarning("Vulkan: insert vertex program '%s' failed to compile (fogOrPpl=%u, hwClip=%u)",
+		nlwarning("Vulkan: insert vertex program '%s' failed to compile (fogOrPpl=%u, hwClip=%u); disabling GPU skinning (CPU fallback)",
 			insertSrc->DisplayName.c_str(), fogOrPpl, hwClip);
 		program->m_CompileFailed = true;
+		_GpuSkin = false;
 		return false;
 	}
 
@@ -1637,14 +1637,14 @@ bool CDriverVulkan::stageUserUB(TUBBinding binding, VkDescriptorBufferInfo &info
 		// Keep the descriptor valid for programs that declare no user block.
 		info.buffer = _MegaUserBuffer;
 		info.offset = 0;
-		info.range = 256;
+		info.range = NL_VK_MEGA_USER_BUFFER_SIZE;
 		return true;
 	}
 
 	// A block that has not been touched since it was copied into this frame's
-	// ring is still there at the same offset: reuse the copy. The 12 KiB
+	// ring is still there at the same offset: reuse the copy. The 3840-byte
 	// skeleton block is bound once per skeleton and read by every one of its
-	// skinned draws, so this removes a large per-draw memcpy.
+	// skinned draws, so this removes a per-draw memcpy.
 	const uint bindingIndex = (uint)binding;
 	if (_UserUBStageCache[bindingIndex] == ub &&
 		_UserUBStageSize[bindingIndex] == size &&

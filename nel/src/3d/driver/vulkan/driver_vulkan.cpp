@@ -311,7 +311,10 @@ CDriverVulkan::CDriverVulkan()
 	// Developer A/B switches the engine polls per instance per frame: read
 	// once here, so supportVertexProgram() and friends never call getenv().
 	_NoVP = getenv("NLVK_NOVP") != NULL;
-	_GpuSkin = getenv("NLVK_GPUSKIN") != NULL;
+	// GPU skinning (glsl3vi insert vertex programs) is enabled by default;
+	// NLVK_GPUSKIN=0 is the CPU-skinning fallback / A/B switch.
+	const char *gpuSkinEnv = getenv("NLVK_GPUSKIN");
+	_GpuSkin = !(gpuSkinEnv && gpuSkinEnv[0] == '0' && gpuSkinEnv[1] == '\0');
 	_NoUBO = getenv("NLVK_NOUBO") != NULL;
 	_NoClip = getenv("NLVK_NOCLIP") != NULL;
 	// F1 follow-up: CpuReadWrite buffers write cached host memory (the shadow)

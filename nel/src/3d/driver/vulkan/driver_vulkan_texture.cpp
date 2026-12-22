@@ -1688,9 +1688,9 @@ bool CDriverVulkan::uploadTextureCubeVulkan(ITexture &tex, CTextureVulkan &out)
 
 	// Vulkan requires square cube faces. A few engine cube textures (generated
 	// character specular maps) have non-square faces; they cannot be a cube
-	// image, so upload the first face as a plain 2D texture. The material then
-	// stays on the simple path and samples it as a sphere map, which is what a
-	// 2D fallback can do.
+	// image, so upload the first face as a plain 2D texture. The mega path
+	// samples it with its 2D sampler (reflection texgen supplies the lookup
+	// coordinates), matching GL3's 2D reflection texture.
 	if (width != height)
 	{
 		nldebug("Vulkan: cube texture with non-square faces %ux%u, using face 0 as 2D", width, height);

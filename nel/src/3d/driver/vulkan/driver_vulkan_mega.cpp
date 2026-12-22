@@ -320,6 +320,7 @@ const char *VulkanObjectHeader =
 	"    int   nlLighting;\n"
 	"    int   nlVertexColorLighted;\n"
 	"    int   nlVertexFormat;\n"
+	"    int   nlVertexBufferFormat;\n"
 	"    int   nlWorldSpaceNormal;\n"
 	"    int   nlWorldSpacePosition;\n"
 	"    int   nlNumPerPixelLights;\n"
@@ -384,6 +385,7 @@ void megavkVPGenerate(std::string &result, bool fogOrPpl, const char *insertSour
 	ss << "const int NL_VP_NORMAL_FLAG       = " << CVertexBuffer::NormalFlag << ";" << std::endl;
 	ss << "const int NL_VP_PRIMARY_COLOR_FLAG = " << CVertexBuffer::PrimaryColorFlag << ";" << std::endl;
 	ss << "const int NL_VP_SECONDARY_COLOR_FLAG = " << CVertexBuffer::SecondaryColorFlag << ";" << std::endl;
+	ss << "const int NL_VP_TANGENT_FLAG       = " << CVertexBuffer::TangentFlag << ";" << std::endl;
 	for (int i = 0; i < IDRV_MAT_MAXTEXTURES; ++i)
 		ss << "const int NL_VP_TEXCOORD" << i << "_FLAG = " << (int)s_MegaVertexFlags[TexCoord0 + i] << ";" << std::endl;
 	ss << std::endl;
@@ -471,8 +473,15 @@ void megavkVPGenerate(std::string &result, bool fogOrPpl, const char *insertSour
 	ss << "{" << std::endl;
 	ss << "  vec4 nlPos = v" << s_MegaAttribNames[Position] << ";" << std::endl;
 	ss << "  vec3 nlNorm = v" << s_MegaAttribNames[Normal] << ".xyz;" << std::endl;
-	ss << "  vec4 nlTC0 = v" << s_MegaAttribNames[TexCoord0] << ";" << std::endl;
-	ss << "  vec4 nlTangent = v" << s_MegaAttribNames[Tangent] << ";" << std::endl;
+	// Vulkan has no per-attribute default value: absent attributes point at
+	// offset 0 and would read raw vertex bytes. Substitute GL3's generic
+	// default (0,0,0,1) for absent coordinates/tangents (GPU skin vertex
+	// buffers omit TexCoord1..3 and Tangent). Use the raw vertex buffer
+	// format, not nlVertexFormat: generated coordinates have no bound input.
+	ss << "  vec4 nlTC0 = ((nlVertexBufferFormat & NL_VP_TEXCOORD0_FLAG) != 0) ? v" << s_MegaAttribNames[TexCoord0]
+	   << " : vec4(0.0, 0.0, 0.0, 1.0);" << std::endl;
+	ss << "  vec4 nlTangent = ((nlVertexBufferFormat & NL_VP_TANGENT_FLAG) != 0) ? v" << s_MegaAttribNames[Tangent]
+	   << " : vec4(0.0, 0.0, 0.0, 1.0);" << std::endl;
 	if (insertSource)
 	{
 		// GPU skinning / MRM geomorph hook, same contract as the GL3 mega VP.
@@ -521,7 +530,8 @@ void megavkVPGenerate(std::string &result, bool fogOrPpl, const char *insertSour
 	ss << "  vec4 vtc[" << IDRV_MAT_MAXTEXTURES << "];" << std::endl;
 	ss << "  vtc[0] = nlTC0;" << std::endl;
 	for (int i = 1; i < IDRV_MAT_MAXTEXTURES; ++i)
-		ss << "  vtc[" << i << "] = v" << s_MegaAttribNames[TexCoord0 + i] << ";" << std::endl;
+		ss << "  vtc[" << i << "] = ((nlVertexBufferFormat & NL_VP_TEXCOORD" << i << "_FLAG) != 0) ? v"
+		   << s_MegaAttribNames[TexCoord0 + i] << " : vec4(0.0, 0.0, 0.0, 1.0);" << std::endl;
 	ss << std::endl;
 
 	// Pass through all varyings (always normalize normals)
@@ -545,7 +555,7 @@ void megavkVPGenerate(std::string &result, bool fogOrPpl, const char *insertSour
 			ss << "    " << s_MegaAttribNames[i] << " = vec4(0.0, 0.0, 0.0, 0.0);" << std::endl;
 		}
 		else if (i == Tangent)
-			ss << "  " << s_MegaAttribNames[i] << " = v" << s_MegaAttribNames[i] << ";" << std::endl;
+			ss << "  " << s_MegaAttribNames[i] << " = nlTangent;" << std::endl;
 		else if (i >= TexCoord0 && i <= TexCoord3)
 			ss << "  " << s_MegaAttribNames[i] << " = texMatrix" << (i - TexCoord0) << " * vtc[nlUVRouting[" << (i - TexCoord0) << "]];" << std::endl;
 		else
@@ -647,12 +657,17 @@ void megavkVPGenerate(std::string &result, bool fogOrPpl, const char *insertSour
 	ss << "  specularColor = clamp(vec4(specularVertex.rgb * specularVertex.a, 0.0), 0.0, 1.0);" << std::endl;
 	ss << std::endl;
 
+	// Texture coordinate generation uses OpenGL's eye space (x right, y up,
+	// z towards the viewer), the basis the fixed-function texgen and the cube
+	// maps use; ecPos4 and normalMatrix are in NeL's view space (z up).
+	ss << "  vec4 ecPosGL = vec4(ecPos4.x, ecPos4.z, -ecPos4.y, ecPos4.w);" << std::endl;
 	// Compute reflection vector for texgen (shared by reflection/sphere stages)
 	ss << "  vec3 refl_r;" << std::endl;
 	ss << "  if ((nlVertexFormat & NL_VP_NORMAL_FLAG) != 0) {" << std::endl;
 	ss << "    vec3 refl_n = normalize(normalMatrix * nlNorm);" << std::endl;
 	ss << "    vec3 refl_u = normalize(ecPos4.xyz);" << std::endl;
 	ss << "    refl_r = reflect(refl_u, refl_n);" << std::endl;
+	ss << "    refl_r = vec3(refl_r.x, refl_r.z, -refl_r.y);" << std::endl; // OpenGL eye space
 	ss << "  } else {" << std::endl;
 	ss << "    refl_r = vec3(0.0, 0.0, -1.0);" << std::endl;
 	ss << "  }" << std::endl;
@@ -665,9 +680,9 @@ void megavkVPGenerate(std::string &result, bool fogOrPpl, const char *insertSour
 		ss << "  if (" << tgmAccess << " == " << TexGenObjectLinear << ")" << std::endl;
 		ss << "    texCoord" << i << " = texMatrix" << i << " * nlPos;" << std::endl;
 		ss << "  else if (" << tgmAccess << " == " << TexGenEyeLinear << ")" << std::endl;
-		ss << "    texCoord" << i << " = texMatrix" << i << " * ecPos4;" << std::endl;
+		ss << "    texCoord" << i << " = texMatrix" << i << " * ecPosGL;" << std::endl;
 		ss << "  else if (" << tgmAccess << " == " << TexGenReflectionMap << ")" << std::endl;
-		ss << "    texCoord" << i << " = specularTexMtx * vec4(refl_r, 0.0);" << std::endl;
+		ss << "    texCoord" << i << " = texMatrix" << i << " * (specularTexMtx * vec4(refl_r, 1.0));" << std::endl;
 		ss << "  else if (" << tgmAccess << " == " << TexGenSphereMap << ") {" << std::endl;
 		ss << "    float refl_m = 2.0 * sqrt(refl_r.x * refl_r.x + refl_r.y * refl_r.y + (refl_r.z + 1.0) * (refl_r.z + 1.0));" << std::endl;
 		ss << "    texCoord" << i << " = texMatrix" << i << " * vec4(refl_r.x / refl_m + 0.5, refl_r.y / refl_m + 0.5, 0.0, 1.0);" << std::endl;

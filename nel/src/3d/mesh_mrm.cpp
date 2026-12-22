@@ -940,73 +940,78 @@ void	CMeshMRMGeom::render(IDriver *drv, CTransformShape *trans, float polygonCou
 		&& gpuGeomorphEnabled && drv->supportVertexProgram(IProgram::glsl3vi)
 		&& drv->supportLargeUBOArrays())
 		buildGPUSkinVB();
-	if (_GPUSkinBuilt && !_MeshVertexProgram && gpuGeomorphEnabled)
+	if (_GPUSkinBuilt && !_MeshVertexProgram && gpuGeomorphEnabled
+		&& drv->supportVertexProgram(IProgram::glsl3vi) && drv->supportLargeUBOArrays())
 	{
 		drv->setupModelMatrix(trans->getWorldMatrix());
 		bool bkupNorm= drv->isForceNormalize();
 		drv->forceNormalize(true);
 
 		CVertexProgram *skinVP = getGPUSkinInsertVP();
-		drv->activeVertexProgram(skinVP);
-
-		// Morph UBO with useSkeleton = 0, the vertices from the morph start on blending (see renderGPUSkin())
-		sint32 morphThreshold = (sint32)m_GPUSkinMorphStart;
-
-		CUniformBuffer *ub = getGPUSkinMorphUBO();
-		ub->lock();
-		ub->setSInt(ub->Format.offset(GPUSkinMorphThreshold), morphThreshold);
-		ub->set(ub->Format.offset(GPUSkinMorphAlpha), alphaLod);
-		ub->setSInt(ub->Format.offset(GPUSkinUseSkeleton), 0);
-		float scales[4];
-		getGPUSkinScales(scales[0], scales[1], scales[2], scales[3]);
-		setGPUSkinMorphScales(ub, scales);
-		ub->unlock();
-		drv->bindUniformBuffer(UBBindingVertexProgram, ub);
-
-		drv->activeVertexBuffer(_GPUSkinVB);
-		drv->activeIndexBuffer(_GPUSkinIB);
-
-		// Render all passes with material filtering
-		uint32 globalAlphaUsed= rdrFlags & IMeshGeom::RenderGlobalAlpha;
-		uint8 globalAlphaInt=(uint8)NLMISC::OptFastFloor(globalAlpha*255);
-
-		if (globalAlphaUsed)
+		if (drv->activeVertexProgram(skinVP))
 		{
-			bool gaDisableZWrite= (rdrFlags & IMeshGeom::RenderGADisableZWrite)?true:false;
-			for(uint i=0;i<lod.RdrPass.size();i++)
+			// Morph UBO with useSkeleton = 0, the vertices from the morph start on blending (see renderGPUSkin())
+			sint32 morphThreshold = (sint32)m_GPUSkinMorphStart;
+
+			CUniformBuffer *ub = getGPUSkinMorphUBO();
+			ub->lock();
+			ub->setSInt(ub->Format.offset(GPUSkinMorphThreshold), morphThreshold);
+			ub->set(ub->Format.offset(GPUSkinMorphAlpha), alphaLod);
+			ub->setSInt(ub->Format.offset(GPUSkinUseSkeleton), 0);
+			float scales[4];
+			getGPUSkinScales(scales[0], scales[1], scales[2], scales[3]);
+			setGPUSkinMorphScales(ub, scales);
+			ub->unlock();
+			drv->bindUniformBuffer(UBBindingVertexProgram, ub);
+
+			drv->activeVertexBuffer(_GPUSkinVB);
+			drv->activeIndexBuffer(_GPUSkinIB);
+
+			// Render all passes with material filtering
+			uint32 globalAlphaUsed= rdrFlags & IMeshGeom::RenderGlobalAlpha;
+			uint8 globalAlphaInt=(uint8)NLMISC::OptFastFloor(globalAlpha*255);
+
+			if (globalAlphaUsed)
 			{
-				CRdrPass	&rdrPass= lod.RdrPass[i];
-				if ( ( (mi->Materials[rdrPass.MaterialId].getBlend() == false) && (rdrFlags & IMeshGeom::RenderOpaqueMaterial) ) ||
-					 ( (mi->Materials[rdrPass.MaterialId].getBlend() == true) && (rdrFlags & IMeshGeom::RenderTransparentMaterial) ) )
+				bool gaDisableZWrite= (rdrFlags & IMeshGeom::RenderGADisableZWrite)?true:false;
+				for(uint i=0;i<lod.RdrPass.size();i++)
 				{
-					CMaterial &material=mi->Materials[rdrPass.MaterialId];
-					CMeshBlender	blender;
-					blender.prepareRenderForGlobalAlpha(material, drv, globalAlpha, globalAlphaInt, gaDisableZWrite);
-					const GPULodPass &lodPass = _GPULodPasses[numLod][i];
-					drv->renderTriangles(material, lodPass.IBOffset, lodPass.IBCount / 3);
-					blender.restoreRender(material, drv, gaDisableZWrite);
+					CRdrPass	&rdrPass= lod.RdrPass[i];
+					if ( ( (mi->Materials[rdrPass.MaterialId].getBlend() == false) && (rdrFlags & IMeshGeom::RenderOpaqueMaterial) ) ||
+						 ( (mi->Materials[rdrPass.MaterialId].getBlend() == true) && (rdrFlags & IMeshGeom::RenderTransparentMaterial) ) )
+					{
+						CMaterial &material=mi->Materials[rdrPass.MaterialId];
+						CMeshBlender	blender;
+						blender.prepareRenderForGlobalAlpha(material, drv, globalAlpha, globalAlphaInt, gaDisableZWrite);
+						const GPULodPass &lodPass = _GPULodPasses[numLod][i];
+						drv->renderTriangles(material, lodPass.IBOffset, lodPass.IBCount / 3);
+						blender.restoreRender(material, drv, gaDisableZWrite);
+					}
 				}
 			}
-		}
-		else
-		{
-			for(uint i=0;i<lod.RdrPass.size();i++)
+			else
 			{
-				CRdrPass	&rdrPass= lod.RdrPass[i];
-				if ( ( (mi->Materials[rdrPass.MaterialId].getBlend() == false) && (rdrFlags & IMeshGeom::RenderOpaqueMaterial) ) ||
-					 ( (mi->Materials[rdrPass.MaterialId].getBlend() == true) && (rdrFlags & IMeshGeom::RenderTransparentMaterial) ) )
+				for(uint i=0;i<lod.RdrPass.size();i++)
 				{
-					CMaterial &material=mi->Materials[rdrPass.MaterialId];
-					const GPULodPass &lodPass = _GPULodPasses[numLod][i];
-					drv->renderTriangles(material, lodPass.IBOffset, lodPass.IBCount / 3);
+					CRdrPass	&rdrPass= lod.RdrPass[i];
+					if ( ( (mi->Materials[rdrPass.MaterialId].getBlend() == false) && (rdrFlags & IMeshGeom::RenderOpaqueMaterial) ) ||
+						 ( (mi->Materials[rdrPass.MaterialId].getBlend() == true) && (rdrFlags & IMeshGeom::RenderTransparentMaterial) ) )
+					{
+						CMaterial &material=mi->Materials[rdrPass.MaterialId];
+						const GPULodPass &lodPass = _GPULodPasses[numLod][i];
+						drv->renderTriangles(material, lodPass.IBOffset, lodPass.IBCount / 3);
+					}
 				}
 			}
-		}
 
-		drv->bindUniformBuffer(UBBindingVertexProgram, nullptr);
-		drv->activeVertexProgram(nullptr);
+			drv->bindUniformBuffer(UBBindingVertexProgram, nullptr);
+			drv->activeVertexProgram(nullptr);
+			drv->forceNormalize(bkupNorm);
+			return;
+		}
+		// Insert program compile failed (driver disabled GPU skinning):
+		// fall through to the CPU geomorph path.
 		drv->forceNormalize(bkupNorm);
-		return;
 	}
 
 
@@ -2983,6 +2988,10 @@ void CMeshMRMGeom::buildGPUSkinVB()
 	if (_GPUSkinBuilt || m_GPUSkinRefused)
 		return;
 
+	// No GPU skinning with a mesh vertex program (same rule as CMeshGeom).
+	if (_MeshVertexProgram)
+		return;
+
 	// Only build when no blend shapes (CPU morpher needed otherwise)
 	if (!_MeshMorpher.BlendShapes.empty())
 		return;
@@ -3243,6 +3252,7 @@ void CMeshMRMGeom::releaseGPUSkinVB()
 	_GPULodPasses.clear();
 	m_GPUSkinMorphStart = 0;
 	_GPUSkinBuilt = false;
+	m_GPUSkinRefused = false;
 }
 
 // ***************************************************************************

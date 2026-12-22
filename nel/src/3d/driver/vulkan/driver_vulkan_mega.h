@@ -54,6 +54,11 @@ const uint NL_VK_MEGA_BINDING_USER_PIXEL_PROGRAM = 5;
 const uint NL_VK_MEGA_BINDING_USER_SKELETON = 6;
 const uint NL_VK_MEGA_BINDING_SAMPLER_BASE = 8;
 const uint NL_VK_MEGA_SAMPLER_COUNT = NL3D::IDRV_PROGRAM_MAXSAMPLERS; // 8
+/// Size of the placeholder buffer bound to an inactive user UBO binding. It
+/// covers the largest engine block (NlSkeleton: 80 bones * 3 vec4 = 3840
+/// bytes) so an insert program that declares binding 6 but draws without a
+/// skeleton (MRM geomorph, useSkeleton=0) still has a valid descriptor range.
+const uint NL_VK_MEGA_USER_BUFFER_SIZE = 4096;
 const uint NL_VK_MEGA_MAX_LIGHT_TABLE = 128;
 // Same upper bound as the GL3 driver's NL3D_DRV_MAX_LIGHTMAP.
 const uint NL_VK_MAX_LIGHTMAP = 256;
@@ -72,7 +77,7 @@ struct CCameraUBOData
 	float clipPlane[6][4];   // 96
 	float cameraWorldPos[3]; // 12  (inverse view translation: actual camera world position)
 	float _pad0;             //  4
-	float specularTexMtx[16]; // 64  (inverse view rotation: eye-space reflection -> world-space cubemap lookup)
+	float specularTexMtx[16]; // 64  (OpenGL eye-space reflection -> world in the cube-face basis)
 	float inverseProjectionBasis[16]; // 64  inv(Projection * ChangeBasis): clip-space -> NeL eye-space
 };                           // 352
 nlctassert(sizeof(CCameraUBOData) == 352);
@@ -111,14 +116,15 @@ struct CObjectUBOData
 	sint32 texGenMode[4];          // 16
 	sint32 lighting;               // 4
 	sint32 vertexColorLighted;     // 4
-	sint32 vertexFormat;           // 4
+	sint32 vertexFormat;           // 4 (augmented with texgen/user-VP coords)
+	sint32 vertexBufferFormat;     // 4 (raw VB format, attributes actually bound)
 	sint32 worldSpaceNormal;       // 4
 	sint32 worldSpacePosition;     // 4
 	sint32 numPerPixelLights;      // 4
 	sint32 fogEnabled;             // 4
 	sint32 rtFlipMask;             // 4 (V flip for render-target stages)
 	sint32 attenuationInFactors;   // 4 (point/spot lights lit without attenuation)
-	sint32 _objPad[3];             // 12 (std140 block size)
+	sint32 _objPad[2];             // 8 (std140 block size)
 };                                 // 336
 nlctassert(sizeof(CObjectUBOData) == 336);
 

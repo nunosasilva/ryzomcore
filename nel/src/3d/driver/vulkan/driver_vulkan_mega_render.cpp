@@ -104,7 +104,7 @@ static void buildStaticMaterialUBO(const CMaterial &mat, CMaterialUBOData &data)
 	}
 }
 
-bool CDriverVulkan::canUseMegaPath(bool &cube)
+bool CDriverVulkan::canUseMegaPath(bool &cube, bool allowUnsupportedMaterial)
 {
 	cube = false;
 	if (!_MegaResourcesReady || !_CurrentMaterial)
@@ -112,7 +112,7 @@ bool CDriverVulkan::canUseMegaPath(bool &cube)
 	// NLVK_MEGA=1 (debug A/B): skip the material-class filter. The shader
 	// generator maps the classes it does not implement to a plain textured
 	// material, like the GL3 driver's getSupportedShader().
-	if (!_MegaForceAll)
+	if (!_MegaForceAll && !allowUnsupportedMaterial)
 	{
 		switch (_CurrentMaterial->getShader())
 		{
@@ -135,17 +135,26 @@ bool CDriverVulkan::canUseMegaPath(bool &cube)
 
 	// The mega pixel program declares sampler1 as samplerCube for the Specular
 	// reflection stage and every other sampler as sampler2D. A cube texture on
-	// another stage has no pixel-program variant, so it still falls back to the
-	// simple path (which binds it as a 2D fallback, see commitPushConstants).
+	// another stage has no pixel-program variant (the forced mega path for an
+	// insert VP binds a white 2D fallback for it, see bindMegaDescriptors()).
 	for (uint stage = 0; stage < IDRV_MAT_MAXTEXTURES; ++stage)
 	{
 		ITexture *tex = _CurrentMaterial->getTexture(stage);
 		if (tex && tex->isTextureCube())
 		{
 			// A non-square cube was uploaded from its first face as a plain 2D
-			// texture (see uploadTextureCubeVulkan), so it is not a cube image.
-			if (stage != 1 || !_StageTextures[1] || !_StageTextures[1]->Cube)
-				return false;
+			// texture (see uploadTextureCubeVulkan), so it is not a cube image
+			// and can be sampled with the 2D sampler whether it is stage 1 or
+			// another stage. A real cube image is only usable on stage 1.
+			const bool uploadedCube = _StageTextures[stage] && _StageTextures[stage]->Cube;
+			if (!uploadedCube)
+				continue;
+			if (stage != 1)
+			{
+				if (!allowUnsupportedMaterial)
+					return false;
+				continue;
+			}
 			cube = true;
 		}
 	}
@@ -160,7 +169,19 @@ void CDriverVulkan::fillMegaPipelineKey(CPipelineKey &key)
 	key.Target = _RenderTargetInfo ? 1 : 0;
 
 	bool cube = false;
-	const bool materialOk = canUseMegaPath(cube);
+	bool materialOk = canUseMegaPath(cube);
+	const bool userVP = hasActiveUserVPS();
+	const bool insertVP = userVP && _ActiveUserVP->IsInsertProgram;
+	if (!materialOk && insertVP)
+	{
+		// GPU-skin vertex buffers cannot be drawn by the simple shader (it has
+		// no insert transform and expects float attributes), so an insert VP
+		// takes mega for every material class it can be drawn with, exactly
+		// like GL3's getSupportedShader() mapping. Real cube views on other
+		// stages are substituted with a white 2D fallback by
+		// bindMegaDescriptors(); non-square cubes are already 2D uploads.
+		materialOk = canUseMegaPath(cube, true);
+	}
 	// The mega path is the default for every draw whose material class and
 	// texture bindings it supports (see canUseMegaPath()). It is also required
 	// for the draws of an active user vertex program and for a user pixel
@@ -171,7 +192,6 @@ void CDriverVulkan::fillMegaPipelineKey(CPipelineKey &key)
 	// neither a samplerCube nor the Specular blend equation, and applying the
 	// material's texenv to a Specular reflection mask would zero the alpha and
 	// make alpha-tested materials (the Karavan tents) disappear.
-	const bool userVP = hasActiveUserVPS();
 	const bool userPP = _ActiveUserPP != NULL;
 	const bool specular = _CurrentMaterial && _CurrentMaterial->getShader() == CMaterial::Specular;
 	// Water draws replace the mega pixel stage with the water pixel program. It
@@ -268,7 +288,7 @@ bool CDriverVulkan::initMega()
 		VkBufferCreateInfo bci;
 		memset(&bci, 0, sizeof(bci));
 		bci.sType = VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO;
-		bci.size = 256;
+		bci.size = NL_VK_MEGA_USER_BUFFER_SIZE;
 		bci.usage = VK_BUFFER_USAGE_UNIFORM_BUFFER_BIT;
 		bci.sharingMode = VK_SHARING_MODE_EXCLUSIVE;
 		if (vkCreateBuffer(_Device, &bci, NULL, &_MegaUserBuffer) != VK_SUCCESS)
@@ -292,7 +312,7 @@ bool CDriverVulkan::initMega()
 		vkBindBufferMemory(_Device, _MegaUserBuffer, _MegaUserBufferMemory, 0);
 		void *mapped = NULL;
 		vkMapMemory(_Device, _MegaUserBufferMemory, 0, VK_WHOLE_SIZE, 0, &mapped);
-		memset(mapped, 0, 256);
+		memset(mapped, 0, NL_VK_MEGA_USER_BUFFER_SIZE);
 	}
 
 	_MegaCameraDirty = true;
@@ -417,6 +437,7 @@ VkShaderModule CDriverVulkan::getMegaVertexShader()
 		nlwarning("Vulkan: mega vertex program could not be assembled");
 		_MegaEnabled = false;
 		_MegaVertexShaderFailed = true;
+		_GpuSkin = false; // insert VPs need the mega pipeline; let the engine CPU-skin
 		return VK_NULL_HANDLE;
 	}
 	VkShaderModule module = VK_NULL_HANDLE;
@@ -426,6 +447,7 @@ VkShaderModule CDriverVulkan::getMegaVertexShader()
 		nlwarning("Vulkan: mega vertex program failed to compile, falling back to the simple shader");
 		_MegaEnabled = false;
 		_MegaVertexShaderFailed = true;
+		_GpuSkin = false;
 		return VK_NULL_HANDLE;
 	}
 	nlinfo("Vulkan: compiled mega vertex program");
@@ -447,6 +469,7 @@ VkShaderModule CDriverVulkan::getMegaPixelShader(bool cube, bool specular)
 	{
 		nlwarning("Vulkan: mega pixel program could not be assembled");
 		_MegaEnabled = false;
+		_GpuSkin = false;
 		_MegaPixelShaderVariants[key] = VK_NULL_HANDLE;
 		return VK_NULL_HANDLE;
 	}
@@ -455,6 +478,7 @@ VkShaderModule CDriverVulkan::getMegaPixelShader(bool cube, bool specular)
 	{
 		nlwarning("Vulkan: mega pixel program failed to compile, falling back to the simple shader");
 		_MegaEnabled = false;
+		_GpuSkin = false;
 		_MegaPixelShaderVariants[key] = VK_NULL_HANDLE;
 		return VK_NULL_HANDLE;
 	}
@@ -542,11 +566,14 @@ const CCameraUBOData &CDriverVulkan::stageMegaCameraUBO()
 		data.cameraWorldPos[2] = cwp.z;
 	}
 
-	// Inverse view rotation: eye-space reflection -> world-space cubemap lookup.
+	// Reflection lookup: map the OpenGL eye-space reflection vector to the
+	// world in the OpenGL basis the cube faces are uploaded in, exactly like
+	// GL3's updateSpecularTexMtx() (_ChangeBasis * (_ChangeBasis * view)^-1).
 	{
-		CMatrix specularTexMtx = _ViewMatrix;
-		specularTexMtx.setPos(CVector::Null);
-		specularTexMtx.invert();
+		CMatrix viewGL = _ChangeBasis * _ViewMatrix;
+		viewGL.setPos(CVector::Null);
+		viewGL.invert();
+		CMatrix specularTexMtx = _ChangeBasis * viewGL;
 		memcpy(data.specularTexMtx, specularTexMtx.get(), 16 * sizeof(float));
 	}
 
@@ -743,6 +770,10 @@ void CDriverVulkan::stageMegaObjectUBO(CVertexBuffer &vb, CObjectUBOData &data)
 	// and a user vertex program can write texCoordN varyings the vertex buffer
 	// does not describe (bloom's blur writes four offset coordinates), so both
 	// sources are added to the buffer format here. GL3 does the same for texgen.
+	// The vertex program separately has the raw VB format to distinguish a
+	// bound attribute from a generated coordinate when choosing attribute
+	// defaults (Vulkan has no GL default attribute value).
+	data.vertexBufferFormat = (sint32)vb.getVertexFormat();
 	uint16 vertexFormat = vb.getVertexFormat();
 	vertexFormat |= state->TexGenVertexBits;
 	if (_ActiveUserVP && _ActiveUserVP->WrittenTexCoords)
@@ -1118,7 +1149,7 @@ bool CDriverVulkan::bindMegaDescriptors(VkCommandBuffer cmd, CVertexBuffer &vb, 
 	{
 		bufferInfos[i].buffer = _MegaUserBuffer;
 		bufferInfos[i].offset = 0;
-		bufferInfos[i].range = 256;
+		bufferInfos[i].range = NL_VK_MEGA_USER_BUFFER_SIZE;
 	}
 	// A water draw stages the bump-map normalisation its pixel program reads
 	// at the user pixel program binding (GL3 binds the same data as NlWater).
@@ -1204,8 +1235,20 @@ bool CDriverVulkan::bindMegaDescriptors(VkCommandBuffer cmd, CVertexBuffer &vb, 
 		const bool cubeStage = cubeStage1 && stage == 1;
 		if (!tex && cubeStage && getWhiteCubeTexture() == VK_NULL_HANDLE)
 			return false;
-		imageInfos[stage].imageView = tex ? tex->View : (cubeStage ? _WhiteCubeTexture.View : getWhiteTexture());
-		imageInfos[stage].sampler = tex ? tex->Sampler : (cubeStage ? _WhiteCubeTexture.Sampler : _WhiteTexture.Sampler);
+		if (tex && tex->Cube && !cubeStage)
+		{
+			// A cube view cannot be bound to a sampler2D. This only happens on
+			// the forced mega path (an insert VP material with a real cube on
+			// a non-reflection stage); bind the white 2D fallback for that
+			// stage so the skinned draw still renders coherently.
+			imageInfos[stage].imageView = getWhiteTexture();
+			imageInfos[stage].sampler = _WhiteTexture.Sampler;
+		}
+		else
+		{
+			imageInfos[stage].imageView = tex ? tex->View : (cubeStage ? _WhiteCubeTexture.View : getWhiteTexture());
+			imageInfos[stage].sampler = tex ? tex->Sampler : (cubeStage ? _WhiteCubeTexture.Sampler : _WhiteTexture.Sampler);
+		}
 		descKey.Views[stage] = imageInfos[stage].imageView;
 		descKey.Samplers[stage] = imageInfos[stage].sampler;
 		descHash = (descHash ^ vkHandleHashValue(descKey.Views[stage])) * 1099511628211ull;

@@ -629,66 +629,70 @@ void	CMeshMRMSkinnedGeom::render(IDriver *drv, CTransformShape *trans, float pol
 		drv->forceNormalize(true);
 
 		CVertexProgram *skinVP = getGPUSkinInsertVP();
-		drv->activeVertexProgram(skinVP);
-
-		// Morph UBO with useSkeleton = 0, the vertices from the morph start on blending (see renderGPUSkin())
-		sint32 morphThreshold = (sint32)m_GPUSkinMorphStart;
-
-		CUniformBuffer *ub = getGPUSkinMorphUBO();
-		ub->lock();
-		ub->setSInt(ub->Format.offset(GPUSkinMorphThreshold), morphThreshold);
-		ub->set(ub->Format.offset(GPUSkinMorphAlpha), alphaLod);
-		ub->setSInt(ub->Format.offset(GPUSkinUseSkeleton), 0);
-		float scales[4];
-		getGPUSkinScales(scales[0], scales[1], scales[2], scales[3]);
-		setGPUSkinMorphScales(ub, scales);
-		ub->unlock();
-		drv->bindUniformBuffer(UBBindingVertexProgram, ub);
-
-		drv->activeVertexBuffer(_GPUSkinVB);
-		drv->activeIndexBuffer(_GPUSkinIB);
-
-		// Render all passes with material filtering
-		uint32 globalAlphaUsed= rdrFlags & IMeshGeom::RenderGlobalAlpha;
-		uint8 globalAlphaInt=(uint8)NLMISC::OptFastFloor(globalAlpha*255);
-
-		if (globalAlphaUsed)
+		if (drv->activeVertexProgram(skinVP))
 		{
-			bool gaDisableZWrite= (rdrFlags & IMeshGeom::RenderGADisableZWrite)?true:false;
-			for(uint i=0;i<lod.RdrPass.size();i++)
+			// Morph UBO with useSkeleton = 0, the vertices from the morph start on blending (see renderGPUSkin())
+			sint32 morphThreshold = (sint32)m_GPUSkinMorphStart;
+
+			CUniformBuffer *ub = getGPUSkinMorphUBO();
+			ub->lock();
+			ub->setSInt(ub->Format.offset(GPUSkinMorphThreshold), morphThreshold);
+			ub->set(ub->Format.offset(GPUSkinMorphAlpha), alphaLod);
+			ub->setSInt(ub->Format.offset(GPUSkinUseSkeleton), 0);
+			float scales[4];
+			getGPUSkinScales(scales[0], scales[1], scales[2], scales[3]);
+			setGPUSkinMorphScales(ub, scales);
+			ub->unlock();
+			drv->bindUniformBuffer(UBBindingVertexProgram, ub);
+
+			drv->activeVertexBuffer(_GPUSkinVB);
+			drv->activeIndexBuffer(_GPUSkinIB);
+
+			// Render all passes with material filtering
+			uint32 globalAlphaUsed= rdrFlags & IMeshGeom::RenderGlobalAlpha;
+			uint8 globalAlphaInt=(uint8)NLMISC::OptFastFloor(globalAlpha*255);
+
+			if (globalAlphaUsed)
 			{
-				CRdrPass	&rdrPass= lod.RdrPass[i];
-				if ( ( (mi->Materials[rdrPass.MaterialId].getBlend() == false) && (rdrFlags & IMeshGeom::RenderOpaqueMaterial) ) ||
-					 ( (mi->Materials[rdrPass.MaterialId].getBlend() == true) && (rdrFlags & IMeshGeom::RenderTransparentMaterial) ) )
+				bool gaDisableZWrite= (rdrFlags & IMeshGeom::RenderGADisableZWrite)?true:false;
+				for(uint i=0;i<lod.RdrPass.size();i++)
 				{
-					CMaterial &material=mi->Materials[rdrPass.MaterialId];
-					CMeshBlender	blender;
-					blender.prepareRenderForGlobalAlpha(material, drv, globalAlpha, globalAlphaInt, gaDisableZWrite);
-					const GPULodPass &lodPass = _GPULodPasses[numLod][i];
-					drv->renderTriangles(material, lodPass.IBOffset, lodPass.IBCount / 3);
-					blender.restoreRender(material, drv, gaDisableZWrite);
+					CRdrPass	&rdrPass= lod.RdrPass[i];
+					if ( ( (mi->Materials[rdrPass.MaterialId].getBlend() == false) && (rdrFlags & IMeshGeom::RenderOpaqueMaterial) ) ||
+						 ( (mi->Materials[rdrPass.MaterialId].getBlend() == true) && (rdrFlags & IMeshGeom::RenderTransparentMaterial) ) )
+					{
+						CMaterial &material=mi->Materials[rdrPass.MaterialId];
+						CMeshBlender	blender;
+						blender.prepareRenderForGlobalAlpha(material, drv, globalAlpha, globalAlphaInt, gaDisableZWrite);
+						const GPULodPass &lodPass = _GPULodPasses[numLod][i];
+						drv->renderTriangles(material, lodPass.IBOffset, lodPass.IBCount / 3);
+						blender.restoreRender(material, drv, gaDisableZWrite);
+					}
 				}
 			}
-		}
-		else
-		{
-			for(uint i=0;i<lod.RdrPass.size();i++)
+			else
 			{
-				CRdrPass	&rdrPass= lod.RdrPass[i];
-				if ( ( (mi->Materials[rdrPass.MaterialId].getBlend() == false) && (rdrFlags & IMeshGeom::RenderOpaqueMaterial) ) ||
-					 ( (mi->Materials[rdrPass.MaterialId].getBlend() == true) && (rdrFlags & IMeshGeom::RenderTransparentMaterial) ) )
+				for(uint i=0;i<lod.RdrPass.size();i++)
 				{
-					CMaterial &material=mi->Materials[rdrPass.MaterialId];
-					const GPULodPass &lodPass = _GPULodPasses[numLod][i];
-					drv->renderTriangles(material, lodPass.IBOffset, lodPass.IBCount / 3);
+					CRdrPass	&rdrPass= lod.RdrPass[i];
+					if ( ( (mi->Materials[rdrPass.MaterialId].getBlend() == false) && (rdrFlags & IMeshGeom::RenderOpaqueMaterial) ) ||
+						 ( (mi->Materials[rdrPass.MaterialId].getBlend() == true) && (rdrFlags & IMeshGeom::RenderTransparentMaterial) ) )
+					{
+						CMaterial &material=mi->Materials[rdrPass.MaterialId];
+						const GPULodPass &lodPass = _GPULodPasses[numLod][i];
+						drv->renderTriangles(material, lodPass.IBOffset, lodPass.IBCount / 3);
+					}
 				}
 			}
-		}
 
-		drv->bindUniformBuffer(UBBindingVertexProgram, nullptr);
-		drv->activeVertexProgram(nullptr);
+			drv->bindUniformBuffer(UBBindingVertexProgram, nullptr);
+			drv->activeVertexProgram(nullptr);
+			drv->forceNormalize(bkupNorm);
+			return;
+		}
+		// Insert program compile failed (driver disabled GPU skinning):
+		// fall through to the CPU path.
 		drv->forceNormalize(bkupNorm);
-		return;
 	}
 
 
@@ -2369,7 +2373,7 @@ void CMeshMRMSkinnedGeom::buildGPUSkinVB()
 	// and a value for the morph target tangent (TexCoord7 holds the weights of the morph target),
 	// and fill from the source vertex data + morph targets in the loop below.
 	// The VP insert (gpu_skin_vp.cpp) already handles tangent skinning;
-	// unbound attributes default to zero in the driver so it's safe to omit them.
+	// absent attributes use the driver/GL default (0,0,0,1) so it's safe to omit them.
 	// The values as the packed vertices hold them (getGPUSkinScales() gives what the insert multiplies them by); 4-byte
 	// aligned: the position and the normals take four shorts, the fourth 1 or 0
 	// clang-format off
@@ -2518,6 +2522,7 @@ void CMeshMRMSkinnedGeom::releaseGPUSkinVB()
 	_GPULodPasses.clear();
 	m_GPUSkinMorphStart = 0;
 	_GPUSkinBuilt = false;
+	m_GPUSkinRefused = false;
 }
 
 // ***************************************************************************

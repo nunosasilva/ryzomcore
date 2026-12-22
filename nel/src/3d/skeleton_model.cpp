@@ -1556,20 +1556,37 @@ void			CSkeletonModel::renderSkinList(NLMISC::CObjectVector<CTransform*, false> 
 
 			// Render each GPU skin, switching VP as needed
 			CVertexProgram *activeVP = nullptr;
+			bool gpuRenderOk = true;
+			uint renderedSkins = 0;
 			for (uint i = 0; i < gpuSkins.size(); i++)
 			{
 				CVertexProgram *vp = gpuSkins[i]->getGPUSkinVP();
 				if (vp != activeVP)
 				{
-					drv->activeVertexProgram(vp);
+					// An insert shader can fail to compile (driver disables
+					// GPU skinning): CPU-skin the skins not drawn yet, this
+					// frame and next, instead of drawing GPU-skin buffers
+					// through the builtin vertex program.
+					if (!drv->activeVertexProgram(vp))
+					{
+						gpuRenderOk = false;
+						break;
+					}
 					activeVP = vp;
 				}
 				gpuSkins[i]->renderGPUSkin(alphaMRM, this);
+				++renderedSkins;
 			}
 
 			// Unbind bone UBO and deactivate the insert VP
 			drv->activeVertexProgram(nullptr);
 			drv->bindUniformBuffer(UBBindingSkeleton, nullptr);
+
+			if (!gpuRenderOk)
+			{
+				for (uint i = renderedSkins; i < gpuSkins.size(); i++)
+					cpuSkins.push_back(gpuSkins[i]);
+			}
 		}
 	}
 	else
