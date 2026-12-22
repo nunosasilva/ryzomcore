@@ -763,7 +763,7 @@ VkPipeline CDriverVulkan::getPipeline(const CPipelineKey &key)
 		{
 			fragmentShader = getMegaPixelShader(key.MegaCube != 0, key.MegaSpecular != 0);
 		}
-		pipelineLayout = _MegaPipelineLayout;
+		pipelineLayout = _MegaPipelineLayouts[megaDescLayoutFromKey(key)];
 	}
 	else
 	{
@@ -2817,7 +2817,7 @@ bool CDriverVulkan::drawArrays(CMaterial &mat, uint32 firstVertex, uint32 count,
 	}
 	if (key.Mega)
 	{
-		if (!bindMegaDescriptors(cmd, *_CurrentVB))
+		if (!bindMegaDescriptors(cmd, *_CurrentVB, megaDescLayoutFromKey(key)))
 			return false;
 	}
 	else
@@ -2903,7 +2903,7 @@ bool CDriverVulkan::drawIndexed(CMaterial &mat, uint32 firstIndex, uint32 count,
 	}
 	if (key.Mega)
 	{
-		if (!bindMegaDescriptors(cmd, *_CurrentVB))
+		if (!bindMegaDescriptors(cmd, *_CurrentVB, megaDescLayoutFromKey(key)))
 			return false;
 	}
 	else
@@ -3127,7 +3127,7 @@ bool CDriverVulkan::renderRawQuads(CMaterial &mat, uint32 startVertex, uint32 nu
 			bindPipeline(cmd, pipeline);
 			if (key.Mega)
 			{
-				if (!bindMegaDescriptors(cmd, *_CurrentVB))
+				if (!bindMegaDescriptors(cmd, *_CurrentVB, megaDescLayoutFromKey(key)))
 				{
 					ok = false;
 					break;

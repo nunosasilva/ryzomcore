@@ -173,56 +173,55 @@ void CDriverVulkan::fillMegaPipelineKey(CPipelineKey &key)
 
 bool CDriverVulkan::initMega()
 {
-	// Descriptor set layout. Binding 7 stays unused so the sampler block starts
-	// at the same index as the GL3 sampler numbering.
-	VkDescriptorSetLayoutBinding bindings[15];
-	memset(bindings, 0, sizeof(bindings));
-	uint count = 0;
-	for (uint i = 0; i < 4; ++i)
+	// One descriptor set layout / pipeline layout per mega layout variant:
+	// compact (bindings 0-3), user VP (0-4) and full (0-6), each plus the same
+	// sampler block. Binding 7 stays unused so the sampler block starts at the
+	// same index as the GL3 sampler numbering.
+	for (uint layoutIndex = 0; layoutIndex < MegaDescLayoutCount; ++layoutIndex)
 	{
-		bindings[count].binding = i;
-		bindings[count].descriptorType = VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER_DYNAMIC;
-		bindings[count].descriptorCount = 1;
-		bindings[count].stageFlags = VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT;
-		++count;
-	}
-	for (uint i = NL_VK_MEGA_BINDING_USER_VERTEX_PROGRAM; i <= NL_VK_MEGA_BINDING_USER_SKELETON; ++i)
-	{
-		bindings[count].binding = i;
-		bindings[count].descriptorType = VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER_DYNAMIC;
-		bindings[count].descriptorCount = 1;
-		bindings[count].stageFlags = VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT;
-		++count;
-	}
-	for (uint i = 0; i < NL_VK_MEGA_SAMPLER_COUNT; ++i)
-	{
-		bindings[count].binding = NL_VK_MEGA_BINDING_SAMPLER_BASE + i;
-		bindings[count].descriptorType = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER;
-		bindings[count].descriptorCount = 1;
-		bindings[count].stageFlags = VK_SHADER_STAGE_FRAGMENT_BIT;
-		++count;
-	}
+		const EMegaDescLayout layout = (EMegaDescLayout)layoutIndex;
+		const uint ubCount = megaDescLayoutUbCount(layout);
+		VkDescriptorSetLayoutBinding bindings[15];
+		memset(bindings, 0, sizeof(bindings));
+		uint count = 0;
+		for (uint i = 0; i < ubCount; ++i)
+		{
+			bindings[count].binding = i;
+			bindings[count].descriptorType = VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER_DYNAMIC;
+			bindings[count].descriptorCount = 1;
+			bindings[count].stageFlags = VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT;
+			++count;
+		}
+		for (uint i = 0; i < NL_VK_MEGA_SAMPLER_COUNT; ++i)
+		{
+			bindings[count].binding = NL_VK_MEGA_BINDING_SAMPLER_BASE + i;
+			bindings[count].descriptorType = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER;
+			bindings[count].descriptorCount = 1;
+			bindings[count].stageFlags = VK_SHADER_STAGE_FRAGMENT_BIT;
+			++count;
+		}
 
-	VkDescriptorSetLayoutCreateInfo dslci;
-	memset(&dslci, 0, sizeof(dslci));
-	dslci.sType = VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_CREATE_INFO;
-	dslci.bindingCount = count;
-	dslci.pBindings = bindings;
-	if (vkCreateDescriptorSetLayout(_Device, &dslci, NULL, &_MegaDescriptorSetLayout) != VK_SUCCESS)
-	{
-		nlwarning("Vulkan: mega descriptor set layout creation failed");
-		return false;
-	}
+		VkDescriptorSetLayoutCreateInfo dslci;
+		memset(&dslci, 0, sizeof(dslci));
+		dslci.sType = VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_CREATE_INFO;
+		dslci.bindingCount = count;
+		dslci.pBindings = bindings;
+		if (vkCreateDescriptorSetLayout(_Device, &dslci, NULL, &_MegaDescriptorSetLayouts[layoutIndex]) != VK_SUCCESS)
+		{
+			nlwarning("Vulkan: mega descriptor set layout creation failed (layout %u)", layoutIndex);
+			return false;
+		}
 
-	VkPipelineLayoutCreateInfo plci;
-	memset(&plci, 0, sizeof(plci));
-	plci.sType = VK_STRUCTURE_TYPE_PIPELINE_LAYOUT_CREATE_INFO;
-	plci.setLayoutCount = 1;
-	plci.pSetLayouts = &_MegaDescriptorSetLayout;
-	if (vkCreatePipelineLayout(_Device, &plci, NULL, &_MegaPipelineLayout) != VK_SUCCESS)
-	{
-		nlwarning("Vulkan: mega pipeline layout creation failed");
-		return false;
+		VkPipelineLayoutCreateInfo plci;
+		memset(&plci, 0, sizeof(plci));
+		plci.sType = VK_STRUCTURE_TYPE_PIPELINE_LAYOUT_CREATE_INFO;
+		plci.setLayoutCount = 1;
+		plci.pSetLayouts = &_MegaDescriptorSetLayouts[layoutIndex];
+		if (vkCreatePipelineLayout(_Device, &plci, NULL, &_MegaPipelineLayouts[layoutIndex]) != VK_SUCCESS)
+		{
+			nlwarning("Vulkan: mega pipeline layout creation failed (layout %u)", layoutIndex);
+			return false;
+		}
 	}
 
 	// Placeholder for the user UBO bindings (4-6): no engine UBOs are bound
@@ -313,15 +312,21 @@ void CDriverVulkan::shutdownMega()
 		vkFreeMemory(_Device, _MegaUserBufferMemory, NULL);
 		_MegaUserBufferMemory = VK_NULL_HANDLE;
 	}
-	if (_MegaPipelineLayout)
+	for (uint i = 0; i < MegaDescLayoutCount; ++i)
 	{
-		vkDestroyPipelineLayout(_Device, _MegaPipelineLayout, NULL);
-		_MegaPipelineLayout = VK_NULL_HANDLE;
+		if (_MegaPipelineLayouts[i])
+		{
+			vkDestroyPipelineLayout(_Device, _MegaPipelineLayouts[i], NULL);
+			_MegaPipelineLayouts[i] = VK_NULL_HANDLE;
+		}
 	}
-	if (_MegaDescriptorSetLayout)
+	for (uint i = 0; i < MegaDescLayoutCount; ++i)
 	{
-		vkDestroyDescriptorSetLayout(_Device, _MegaDescriptorSetLayout, NULL);
-		_MegaDescriptorSetLayout = VK_NULL_HANDLE;
+		if (_MegaDescriptorSetLayouts[i])
+		{
+			vkDestroyDescriptorSetLayout(_Device, _MegaDescriptorSetLayouts[i], NULL);
+			_MegaDescriptorSetLayouts[i] = VK_NULL_HANDLE;
+		}
 	}
 }
 
@@ -976,9 +981,14 @@ void CDriverVulkan::purgeMegaDescCacheView(VkImageView view)
 	}
 }
 
-bool CDriverVulkan::bindMegaDescriptors(VkCommandBuffer cmd, CVertexBuffer &vb)
+bool CDriverVulkan::bindMegaDescriptors(VkCommandBuffer cmd, CVertexBuffer &vb, EMegaDescLayout layout)
 {
 	if (!_CurrentMaterial)
+		return false;
+	const uint dynamicBindingCount = megaDescLayoutUbCount(layout);
+	const VkDescriptorSetLayout descriptorSetLayout = _MegaDescriptorSetLayouts[layout];
+	const VkPipelineLayout pipelineLayout = _MegaPipelineLayouts[layout];
+	if (descriptorSetLayout == VK_NULL_HANDLE || pipelineLayout == VK_NULL_HANDLE)
 		return false;
 
 	CObjectUBOData objectData;
@@ -1076,8 +1086,9 @@ bool CDriverVulkan::bindMegaDescriptors(VkCommandBuffer cmd, CVertexBuffer &vb)
 	// Bindings 0-6 are all dynamic-offset uniform buffers:
 	// 0 camera, 1 light table, 2 object, 3 material, 4 user vertex block,
 	// 5 user pixel block (or the water block), 6 skeleton. Offsets are passed
-	// at bind time, so a descriptor set depends only on its sampler views and
-	// on the buffers/ranges of bindings 4-6.
+	// at bind time, so a descriptor set depends only on its layout variant, its
+	// sampler views and the buffers/ranges of the user bindings it contains.
+	// Only the bindings in the selected layout are staged, written and bound.
 	VkDescriptorBufferInfo bufferInfos[7];
 	const VkDeviceSize dynRanges[4] = {
 		sizeof(CCameraUBOData), (VkDeviceSize)lightTableBytes,
@@ -1090,6 +1101,9 @@ bool CDriverVulkan::bindMegaDescriptors(VkCommandBuffer cmd, CVertexBuffer &vb)
 		bufferInfos[i].offset = 0;
 		bufferInfos[i].range = dynRanges[i];
 	}
+	// Placeholder descriptors for bindings 4-6 keep the Full layout valid when
+	// no active program uses that block. An active program's stageUserUB()
+	// overwrites the relevant entries below.
 	for (uint i = 4; i < 7; ++i)
 	{
 		bufferInfos[i].buffer = _MegaUserBuffer;
@@ -1098,7 +1112,8 @@ bool CDriverVulkan::bindMegaDescriptors(VkCommandBuffer cmd, CVertexBuffer &vb)
 	}
 	// A water draw stages the bump-map normalisation its pixel program reads
 	// at the user pixel program binding (GL3 binds the same data as NlWater).
-	if (_WaterPPVariant != 0)
+	// WaterPP selects the Full layout because the water VP also uses binding 4.
+	if (layout == MegaDescLayoutFull && _WaterPPVariant != 0)
 	{
 		CWaterUBOData waterData;
 		memset(&waterData, 0, sizeof(waterData));
@@ -1130,21 +1145,24 @@ bool CDriverVulkan::bindMegaDescriptors(VkCommandBuffer cmd, CVertexBuffer &vb)
 	// engine bound for a GLSL program. glsl3vi insert programs also read the
 	// skeleton bones at binding 6 (bound once per skeleton before the draws).
 	// A user pixel program reads its own block at binding 5 (FXAA's NlFXAA).
-	if (_ActiveUserVP && !stageUserUB(UBBindingVertexProgram, bufferInfos[4]))
+	if (dynamicBindingCount > NL_VK_MEGA_BINDING_USER_VERTEX_PROGRAM &&
+		_ActiveUserVP && !stageUserUB(UBBindingVertexProgram, bufferInfos[4]))
 		return false;
-	if (_ActiveUserVP)
+	if (dynamicBindingCount > NL_VK_MEGA_BINDING_USER_VERTEX_PROGRAM && _ActiveUserVP)
 	{
 		dynOffsets[4] = (uint32)bufferInfos[4].offset;
 		bufferInfos[4].offset = 0;
 	}
-	if (_ActiveUserPP && !stageUserUB(UBBindingPixelProgram, bufferInfos[5]))
+	if (dynamicBindingCount > NL_VK_MEGA_BINDING_USER_PIXEL_PROGRAM &&
+		_ActiveUserPP && !stageUserUB(UBBindingPixelProgram, bufferInfos[5]))
 		return false;
-	if (_ActiveUserPP)
+	if (dynamicBindingCount > NL_VK_MEGA_BINDING_USER_PIXEL_PROGRAM && _ActiveUserPP)
 	{
 		dynOffsets[5] = (uint32)bufferInfos[5].offset;
 		bufferInfos[5].offset = 0;
 	}
-	if (_ActiveUserVP && _ActiveUserVP->IsInsertProgram)
+	if (dynamicBindingCount > NL_VK_MEGA_BINDING_USER_SKELETON &&
+		_ActiveUserVP && _ActiveUserVP->IsInsertProgram)
 	{
 		if (!stageUserUB(UBBindingSkeleton, bufferInfos[6]))
 			return false;
@@ -1166,7 +1184,9 @@ bool CDriverVulkan::bindMegaDescriptors(VkCommandBuffer cmd, CVertexBuffer &vb)
 		_StageTextures[1] && _StageTextures[1]->Cube;
 	VkDescriptorImageInfo imageInfos[NL_VK_MEGA_SAMPLER_COUNT];
 	SMegaDescCacheKey descKey;
+	descKey.Layout = layout;
 	uint64 descHash = 1469598103934665603ull;
+	descHash = (descHash ^ (uint64)descKey.Layout) * 1099511628211ull;
 	for (uint stage = 0; stage < NL_VK_MEGA_SAMPLER_COUNT; ++stage)
 	{
 		CTextureVulkan *tex = _StageTextures[stage];
@@ -1181,8 +1201,13 @@ bool CDriverVulkan::bindMegaDescriptors(VkCommandBuffer cmd, CVertexBuffer &vb)
 		descHash = (descHash ^ vkHandleHashValue(descKey.Views[stage])) * 1099511628211ull;
 		descHash = (descHash ^ vkHandleHashValue(descKey.Samplers[stage])) * 1099511628211ull;
 	}
+	// Only the user bindings present in this layout are part of the key; the
+	// constructor zeroed the rest, so a Compact/UserVP key can never alias a
+	// Full key that happens to share its samplers.
 	for (uint i = 0; i < 3; ++i)
 	{
+		if (NL_VK_MEGA_BINDING_USER_VERTEX_PROGRAM + i >= dynamicBindingCount)
+			continue;
 		descKey.UBBuffers[i] = bufferInfos[4 + i].buffer;
 		descKey.UBRanges[i] = (uint32)bufferInfos[4 + i].range;
 		descHash = (descHash ^ vkHandleHashValue(descKey.UBBuffers[i])) * 1099511628211ull;
@@ -1224,7 +1249,7 @@ bool CDriverVulkan::bindMegaDescriptors(VkCommandBuffer cmd, CVertexBuffer &vb)
 				if (!createMegaDescriptorCachePool(8192))
 					return false;
 			}
-			descriptorSet = allocDescriptorSetFromPool(_MegaDescCachePool, _MegaDescriptorSetLayout);
+			descriptorSet = allocDescriptorSetFromPool(_MegaDescCachePool, descriptorSetLayout);
 			if (descriptorSet == VK_NULL_HANDLE)
 			{
 				// The persistent pool filled up: retire it and start a larger
@@ -1233,12 +1258,12 @@ bool CDriverVulkan::bindMegaDescriptors(VkCommandBuffer cmd, CVertexBuffer &vb)
 				invalidateMegaDescriptorCache();
 				if (!createMegaDescriptorCachePool(nextSets))
 					return false;
-				descriptorSet = allocDescriptorSetFromPool(_MegaDescCachePool, _MegaDescriptorSetLayout);
+				descriptorSet = allocDescriptorSetFromPool(_MegaDescCachePool, descriptorSetLayout);
 				descInsertSlot = (size_t)descHash & (_MegaDescSetCache.size() - 1);
 			}
 		}
 		else
-			descriptorSet = allocDescriptorSet(_MegaDescriptorSetLayout);
+			descriptorSet = allocDescriptorSet(descriptorSetLayout);
 		if (descriptorSet == VK_NULL_HANDLE)
 			return false;
 		if (_StatsEnabled)
@@ -1246,7 +1271,8 @@ bool CDriverVulkan::bindMegaDescriptors(VkCommandBuffer cmd, CVertexBuffer &vb)
 		VkWriteDescriptorSet writes[15];
 		memset(writes, 0, sizeof(writes));
 		uint writeCount = 0;
-		for (uint i = 0; i < 7; ++i)
+		// Write exactly the bindings declared by the selected layout.
+		for (uint i = 0; i < dynamicBindingCount; ++i)
 		{
 			writes[writeCount].sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET;
 			writes[writeCount].dstSet = descriptorSet;
@@ -1278,7 +1304,7 @@ bool CDriverVulkan::bindMegaDescriptors(VkCommandBuffer cmd, CVertexBuffer &vb)
 			e.Generation = _MegaDescCacheGeneration;
 		}
 	}
-	vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, _MegaPipelineLayout, 0, 1, &descriptorSet, 7, dynOffsets);
+	vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, pipelineLayout, 0, 1, &descriptorSet, dynamicBindingCount, dynOffsets);
 
 	// The mega pipelines declare VK_DYNAMIC_STATE_BLEND_CONSTANTS like the
 	// simple ones, so the state must be set on both paths.

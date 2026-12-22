@@ -458,8 +458,11 @@ CDriverVulkan::CDriverVulkan()
 	_NextUserVPId = 0;
 	_ActiveUserPP = NULL;
 	_NextUserPPId = 0;
-	_MegaDescriptorSetLayout = VK_NULL_HANDLE;
-	_MegaPipelineLayout = VK_NULL_HANDLE;
+	for (uint i = 0; i < MegaDescLayoutCount; ++i)
+	{
+		_MegaDescriptorSetLayouts[i] = VK_NULL_HANDLE;
+		_MegaPipelineLayouts[i] = VK_NULL_HANDLE;
+	}
 	_MegaVertexShader = VK_NULL_HANDLE;
 	_MegaUserBuffer = VK_NULL_HANDLE;
 	_MegaUserBufferMemory = VK_NULL_HANDLE;
@@ -671,10 +674,11 @@ bool CDriverVulkan::pickPhysicalDevice()
 /// Sets a fresh descriptor pool of a frame slot can hold. A frame that needs
 /// more adds another, larger pool (see allocDescriptorSet()).
 static const uint32 NL_VK_DESCRIPTOR_POOL_SETS = 4096;
-/// Descriptors one set of either layout can use: the simple layout allocates
-/// 1 static UBO and 4 samplers, the mega layout 7 dynamic UBOs (camera, light
-/// table, object, material and the three user program blocks) and 8 samplers.
-/// Sizing the pool for the larger one lets both layouts share it; the dynamic
+/// Descriptors one set of any layout can use: the simple layout allocates
+/// 1 static UBO and 4 samplers, the mega layouts up to 7 dynamic UBOs (the Full
+/// layout: camera, light table, object, material and the three user program
+/// blocks) and 8 samplers. Sizing the pool for the largest layout lets the
+/// simple set and all three mega layout variants share one pool; the dynamic
 /// and static UBO types need separate pool sizes.
 static const uint32 NL_VK_DESCRIPTOR_SET_SAMPLERS = (uint32)NL_VK_MEGA_SAMPLER_COUNT;
 static const uint32 NL_VK_DESCRIPTOR_SET_UNIFORMS = 1;
@@ -714,8 +718,11 @@ bool CDriverVulkan::createMegaDescriptorCachePool(uint32 maxSets)
 	VkDescriptorPoolCreateInfo dpci;
 	memset(&dpci, 0, sizeof(dpci));
 	dpci.sType = VK_STRUCTURE_TYPE_DESCRIPTOR_POOL_CREATE_INFO;
-	// Views may be destroyed while the pool (and other cached sets) stays
-	// alive; purging their entries frees the sets back into the pool.
+	// The one pool serves cached sets of every mega layout variant: the pool
+	// sizes above are the Full layout's counts, so they cover the smaller
+	// Compact/UserVP sets as well. Views may be destroyed while the pool (and
+	// other cached sets) stays alive; purging their entries frees the sets
+	// back into the pool.
 	dpci.flags = VK_DESCRIPTOR_POOL_CREATE_FREE_DESCRIPTOR_SET_BIT;
 	dpci.maxSets = maxSets;
 	dpci.poolSizeCount = 3;

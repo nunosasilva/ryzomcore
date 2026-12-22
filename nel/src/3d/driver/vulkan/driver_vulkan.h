@@ -516,6 +516,32 @@ struct CDepthTargetVulkan
 	bool			Initialized;
 };
 
+/// Descriptor-set layout variants of the mega path. The builtin mega shader
+/// declares bindings 0-3; a normal user vertex program adds binding 4; glsl3vi
+/// insert programs add bindings 4/6; user pixel programs and the driver's water
+/// pixel stage add binding 5. Keeping unused bindings out of the layout shrinks
+/// the descriptor set and the dynamic offset list passed per draw.
+enum EMegaDescLayout
+{
+	MegaDescLayoutCompact = 0, // bindings 0-3 + samplers, 4 dynamic offsets
+	MegaDescLayoutUserVP = 1,  // bindings 0-4 + samplers, 5 dynamic offsets
+	MegaDescLayoutFull = 2,    // bindings 0-6 + samplers, 7 dynamic offsets
+	MegaDescLayoutCount = 3
+};
+
+/// Number of dynamic uniform buffer bindings (and dynamic offsets) in a mega
+/// descriptor set layout. Bindings 0..count-1 are all dynamic UBOs.
+inline uint megaDescLayoutUbCount(EMegaDescLayout layout)
+{
+	switch (layout)
+	{
+	case MegaDescLayoutCompact: return 4;
+	case MegaDescLayoutUserVP: return 5;
+	case MegaDescLayoutFull: return 7;
+	default: return 4;
+	}
+}
+
 /// Pipeline state key: everything that changes the created VkPipeline.
 struct CPipelineKey
 {
@@ -558,6 +584,19 @@ struct CPipelineKey
 	bool operator<(const CPipelineKey &o) const { return memcmp(this, &o, sizeof(*this)) < 0; }
 };
 
+/// Mega descriptor layout selected for a pipeline key. Derived from the same
+/// shader-variant fields that pick the vertex/pixel programs, so the pipeline
+/// layout created for a key always matches the descriptor set bound for it.
+/// WaterPP is the built-in water pixel program, which declares binding 5.
+inline EMegaDescLayout megaDescLayoutFromKey(const CPipelineKey &key)
+{
+	if (key.UserPP != 0 || key.UserVPInsert != 0 || key.WaterPP != 0)
+		return MegaDescLayoutFull;
+	if (key.UserVP != 0)
+		return MegaDescLayoutUserVP;
+	return MegaDescLayoutCompact;
+}
+
 /// Derived draw state of one material, kept per material pointer. A 64-bit
 /// fingerprint of the raw material fields (plus the pointer itself) guards
 /// the hit, so an unchanged material skips re-reading and re-converting every
@@ -585,21 +624,33 @@ struct SMaterialStateCache
 	uint32					TexEnv[4];
 };
 
-/// Key of a cached mega descriptor set: the sampler views/samplers bound for
-/// the eight stages, plus the buffers/ranges of the user program bindings
-/// (4-6). All uniform buffers use dynamic offsets, so their per-draw offsets
-/// are not part of the key.
+/// Key of a cached mega descriptor set: the layout variant, the sampler
+/// views/samplers bound for the eight stages, plus the buffers/ranges of the
+/// user program bindings (4-6) present in that layout. All uniform buffers use
+/// dynamic offsets, so their per-draw offsets are not part of the key.
 struct SMegaDescCacheKey
 {
+	SMegaDescCacheKey()
+		: Layout(MegaDescLayoutCompact)
+	{
+		memset(Views, 0, sizeof(Views));
+		memset(Samplers, 0, sizeof(Samplers));
+		memset(UBBuffers, 0, sizeof(UBBuffers));
+		memset(UBRanges, 0, sizeof(UBRanges));
+	}
+	EMegaDescLayout Layout;
 	VkImageView Views[NL_VK_MEGA_SAMPLER_COUNT];
 	VkSampler Samplers[NL_VK_MEGA_SAMPLER_COUNT];
 	/// User vertex/pixel/skeleton block buffers and ranges (bindings 4-6).
 	/// The offsets are dynamic; the buffer (the uniform ring or the dummy
-	/// user buffer) and the range are part of the descriptor itself.
+	/// user buffer) and the range are part of the descriptor itself. Entries
+	/// for bindings absent from Layout stay zeroed.
 	VkBuffer UBBuffers[3];
 	uint32 UBRanges[3];
 	bool operator==(const SMegaDescCacheKey &o) const
 	{
+		if (Layout != o.Layout)
+			return false;
 		for (uint i = 0; i < NL_VK_MEGA_SAMPLER_COUNT; ++i)
 			if (Views[i] != o.Views[i] || Samplers[i] != o.Samplers[i])
 				return false;
@@ -1177,10 +1228,11 @@ private:
 	VkDescriptorSet			allocDescriptorSet(VkDescriptorSetLayout layout);
 	VkDescriptorSet			allocDescriptorSetFromPool(VkDescriptorPool pool, VkDescriptorSetLayout layout);
 	bool					createDescriptorPool(uint32 frame, uint32 maxSets);
-	/// Long-lived descriptor pool for cached mega descriptor sets: the sets
-	/// only hold sampler views and the ring/user buffer handles (the per-draw
-	/// offsets are dynamic), so they survive across frames until the uniform
-	/// ring grows or a referenced image view is destroyed.
+	/// Long-lived descriptor pool for cached mega descriptor sets of all layout
+	/// variants: the sets only hold sampler views and the ring/user buffer
+	/// handles (the per-draw offsets are dynamic), so they survive across frames
+	/// until the uniform ring grows or a referenced image view is destroyed.
+	/// The pool is sized for the Full layout (the largest variant).
 	bool					createMegaDescriptorCachePool(uint32 maxSets);
 	void					invalidateMegaDescriptorCache();
 	/// Drop cached mega descriptor sets that sample `view`, before the view
@@ -1285,7 +1337,7 @@ private:
 	VkShaderModule			getWaterPixelShader(bool calcReflectivity, bool diffuse);
 	bool					canUseMegaPath(bool &cube);
 	void					fillMegaPipelineKey(CPipelineKey &key);
-	bool					bindMegaDescriptors(VkCommandBuffer cmd, CVertexBuffer &vb);
+	bool					bindMegaDescriptors(VkCommandBuffer cmd, CVertexBuffer &vb, EMegaDescLayout layout);
 	const CCameraUBOData	&stageMegaCameraUBO();
 	void					stageMegaLightTableUBO();
 	void					stageMegaObjectUBO(CVertexBuffer &vb, CObjectUBOData &data);
@@ -1637,9 +1689,10 @@ private:
 	/// and re-log it on every draw. Pixel variants cache the failure in their
 	/// map with a null module.
 	bool						_MegaVertexShaderFailed;
-	bool						_MegaResourcesReady; // mega descriptor layout/pipeline layout exist
-	VkDescriptorSetLayout		_MegaDescriptorSetLayout;
-	VkPipelineLayout			_MegaPipelineLayout;
+	bool						_MegaResourcesReady; // mega descriptor layouts/pipeline layouts exist
+	/// One descriptor set layout and pipeline layout per EMegaDescLayout.
+	VkDescriptorSetLayout		_MegaDescriptorSetLayouts[MegaDescLayoutCount];
+	VkPipelineLayout			_MegaPipelineLayouts[MegaDescLayoutCount];
 	VkShaderModule				_MegaVertexShader;
 	std::map<uint32, VkShaderModule>	_MegaPixelShaderVariants;
 	std::map<uint32, VkShaderModule>	_WaterPixelShaderVariants;
