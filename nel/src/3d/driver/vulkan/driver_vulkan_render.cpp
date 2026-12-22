@@ -2176,10 +2176,13 @@ VkBuffer CDriverVulkan::getIndexUploadBuffer(const void *data, uint32 size, uint
 // Materials and draw state
 // ---------------------------------------------------------------------------
 
-/// Fingerprint of every raw CMaterial field updateMaterialState derives its
-/// cached draw state from. Unlike the touched bits alone this also catches a
-/// fresh material constructed at an address a destroyed one used (the
-/// constructor initializes its fields directly with _Touched == 0).
+/// Fingerprint of every raw CMaterial field updateMaterialState, the cached
+/// material UBO template and the cached object-derived fields are built from.
+/// Unlike the touched bits alone this also catches a fresh material
+/// constructed at an address a destroyed one used (the constructor initializes
+/// its fields directly with _Touched == 0). User texture matrices are not
+/// hashed here: they are validated against the cached template on cache hits
+/// because they can be animated without touching the material flags.
 static uint64 materialStateSignature(const CMaterial &mat)
 {
 	uint64 h = 1469598103934665603ull;
@@ -2199,14 +2202,77 @@ static uint64 materialStateSignature(const CMaterial &mat)
 	h = (h ^ bits) * 1099511628211ull;
 	for (uint stage = 0; stage < 4; ++stage)
 		h = (h ^ mat._TexEnvs[stage].EnvPacked) * 1099511628211ull;
+
+	// Material UBO inputs (colours, shininess, TexEnv constants, texgen and
+	// the texture properties that affect object texgen / flip bits).
+	h = (h ^ mat.getDiffuse().getPacked()) * 1099511628211ull;
+	h = (h ^ mat.getSpecular().getPacked()) * 1099511628211ull;
+	h = (h ^ mat.getAmbient().getPacked()) * 1099511628211ull;
+	h = (h ^ mat.getEmissive().getPacked()) * 1099511628211ull;
+	float shininess = mat.getShininess();
+	memcpy(&bits, &shininess, sizeof(bits));
+	h = (h ^ bits) * 1099511628211ull;
+	for (uint stage = 0; stage < 4; ++stage)
+		h = (h ^ mat._TexEnvs[stage].ConstantColor.getPacked()) * 1099511628211ull;
+	for (uint stage = 0; stage < 4; ++stage)
+		h = (h ^ (uint32)mat.getTexCoordGenMode(stage)) * 1099511628211ull;
+	for (uint stage = 0; stage < 4; ++stage)
+	{
+		// Only the texture properties the cached state derives from are part of
+		// the signature: terrain/water/shadow materials swap regular textures
+		// every draw and must still hit the cache. Presence, cube and render
+		// target bits cover every read (deriveMaterialObjectState()).
+		const ITexture *tex = mat.getTexture(stage);
+		uint32 props = 0;
+		if (tex)
+		{
+			props = 4u;
+			if (tex->isTextureCube())
+				props |= 1u;
+			if (tex->getRenderTarget())
+				props |= 2u;
+		}
+		h = (h ^ props) * 1099511628211ull;
+	}
 	return h;
+}
+
+void CDriverVulkan::deriveMaterialObjectState(const CMaterial &mat, SMaterialObjectState &state)
+{
+	memset(&state, 0, sizeof(state));
+	state.Ambient = CRGBAF(mat.getAmbient());
+	state.Emissive = CRGBAF(mat.getEmissive());
+	state.AddEmissive = (getSupportedShader(mat.getShader()) != CMaterial::LightMap) ? 1 : 0;
+	for (uint stage = 0; stage < IDRV_MAT_MAXTEXTURES; ++stage)
+	{
+		state.TexGenMode[stage] = -1;
+		const ITexture *tex = mat.getTexture(stage);
+		if (tex && mat.getTexCoordGen(stage))
+		{
+			switch (mat.getTexCoordGenMode(stage))
+			{
+			case CMaterial::TexCoordGenReflect:
+				state.TexGenMode[stage] = tex->isTextureCube() ? 0 /* ReflectionMap */ : 1 /* SphereMap */;
+				break;
+			case CMaterial::TexCoordGenObjectSpace:
+				state.TexGenMode[stage] = 2; // ObjectLinear
+				break;
+			case CMaterial::TexCoordGenEyeSpace:
+				state.TexGenMode[stage] = 3; // EyeLinear
+				break;
+			}
+		}
+		if (state.TexGenMode[stage] >= 0)
+			state.TexGenVertexBits |= (uint16)(CVertexBuffer::TexCoord0Flag << stage);
+		if (tex && tex->getRenderTarget())
+			state.RtFlipMask |= (uint8)(1u << stage);
+	}
 }
 
 void CDriverVulkan::updateMaterialState(CMaterial &mat)
 {
 	const uint64 signature = materialStateSignature(mat);
-	const uint32 matHash = (uint32)((uintptr_t)&mat >> 4) * 2654435761u;
-	SMaterialStateCache &entry = _MaterialStateCache[matHash >> (32 - 12)];
+	SMaterialStateCache &entry = _MaterialStateCache[materialStateCacheSlot(mat)];
 	const bool cacheHit = entry.Material == &mat && entry.Signature == signature;
 	if (cacheHit)
 	{
@@ -2225,6 +2291,28 @@ void CDriverVulkan::updateMaterialState(CMaterial &mat)
 		_MaterialShader = entry.Shader;
 		_MaterialColor = entry.Color;
 		memcpy(_TexEnv, entry.TexEnv, sizeof(_TexEnv));
+		// User texture matrices can change without changing the material flags
+		// or any hashed scalar. Validate the enabled stages against the cached
+		// material UBO template; a mismatch makes the next mega draw rebuild it.
+		if (entry.MaterialUBOValid)
+		{
+			const CMaterial::TShader rawShader = mat.getShader();
+			if (rawShader == CMaterial::Normal || rawShader == CMaterial::UserColor)
+			{
+				const uint32 texMatMask = (mat.getFlags() & IDRV_MAT_USER_TEX_MAT_ALL) >> IDRV_MAT_USER_TEX_FIRST_BIT;
+				for (uint stage = 0; stage < IDRV_MAT_MAXTEXTURES; ++stage)
+				{
+					if (!(texMatMask & (1u << stage)))
+						continue;
+					if (memcmp(entry.MaterialUBO.texMatrix[stage],
+						mat.getUserTexMat(stage).get(), 16 * sizeof(float)) != 0)
+					{
+						entry.MaterialUBOValid = 0;
+						break;
+					}
+				}
+			}
+		}
 	}
 	else
 	{
@@ -2271,6 +2359,8 @@ void CDriverVulkan::updateMaterialState(CMaterial &mat)
 		entry.Shader = _MaterialShader;
 		entry.Color = _MaterialColor;
 		memcpy(entry.TexEnv, _TexEnv, sizeof(entry.TexEnv));
+		entry.MaterialUBOValid = 0;
+		deriveMaterialObjectState(mat, entry.Object);
 	}
 	// Additive blended passes must not add the fog colour on top of the scene:
 	// with a fully fogged fragment they would otherwise add fogColor and wash

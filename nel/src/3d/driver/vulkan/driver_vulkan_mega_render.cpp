@@ -50,19 +50,57 @@ static void convColor(CRGBA col, float out[4])
 	out[3] = col.A / 255.f;
 }
 
-/// Same mapping as the GL3 driver: only the shaders the driver implements are
-/// passed through, everything else renders as a plain textured material.
-static CMaterial::TShader getSupportedShader(CMaterial::TShader shader)
+/// Fill the material-derived part of the mega material UBO: the static base
+/// (default TexEnv constants and identity texture matrices), the material
+/// colours/lighting parameters and, for Normal/UserColor shaders, its TexEnv
+/// modes/constants and enabled user texture matrices. nlTextureActive is left
+/// zero and filled per draw by stageMegaMaterialUBO().
+static void buildStaticMaterialUBO(const CMaterial &mat, CMaterialUBOData &data)
 {
-	switch (shader)
+	static const CMaterialUBOData base = []()
 	{
-	case CMaterial::Normal:
-	case CMaterial::UserColor:
-	case CMaterial::LightMap:
-	case CMaterial::Specular:
-		return shader;
-	default:
-		return CMaterial::Normal;
+		CMaterialUBOData d;
+		memset(&d, 0, sizeof(d));
+		CMaterial::CTexEnv def;
+		for (uint stage = 0; stage < IDRV_MAT_MAXTEXTURES; ++stage)
+		{
+			d.nlTexEnvMode[stage] = def.EnvPacked;
+			convColor(def.ConstantColor, d.constant[stage]);
+			memcpy(d.texMatrix[stage], CMatrix::Identity.get(), 16 * sizeof(float));
+		}
+		return d;
+	}();
+	memcpy(&data, &base, sizeof(data));
+
+	const CMaterial::TShader shader = getSupportedShader(mat.getShader());
+	convColor(mat.getColor(), data.materialColor);
+	convColor(mat.getDiffuse(), data.materialDiffuse);
+	convColor(mat.getSpecular(), data.materialSpecular);
+	data.materialShininess = mat.getShininess();
+	data.alphaRef = mat.getAlphaTestThreshold();
+	data.nlShader = (sint32)shader;
+	data.nlAlphaTest = (mat.getFlags() & IDRV_MAT_ALPHA_TEST) ? 1 : 0;
+	data.nlLightMapScale = 1.f;
+
+	// getTexEnvMode() asserts that the material is a Normal/UserColor shader;
+	// Specular, LightMap and Water materials keep the template's default TexEnv
+	// and identity texture matrices, matching the upstream GL3 material setup.
+	// Read the packed field directly so the helper can take a const material.
+	const bool texEnvShader = mat.getShader() == CMaterial::Normal || mat.getShader() == CMaterial::UserColor;
+	if (texEnvShader)
+	{
+		for (uint stage = 0; stage < IDRV_MAT_MAXTEXTURES; ++stage)
+		{
+			data.nlTexEnvMode[stage] = mat._TexEnvs[stage].EnvPacked;
+			convColor(mat._TexEnvs[stage].ConstantColor, data.constant[stage]);
+		}
+		// constant[4-7] hold the EMBM matrices; this driver does not stage EMBM.
+		const uint texMatMask = (mat.getFlags() & IDRV_MAT_USER_TEX_MAT_ALL) >> IDRV_MAT_USER_TEX_FIRST_BIT;
+		for (uint stage = 0; stage < IDRV_MAT_MAXTEXTURES; ++stage)
+		{
+			if (texMatMask & (1 << stage))
+				memcpy(data.texMatrix[stage], mat.getUserTexMat(stage).get(), 16 * sizeof(float));
+		}
 	}
 }
 
@@ -618,6 +656,19 @@ void CDriverVulkan::stageMegaObjectUBO(CVertexBuffer &vb, CObjectUBOData &data)
 	// Self illumination (ambient + per-light ambient, modulated by the material
 	// ambient, plus the material emissive)
 	const CMaterial &mat = *_CurrentMaterial;
+	SMaterialStateCache &entry = _MaterialStateCache[materialStateCacheSlot(mat)];
+	const bool cacheMatch = entry.Material == &mat;
+	SMaterialObjectState fallback;
+	const SMaterialObjectState *state;
+	if (cacheMatch)
+		state = &entry.Object;
+	else
+	{
+		// Defensive fallback: updateMaterialState() normally populated the
+		// entry before any mega draw.
+		deriveMaterialObjectState(mat, fallback);
+		state = &fallback;
+	}
 	CRGBAF selfIllumination(_AmbientColor);
 	if (_LightTableMode)
 		selfIllumination += CRGBAF(_ObjectAmbient);
@@ -625,9 +676,9 @@ void CDriverVulkan::stageMegaObjectUBO(CVertexBuffer &vb, CObjectUBOData &data)
 		for (uint i = 0; i < 8; ++i)
 			if (_Lights[i].Enabled)
 				selfIllumination += CRGBAF(_Lights[i].Ambient);
-	selfIllumination *= CRGBAF(mat.getAmbient());
-	if (getSupportedShader(mat.getShader()) != CMaterial::LightMap)
-		selfIllumination += CRGBAF(mat.getEmissive());
+	selfIllumination *= state->Ambient;
+	if (state->AddEmissive)
+		selfIllumination += state->Emissive;
 	data.selfIllumination[0] = selfIllumination.R;
 	data.selfIllumination[1] = selfIllumination.G;
 	data.selfIllumination[2] = selfIllumination.B;
@@ -656,38 +707,18 @@ void CDriverVulkan::stageMegaObjectUBO(CVertexBuffer &vb, CObjectUBOData &data)
 	// Texture coordinate generation, same mode values as the GL3 driver. The
 	// shadow receiver is the main user: it draws terrain triangles with no UVs
 	// and projects the shadow map through the stage's user texture matrix.
+	// Modes and vertex-format bits are material-derived and cached.
 	for (uint i = 0; i < IDRV_MAT_MAXTEXTURES; ++i)
-	{
-		data.texGenMode[i] = -1;
-		const ITexture *tex = mat.getTexture(i);
-		if (!tex || !mat.getTexCoordGen(i))
-			continue;
-		switch (mat.getTexCoordGenMode(i))
-		{
-		case CMaterial::TexCoordGenReflect:
-			data.texGenMode[i] = tex->isTextureCube() ? 0 /* ReflectionMap */ : 1 /* SphereMap */;
-			break;
-		case CMaterial::TexCoordGenObjectSpace:
-			data.texGenMode[i] = 2; // ObjectLinear
-			break;
-		case CMaterial::TexCoordGenEyeSpace:
-			data.texGenMode[i] = 3; // EyeLinear
-			break;
-		}
-	}
+		data.texGenMode[i] = state->TexGenMode[i];
 
 	// Render-target textures are stored top-down, while NeL texture coordinates
 	// have V = 0 at the bottom. Tell the pixel program which stages to flip.
 	// This covers every target, CTextureMem ones (shadow maps and their blur
 	// textures, clouds) included: they are rendered through the same GL-like
 	// viewport, so they are stored top-down too.
-	data.rtFlipMask = 0;
-	for (uint i = 0; i < IDRV_MAT_MAXTEXTURES; ++i)
-	{
-		const ITexture *tex = mat.getTexture(i);
-		if (tex && tex->getRenderTarget())
-			data.rtFlipMask |= (1 << i);
-	}
+	// Stages 0..3 are material-derived and cached; stages 4..7 depend on the
+	// textures currently staged for the pass.
+	data.rtFlipMask = state->RtFlipMask;
 	// LightMap passes can bind their base texture on stages 4..7; these have
 	// no ITexture slot on CMaterial, but a render target has a framebuffer.
 	for (uint i = IDRV_MAT_MAXTEXTURES; i < NL_VK_MEGA_SAMPLER_COUNT; ++i)
@@ -697,17 +728,23 @@ void CDriverVulkan::stageMegaObjectUBO(CVertexBuffer &vb, CObjectUBOData &data)
 			data.rtFlipMask |= (1 << i);
 	}
 
-	data.lighting = mat.isLighted() ? 1 : 0;
-	data.vertexColorLighted = (mat.getFlags() & IDRV_MAT_LIGHTED_VERTEX_COLOR) ? 1 : 0;
+	if (cacheMatch)
+	{
+		data.lighting = entry.Lighting ? 1 : 0;
+		data.vertexColorLighted = entry.LightedVertexColor ? 1 : 0;
+	}
+	else
+	{
+		data.lighting = mat.isLighted() ? 1 : 0;
+		data.vertexColorLighted = (mat.getFlags() & IDRV_MAT_LIGHTED_VERTEX_COLOR) ? 1 : 0;
+	}
 	// The pixel program samples texCoordN for a stage only when the matching
 	// vertex-format bit is set. Generated coordinates have no vertex attribute,
 	// and a user vertex program can write texCoordN varyings the vertex buffer
 	// does not describe (bloom's blur writes four offset coordinates), so both
 	// sources are added to the buffer format here. GL3 does the same for texgen.
 	uint16 vertexFormat = vb.getVertexFormat();
-	for (uint i = 0; i < IDRV_MAT_MAXTEXTURES; ++i)
-		if (data.texGenMode[i] >= 0)
-			vertexFormat |= (uint16)(CVertexBuffer::TexCoord0Flag << i);
+	vertexFormat |= state->TexGenVertexBits;
 	if (_ActiveUserVP && _ActiveUserVP->WrittenTexCoords)
 		vertexFormat |= _ActiveUserVP->WrittenTexCoords;
 	data.vertexFormat = (sint32)vertexFormat;
@@ -738,32 +775,25 @@ void CDriverVulkan::stageMegaObjectUBO(CVertexBuffer &vb, CObjectUBOData &data)
 
 void CDriverVulkan::stageMegaMaterialUBO(CMaterial &mat, CMaterialUBOData &data)
 {
-	// Base template: all zero, identity texture matrices and the default
-	// TexEnv in constant[0..3]. Most material draws only override a few fields.
-	static const CMaterialUBOData base = []()
+	SMaterialStateCache &entry = _MaterialStateCache[materialStateCacheSlot(mat)];
+	if (entry.Material == &mat)
 	{
-		CMaterialUBOData d;
-		memset(&d, 0, sizeof(d));
-		CMaterial::CTexEnv def;
-		for (uint stage = 0; stage < IDRV_MAT_MAXTEXTURES; ++stage)
+		// The static template is built once per material and only rebuilt after
+		// a cache miss or a user texture matrix change detected in
+		// updateMaterialState().
+		if (!entry.MaterialUBOValid)
 		{
-			d.nlTexEnvMode[stage] = def.EnvPacked;
-			convColor(def.ConstantColor, d.constant[stage]);
-			memcpy(d.texMatrix[stage], CMatrix::Identity.get(), 16 * sizeof(float));
+			buildStaticMaterialUBO(mat, entry.MaterialUBO);
+			entry.MaterialUBOValid = 1;
 		}
-		return d;
-	}();
-	memcpy(&data, &base, sizeof(data));
-
-	const CMaterial::TShader shader = getSupportedShader(mat.getShader());
-	convColor(mat.getColor(), data.materialColor);
-	convColor(mat.getDiffuse(), data.materialDiffuse);
-	convColor(mat.getSpecular(), data.materialSpecular);
-	data.materialShininess = mat.getShininess();
-	data.alphaRef = mat.getAlphaTestThreshold();
-	data.nlShader = (sint32)shader;
-	data.nlAlphaTest = (mat.getFlags() & IDRV_MAT_ALPHA_TEST) ? 1 : 0;
-	data.nlLightMapScale = 1.f;
+		memcpy(&data, &entry.MaterialUBO, sizeof(data));
+	}
+	else
+	{
+		// Defensive fallback: updateMaterialState() normally populated the
+		// cache entry before the mega path stages this draw.
+		buildStaticMaterialUBO(mat, data);
+	}
 
 	uint32 textureActive = 0;
 	for (uint stage = 0; stage < NL_VK_MEGA_SAMPLER_COUNT; ++stage)
@@ -772,26 +802,6 @@ void CDriverVulkan::stageMegaMaterialUBO(CMaterial &mat, CMaterialUBOData &data)
 			textureActive |= (1 << stage);
 	}
 	data.nlTextureActive = (sint32)textureActive;
-
-	// getTexEnvMode() asserts that the material is a Normal/UserColor shader;
-	// Specular, LightMap and Water materials keep the template's default TexEnv
-	// and identity texture matrices, matching the upstream GL3 material setup.
-	const bool texEnvShader = mat.getShader() == CMaterial::Normal || mat.getShader() == CMaterial::UserColor;
-	if (texEnvShader)
-	{
-		for (uint stage = 0; stage < IDRV_MAT_MAXTEXTURES; ++stage)
-		{
-			data.nlTexEnvMode[stage] = mat.getTexEnvMode(stage);
-			convColor(mat._TexEnvs[stage].ConstantColor, data.constant[stage]);
-		}
-		// constant[4-7] hold the EMBM matrices; this driver does not stage EMBM.
-		const uint texMatMask = (mat.getFlags() & IDRV_MAT_USER_TEX_MAT_ALL) >> IDRV_MAT_USER_TEX_FIRST_BIT;
-		for (uint stage = 0; stage < IDRV_MAT_MAXTEXTURES; ++stage)
-		{
-			if (texMatMask & (1 << stage))
-				memcpy(data.texMatrix[stage], mat.getUserTexMat(stage).get(), 16 * sizeof(float));
-		}
-	}
 
 	if (_MegaPassOverrideActive)
 	{

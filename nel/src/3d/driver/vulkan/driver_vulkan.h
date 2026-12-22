@@ -666,6 +666,44 @@ inline EMegaDescLayout megaDescLayoutFromKey(const CPipelineKey &key)
 	return MegaDescLayoutCompact;
 }
 
+/// Same mapping as the GL3 driver: only the shaders the driver implements are
+/// passed through, everything else renders as a plain textured material.
+inline CMaterial::TShader getSupportedShader(CMaterial::TShader shader)
+{
+	switch (shader)
+	{
+	case CMaterial::Normal:
+	case CMaterial::UserColor:
+	case CMaterial::LightMap:
+	case CMaterial::Specular:
+		return shader;
+	default:
+		return CMaterial::Normal;
+	}
+}
+
+/// Material-derived fields of the mega object UBO that do not depend on the
+/// object, lights, camera or pass state. Cached with the per-material draw
+/// state; the initial memset of _MaterialStateCache zeroes all entries.
+struct SMaterialObjectState
+{
+	CRGBAF					Ambient;
+	CRGBAF					Emissive;
+	sint32					TexGenMode[IDRV_MAT_MAXTEXTURES];
+	uint16					TexGenVertexBits;
+	uint8					RtFlipMask;
+	uint8					AddEmissive;
+};
+
+/// Cache slot of a material pointer: same multiplicative hash the material
+/// state cache has always used, shared by the draw-state update and the mega
+/// UBO staging so they always look at the same entry.
+inline uint32 materialStateCacheSlot(const CMaterial &mat)
+{
+	const uint32 matHash = (uint32)((uintptr_t)&mat >> 4) * 2654435761u;
+	return matHash >> (32 - 12);
+}
+
 /// Derived draw state of one material, kept per material pointer. A 64-bit
 /// fingerprint of the raw material fields (plus the pointer itself) guards
 /// the hit, so an unchanged material skips re-reading and re-converting every
@@ -691,6 +729,13 @@ struct SMaterialStateCache
 	CMaterial::TShader		Shader;
 	CRGBA					Color;
 	uint32					TexEnv[4];
+	/// Material-derived object UBO fields, rebuilt on a cache miss.
+	SMaterialObjectState	Object;
+	/// Static material UBO template, built lazily on first mega draw and
+	/// reused while MaterialUBOValid is set. Invalidated on a cache miss or
+	/// when a user texture matrix changed without a signature change.
+	CMaterialUBOData		MaterialUBO;
+	uint8					MaterialUBOValid;
 };
 
 /// Key of a cached mega descriptor set: the layout variant, the sampler
@@ -1400,6 +1445,9 @@ private:
 	VkDeviceSize			_LastIndexOffset;
 	VkIndexType				_LastIndexType;
 	void					updateMaterialState(CMaterial &mat);
+	/// Derive the material-only fields of the mega object UBO (ambient,
+	/// emissive, texgen modes/flags, stage 0-3 render-target flip bits).
+	void					deriveMaterialObjectState(const CMaterial &mat, SMaterialObjectState &state);
 	bool					setupVertexBuffer(CVertexBuffer &vb);
 	bool					drawIndexed(CMaterial &mat, uint32 firstIndex, uint32 count, VkPrimitiveTopology topo, uint32 indexStride);
 	bool					drawArrays(CMaterial &mat, uint32 firstVertex, uint32 count, VkPrimitiveTopology topo);
