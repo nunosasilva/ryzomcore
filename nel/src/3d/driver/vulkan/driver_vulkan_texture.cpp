@@ -777,6 +777,50 @@ static uint16 toRGB565(uint32 r, uint32 g, uint32 b)
 	return (uint16)(((r * 31 + 127) / 255) << 11 | ((g * 63 + 127) / 255) << 5 | ((b * 31 + 127) / 255));
 }
 
+/// Nearest BC3 alpha code for a value relative to its block's max/min.
+/// The original palette is min + the relative palette of d = max - min, so
+/// the nearest index depends only on d and x = max - a. The table is built
+/// once from the exact integer palette and the original ascending-index
+/// tie-breaking (the common all-opaque / equal-alpha block needs no lookup).
+struct CBC3AlphaCodeTable
+{
+	uint8_t Code[256][256];
+
+	CBC3AlphaCodeTable()
+	{
+		for (uint32_t d = 0; d <= 255; ++d)
+		{
+			uint8_t alpha[8];
+			alpha[0] = (uint8_t)d;
+			alpha[1] = 0;
+			for (uint32_t i = 2; i < 8; ++i)
+				alpha[i] = d ? (uint8_t)(((8 - i) * d) / 7) : 0;
+			for (uint32_t x = 0; x <= d; ++x)
+			{
+				const int a = (int)d - (int)x;
+				uint32_t best = 0;
+				uint32_t bestDist = 0xFFFFFFFFu;
+				for (uint32_t p = 0; p < 8; ++p)
+				{
+					const uint32_t dist = (uint32_t)abs(a - (int)alpha[p]);
+					if (dist < bestDist)
+					{
+						bestDist = dist;
+						best = p;
+					}
+				}
+				Code[d][x] = (uint8_t)best;
+			}
+		}
+	}
+};
+
+static const CBC3AlphaCodeTable &alphaCodeTable()
+{
+	static const CBC3AlphaCodeTable table;
+	return table;
+}
+
 /// Encode one 4x4 RGBA block as BC3 (DXT5): an 8-byte interpolation alpha
 /// block followed by an 8-byte colour block. Edge blocks replicate the last
 /// row/column, which is what the GPU reads back for a partial block.
@@ -785,100 +829,107 @@ static uint16 toRGB565(uint32 r, uint32 g, uint32 b)
 /// classic simple encoder. It is not the highest-quality DXT encoder, but it
 /// is deterministic, symmetric and good enough for the ForceDXTC request:
 /// the client asks for a memory reduction, not for offline DDS quality.
-static void compressBlockBC3(const uint8 *src, uint32 srcStride, uint32 srcWidth, uint32 srcHeight,
+/// This is scalar and output-identical to the straightforward 8-way/4-way
+/// search, just reordered: alpha uses a precomputed relative-palette table,
+/// the local bounds are found in one pass, and colour candidates are scored
+/// over the whole block per palette entry (which the compiler vectorizes).
+static NL_FORCE_INLINE void compressBlockBC3(const uint8 *src, uint32 srcStride, uint32 srcWidth, uint32 srcHeight,
 	uint32 blockX, uint32 blockY, uint8 *dst)
 {
 	uint8 block[16 * 4];
-	for (uint y = 0; y < 4; ++y)
+	for (uint32 y = 0; y < 4; ++y)
 	{
 		const uint32 sy = std::min(blockY + y, srcHeight - 1);
 		const uint8 *row = src + (size_t)sy * srcStride;
-		for (uint x = 0; x < 4; ++x)
+		for (uint32 x = 0; x < 4; ++x)
 		{
 			const uint32 sx = std::min(blockX + x, srcWidth - 1);
 			memcpy(block + (y * 4 + x) * 4, row + (size_t)sx * 4, 4);
 		}
 	}
 
-	// --- Alpha: 8-value palette between the block minimum and maximum ---
+	// One pass for the alpha and colour bounds.
 	uint32 minA = 255, maxA = 0;
-	for (uint i = 0; i < 16; ++i)
-	{
-		const uint32 a = block[i * 4 + 3];
-		minA = std::min(minA, a);
-		maxA = std::max(maxA, a);
-	}
-	uint8 alpha[8];
-	alpha[0] = (uint8)maxA;
-	alpha[1] = (uint8)minA;
-	if (maxA != minA)
-		for (uint i = 2; i < 8; ++i)
-			alpha[i] = (uint8)(((8 - i) * maxA + (i - 1) * minA) / 7);
-	else
-		for (uint i = 2; i < 8; ++i)
-			alpha[i] = (uint8)maxA;
-
-	dst[0] = alpha[0];
-	dst[1] = alpha[1];
-	uint64 alphaBits = 0;
-	for (uint i = 0; i < 16; ++i)
-	{
-		const uint8 a = block[i * 4 + 3];
-		uint32 best = 0;
-		uint32 bestDist = 0xFFFFFFFFu;
-		for (uint p = 0; p < 8; ++p)
-		{
-			const uint32 d = (uint32)abs((int)a - (int)alpha[p]);
-			if (d < bestDist) { bestDist = d; best = p; }
-		}
-		alphaBits |= (uint64)best << (i * 3);
-	}
-	for (uint i = 0; i < 6; ++i)
-		dst[2 + i] = (uint8)(alphaBits >> (i * 8));
-
-	// --- Colour: bounding box endpoints in 565, 4-value mode ---
 	uint32 minR = 255, minG = 255, minB = 255;
 	uint32 maxR = 0, maxG = 0, maxB = 0;
-	for (uint i = 0; i < 16; ++i)
+	for (uint32 i = 0; i < 16; ++i)
 	{
 		const uint8 *p = block + i * 4;
+		const uint32 a = p[3];
+		minA = std::min(minA, a); maxA = std::max(maxA, a);
 		minR = std::min(minR, (uint32)p[0]); maxR = std::max(maxR, (uint32)p[0]);
 		minG = std::min(minG, (uint32)p[1]); maxG = std::max(maxG, (uint32)p[1]);
 		minB = std::min(minB, (uint32)p[2]); maxB = std::max(maxB, (uint32)p[2]);
 	}
+
+	// --- Alpha: 8-value palette between the block minimum and maximum ---
+	// code 0 (max) wins every tie, so an equal-alpha block is all zero bits.
+	dst[0] = (uint8)maxA;
+	dst[1] = (uint8)minA;
+	uint64 alphaBits = 0;
+	if (maxA != minA)
+	{
+		const uint8 *code = alphaCodeTable().Code[maxA - minA];
+		for (uint32 i = 0; i < 16; ++i)
+			alphaBits |= (uint64)code[maxA - block[i * 4 + 3]] << (i * 3);
+	}
+	for (uint32 i = 0; i < 6; ++i)
+		dst[2 + i] = (uint8)(alphaBits >> (i * 8));
+
+	// --- Colour: bounding box endpoints in 565, 4-value mode ---
 	uint16 c0 = toRGB565(maxR, maxG, maxB);
 	uint16 c1 = toRGB565(minR, minG, minB);
 	if (c0 < c1)
 		std::swap(c0, c1); // 4-colour mode requires c0 > c1
-
-	// Expand the endpoints back to 8 bits, then the two interpolated colours.
-	uint32 pal[4][3];
-	const uint32 r0 = ((c0 >> 11) & 0x1F) * 255 / 31, g0 = ((c0 >> 5) & 0x3F) * 255 / 63, b0 = (c0 & 0x1F) * 255 / 31;
-	const uint32 r1 = ((c1 >> 11) & 0x1F) * 255 / 31, g1 = ((c1 >> 5) & 0x3F) * 255 / 63, b1 = (c1 & 0x1F) * 255 / 31;
-	pal[0][0] = r0; pal[0][1] = g0; pal[0][2] = b0;
-	pal[1][0] = r1; pal[1][1] = g1; pal[1][2] = b1;
-	pal[2][0] = (2 * r0 + r1) / 3; pal[2][1] = (2 * g0 + g1) / 3; pal[2][2] = (2 * b0 + b1) / 3;
-	pal[3][0] = (r0 + 2 * r1) / 3; pal[3][1] = (g0 + 2 * g1) / 3; pal[3][2] = (b0 + 2 * b1) / 3;
-
 	dst[8] = (uint8)c0;
 	dst[9] = (uint8)(c0 >> 8);
 	dst[10] = (uint8)c1;
 	dst[11] = (uint8)(c1 >> 8);
+
 	uint32 colorBits = 0;
-	for (uint i = 0; i < 16; ++i)
+	// code 0 wins every tie, so a block whose colour bounds are equal is all
+	// zero bits without scoring any palette entry.
+	if (!(minR == maxR && minG == maxG && minB == maxB))
 	{
-		const uint8 *p = block + i * 4;
-		uint32 best = 0;
-		uint32 bestDist = 0xFFFFFFFFu;
-		for (uint q = 0; q < 4; ++q)
+		// Expand the endpoints back to 8 bits, then the two interpolated colours.
+		uint32 pal[4][3];
+		const uint32 r0 = ((c0 >> 11) & 0x1F) * 255 / 31, g0 = ((c0 >> 5) & 0x3F) * 255 / 63, b0 = (c0 & 0x1F) * 255 / 31;
+		const uint32 r1 = ((c1 >> 11) & 0x1F) * 255 / 31, g1 = ((c1 >> 5) & 0x3F) * 255 / 63, b1 = (c1 & 0x1F) * 255 / 31;
+		pal[0][0] = r0; pal[0][1] = g0; pal[0][2] = b0;
+		pal[1][0] = r1; pal[1][1] = g1; pal[1][2] = b1;
+		pal[2][0] = (2 * r0 + r1) / 3; pal[2][1] = (2 * g0 + g1) / 3; pal[2][2] = (2 * b0 + b1) / 3;
+		pal[3][0] = (r0 + 2 * r1) / 3; pal[3][1] = (g0 + 2 * g1) / 3; pal[3][2] = (b0 + 2 * b1) / 3;
+
+		// Score each palette entry over all 16 pixels. Updating only on a
+		// strict improvement keeps the original q = 0..3 tie order.
+		uint32 bestDist[16];
+		uint8 best[16];
+		for (uint32 i = 0; i < 16; ++i)
 		{
-			const int dr = (int)p[0] - (int)pal[q][0];
-			const int dg = (int)p[1] - (int)pal[q][1];
-			const int db = (int)p[2] - (int)pal[q][2];
-			const uint32 d = (uint32)(dr * dr + dg * dg + db * db);
-			if (d < bestDist) { bestDist = d; best = q; }
+			bestDist[i] = 0xFFFFFFFFu;
+			best[i] = 0;
 		}
-		colorBits |= best << (i * 2);
+		for (uint32 q = 0; q < 4; ++q)
+		{
+			const int pr = (int)pal[q][0];
+			const int pg = (int)pal[q][1];
+			const int pb = (int)pal[q][2];
+			for (uint32 i = 0; i < 16; ++i)
+			{
+				const uint8 *p = block + i * 4;
+				const int dr = (int)p[0] - pr;
+				const int dg = (int)p[1] - pg;
+				const int db = (int)p[2] - pb;
+				const uint32 d = (uint32)(dr * dr + dg * dg + db * db);
+				if (d < bestDist[i])
+				{
+					bestDist[i] = d;
+					best[i] = (uint8)q;
+				}
+			}
+		}
+		for (uint32 i = 0; i < 16; ++i)
+			colorBits |= (uint32)best[i] << (i * 2);
 	}
 	dst[12] = (uint8)colorBits;
 	dst[13] = (uint8)(colorBits >> 8);
@@ -1782,7 +1833,16 @@ bool CDriverVulkan::uploadTexturePixels(ITexture &tex, CTextureVulkan &out)
 	for (uint i = 0; i < mipCount; ++i)
 	{
 		if (out.CompressFromRGBA)
+		{
+			const VkDeviceSize need = (VkDeviceSize)tex.getWidth(i) * tex.getHeight(i) * 4;
+			if (tex.getPixels(i).size() < need)
+			{
+				nlwarning("Vulkan: RGBA texture %ux%u mip %u does not hold its %u bytes (has %u) for ForceDXTC",
+					tex.getWidth(), tex.getHeight(), i, (uint)need, (uint)tex.getPixels(i).size());
+				return false;
+			}
 			totalSize += bc3DataSize(tex.getWidth(i), tex.getHeight(i));
+		}
 		else if (out.Compressed)
 		{
 			VkExtent3D levelExtent;
@@ -1885,16 +1945,33 @@ bool CDriverVulkan::uploadTextureRegion(ITexture &tex, CTextureVulkan &out, cons
 		const uint32 blockBytes = compressedBlockBytes(out.Format);
 		if (blockBytes == 0 || mipLevel >= tex.getMipMapCount() || mipLevel >= out.MipLevels)
 			return false;
-		const uint32 blocksX = (tex.getWidth(mipLevel) + 3) / 4;
-		const uint32 blocksY = (tex.getHeight(mipLevel) + 3) / 4;
+		const uint32 mipWidth = tex.getWidth(mipLevel);
+		const uint32 mipHeight = tex.getHeight(mipLevel);
+		const uint32 blocksX = (mipWidth + 3) / 4;
+		const uint32 blocksY = (mipHeight + 3) / 4;
 		// The engine streams full-width rows in multiples of 4 lines, but clamp
-		// to the mip so a caller with an arbitrary rect still lands in bounds.
-		sint bx0 = std::max(0, rect.X) / 4;
-		sint by0 = std::max(0, rect.Y) / 4;
-		sint bx1 = std::min<sint>(blocksX, (std::max(0, rect.X) + rect.Width + 3) / 4);
-		sint by1 = std::min<sint>(blocksY, (std::max(0, rect.Y) + rect.Height + 3) / 4);
+		// an arbitrary rect to the mip first, then round outward to whole 4x4
+		// blocks (the same rect clipping as the uncompressed path above).
+		const sint x0 = std::max(0, rect.X);
+		const sint y0 = std::max(0, rect.Y);
+		const sint x1 = std::min<sint>(mipWidth, rect.X + rect.Width);
+		const sint y1 = std::min<sint>(mipHeight, rect.Y + rect.Height);
+		if (x1 <= x0 || y1 <= y0)
+			return true;
+		const sint bx0 = x0 / 4;
+		const sint by0 = y0 / 4;
+		const sint bx1 = std::min<sint>(blocksX, (x1 + 3) / 4);
+		const sint by1 = std::min<sint>(blocksY, (y1 + 3) / 4);
 		if (bx1 <= bx0 || by1 <= by0)
 			return true;
+		const VkDeviceSize levelBytes = (VkDeviceSize)blocksX * blocksY * blockBytes;
+		if (tex.getPixels(mipLevel).size() < levelBytes)
+		{
+			nlwarning("Vulkan: compressed texture %ux%u mip %u does not hold its %u bytes (has %u) for format %d",
+				tex.getWidth(), tex.getHeight(), mipLevel, (uint)levelBytes,
+				(uint)tex.getPixels(mipLevel).size(), (int)out.Format);
+			return false;
+		}
 		const uint32 rowBytes = (uint32)(bx1 - bx0) * blockBytes;
 		const uint32 srcRowStride = blocksX * blockBytes;
 		const uint8 *src = (const uint8 *)tex.getPixels(mipLevel).getPtr();
@@ -1916,8 +1993,10 @@ bool CDriverVulkan::uploadTextureRegion(ITexture &tex, CTextureVulkan &out, cons
 		region.imageSubresource.layerCount = 1;
 		region.imageOffset.x = bx0 * 4;
 		region.imageOffset.y = by0 * 4;
-		region.imageExtent.width = std::min((uint32)(bx1 - bx0) * 4, tex.getWidth(mipLevel));
-		region.imageExtent.height = std::min((uint32)(by1 - by0) * 4, tex.getHeight(mipLevel));
+		// Never run past the mip's partial edge block (imageOffset is already
+		// included in the extent bound).
+		region.imageExtent.width = std::min((uint32)(bx1 - bx0) * 4, mipWidth - (uint32)bx0 * 4);
+		region.imageExtent.height = std::min((uint32)(by1 - by0) * 4, mipHeight - (uint32)by0 * 4);
 		region.imageExtent.depth = 1;
 		copy.Staging = staging.Buffer;
 		copy.StagingBytes = (VkDeviceSize)rowBytes * (by1 - by0);
