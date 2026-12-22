@@ -10,7 +10,8 @@
   the answer made its log unreadable (seen by Ulu in the first real fight). An empty answer prints nothing; a line refused or that cannot be sent
   is printed whole.
 - Version 0.4.1: a venv of RIBS installs pynel again only when its `Require` line asks for a newer version.
-- [MEASURED on the PC] `test_monitor_outposts.py`: 23 tests OK; the new test of a reused inode fails with the old follower. NOT deployed.
+- [MEASURED on the PC] `test_monitor_outposts.py`: 23 tests OK; the new test of a reused inode fails with the old follower. Deployed on arma on 2026-12-22 by Ulu:
+  the state file now has the hash of the first line of the log, and the service went on at its saved position.
 
 ## 2026-12-22 — ✨ Nexus outposts: `monitor_outposts.py` survives an outage, LogFollower can resume
 
