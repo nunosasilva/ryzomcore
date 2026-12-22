@@ -44,6 +44,7 @@
 #include "user_agent.h"
 // GUI.
 #include "nel/gui/lua_ihm.h"
+#include "nel/gui/url_parser.h"
 
 // 3D Interface.
 #include "nel/3d/u_driver.h"
@@ -1230,11 +1231,18 @@ void CClientConfig::setValues()
 	///////////
 	// WEBIG //
 	READ_STRING_FV(WebIgMainDomain);
-	if (ClientCfg.WebIgMainDomain.find("http://") == std::string::npos
-		|| ClientCfg.WebIgMainDomain.find("https://") == std::string::npos)
+	if (!startsWithCaseInsensitiveAscii(ClientCfg.WebIgMainDomain, "http://")
+		&& !startsWithCaseInsensitiveAscii(ClientCfg.WebIgMainDomain, "https://"))
 		ClientCfg.WebIgMainDomain = "https://" + ClientCfg.WebIgMainDomain;
 	READ_STRINGVECTOR_FV(WebIgTrustedDomains);
 	READ_BOOL_DEV(WebIgTrustedHttpsOnly); // a development shard may serve its web apps over plain http; a final build always requires https
+	// the main domain gets the login key (addWebIGParams), so the same rule applies, except for a local test shard
+	if (ClientCfg.WebIgTrustedHttpsOnly && startsWithCaseInsensitiveAscii(ClientCfg.WebIgMainDomain, "http://"))
+	{
+		NLGUI::CUrlParser uri(ClientCfg.WebIgMainDomain);
+		if (uri.host != "127.0.0.1" && uri.host != "localhost")
+			ClientCfg.WebIgMainDomain = "https://" + ClientCfg.WebIgMainDomain.substr(7);
+	}
 	READ_INT_FV(WebIgNotifInterval);
 	READ_BOOL_FV(AllowRemoteAdmin);
 	READ_INT_FV(CurlMaxConnections);

@@ -3315,6 +3315,9 @@ void CEntityCL::updateShadowMapProperties()
 		Also choose the MaxDepth of shadow map  whether or not the player is on "interior" stuff.
 		In "interior" stuff, the MaxDepth is lesser to, to avoid some problems with the "bud":
 			when the player go up stairs and when in the "bud", the shadow still appears on landscape
+
+		On landscape a big entity needs more: the depth starts behind its bbox (see CSkeletonModel::generateShadowMap()),
+			and must reach the shadow of its top on the ground with the lowest light direction allowed.
 	*/
 	float	zDirClampWanted= ClientCfg.ShadowZDirClampLandscape;
 	float	maxDepth= ClientCfg.ShadowMaxDepthLandscape;
@@ -3322,6 +3325,23 @@ void CEntityCL::updateShadowMapProperties()
 	{
 		zDirClampWanted= ClientCfg.ShadowZDirClampInterior;
 		maxDepth= ClientCfg.ShadowMaxDepthInterior;
+	}
+	// with 0 the light may be horizontal, no depth is enough then
+	else if(canCastShadowMap() && zDirClampWanted<0)
+	{
+		// not selectBox(): it is computed once per frame, and the mouse needs it after the animation
+		const CVector	halfSize= localSelectBox().getHalfSize();
+		float	lenXY= CVector(halfSize.x, halfSize.y, 0).norm();
+		float	lightZ= -zDirClampWanted;
+		// the start point is at the 1/4 of the height, hence the top is 3/4 of it above
+		float	sizeDepth= 2*lenXY*sqrtf(1-lightZ*lightZ) + 2*halfSize.z*(1/lightZ - 0.75f*lightZ);
+		// no smoothing, and never back: the box is smaller while the entity is not drawn
+		if(sizeDepth>maxDepth && sizeDepth>_ShadowMapMaxDepth)
+		{
+			_ShadowMapMaxDepth= sizeDepth;
+			updateCastShadowMap();
+		}
+		maxDepth= max(maxDepth, _ShadowMapMaxDepth);
 	}
 
 	// smooth over time

@@ -688,11 +688,18 @@ void CInterfaceManager::destroy ()
 // Script errors are shown in the system info window, with a button to open the script at the failing line when
 // ClientCfg.LuaDebugInfoGotoButtonEnabled is set, or with the script lines around the error when the error text
 // does not name a file. The same text goes to the log.
+// A script that runs every tick or frame reports the same error each time: while it keeps coming, only its 1st,
+// 10th, 100th ... report is shown, with the count.
 class CLuaScriptErrorReporterRyzom : public CLuaManager::IScriptErrorReporter
 {
 public:
 	virtual void onScriptError(const std::string &error, const std::string &luaScript) NL_OVERRIDE
 	{
+		// the same error text can come from different scripts
+		const uint32 count = countReport(error + luaScript);
+		if (count == 0)
+			return;
+
 		std::string msg = error;
 		char filename[MAX_PATH];
 		char exceptionName[MAX_PATH];
@@ -720,8 +727,43 @@ public:
 					msg = errorParts[0]+": \n>>>"+contextList[line-1]+"\nError:"+errorParts[2]+": "+errorParts[3];
 			}
 		}
+		if (count > 1)
+			msg += toString(" (x%u)", count);
 		nlwarning("%s", LuaHelperStuff::formatLuaErrorNlWarn(msg).c_str());
 		CInterfaceManager::getInstance()->displaySystemInfo(LuaHelperStuff::formatLuaErrorSysInfo(msg));
+	}
+
+private:
+	struct CRepeatedError
+	{
+		uint32 Count;
+		uint32 NextShown;
+		TTime LastTime;
+	};
+	std::map<std::string, CRepeatedError> _RepeatedErrors;
+
+	// an error that did not come back for this time (ms) is shown again as a new one
+	static const TTime RepeatDelay = 1000;
+
+	// return the number of reports of this error in a row, 0 if this one is not to be shown
+	uint32 countReport(const std::string &errorAndScript)
+	{
+		const TTime now = CTime::getLocalTime();
+		for (std::map<std::string, CRepeatedError>::iterator it = _RepeatedErrors.begin(); it != _RepeatedErrors.end();)
+		{
+			if (now - it->second.LastTime > RepeatDelay)
+				_RepeatedErrors.erase(it++);
+			else
+				++it;
+		}
+
+		CRepeatedError &repeated = _RepeatedErrors[errorAndScript];
+		repeated.LastTime = now;
+		++repeated.Count;
+		if (repeated.Count < repeated.NextShown)
+			return 0;
+		repeated.NextShown = repeated.Count * 10;
+		return repeated.Count;
 	}
 };
 static CLuaScriptErrorReporterRyzom LuaScriptErrorReporterRyzom;

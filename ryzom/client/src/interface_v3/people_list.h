@@ -113,12 +113,17 @@ public:
 
 	// For Friend Groups management
 	void changeGroup(uint index, const std::string &groupName);
-	void readContactGroups();
-	/** Writes the file of the contact groups. With namesPending, the names of some contacts did not come from the
-	  * server yet: the groups the file had for names that are not in the list are written again.
+	/** Reads the file of the contact groups for the list the server just sent
+	  * \param nbContacts number of contacts in it, with those whose names did not come yet
 	  */
-	void saveContactGroups(bool namesPending = false);
-	/// Gives a contact the group the file had for its name, when the name came after the file was read
+	void readContactGroups(uint nbContacts);
+	/** Writes the file of the contact groups. waitingIds are the contacts whose names did not come from the server
+	  * yet: if there are any, the groups the file had for names that are not in the list are written again.
+	  */
+	void saveContactGroups(const std::vector<uint32> &waitingIds);
+	/** Gives a contact the group the file had for its name, when the name came after the file was read, or for its
+	  * place among the contacts, when it was renamed since
+	  */
 	void applySavedGroup(uint index);
 
 	/** Display a message for the given people
@@ -193,6 +198,10 @@ private:
 	// The groups of the file of the contact groups, by name in lower case: the name as written, and the group.
 	// The name of a contact comes from the server and may come after the file is read.
 	std::map<std::string, std::pair<std::string, std::string> >	_SavedGroups;
+	// The names of the file (keys of _SavedGroups) by contact id. The server numbers the contacts in the order it has
+	// them, a renamed one keeps its place. Empty if the file is for another number of contacts.
+	// A file that is not from the last session (a crash, another computer) can name somebody else there.
+	std::map<uint32, std::string>	_SavedNames;
 	// The file was read for the list as it is now: it is only written then
 	bool							_ContactGroupsRead;
 private:

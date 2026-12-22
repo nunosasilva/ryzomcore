@@ -95,6 +95,9 @@ public:
 	virtual	bool	clip() NL_OVERRIDE;
 	// @}
 
+	/// Implement the initModel method: link to the water models of the reflection manager.
+	virtual void	initModel() NL_OVERRIDE;
+
 	// get num wanted vertices for current frame (& precache clipped triangles)
 	uint getNumWantedVertices();
 
@@ -109,11 +112,32 @@ public:
 	  * shapes flagged for calculated reflectivity over the artist envmap. */
 	bool wantsCalcReflectivityUVs() const;
 	/** True when this surface may use a realtime planar reflection, and
-	  * keeps the calculated reflectivity when it falls back to its envmap:
+	  * keeps the calculated reflectivity when it falls back to its envmap
+	  * (the legacy look while the scene water envmap of the fallback is not up
+	  * to date, see CWaterShape::enableEnvMapCalcReflectivity()):
 	  * reflection is enabled in the scene, and the shape has the artist flag,
 	  * matches the scene's reflection shape list, or the force-all override
 	  * is on. */
 	bool isReflectionCapable() const;
+	/** True when this surface reports its plane for a realtime reflection to
+	  * a view with this projection and camera height: perspective and not
+	  * the forced simple render, reflection-capable, the camera above the
+	  * surface. */
+	bool wantsReflection(bool perspective, float camZ) const;
+	/** True when the surface draws (or keeps rendered, seen from below) the
+	  * scene water envmap for a view with this projection and camera height,
+	  * whether its plane has a reflection pass, and on the water shader path
+	  * or not: the rule of the draws, for the frame plan of the reflection
+	  * manager. */
+	bool wantsSceneWaterEnvMap(bool perspective, float camZ, bool hasPass, bool shaderPath) const;
+	/** True when the surface is in a view with this world pyramid as the
+	  * clip traversal would draw it (shape, render filter, hierarchy
+	  * visibility, a computed world matrix), with its clipped polygon. */
+	bool isInView(const std::vector<NLMISC::CPlane> &worldPyramid, NLMISC::CPolygon &clippedPoly) const;
+	/** The area and box in [0,1] of the view of a clipped polygon of the
+	  * surface, for a view matrix and frustum. */
+	void computeScreenSurface(const NLMISC::CPolygon &clippedPoly, const NLMISC::CMatrix &viewMat, const CFrustum &frustum,
+	    float &area, NLMISC::CVector2f &screenMin, NLMISC::CVector2f &screenMax) const;
 	/** Lets the shared water material drop the last realtime reflection
 	  * texture it holds, so that freed render targets are released at once
 	  * (every water draw sets that stage again before use). */
@@ -129,7 +153,14 @@ protected:
 	//
 	void setupSimpleRender(CWaterShape *shape, const NLMISC::CVector &obsPos, bool above);
 	// compute the clipped poly for cards that have vertex shaders
-	void computeClippedPoly();
+	void computeClippedPoly(const std::vector<NLMISC::CPlane> &worldPyramid, NLMISC::CPolygon &clippedPoly) const;
+	// the calculated reflectivity over the envmap, on the water shader path
+	bool drawsCalcReflectivity(bool above, bool planar) const;
+	// a reflection-capable surface draws the scene water envmap in place of its pass (from above, with the
+	// calculated reflectivity), or keeps it rendered (from below)
+	bool usesEnvMapFallback(bool above, bool calcReflectivity) const;
+	// the shape (or the scene's force flag) draws the scene water envmap in place of its own envmap
+	bool usesShapeSceneEnvMap(bool above) const;
 	// simple rendering version
 	//void doSimpleRender(IDriver *drv);
 private:
@@ -155,6 +186,8 @@ private:
 	// _ReflShapesVersion (recomputed when the scene's list changes)
 	mutable uint32			   _ReflShapesVersion;
 	mutable bool			   _ReflShapeListed;
+	// link into the water models of the reflection manager
+	CFastPtrListNode		   _ReflectionNode;
 	// link into list of water model to display
 public:
 	CWaterModel **_Prev;

@@ -174,6 +174,31 @@ if (WITH_3D)
             add_dependencies(nel_3d_particle_it ${driver})
         endif ()
     endforeach ()
+
+    # The water reflections and the shadow maps around them, with every 3D driver of the build
+    add_test_executable(nel_3d_water_reflection_it
+            ut_3d_water_reflection.it.cpp
+            ut_3d_driver_support.cpp
+            ut_3d_driver_support.h
+    )
+    target_link_libraries(nel_3d_water_reflection_it
+            PRIVATE
+            NeL::3d
+    )
+    if (WITH_DRIVER_OPENGL)
+        target_compile_definitions(nel_3d_water_reflection_it PRIVATE NL_UT_DRIVER_OPENGL)
+    endif ()
+    if (WITH_DRIVER_OPENGL3)
+        target_compile_definitions(nel_3d_water_reflection_it PRIVATE NL_UT_DRIVER_OPENGL3)
+    endif ()
+    if (WIN32 AND WITH_DRIVER_DIRECT3D)
+        target_compile_definitions(nel_3d_water_reflection_it PRIVATE NL_UT_DRIVER_DIRECT3D)
+    endif ()
+    foreach (driver nel_drv_opengl_win nel_drv_opengl3_win nel_drv_direct3d_win nel_drv_opengl nel_drv_opengl3)
+        if (TARGET ${driver})
+            add_dependencies(nel_3d_water_reflection_it ${driver})
+        endif ()
+    endforeach ()
 endif ()
 
 
