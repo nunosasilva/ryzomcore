@@ -8,6 +8,10 @@ line is retried until it is accepted, and the position in the log is saved, so
 that a restart goes on where it stopped. The log may be missing (the shard is
 stopped): it is waited for, and the new file is read from its start.
 
+It prints one short line per event of a fight: the time in the log and the
+answer of app. A line that app ignores (empty answer) prints nothing, a line
+that is refused or cannot be sent is printed whole.
+
 The MONITOR_OUTPOSTS_* environment variables are for the tests only.
 """
 
@@ -16,6 +20,7 @@ import hashlib
 import http.client
 import json
 import os
+import re
 import sys
 import time
 import urllib.error
@@ -35,6 +40,14 @@ RETRY_MIN = float(os.environ.get("MONITOR_OUTPOSTS_RETRY_MIN", "5"))
 RETRY_MAX = float(os.environ.get("MONITOR_OUTPOSTS_RETRY_MAX", "60"))
 TOKEN_WAIT = float(os.environ.get("MONITOR_OUTPOSTS_TOKEN_WAIT", "60"))
 SAVE_INTERVAL = float(os.environ.get("MONITOR_OUTPOSTS_SAVE_INTERVAL", "10"))
+# Head saved by the first version (2026-12-22) for every log of NeL: their first line is empty. It identifies nothing.
+BLANK_HEAD = hashlib.sha256(b"\n").hexdigest()
+
+
+def log_time(line):
+	"""Return the time at the start of a log line, or an empty string."""
+	found = re.match(r"\d{4}/\d\d/\d\d (\d\d:\d\d:\d\d) ", line)
+	return found.group(1) if found else ""
 
 
 class NoRedirect(urllib.request.HTTPRedirectHandler):
@@ -63,6 +76,8 @@ class State(object):
 			head = data.get("head")
 			if head is not None and not isinstance(head, str):
 				raise ValueError("not a hash")
+			if head == BLANK_HEAD:
+				head = None
 		except FileNotFoundError:
 			return None
 		except (OSError, ValueError, KeyError, TypeError) as e:
@@ -71,7 +86,7 @@ class State(object):
 		return position, head
 
 	def save(self, position, head):
-		"""Write the position and the hash of the first line of its file, atomically."""
+		"""Write the position and the head of its file (LogFollower.head()), atomically."""
 		self.saved_at = time.monotonic()
 		tmp = self.path + ".tmp"
 		try:
@@ -147,7 +162,6 @@ class Sender(object):
 
 	def send(self, line):
 		"""Send a line, return once app accepted (200) or refused (400) it."""
-		p(line)
 		delay = RETRY_MIN
 		while True:
 			status, answer = self.post(self.wait_token(), line)
@@ -155,7 +169,7 @@ class Sender(object):
 				break
 			error = answer if status is None else "HTTP {}".format(status)
 			if error != self.error:
-				p("Cannot send, retrying: {}".format(error))
+				p("Cannot send, retrying: {}: {}".format(error, line))
 				self.error = error
 			time.sleep(delay)
 			delay = min(delay * 2, RETRY_MAX)
@@ -163,9 +177,9 @@ class Sender(object):
 			p("Sending works again")
 			self.error = None
 		if status == 400:
-			p("Line refused (400), skipped: {}".format(answer))
-		else:
-			p(answer)
+			p("Line refused (400), skipped: {}: {}".format(answer.strip(), line))
+		elif answer.strip():
+			p("{} {}".format(log_time(line), answer.strip()).strip())
 
 
 def end_position(path):

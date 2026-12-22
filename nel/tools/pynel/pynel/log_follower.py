@@ -71,7 +71,8 @@ class LogFollower(object):
 	    start.
 	  - "missing": that file is not found, `path` is read from its start.
 	An inode number may be reused by a new file: with `start_head`, a value of
-	head(), a file whose first line differs is not the saved one ("missing").
+	head(), a file whose first line that is not blank differs is not the saved
+	one ("missing").
 	`on_missing` is called once each time `path` is found to be absent; it is
 	then waited for, and read from its start.
 	In this mode only complete lines are yielded, so position() never points
@@ -110,18 +111,21 @@ class LogFollower(object):
 		return self._st.st_dev, self._st.st_ino, self._offset
 
 	def head(self):
-		"""Return the sha256 of the first line of the file being read.
+		"""Return the sha256 of the first line of the file being read that is not blank.
 
+		The logs of NeL all start with an empty line, then "Log Starting [date]".
 		None while that line is incomplete, or when `start` was not given.
 		"""
 		if self._offset is None:
 			return None
 		if self._head is None:
 			start = os.pread(self._fp.fileno(), 65536, 0)
+			full = len(start) == 65536
+			start = start.lstrip()
 			end = start.find(b"\n")
 			if end >= 0:
 				start = start[:end + 1]
-			if end >= 0 or len(start) == 65536:
+			if end >= 0 or full:
 				self._head = hashlib.sha256(start).hexdigest()
 		return self._head
 

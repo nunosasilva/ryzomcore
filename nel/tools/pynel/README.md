@@ -61,7 +61,7 @@ for line in LogFollower("/var/log/foo.log"):
 ```
 
 To go on where a previous run stopped, save `position()` and `head()` (hash of
-the first line, to recognise a new file that got the same inode) and give them
+the first line that is not blank, to recognise a new file that got the same inode) and give them
 back as `start` and `start_head`; only complete lines are then yielded:
 
 ```python

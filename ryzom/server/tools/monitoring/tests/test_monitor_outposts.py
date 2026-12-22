@@ -43,6 +43,7 @@ class FakeApp(http.server.ThreadingHTTPServer):
 		self.requests = queue.Queue()
 		self.statuses = []
 		self.default = 200
+		self.answers = []
 		self.paths = []
 
 
@@ -58,9 +59,10 @@ class Handler(http.server.BaseHTTPRequestHandler):
 		self.send_response(status)
 		if 300 <= status < 400:
 			self.send_header("Location", "/elsewhere")
-		self.send_header("Content-Length", "2")
+		answer = self.server.answers.pop(0) if self.server.answers else b"ok"
+		self.send_header("Content-Length", str(len(answer)))
 		self.end_headers()
-		self.wfile.write(b"ok")
+		self.wfile.write(answer)
 
 	def do_GET(self):
 		self.server.paths.append(self.path)
@@ -188,6 +190,7 @@ class MonitorTest(unittest.TestCase):
 		self.wait_until(lambda: "Cannot send" in self.printed())
 		time.sleep(QUIET)
 		self.assertEqual(self.printed().count("Cannot send"), 1)
+		self.assertIn(outpost("a"), self.printed())
 		self.assertEqual(self.saved_offset(), offset)
 
 	def test_403_is_retried(self):
@@ -207,7 +210,19 @@ class MonitorTest(unittest.TestCase):
 		self.assert_sent(outpost("a"), 400)
 		self.assert_sent(outpost("b"))
 		self.assert_quiet()
-		self.assertIn("refused (400)", self.printed())
+		self.assertIn("refused (400), skipped: ok: " + outpost("a"), self.printed())
+
+	def test_prints_one_short_line_per_event(self):
+		self.app.answers = [b"", "outpost_nexus_01: attacked by \"Ébène\"\n".encode("utf-8"), b"no time"]
+		self.start_ready()
+		before = self.printed()
+		dated = "2026/12/22 04:17:21 INF 4028980864 EGS-140 outpost.cpp 1 f : Outpost outpost_nexus_01: "
+		for line in (dated + "ignored", dated + "Challenged by Ébène", "x setOutpostLevel 3"):
+			self.write(self.log, line + "\n")
+			self.assert_sent(line)
+		self.wait_saved_end()
+		self.assertEqual(self.printed()[len(before):],
+			"04:17:21 outpost_nexus_01: attacked by \"Ébène\"\nno time\n")
 
 	def test_stop_and_resume(self):
 		self.start_ready()
@@ -358,6 +373,29 @@ class MonitorTest(unittest.TestCase):
 		self.assert_sent(outpost("m"))
 		self.assert_quiet()
 		self.assertIn("not found", self.printed())
+
+	def test_reused_inode_of_a_nel_log(self):
+		# Every log of NeL starts with an empty line, then its date.
+		self.write(self.log, "\nLog Starting [2026/12/22 01:00:00]\n", "w")
+		self.reuse_inode("\nLog Starting [2026/12/22 02:00:00]\n" + outpost("n") + "\n" + "noise\n" * 100 + outpost("m") + "\n")
+		self.assert_sent(outpost("n"))
+		self.assert_sent(outpost("m"))
+		self.assert_quiet()
+		self.assertIn("not found", self.printed())
+
+	def test_state_of_the_first_version_is_resumed(self):
+		self.write(self.log, "\nLog Starting [2026/12/22 01:00:00]\n" + outpost("old") + "\n", "w")
+		st = os.stat(self.log)
+		self.write(self.state, json.dumps({"device": st.st_dev, "inode": st.st_ino, "offset": st.st_size,
+			"head": hashlib.sha256(b"\n").hexdigest()}))
+		self.write(self.log, outpost("a") + "\n")
+		self.start()
+		self.assert_sent(outpost("a"))
+		self.assert_quiet()
+		self.assertNotIn("not found", self.printed())
+		self.wait_saved_end()
+		with open(self.state) as f:
+			self.assertEqual(json.load(f)["head"], hashlib.sha256(b"Log Starting [2026/12/22 01:00:00]\n").hexdigest())
 
 
 class LogFollowerTest(unittest.TestCase):

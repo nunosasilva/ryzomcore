@@ -1,5 +1,17 @@
 # Changelog
 
+## 2026-12-22 — 🐛 LogFollower: a log is recognised by its first line that is not blank, pynel 0.4.1
+
+- Every log of NeL starts with an empty line (`IDisplayer::HeaderString`: `"\nLog Starting [date]\n"`), so `head()` had the same value for all of them
+  (seen in the state file of arma). When `monitor_outposts.py` was stopped during a Stop Shard, and the new log got the inode of the old one and grew
+  past the saved position, the beginning of the new log was skipped. `head()` now takes the first line that is not blank: `Log Starting [date]`.
+- `monitor_outposts.py`: a state file of the first version (hash of an empty line) is resumed at its position, the log is not read again.
+- `monitor_outposts.py` prints one short line per event of a fight, `<time in the log> <answer of app>`: before, each raw line and the HTML of
+  the answer made its log unreadable (seen by Ulu in the first real fight). An empty answer prints nothing; a line refused or that cannot be sent
+  is printed whole.
+- Version 0.4.1: a venv of RIBS installs pynel again only when its `Require` line asks for a newer version.
+- [MEASURED on the PC] `test_monitor_outposts.py`: 23 tests OK; the new test of a reused inode fails with the old follower. NOT deployed.
+
 ## 2026-12-22 — ✨ Nexus outposts: `monitor_outposts.py` survives an outage, LogFollower can resume
 
 - **`LogFollower`** (`nel/tools/pynel/pynel/log_follower.py`): optional `start`, `start_head` and `on_missing`, methods `position()` and `head()`.
@@ -10,7 +22,7 @@
   `/srv/shard/cache/monitor_outposts.json`; first start: end of the log. It waits for a missing log (Stop Shard deletes them) and for a missing
   token, and never exits for them.
 - Limit: a line not sent yet when Stop Shard deletes the logs is lost if the script is stopped too.
-- [MEASURED on the PC] `ryzom/server/tools/monitoring/tests/test_monitor_outposts.py`: 20 tests OK, against a local fake server. NOT deployed.
+- [MEASURED on the PC] `ryzom/server/tools/monitoring/tests/test_monitor_outposts.py`: 20 tests OK, against a local fake server. Deployed on arma on 2026-12-22 by Ulu.
 
 ## 2026-08-29 — ✨ Add .hlsinfo writer + CConfigFile port (ryzom-cfg)
 
