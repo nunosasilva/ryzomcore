@@ -237,6 +237,10 @@ CDriverVulkan::CDriverVulkan()
 	_IndexRingFrameDrops = 0;
 	_IndexRingFrameDropBytes = 0;
 	_IndexRingDropReported = false;
+	_QuadIndexBuffer = VK_NULL_HANDLE;
+	_QuadIndexBufferMemory = VK_NULL_HANDLE;
+	_QuadIndexBufferMapped = NULL;
+	_QuadIndexBufferAttempted = false;
 	_UniformRing = VK_NULL_HANDLE;
 	_UniformRingMemory = VK_NULL_HANDLE;
 	_UniformRingMapped = NULL;
@@ -246,6 +250,7 @@ CDriverVulkan::CDriverVulkan()
 	_UniformRingHalf = 0;
 	_CurrentVB = NULL;
 	_CurrentIB = NULL;
+	_CurrentIBInfo = NULL;
 	_IndexValues = NULL;
 	_IndexFormat = 32;
 	_BlendEnabled = false;
@@ -436,6 +441,13 @@ CDriverVulkan::CDriverVulkan()
 	_StatsIndexRingSizeMax = 0;
 	_StatsIndexRingDrops = 0;
 	_StatsIndexRingDropBytes = 0;
+	_StatsIndexPersistentDraws = 0;
+	_StatsIndexCacheHits = 0;
+	_StatsIndexRingDraws = 0;
+	_StatsIndexUploads = 0;
+	_StatsIndexUploadBytes = 0;
+	_StatsIndexSlotSwitches = 0;
+	_StatsIndexQuadBatches = 0;
 	_StatsVertexRingDrops = 0;
 	_StatsVertexRingDropBytes = 0;
 	_StatsVertexRingHighWater = 0;
@@ -527,7 +539,10 @@ CDriverVulkan::CDriverVulkan()
 
 CDriverVulkan::~CDriverVulkan()
 {
-	shutdownVulkan();
+	// Like GL3: release (idempotent) destroys driver-side infos such as
+	// CIBDrvInfosVulkan and their deferred buffers before the device goes away,
+	// even when the caller skipped an explicit release().
+	release();
 }
 
 bool CDriverVulkan::init(uintptr_t windowIcon, emptyProc exitFunc)
@@ -539,7 +554,7 @@ bool CDriverVulkan::init(uintptr_t windowIcon, emptyProc exitFunc)
 bool CDriverVulkan::release()
 {
 	// The client calls release() from its shutdown path and then deletes the
-	// driver; the destructor calls shutdownVulkan() again. Everything below is
+	// driver; the destructor calls release() again. Everything below is
 	// idempotent, but the first call is the one that owns the teardown.
 	if (!_ShuttingDown)
 	{
@@ -1850,6 +1865,10 @@ void CDriverVulkan::shutdownVulkan()
 		if (_UniformRingMemory) { vkFreeMemory(_Device, _UniformRingMemory, NULL); _UniformRingMemory = VK_NULL_HANDLE; }
 		if (_IndexRing) { vkDestroyBuffer(_Device, _IndexRing, NULL); _IndexRing = VK_NULL_HANDLE; }
 		if (_IndexRingMemory) { vkFreeMemory(_Device, _IndexRingMemory, NULL); _IndexRingMemory = VK_NULL_HANDLE; }
+		if (_QuadIndexBuffer) { vkDestroyBuffer(_Device, _QuadIndexBuffer, NULL); _QuadIndexBuffer = VK_NULL_HANDLE; }
+		if (_QuadIndexBufferMemory) { vkFreeMemory(_Device, _QuadIndexBufferMemory, NULL); _QuadIndexBufferMemory = VK_NULL_HANDLE; }
+		_QuadIndexBufferMapped = NULL;
+		_QuadIndexBufferAttempted = false;
 		if (_VertexRing) { vkDestroyBuffer(_Device, _VertexRing, NULL); _VertexRing = VK_NULL_HANDLE; }
 		if (_VertexRingMemory) { vkFreeMemory(_Device, _VertexRingMemory, NULL); _VertexRingMemory = VK_NULL_HANDLE; }
 		if (_StagingRing) { vkDestroyBuffer(_Device, _StagingRing, NULL); _StagingRing = VK_NULL_HANDLE; }
@@ -3032,6 +3051,15 @@ bool CDriverVulkan::swapBuffers()
 				_IndexRingSize / 1024, _StatsIndexRingSizeMax / 1024,
 				(unsigned long long)_StatsIndexRingDrops,
 				(unsigned long long)(_StatsIndexRingDropBytes / (1024ull * 1024ull)));
+			nlinfo("Vulkan stats: index cache: %llu persistent draws/frame (%llu cache hits), %llu ring fallback/frame; %llu uploads/frame, %.2f KiB/frame, %llu slot switches/window; %u active infos, quad buffer %s, %llu quad batches/frame",
+				(unsigned long long)(_StatsIndexPersistentDraws / _StatsWindowFrames),
+				(unsigned long long)(_StatsIndexCacheHits / _StatsWindowFrames),
+				(unsigned long long)(_StatsIndexRingDraws / _StatsWindowFrames),
+				(unsigned long long)(_StatsIndexUploads / _StatsWindowFrames),
+				(double)_StatsIndexUploadBytes / 1024.0 / (double)_StatsWindowFrames,
+				(unsigned long long)_StatsIndexSlotSwitches,
+				(uint)_IBDrvInfos.size(), _QuadIndexBuffer != VK_NULL_HANDLE ? "yes" : "no",
+				(unsigned long long)(_StatsIndexQuadBatches / _StatsWindowFrames));
 			_StatsTexInfoHits = 0;
 			_StatsTexInfoMisses = 0;
 			_StatsSamplerLookups = 0;
@@ -3051,6 +3079,13 @@ bool CDriverVulkan::swapBuffers()
 			_StatsUniformHighWater = 0;
 			_StatsVertexRingHighWater = 0;
 			_StatsIndexRingHighWater = 0;
+			_StatsIndexPersistentDraws = 0;
+			_StatsIndexCacheHits = 0;
+			_StatsIndexRingDraws = 0;
+			_StatsIndexUploads = 0;
+			_StatsIndexUploadBytes = 0;
+			_StatsIndexSlotSwitches = 0;
+			_StatsIndexQuadBatches = 0;
 			_StatsDraws = 0;
 			_StatsOcclusionIssued = 0;
 			_StatsOcclusionHarvested = 0;

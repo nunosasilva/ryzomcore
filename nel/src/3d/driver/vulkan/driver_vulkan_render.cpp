@@ -1727,11 +1727,231 @@ bool CDriverVulkan::flushPartialWrites(CVertexBuffer &vb, CVBDrvInfosVulkan &inf
 
 bool CDriverVulkan::activeIndexBuffer(CIndexBuffer &ib)
 {
+	// Index buffers that are not rewritten every draw have a driver side with
+	// persistent Vulkan index buffer(s), a host shadow and a lock()/unlock()
+	// path for the engine (see CIBDrvInfosVulkan). Stream usages, local memory
+	// buffers and a buffer currently locked by its user keep the existing ring
+	// path, which draws from _IndexValues.
+	const CIndexBuffer::TBufferUsage usage = ib.getBufferUsage();
+	if (usage != CIndexBuffer::SmallStream && usage != CIndexBuffer::FullStream
+	    && !ib.getKeepLocalMemory() && ib.capacity() != 0 && !ib.isLocked())
+	{
+		const bool touched = (ib.getTouchFlags() & (CIndexBuffer::TouchedReserve | CIndexBuffer::TouchedIndexFormat)) != 0;
+		CIBDrvInfosVulkan *info = static_cast<CIBDrvInfosVulkan *>(static_cast<IIBDrvInfos *>(ib.DrvInfos));
+		if (touched || !info)
+		{
+			// Another capacity or format: the driver side is made again.
+			if (ib.DrvInfos)
+				delete ib.DrvInfos;
+
+			// In the list of the driver, so that it is deleted when the driver is released.
+			ItIBDrvInfoPtrList it = _IBDrvInfos.insert(_IBDrvInfos.end(), (NL3D::IIBDrvInfos *)NULL);
+			info = new CIBDrvInfosVulkan(this, it, &ib);
+			*it = info;
+			ib.DrvInfos = info;
+
+			// The engine copies its indices to the driver side through a lock,
+			// and frees its own copy unless the usage is Immutable. RAM resident:
+			// the engine may then read the indices through a lock, and takes them
+			// back when the driver side goes.
+			ib.setLocation(CIndexBuffer::RAMResident);
+		}
+
+		info->activate(ib.getNumIndexes());
+		_CurrentIB = &ib;
+		_CurrentIBInfo = info;
+		_IndexValues = info->getIndices();
+		_IndexFormat = (ib.getFormat() == CIndexBuffer::Indices16) ? 16 : 32;
+		return true;
+	}
+
+	// Ring fallback: stream buffers, local memory buffers, buffers locked by
+	// their user, and buffers without capacity.
+	_CurrentIBInfo = NULL;
 	CIndexBufferReadWrite access;
 	ib.lock(access);
 	_CurrentIB = &ib;
 	_IndexValues = (const uint8 *)access.getPtr();
 	_IndexFormat = (access.getFormat() == CIndexBuffer::Indices16) ? 16 : 32;
+	return true;
+}
+
+// ---------------------------------------------------------------------------
+// Persistent index buffers
+// ---------------------------------------------------------------------------
+
+CIBDrvInfosVulkan::CIBDrvInfosVulkan(CDriverVulkan *drv, ItIBDrvInfoPtrList it, CIndexBuffer *ib)
+	: IIBDrvInfos(drv, it, ib)
+	, m_Driver(drv)
+	, m_CurrentSlot(0)
+	, m_UploadedBytes(0)
+	, m_ActiveBytes(0)
+	, m_Dirty(true)
+	, m_WriteLock(false)
+{
+	for (uint slot = 0; slot < SlotCount; ++slot)
+	{
+		m_Buffer[slot] = VK_NULL_HANDLE;
+		m_Memory[slot] = VK_NULL_HANDLE;
+		m_Mapped[slot] = NULL;
+		m_BufferSize[slot] = 0;
+		m_SlotFrame[slot] = ~0ull;
+	}
+	m_Shadow.resize((size_t)ib->capacity() * ib->getIndexNumBytes(), 0);
+}
+
+CIBDrvInfosVulkan::~CIBDrvInfosVulkan()
+{
+	// The engine takes its indices back, through a lock of this object.
+	CIndexBuffer *ib = IndexBufferPtr;
+	if (IndexBufferPtr)
+	{
+		IndexBufferPtr->setLocation(CIndexBuffer::NotResident);
+		IndexBufferPtr = NULL;
+	}
+
+	if (m_Driver)
+	{
+		// No driver cache may keep pointing to this object or its shadow.
+		// On CIndexBuffer destruction/restoreNonResidentMemory() the engine has
+		// already cleared IndexBufferPtr before deleting this info, so clear
+		// _CurrentIB whenever this info is the active index buffer info too.
+		const bool wasCurrent = (m_Driver->_CurrentIBInfo == this);
+		if (wasCurrent)
+		{
+			m_Driver->_CurrentIBInfo = NULL;
+			m_Driver->_CurrentIB = NULL;
+		}
+		if (ib && m_Driver->_CurrentIB == ib)
+			m_Driver->_CurrentIB = NULL;
+		if (m_Driver->_IndexValues && m_Driver->_IndexValues == getIndices())
+			m_Driver->_IndexValues = NULL;
+
+		for (uint slot = 0; slot < SlotCount; ++slot)
+		{
+			if (m_Buffer[slot] == VK_NULL_HANDLE)
+				continue;
+			if (m_Driver->_LastIndexBuffer == m_Buffer[slot])
+			{
+				m_Driver->_LastIndexBuffer = VK_NULL_HANDLE;
+				m_Driver->_LastIndexOffset = 0;
+				m_Driver->_LastIndexType = VK_INDEX_TYPE_UINT16;
+			}
+			// The buffers may still be referenced by a recorded or in-flight frame.
+			if (m_Driver->getDevice())
+				m_Driver->deferDestroyBuffer(m_Buffer[slot], m_Memory[slot]);
+			m_Buffer[slot] = VK_NULL_HANDLE;
+			m_Memory[slot] = VK_NULL_HANDLE;
+			m_Mapped[slot] = NULL;
+			m_BufferSize[slot] = 0;
+		}
+	}
+}
+
+void *CIBDrvInfosVulkan::lock(uint /* first */, uint /* last */, bool readOnly)
+{
+	// From a lock for writing on, no persistent buffer has the indices as they
+	// are: a draw issued while the lock is held goes through the index ring,
+	// copying from the shadow.
+	m_WriteLock = !readOnly;
+	if (m_WriteLock)
+		m_Dirty = true;
+	return m_Shadow.empty() ? NULL : &m_Shadow[0];
+}
+
+void CIBDrvInfosVulkan::unlock(uint /* first */, uint /* last */)
+{
+	if (m_WriteLock)
+	{
+		m_WriteLock = false;
+		m_Dirty = true;
+	}
+}
+
+void CIBDrvInfosVulkan::activate(uint numIndexes)
+{
+	const uint indexBytes = IndexBufferPtr ? IndexBufferPtr->getIndexNumBytes() : 0;
+	const uint64 needed64 = (uint64)numIndexes * (uint64)indexBytes;
+	m_ActiveBytes = needed64 > (uint64)m_Shadow.size() ? (uint32)m_Shadow.size() : (uint32)needed64;
+	// More indices are in use than the current slot was given.
+	if (m_ActiveBytes > m_UploadedBytes)
+		m_Dirty = true;
+}
+
+bool CIBDrvInfosVulkan::ensureSlotBuffer(CDriverVulkan &drv, uint slot, uint32 size)
+{
+	if (m_Buffer[slot] != VK_NULL_HANDLE && m_BufferSize[slot] >= size)
+		return true;
+	if (size == 0)
+		return false;
+
+	VkDeviceMemory memory = VK_NULL_HANDLE;
+	void *mapped = NULL;
+	VkBuffer buffer = drv.createStagingBuffer(size, &memory, &mapped, VK_BUFFER_USAGE_INDEX_BUFFER_BIT);
+	if (buffer == VK_NULL_HANDLE || memory == VK_NULL_HANDLE || mapped == NULL)
+	{
+		if (drv.getDevice())
+		{
+			if (buffer != VK_NULL_HANDLE)
+				vkDestroyBuffer(drv.getDevice(), buffer, NULL);
+			if (memory != VK_NULL_HANDLE)
+				vkFreeMemory(drv.getDevice(), memory, NULL);
+		}
+		static bool warned = false;
+		if (!warned)
+		{
+			warned = true;
+			nlwarning("Vulkan: persistent index buffer allocation failed (%u bytes); falling back to the index ring", size);
+		}
+		return false;
+	}
+
+	if (m_Buffer[slot] != VK_NULL_HANDLE)
+	{
+		// The old buffer may still be referenced by a recorded or in-flight frame.
+		drv.deferDestroyBuffer(m_Buffer[slot], m_Memory[slot]);
+	}
+	m_Buffer[slot] = buffer;
+	m_Memory[slot] = memory;
+	m_Mapped[slot] = mapped;
+	m_BufferSize[slot] = size;
+	m_SlotFrame[slot] = ~0ull; // the new buffer has not been drawn from yet
+	return true;
+}
+
+bool CIBDrvInfosVulkan::upload(CDriverVulkan &drv, uint32 endBytes, uint64 frame)
+{
+	if (m_WriteLock || endBytes == 0 || endBytes > m_Shadow.size())
+		return false;
+
+	// Prefer the slot whose content is being replaced (fewer allocations), but
+	// only if no recorded or in-flight frame can still read it.
+	const uint32 cur = m_CurrentSlot;
+	uint32 chosen;
+	if (slotSafe(cur, frame))
+		chosen = cur;
+	else if (slotSafe(cur ^ 1u, frame))
+		chosen = cur ^ 1u;
+	else
+		return false;
+
+	if (!ensureSlotBuffer(drv, chosen, endBytes))
+		return false;
+
+	memcpy(m_Mapped[chosen], &m_Shadow[0], endBytes);
+	if (chosen != m_CurrentSlot)
+	{
+		m_CurrentSlot = chosen;
+		if (drv._StatsEnabled)
+			++drv._StatsIndexSlotSwitches;
+	}
+	m_UploadedBytes = endBytes;
+	m_Dirty = false;
+	if (drv._StatsEnabled)
+	{
+		++drv._StatsIndexUploads;
+		drv._StatsIndexUploadBytes += endBytes;
+	}
 	return true;
 }
 
@@ -2686,6 +2906,17 @@ void CDriverVulkan::bindVertexBuffer(VkCommandBuffer cmd, VkBuffer buffer, VkDev
 		++_StatsVertexBindRepeats;
 }
 
+/// Like bindVertexBuffer(), for the index buffer bound by vkCmdBindIndexBuffer().
+void CDriverVulkan::bindIndexBuffer(VkCommandBuffer cmd, VkBuffer buffer, VkDeviceSize offset, VkIndexType type)
+{
+	if (buffer == _LastIndexBuffer && offset == _LastIndexOffset && type == _LastIndexType)
+		return;
+	vkCmdBindIndexBuffer(cmd, buffer, offset, type);
+	_LastIndexBuffer = buffer;
+	_LastIndexOffset = offset;
+	_LastIndexType = type;
+}
+
 /// CpuReadWrite draws read the write shadow through a ring slice: one slice per
 /// frame and buffer, refreshed whenever the shadow changed after the slice was
 /// filled. The source is the write shadow (cached host memory, the engine's
@@ -2783,7 +3014,6 @@ bool CDriverVulkan::drawArrays(CMaterial &mat, uint32 firstVertex, uint32 count,
 	CVBDrvInfosVulkan *info = static_cast<CVBDrvInfosVulkan *>((IVBDrvInfos *)_CurrentVB->DrvInfos);
 	if (!info || !beginVertexDraw(*info))
 		return false;
-
 	CPipelineKey key;
 	key.VertexFormat = makeVertexLayoutHash(*_CurrentVB);
 	key.VertexFlags = _CurrentVB->getVertexFormat();
@@ -2843,18 +3073,65 @@ bool CDriverVulkan::drawIndexed(CMaterial &mat, uint32 firstIndex, uint32 count,
 	if (!_FrameOpen && !beginFrame())
 		return false;
 
-	const uint64 statsStart = _StatsEnabled ? nowNs() : 0;
-
 	CVBDrvInfosVulkan *info = static_cast<CVBDrvInfosVulkan *>((IVBDrvInfos *)_CurrentVB->DrvInfos);
 	if (!info || !beginVertexDraw(*info))
 		return false;
 
-	uint32 bytes = count * indexStride;
+	const uint32 bytes = count * indexStride;
 	if (bytes == 0)
 		return false;
-	VkBuffer indexBuffer = getIndexUploadBuffer(_IndexValues + (uint64)firstIndex * indexStride, bytes, indexStride);
-	if (indexBuffer == VK_NULL_HANDLE)
-		return false;
+
+	const uint64 now = getSwapBufferCounter();
+	VkBuffer indexBuffer = VK_NULL_HANDLE;
+	VkDeviceSize indexOffset = 0;
+	const VkIndexType indexType = (indexStride == 2) ? VK_INDEX_TYPE_UINT16 : VK_INDEX_TYPE_UINT32;
+	CIBDrvInfosVulkan *ibInfo = _CurrentIBInfo;
+	bool persistentIndex = false;
+	uint64 ringCopyNs = 0;
+
+	if (ibInfo && !ibInfo->isWriteLocked() && ibInfo->getIndexNumBytes() == indexStride)
+	{
+		const uint64 end64 = ((uint64)firstIndex + (uint64)count) * (uint64)indexStride;
+		if (end64 <= (uint64)ibInfo->shadowSize())
+		{
+			const uint32 end = (uint32)end64;
+			if (ibInfo->inBuffer(end))
+			{
+				// The persistent slot already has the shadow prefix this draw
+				// needs: bind it at offset 0 and pass firstIndex to vkCmdDrawIndexed.
+				indexBuffer = ibInfo->currentBuffer();
+				indexOffset = 0;
+				persistentIndex = true;
+				if (_StatsEnabled)
+					++_StatsIndexCacheHits;
+			}
+			else
+			{
+				// Dirty shadow or a draw range past the uploaded prefix: upload
+				// to a slot no frame can still read, or fall back to the ring.
+				uint32 uploadEnd = std::max(end, ibInfo->activeBytes());
+				if (uploadEnd > ibInfo->shadowSize())
+					uploadEnd = ibInfo->shadowSize();
+				if (uploadEnd >= end && ibInfo->upload(*this, uploadEnd, now))
+				{
+					indexBuffer = ibInfo->currentBuffer();
+					indexOffset = 0;
+					persistentIndex = true;
+				}
+			}
+		}
+	}
+
+	if (!persistentIndex)
+	{
+		const uint64 copyStart = _StatsEnabled ? nowNs() : 0;
+		indexBuffer = getIndexUploadBuffer(_IndexValues + (uint64)firstIndex * indexStride, bytes, indexStride);
+		if (indexBuffer == VK_NULL_HANDLE)
+			return false;
+		indexOffset = _IndexRingDrawOffset;
+		if (_StatsEnabled)
+			ringCopyNs = nowNs() - copyStart;
+	}
 
 	const uint64 statsIndexed = _StatsEnabled ? nowNs() : 0;
 
@@ -2915,9 +3192,19 @@ bool CDriverVulkan::drawIndexed(CMaterial &mat, uint32 firstIndex, uint32 count,
 
 	VkDeviceSize offset = info->currentOffset();
 	bindVertexBuffer(cmd, info->currentBuffer(), offset);
-	vkCmdBindIndexBuffer(cmd, indexBuffer, _IndexRingDrawOffset,
-		indexStride == 2 ? VK_INDEX_TYPE_UINT16 : VK_INDEX_TYPE_UINT32);
-	vkCmdDrawIndexed(cmd, count, 1, 0, 0, 0);
+	bindIndexBuffer(cmd, indexBuffer, indexOffset, indexType);
+	if (persistentIndex)
+	{
+		// The slot holds the indices from index 0: firstIndex is the Vulkan
+		// firstIndex parameter instead of a byte offset into the ring.
+		vkCmdDrawIndexed(cmd, count, 1, firstIndex, 0, 0);
+		if (ibInfo)
+			ibInfo->markDrawn(now);
+	}
+	else
+	{
+		vkCmdDrawIndexed(cmd, count, 1, 0, 0, 0);
+	}
 	info->_Drawn = true;
 	info->_DrawFrame = getSwapBufferCounter();
 	info->markDrawn(info->_DrawFrame);
@@ -2926,7 +3213,11 @@ bool CDriverVulkan::drawIndexed(CMaterial &mat, uint32 firstIndex, uint32 count,
 	{
 		const uint64 statsEnd = nowNs();
 		++_StatsDraws;
-		_StatsIndexNs += statsIndexed - statsStart;
+		if (persistentIndex)
+			++_StatsIndexPersistentDraws;
+		else
+			++_StatsIndexRingDraws;
+		_StatsIndexNs += ringCopyNs;
 		_StatsDescriptorNs += statsEnd - statsIndexed;
 		_StatsKeyNs += statsKeyEnd - statsIndexed;
 		_StatsPipelineNs += statsPipelineEnd - statsKeyEnd;
@@ -3079,6 +3370,36 @@ bool CDriverVulkan::renderRawQuads(CMaterial &mat, uint32 startVertex, uint32 nu
 	CVBDrvInfosVulkan *info = static_cast<CVBDrvInfosVulkan *>((IVBDrvInfos *)_CurrentVB->DrvInfos);
 	if (!info || !beginVertexDraw(*info))
 		return false;
+	// One persistent index buffer for the whole static quad table. Created
+	// lazily on the first quad draw and filled once; if allocation fails the
+	// per-batch ring copy below remains the fallback.
+	if (_QuadIndexBuffer == VK_NULL_HANDLE && !_QuadIndexBufferAttempted)
+	{
+		_QuadIndexBufferAttempted = true;
+		VkDeviceMemory memory = VK_NULL_HANDLE;
+		void *mapped = NULL;
+		VkBuffer buffer = createStagingBuffer((VkDeviceSize)sizeof(s_QuadIndices), &memory, &mapped,
+			VK_BUFFER_USAGE_INDEX_BUFFER_BIT);
+		if (buffer != VK_NULL_HANDLE && memory != VK_NULL_HANDLE && mapped != NULL)
+		{
+			memcpy(mapped, s_QuadIndices, sizeof(s_QuadIndices));
+			_QuadIndexBuffer = buffer;
+			_QuadIndexBufferMemory = memory;
+			_QuadIndexBufferMapped = mapped;
+			nlinfo("Vulkan: persistent quad index buffer created (%u bytes)", (uint)sizeof(s_QuadIndices));
+		}
+		else
+		{
+			if (_Device)
+			{
+				if (buffer != VK_NULL_HANDLE)
+					vkDestroyBuffer(_Device, buffer, NULL);
+				if (memory != VK_NULL_HANDLE)
+					vkFreeMemory(_Device, memory, NULL);
+			}
+			nlwarning("Vulkan: persistent quad index buffer allocation failed; using the index ring");
+		}
+	}
 
 	sint passes = beginMaterialMultiPass();
 	bool ok = true;
@@ -3090,13 +3411,21 @@ bool CDriverVulkan::renderRawQuads(CMaterial &mat, uint32 startVertex, uint32 nu
 		while (remaining > 0)
 		{
 			uint32 batch = std::min(remaining, QUAD_BATCH_SIZE);
-			uint32 bytes = batch * 6 * sizeof(uint16);
-			VkBuffer indexBuffer = getIndexUploadBuffer(s_QuadIndices, bytes, sizeof(uint16));
+			VkBuffer indexBuffer = _QuadIndexBuffer;
+			VkDeviceSize indexOffset = 0;
 			if (indexBuffer == VK_NULL_HANDLE)
 			{
-				ok = false;
-				break;
+				const uint32 bytes = batch * 6 * sizeof(uint16);
+				indexBuffer = getIndexUploadBuffer(s_QuadIndices, bytes, sizeof(uint16));
+				if (indexBuffer == VK_NULL_HANDLE)
+				{
+					ok = false;
+					break;
+				}
+				indexOffset = _IndexRingDrawOffset;
 			}
+			if (_StatsEnabled)
+				++_StatsIndexQuadBatches;
 
 			CPipelineKey key;
 			key.VertexFormat = makeVertexLayoutHash(*_CurrentVB);
@@ -3143,7 +3472,7 @@ bool CDriverVulkan::renderRawQuads(CMaterial &mat, uint32 startVertex, uint32 nu
 			}
 			VkDeviceSize offset = info->currentOffset();
 			bindVertexBuffer(cmd, info->currentBuffer(), offset);
-			vkCmdBindIndexBuffer(cmd, indexBuffer, _IndexRingDrawOffset, VK_INDEX_TYPE_UINT16);
+			bindIndexBuffer(cmd, indexBuffer, indexOffset, VK_INDEX_TYPE_UINT16);
 			info->_Drawn = true;
 			info->_DrawFrame = getSwapBufferCounter();
 			info->markDrawn(info->_DrawFrame);

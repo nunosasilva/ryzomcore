@@ -357,6 +357,75 @@ public:
 	uint32		_Size;
 };
 
+/// Driver-side data of an index buffer that has a host shadow and persistent
+/// Vulkan index buffer(s): every index buffer usable by the engine's normal
+/// path (not SmallStream/FullStream, not keepLocalMemory, not locked when
+/// activated). Mirrors CIBDrvInfosGL3: once resident, the engine reads and
+/// writes the indices through lock()/unlock() on m_Shadow, while draws bind a
+/// persistent VkBuffer holding the uploaded prefix of that shadow.
+///
+/// Two slots are kept per index buffer. A buffer rewritten every frame is
+/// uploaded to the other slot while the frame that drew the previous one is
+/// still in flight; a slot is only overwritten when the last frame that drew
+/// it is complete (lastDrawFrame + 2 <= current frame, the driver's two
+/// frames in flight). If both slots are busy, the draw falls back to the
+/// per-frame index ring instead of overwriting memory a submission still
+/// reads.
+class CIBDrvInfosVulkan : public IIBDrvInfos
+{
+public:
+	static const uint SlotCount = 2;
+
+	CIBDrvInfosVulkan(CDriverVulkan *drv, ItIBDrvInfoPtrList it, CIndexBuffer *ib);
+	virtual ~CIBDrvInfosVulkan() NL_OVERRIDE;
+	/// Returns the shadow base, whatever range is asked for (like GL3).
+	virtual void *lock(uint first, uint last, bool readOnly) NL_OVERRIDE;
+	virtual void unlock(uint first, uint last) NL_OVERRIDE;
+
+	/// Called when the index buffer is made active, with its used index count.
+	void activate(uint numIndexes);
+	bool isWriteLocked() const { return m_WriteLock; }
+	/// True when the current slot holds the first end bytes of the shadow.
+	bool inBuffer(uint32 end) const
+	{
+		return !m_Dirty && end <= m_UploadedBytes && m_Buffer[m_CurrentSlot] != VK_NULL_HANDLE;
+	}
+	/// The shadow indices, also the source of the ring fallback path.
+	const uint8 *getIndices() const { return m_Shadow.empty() ? NULL : &m_Shadow[0]; }
+	uint32 shadowSize() const { return (uint32)m_Shadow.size(); }
+	uint32 activeBytes() const { return m_ActiveBytes; }
+	VkBuffer currentBuffer() const { return m_Buffer[m_CurrentSlot]; }
+	/// Upload the first endBytes of the shadow into a slot no recorded or
+	/// in-flight frame can still read. Returns false if both slots are busy or
+	/// the allocation failed; the caller then falls back to the index ring.
+	bool upload(CDriverVulkan &drv, uint32 endBytes, uint64 frame);
+	/// Record that the current slot is read by a draw of `frame`.
+	void markDrawn(uint64 frame) { m_SlotFrame[m_CurrentSlot] = frame; }
+
+private:
+	bool slotSafe(uint slot, uint64 frame) const
+	{
+		return m_SlotFrame[slot] == ~0ull || m_SlotFrame[slot] + 2 <= frame;
+	}
+	bool ensureSlotBuffer(CDriverVulkan &drv, uint slot, uint32 size);
+
+	CDriverVulkan *m_Driver;
+	std::vector<uint8> m_Shadow; // capacity * index size
+	VkBuffer m_Buffer[SlotCount];
+	VkDeviceMemory m_Memory[SlotCount];
+	void *m_Mapped[SlotCount];
+	uint32 m_BufferSize[SlotCount];
+	/// Last frame that drew from each slot, ~0ull if never drawn.
+	uint64 m_SlotFrame[SlotCount];
+	/// Slot holding the latest uploaded shadow prefix.
+	uint32 m_CurrentSlot;
+	uint32 m_UploadedBytes;
+	/// Used size (numIndexes * indexBytes) requested by activate().
+	uint32 m_ActiveBytes;
+	bool m_Dirty;
+	bool m_WriteLock;
+};
+
 /// Sampler state of an ITexture, as the driver has to translate it for
 /// Vulkan. Samplers are immutable objects, so every distinct state gets one
 /// VkSampler, shared by all the textures that ask for it. The fields hold the
@@ -691,6 +760,7 @@ inline uint64 insertVertexShaderKey(uint32 programId, uint fogOrPpl, uint hwClip
 class CDriverVulkan : public IDriver
 {
 	friend class COcclusionQueryVulkan;
+	friend class CIBDrvInfosVulkan;
 public:
 	CDriverVulkan();
 	virtual ~CDriverVulkan();
@@ -1306,6 +1376,9 @@ private:
 	/// Bind stage 0's vertex buffer, skipping the call when the command buffer
 	/// already has it bound (the stats count how many binds that saves).
 	void					bindVertexBuffer(VkCommandBuffer cmd, VkBuffer buffer, VkDeviceSize offset);
+	/// Bind an index buffer, skipping the call when the command buffer already
+	/// has the same buffer, offset and index type bound.
+	void					bindIndexBuffer(VkCommandBuffer cmd, VkBuffer buffer, VkDeviceSize offset, VkIndexType type);
 	/// Forget the cached dynamic state: at every pass boundary and frame start,
 	/// because Vulkan leaves a command buffer's state undefined there.
 	void					forgetDrawState()
@@ -1314,12 +1387,18 @@ private:
 		_BlendConstantsSet = false;
 		_LastVertexBuffer = VK_NULL_HANDLE;
 		_LastVertexOffset = 0;
+		_LastIndexBuffer = VK_NULL_HANDLE;
+		_LastIndexOffset = 0;
+		_LastIndexType = VK_INDEX_TYPE_UINT16;
 	}
 	VkPipeline				_LastPipeline;
 	float					_BlendConstants[4];
 	bool					_BlendConstantsSet;
 	VkBuffer				_LastVertexBuffer;
 	VkDeviceSize			_LastVertexOffset;
+	VkBuffer				_LastIndexBuffer;
+	VkDeviceSize			_LastIndexOffset;
+	VkIndexType				_LastIndexType;
 	void					updateMaterialState(CMaterial &mat);
 	bool					setupVertexBuffer(CVertexBuffer &vb);
 	bool					drawIndexed(CMaterial &mat, uint32 firstIndex, uint32 count, VkPrimitiveTopology topo, uint32 indexStride);
@@ -1503,6 +1582,17 @@ private:
 	uint32					_StatsIndexRingSizeMax;
 	uint64					_StatsIndexRingDrops;
 	uint64					_StatsIndexRingDropBytes;
+	/// NLVK_STATS: persistent-index-buffer cache activity in the current
+	/// window: draws bound from a persistent slot, draws that did not need an
+	/// upload (cache hits), draws that fell back to the index ring, shadow
+	/// uploads and bytes copied, slot rotations, and quad batches.
+	uint64					_StatsIndexPersistentDraws;
+	uint64					_StatsIndexCacheHits;
+	uint64					_StatsIndexRingDraws;
+	uint64					_StatsIndexUploads;
+	uint64					_StatsIndexUploadBytes;
+	uint64					_StatsIndexSlotSwitches;
+	uint64					_StatsIndexQuadBatches;
 	uint64					_StatsLastTargetBinds;
 	/// Compile a glsl3vi snippet into the mega VP variants it can select.
 	bool					compileInsertVertexProgram(CVertexProgram *program, IProgram::CSource *insertSrc);
@@ -2037,6 +2127,15 @@ private:
 	uint64					_IndexRingFrameDropBytes;
 	bool					_IndexRingDropReported;
 
+	/// Static quad index pattern for renderRawQuads(): one host-visible
+	/// VK_BUFFER_USAGE_INDEX_BUFFER_BIT buffer of 2048*6*2 bytes, created
+	/// lazily and filled once. NULL until created or if allocation failed (the
+	/// ring fallback then carries the quad indices).
+	VkBuffer				_QuadIndexBuffer;
+	VkDeviceMemory			_QuadIndexBufferMemory;
+	void					*_QuadIndexBufferMapped;
+	bool					_QuadIndexBufferAttempted;
+
 	// --- Cached draw state ---
 	/// Last viewport sent to the current command buffer, so material changes
 	/// with the same zBias do not re-emit vkCmdSetViewport.
@@ -2062,6 +2161,9 @@ private:
 	CMatrix					_ModelViewMatrix;
 	CVertexBuffer			*_CurrentVB;
 	CIndexBuffer			*_CurrentIB;
+	/// Driver side of _CurrentIB when it uses the persistent index buffer
+	/// path, NULL when the draw must copy indices into the index ring.
+	CIBDrvInfosVulkan		*_CurrentIBInfo;
 	const uint8				*_IndexValues;
 	uint32					_IndexFormat;
 	bool					_BlendEnabled;

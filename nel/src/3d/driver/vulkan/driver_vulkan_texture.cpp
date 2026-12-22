@@ -234,6 +234,10 @@ uint CDriverVulkan::getAnisotropicFilterMaximum() const
 VkBuffer CDriverVulkan::createStagingBuffer(VkDeviceSize size, VkDeviceMemory *memory, void **mapped,
 	VkBufferUsageFlags usage)
 {
+	if (memory)
+		*memory = VK_NULL_HANDLE;
+	if (mapped)
+		*mapped = NULL;
 	VkBufferCreateInfo bci;
 	memset(&bci, 0, sizeof(bci));
 	bci.sType = VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO;
@@ -279,9 +283,21 @@ VkBuffer CDriverVulkan::createStagingBuffer(VkDeviceSize size, VkDeviceMemory *m
 		vkDestroyBuffer(_Device, buffer, NULL);
 		return VK_NULL_HANDLE;
 	}
-	vkBindBufferMemory(_Device, buffer, *memory, 0);
-	if (mapped)
-		vkMapMemory(_Device, *memory, 0, VK_WHOLE_SIZE, 0, mapped);
+	if (vkBindBufferMemory(_Device, buffer, *memory, 0) != VK_SUCCESS)
+	{
+		vkDestroyBuffer(_Device, buffer, NULL);
+		vkFreeMemory(_Device, *memory, NULL);
+		*memory = VK_NULL_HANDLE;
+		return VK_NULL_HANDLE;
+	}
+	if (mapped && vkMapMemory(_Device, *memory, 0, VK_WHOLE_SIZE, 0, mapped) != VK_SUCCESS)
+	{
+		vkDestroyBuffer(_Device, buffer, NULL);
+		vkFreeMemory(_Device, *memory, NULL);
+		*memory = VK_NULL_HANDLE;
+		*mapped = NULL;
+		return VK_NULL_HANDLE;
+	}
 	return buffer;
 }
 
