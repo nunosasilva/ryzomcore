@@ -21,6 +21,7 @@
 #include "tds.h"
 #include "singleton.h"
 #include "callback.h"
+#include "mutex.h"
 
 namespace NLMISC {
 
@@ -191,6 +192,8 @@ private:
 	CThreadFileArray			_ThreadFileArray;
 
 	std::map<std::string, BNP> _BNPs;
+	// Files are opened on the decoder threads of the sound while the main thread adds and removes big files
+	mutable CMutex _BNPsMutex;
 
 	// common for getFile and getFileInfo
 	bool getFileInternal (const std::string &sFileName, BNP *&zeBnp, BNPFile *&zeBnpFile);

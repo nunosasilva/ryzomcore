@@ -2761,19 +2761,6 @@ void CEntityManager::removeAllAttachedFX()
 }
 
 // ***************************************************************************
-void	CEntityManager::resetAllSoundAnimId()
-{
-	for(uint i=0;i<_Entities.size();i++)
-	{
-		CEntityCL	*ent= _Entities[i];
-		if(ent)
-		{
-			ent->resetAllSoundAnimId();
-		}
-	}
-}
-
-// ***************************************************************************
 #define nldebugraw NLMISC::createDebug(), NLMISC::DebugLog->displayRawNL
 
 // ***************************************************************************

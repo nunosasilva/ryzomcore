@@ -50,10 +50,6 @@ public:
 	CSampleBankManager(CAudioMixerUser *audioMixer);
 	virtual ~CSampleBankManager();
 
-	/** Initialise the sample bank with the mixer config file.
-	 */
-	void					init(NLGEORGES::UFormElm *mixerConfig);
-
 	/// Delete all the loaded banks.
 	void					releaseAll();
 	
@@ -66,12 +62,29 @@ public:
 
 	/// Reload all the sample bank.
 	void					reload(bool async);
+	/// End the loads in slices with the samples loaded so far
+	void					endLoads();
 
 	/// Return the total loaded samples size.
 	inline uint				getTotalByteSize() const { return m_LoadedSize; }
 
 	/// Fill a vector with current loaded sample banks.
 	void					getLoadedSampleBankInfo(std::vector<std::pair<std::string, uint> > &result);
+
+	/// Look up the file of every sample bank, so that a bank loads without the search paths.
+	void					findSampleBanks();
+	/// The file of a sample bank, empty when there is none.
+	std::string				getSampleBankPath(const NLMISC::TStringId &name) const;
+	/// The file the caller looked up for a bank, empty when it found none; false when the bank had that file already
+	bool					setSampleBankPath(const std::string &name, const std::string &path);
+	/// Read which samples every sample bank file holds, from the headers only.
+	void					indexSampleBanks();
+	/// Start the time that the loading sample banks share in this mixer update.
+	void					startLoadSlice();
+	/// True when a sample bank file holds the sample.
+	bool					isSampleInBank(const NLMISC::TStringId &sample) const;
+	/// Where a sample that is not loaded can come from.
+	CAudioMixerUser::TSampleState	getSampleState(const NLMISC::TStringId &sample);
 
 private:
 	typedef CHashMap<NLMISC::TStringId, CSampleBank*, NLMISC::CStringIdHashMapTraits> TSampleBankContainer;
@@ -83,17 +96,19 @@ private:
 
 	// The total size of loaded samples.
 	uint					m_LoadedSize;
-	
-	struct TFilteredBank
-	{
-		uint32				Filter;
-		NLMISC::TStringId	BankName;
-	};
-	
-	/// List of virtual sample bank.
-	typedef CHashMap<NLMISC::TStringId, std::vector<TFilteredBank>, NLMISC::CStringIdHashMapTraits>	TVirtualBankCont;
-	TVirtualBankCont		m_VirtualBanks;
-	
+
+	/// End of the time the loading sample banks share in this mixer update
+	NLMISC::TTime			m_LoadSliceEnd;
+
+	/// The names of the sample banks that hold each sample, read-only once indexed
+	typedef CHashMap<NLMISC::TStringId, std::vector<NLMISC::TStringId>, NLMISC::CStringIdHashMapTraits> TSampleIndex;
+	TSampleIndex			m_SampleIndex;
+
+	/// The file of each sample bank, looked up while the caller waits: it can change the search paths at any other
+	/// time, so a bank that loads later on the sound thread may not look itself up
+	typedef CHashMap<NLMISC::TStringId, std::string, NLMISC::CStringIdHashMapTraits> TSampleBankPaths;
+	TSampleBankPaths		m_SampleBankPaths;
+
 private:
 	CSampleBankManager(const CSampleBankManager &);
 	CSampleBankManager &operator=(const CSampleBankManager &);

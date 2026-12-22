@@ -117,7 +117,7 @@ CSoundPlugin::CSoundPlugin(IEdit *globalInterface)
 	loadDlg.UpdateData(FALSE);
 	loadDlg.RedrawWindow();
 	// init the mixer
-	_Mixer = UAudioMixer::createAudioMixer();
+	_Mixer = UAudioMixer::createAudioMixer(false);
 	// the the sample path
 	_Mixer->setSamplePath(cf.getVar("SamplePath").asString());
 	_Mixer->setPackedSheetOption(cf.getVar("PackedSheetPath").asString(), true);

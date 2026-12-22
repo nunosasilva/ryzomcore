@@ -1608,4 +1608,24 @@ MACRO(SETUP_EXTERNAL)
       MESSAGE(FATAL_ERROR "DirectX SDK or DirectX files from Windows SDK not found.")
     ENDIF()
   ENDIF()
+
+  # The XAudio2 driver needs the XAudio2 2.9 headers of a Windows 10 SDK, before config.h and the static driver
+  # link read WITH_DRIVER_XAUDIO2; the Windows 8 SDK has XAudio2 2.8, without DisableLateField
+  IF(WIN32 AND WITH_DRIVER_XAUDIO2)
+    INCLUDE(CheckCXXSourceCompiles)
+    SET(CMAKE_REQUIRED_DEFINITIONS -D_WIN32_WINNT=0x0A00)
+    # MSVC builds with /X: the SDK folders FindMSVC and FindWindowsSDK added are the only include path
+    GET_DIRECTORY_PROPERTY(CMAKE_REQUIRED_INCLUDES INCLUDE_DIRECTORIES)
+    CHECK_CXX_SOURCE_COMPILES("#include <windows.h>
+#include <xaudio2fx.h>
+int main() { XAUDIO2FX_REVERB_PARAMETERS p; p.DisableLateField = FALSE; return 0; }" NL_HAS_XAUDIO2_9)
+    UNSET(CMAKE_REQUIRED_DEFINITIONS)
+    UNSET(CMAKE_REQUIRED_INCLUDES)
+    IF(NOT NL_HAS_XAUDIO2_9)
+      MESSAGE(WARNING "The XAudio2 driver needs the XAudio2 2.9 headers of a Windows 10 SDK: WITH_DRIVER_XAUDIO2 is turned off, turn it on again after installing one")
+      SET(WITH_DRIVER_XAUDIO2 OFF CACHE BOOL "Build XAudio2 Driver (Sound)" FORCE)
+      # the check caches its result: turned on again, the driver is checked again
+      UNSET(NL_HAS_XAUDIO2_9 CACHE)
+    ENDIF()
+  ENDIF()
 ENDMACRO()

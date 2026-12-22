@@ -30,10 +30,11 @@
 #include "nel/3d/cluster.h"
 #include "nel/3d/portal.h"
 #include "nel/sound/driver/listener.h"
-#include "nel/sound/audio_mixer_user.h"
+#include "nel/sound/audio_mixer_front.h"
 #include "nel/sound/driver/sound_driver.h"
 #include "nel/sound/driver/effect.h"
 #include "nel/sound/clustered_sound.h"
+#include "nel/sound/source_common.h"
 
 using namespace std;
 using namespace NLMISC;
@@ -142,9 +143,23 @@ CClusteredSound::CClusteredSound()
 	_LastEnv(CStringMapper::emptyId()),
 	_LastEnvSize(-1.0f), // size goes from 0.0f to 100.0f
 	m_EnableOcclusionObstruction(false),
-	m_EnableReverb(false)
+	m_EnableReverb(false),
+	m_Mixer(nullptr)
 {
-	
+
+}
+
+CClusteredSound::~CClusteredSound()
+{
+	releaseSources();
+}
+
+void CClusteredSound::releaseSources()
+{
+	TClusterSoundCont::iterator first(_Sources.begin()), last(_Sources.end());
+	for (; first != last; ++first)
+		delete first->second.Source;
+	_Sources.clear();
 }
 
 void CClusteredSound::buildSheets(const std::string &packedSheetPath)
@@ -153,8 +168,16 @@ void CClusteredSound::buildSheets(const std::string &packedSheetPath)
 	::loadForm("sound_group", packedSheetPath + "sound_groups.packed_sheets", container, true, false);
 }
 
-void CClusteredSound::init(NL3D::CScene *scene, float portalInterpolate, float maxEarDist, float minGain, bool enableOcclusionObstruction, bool enableReverb)
+void CClusteredSound::init(CAudioMixerFront *mixer, NL3D::CScene *scene, float portalInterpolate, float maxEarDist, float minGain, bool enableOcclusionObstruction, bool enableReverb, const std::string &packedSheetPath, bool packedSheetUpdate)
 {
+	// the group sources belong to the previous scene, and the next one starts with no environment sent
+	releaseSources();
+	_AudibleClusters.clear();
+	_AudioPath.clear();
+	_LastEnv = CStringMapper::emptyId();
+	_LastEnvSize = -1.0f;
+	m_Mixer = mixer;
+
 	// set up filter material presets
 	m_FilterMaterials.clear();
 	// clang-format off
@@ -175,19 +198,19 @@ void CClusteredSound::init(NL3D::CScene *scene, float portalInterpolate, float m
 	m_EnableOcclusionObstruction = enableOcclusionObstruction;
 	m_EnableReverb = enableReverb;
 
-	// load the sound_group sheets
-	std::map<std::string, CSoundGroupSerializer> container;
-	::loadForm("sound_group", CAudioMixerUser::instance()->getPackedSheetPath()+"sound_groups.packed_sheets", container, CAudioMixerUser::instance()->getPackedSheetUpdate(), false);
-
-	// copy the container data into internal structure
-	std::map<std::string, CSoundGroupSerializer>::iterator first(container.begin()), last(container.end());
-	for (; first != last; ++first)
+	// load the sound_group sheets once a scene needs them; a detach keeps them for the next scene
+	if (scene != nullptr && _SoundGroupToSound.empty())
 	{
-		_SoundGroupToSound.insert(first->second._SoundGroupAssoc.begin(), first->second._SoundGroupAssoc.end());
-	}
+		std::map<std::string, CSoundGroupSerializer> container;
+		::loadForm("sound_group", packedSheetPath+"sound_groups.packed_sheets", container, packedSheetUpdate, false);
 
-	// and clear the temporary Container
-	container.clear();
+		// copy the container data into internal structure
+		std::map<std::string, CSoundGroupSerializer>::iterator first(container.begin()), last(container.end());
+		for (; first != last; ++first)
+		{
+			_SoundGroupToSound.insert(first->second._SoundGroupAssoc.begin(), first->second._SoundGroupAssoc.end());
+		}
+	}
 
 
 	_Scene = scene;
@@ -200,9 +223,31 @@ void CClusteredSound::init(NL3D::CScene *scene, float portalInterpolate, float m
 	}
 	else
 		_RootCluster = nullptr;
+
+	// the mixer drops the status of the previous scene before an update of this one reaches it
+	CClusterUpdate update;
+	update.StatusChanged = true;
+	update.RootCluster = _RootCluster;
+	update.ListenerPos = m_Mixer->getListener()->getPos();
+	m_Mixer->sendClusterUpdate(update);
+	m_SentClusters.clear();
+	m_FailedSoundGroups.clear();
 }
 
-void CClusteredSound::update(const CVector &listenerPos, const CVector &/* view */, const CVector &/* up */)
+namespace
+{
+
+/// Gain of a group source from the status of its cluster, faded out towards the hearing distance
+float groupGain(const CClusteredSound::CClusterSoundStatus &css)
+{
+	if (css.DistFactor < 1.0f)
+		return css.Gain * (1.0f - (css.DistFactor*css.DistFactor*css.DistFactor*css.DistFactor));
+	return css.Gain;
+}
+
+} // anonymous namespace
+
+void CClusteredSound::update(const CVector &listenerPos)
 {
 	H_AUTO(NLSOUND_ClusteredSoundUpdate)
 	if (_Scene == nullptr)
@@ -224,7 +269,8 @@ void CClusteredSound::update(const CVector &listenerPos, const CVector &/* view 
 	clipTrav.fullSearch (vCluster, listenerPos);
 
 
-	// reset the audible cluster map
+	// reset the audible cluster map; the last one is what the mixer got, as any change is sent
+	m_SentClusters.swap(_AudibleClusters);
 	_AudibleClusters.clear();
 
 	// create the initial travesal context
@@ -233,112 +279,17 @@ void CClusteredSound::update(const CVector &listenerPos, const CVector &/* view 
 	// and start the cluster traversal to find out what cluster is audible and how we ear it
 	soundTraverse(vCluster, stc);
 
-	//-----------------------------------------------------
-	// update the clustered sound (create and stop sound)
-	//-----------------------------------------------------
-
-//	std::hash_map<uint, CClusterSound>		newSources;
-	TClusterSoundCont		newSources;
-
+	CClusterUpdate update;
+	update.RootCluster = _RootCluster;
+	update.ListenerPos = listenerPos;
+	if (_AudibleClusters != m_SentClusters)
 	{
-		// fake the distance for all playing source
-//		std::map<std::string, CClusterSound>::iterator first(_Sources.begin()), last(_Sources.end());
-		TClusterSoundCont::iterator first(_Sources.begin()), last(_Sources.end());
-		for (; first != last; ++first)
-		{
-			first->second.Distance = FLT_MAX;
-		}
-	}
-
-
-	TClusterStatusMap::const_iterator first(_AudibleClusters.begin()), last(_AudibleClusters.end());
-	for (; first != last; ++first )
-	{
-		static NLMISC::TStringId NO_SOUND_GROUP = CStringMapper::emptyId();
-		const CClusterSoundStatus &css = first->second;
-		CCluster *cluster = first->first;
-		NLMISC::TStringId soundGroup;
-
-		soundGroup = cluster->getSoundGroupId();
-
-
-		if (soundGroup != NO_SOUND_GROUP)
-		{
-			// search an associated sound name
-			TClusterSoundCont::iterator it(_Sources.find(soundGroup));
-			if (it != _Sources.end())
-			{
-				// the source is already playing, check and replace if needed
-				CClusterSound &cs = it->second;
-
-				if (cs.Distance >= css.Dist)
-				{
-					// this one is better !
-					cs.Distance = css.Dist;
-					cs.Source->setPos(listenerPos + css.Direction * css.Dist + CVector(0,0,2));
-					if (css.DistFactor < 1.0f)
-						cs.Source->setRelativeGain(css.Gain * (1.0f - (css.DistFactor*css.DistFactor*css.DistFactor*css.DistFactor)));
-					else
-						cs.Source->setRelativeGain(css.Gain);
-				}
-				newSources.insert(make_pair(soundGroup, cs));
-			}
-			else
-			{
-				// create a new source
-
-//				nldebug("Searching sound assoc for group [%s]", CStringMapper::unmap(soundGroup).c_str());
-
-				TStringStringMap::iterator it2(_SoundGroupToSound.find(soundGroup));
-				if (it2 != _SoundGroupToSound.end())
-				{
-					NLMISC::TStringId soundName = it2->second;
-					CClusterSound cs;
-
-//					nldebug("Found the sound [%s] for sound group [%s]", CStringMapper::unmap(soundName).c_str(), CStringMapper::unmap(soundGroup).c_str());
-
-					cs.Distance = css.Dist;
-					cs.Source = CAudioMixerUser::instance()->createSource(soundName, false, nullptr, nullptr, cluster);
-					if (cs.Source != nullptr)
-					{
-						cs.Source->setPos(listenerPos + css.Direction * css.Dist + CVector(0,0,2));
-						if (css.DistFactor < 1.0f)
-							cs.Source->setRelativeGain(css.Gain * (1.0f - (css.DistFactor*css.DistFactor/**css.DistFactor*css.DistFactor*/)));
-						else
-							cs.Source->setRelativeGain(css.Gain);
-						cs.Source->setLooping(true);
-						newSources.insert(make_pair(soundGroup, cs));
-					}
-				}
-			}
-		}
-	}
-	// check for source to stop
-	{
-		TClusterSoundCont	oldSources;
-		oldSources.swap(_Sources);
-
-		TClusterSoundCont::iterator first(newSources.begin()), last(newSources.end());
-		for (; first != last; ++first)
-		{
-			_Sources.insert(*first);
-			if (!first->second.Source->isPlaying())
-				first->second.Source->play();
-
-			oldSources.erase(first->first);
-		}
-
-		while (!oldSources.empty())
-		{
-			CClusterSound &cs = oldSources.begin()->second;
-			delete cs.Source;
-			oldSources.erase(oldSources.begin());
-		}
+		update.StatusChanged = true;
+		update.Status = _AudibleClusters;
 	}
 
 	// update the environment effect (if any)
-	CAudioMixerUser *mixer = CAudioMixerUser::instance();
-	if (mixer->useReverb() && !vCluster.empty())
+	if (m_EnableReverb && !vCluster.empty())
 	{
 		H_AUTO(NLSOUND_ClusteredSound_updateEnvFx)
 		TStringId fxId = vCluster[0]->getEnvironmentFxId();
@@ -362,23 +313,114 @@ void CClusteredSound::update(const CVector &listenerPos, const CVector &/* view 
 		if (fxId != _LastEnv || size != _LastEnvSize)
 		{
 			nldebug("AM: CClusteredSound => setEnvironment %s %f", CStringMapper::unmap(fxId).c_str(), size);
-			mixer->setEnvironment(fxId, size);
+			update.EnvironmentChanged = true;
+			update.Environment = fxId;
+			update.EnvironmentSize = size;
 			_LastEnv = fxId;
 			_LastEnvSize = size;
 		}
 	}
-}
 
-const CClusteredSound::CClusterSoundStatus *CClusteredSound::getClusterSoundStatus(NL3D::CCluster *cluster)
-{
-	TClusterStatusMap::iterator it(_AudibleClusters.find(cluster));
+	//-----------------------------------------------------
+	// update the clustered sound (create and stop sound)
+	//-----------------------------------------------------
 
-	if (it == _AudibleClusters.end())
+	// the nearest cluster of each sound group takes its source
+	TClusterSoundCont		newSources;
+	TClusterStatusMap::const_iterator first(_AudibleClusters.begin()), last(_AudibleClusters.end());
+	for (; first != last; ++first )
 	{
-		return nullptr;
+		CCluster *cluster = first->first;
+		NLMISC::TStringId soundGroup = cluster->getSoundGroupId();
+		if (soundGroup == CStringMapper::emptyId())
+			continue;
+
+		const CClusterSoundStatus &css = first->second;
+		TClusterSoundCont::iterator it(newSources.find(soundGroup));
+		if (it != newSources.end())
+		{
+			if (it->second.Distance >= css.Dist)
+			{
+				// this one is better !
+				it->second.Distance = css.Dist;
+				it->second.Cluster = cluster;
+			}
+		}
+		else
+		{
+			CClusterSound cs;
+			cs.Distance = css.Dist;
+			cs.Cluster = cluster;
+			TClusterSoundCont::iterator playing(_Sources.find(soundGroup));
+			cs.Source = playing != _Sources.end() ? playing->second.Source : nullptr;
+			newSources.insert(make_pair(soundGroup, cs));
+		}
 	}
-	else
-		return &(it->second);
+
+	// the engine moves the playing group sources and stops the ones that left in the same step as the status
+	TClusterSoundCont::iterator source(newSources.begin()), lastSource(newSources.end());
+	for (; source != lastSource; ++source)
+	{
+		CClusterSound &cs = source->second;
+		if (cs.Source == nullptr)
+			continue;
+		if (cs.Source->isPlaying())
+			update.Checkups.push_back(cs.Source);
+		const CClusterSoundStatus &css = _AudibleClusters[cs.Cluster];
+		CVector pos(listenerPos + css.Direction * css.Dist + CVector(0,0,2));
+		float gain = groupGain(css);
+		if (cs.Cluster != _Sources[source->first].Cluster || pos != cs.Source->getPos() || gain != cs.Source->getRelativeGain())
+		{
+			CClusterUpdate::CMove move;
+			move.Source = cs.Source;
+			move.Cluster = cs.Cluster;
+			move.Pos = pos;
+			move.RelativeGain = gain;
+			update.Moves.push_back(move);
+		}
+	}
+	for (source = _Sources.begin(); source != _Sources.end(); ++source)
+	{
+		if (newSources.find(source->first) == newSources.end())
+			update.Departures.push_back(source->second.Source);
+	}
+
+	if (update.StatusChanged || update.EnvironmentChanged || !update.Moves.empty() || !update.Departures.empty() || !update.Checkups.empty())
+		m_Mixer->sendClusterUpdate(update);
+
+	for (uint i = 0; i < update.Departures.size(); ++i)
+		delete update.Departures[i];
+
+	_Sources.clear();
+	for (source = newSources.begin(); source != newSources.end(); ++source)
+	{
+		CClusterSound &cs = source->second;
+		if (cs.Source == nullptr)
+		{
+			// create a new source, after the status it plays with reached the engine
+			TStringStringMap::iterator it(_SoundGroupToSound.find(source->first));
+			if (it == _SoundGroupToSound.end() || m_FailedSoundGroups.count(source->first) || m_Mixer->isStalled())
+				continue;
+			cs.Source = m_Mixer->createSource(it->second, false, nullptr, nullptr, cs.Cluster, nullptr, nullptr);
+			if (cs.Source == nullptr)
+			{
+				// a sound thread that gave no answer is asked again in a later update
+				if (!m_Mixer->isStalled())
+					m_FailedSoundGroups.insert(source->first);
+				continue;
+			}
+			const CClusterSoundStatus &css = _AudibleClusters[cs.Cluster];
+			cs.Source->setPos(listenerPos + css.Direction * css.Dist + CVector(0,0,2));
+			cs.Source->setRelativeGain(groupGain(css));
+			cs.Source->setLooping(true);
+			cs.Source->play();
+		}
+		else if (!cs.Source->isPlaying())
+		{
+			cs.Source->play();
+		}
+		_Sources.insert(*source);
+	}
 }
 
 
@@ -606,6 +648,13 @@ void CClusteredSound::soundTraverse(const std::vector<CCluster *> &clusters, CSo
 								// TODO : compute relative gain according to portal behavior.
 								CClusterSoundStatus css;
 								css.Gain = travContext.Gain;
+								// a portal with no known material, or occlusion off, passes the values on unchanged
+								css.Occlusion = travContext.Occlusion;
+								css.OcclusionLFFactor = travContext.OcclusionLFFactor;
+								css.OcclusionRoomRatio = travContext.OcclusionRoomRatio;
+								css.Obstruction = travContext.Obstruction;
+								css.DirectCutoffFrequency = travContext.DirectCutoffFrequency;
+								css.EffectCutoffFrequency = travContext.EffectCutoffFrequency;
 								CVector soundDir = (nearPos - travContext.ListenerPos).normed();
 								TStringId occId = portal->getOcclusionModelId();
 								TFilterMaterialsMap::iterator it = m_FilterMaterials.find(occId);
@@ -620,15 +669,6 @@ void CClusteredSound::soundTraverse(const std::vector<CCluster *> &clusters, CSo
 										css.OcclusionRoomRatio = travContext.OcclusionRoomRatio * it->second.OcclusionRoomRatio;
 										css.DirectCutoffFrequency = sqrtf(travContext.DirectCutoffFrequency * it->second.DirectCutoffFrequency);
 										css.EffectCutoffFrequency = sqrtf(travContext.EffectCutoffFrequency * it->second.EffectCutoffFrequency);
-									}
-									else
-									{
-										// the id does not match any know material
-										css.Occlusion = travContext.Occlusion;
-										css.OcclusionLFFactor = travContext.OcclusionLFFactor;
-										css.OcclusionRoomRatio = travContext.OcclusionRoomRatio;
-										css.DirectCutoffFrequency = travContext.DirectCutoffFrequency;
-										css.EffectCutoffFrequency = travContext.EffectCutoffFrequency;
 									}
 								}
 								else
@@ -671,10 +711,6 @@ void CClusteredSound::soundTraverse(const std::vector<CCluster *> &clusters, CSo
 									{
 										css.Gain *= powf(10.0f, -(obst / 4) / 20.0f);
 									}
-								}
-								else
-								{
-									css.Obstruction = travContext.Obstruction;
 								}
 	//							css.Dist = travContext.Dist + float(sqrt(minDist));
 								css.Dist = travContext.Dist + minDist;

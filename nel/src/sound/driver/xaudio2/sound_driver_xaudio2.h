@@ -17,6 +17,9 @@
 #ifndef NLSOUND_SOUND_DRIVER_XAUDIO2_H //todo: support MAKEINTRESOURCE for music files?
 #define NLSOUND_SOUND_DRIVER_XAUDIO2_H
 
+#include "nel/misc/atomic.h"
+#include "nel/misc/time_nl.h"
+
 // Project includes
 #include "source_xaudio2.h"
 #include "buffer_xaudio2.h"
@@ -31,6 +34,72 @@ namespace NLSOUND {
 	class CSampleVoiceXAudio2;
 	class CMusicChannelXAudio2;
 	class CEffectXAudio2;
+
+/// The functions of xaudio2_9.dll, which the driver loads at run time: where it is missing (before Windows 10) the
+/// driver cannot be made, the program still starts.
+struct CXAudio2Dll
+{
+	typedef HRESULT (WINAPI *TCreateWithVersionInfo)(IXAudio2 **xaudio2, UINT32 flags, XAUDIO2_PROCESSOR processor, DWORD ntddiVersion);
+	typedef HRESULT (WINAPI *TCreate)(IXAudio2 **xaudio2, UINT32 flags, XAUDIO2_PROCESSOR processor);
+	typedef HRESULT (WINAPI *TCreateReverb)(IUnknown **apo);
+	typedef HRESULT (__cdecl *TInitialize3D)(UINT32 speakerChannelMask, FLOAT32 speedOfSound, X3DAUDIO_HANDLE instance);
+	typedef void (__cdecl *TCalculate3D)(const X3DAUDIO_HANDLE instance, const X3DAUDIO_LISTENER *listener,
+		const X3DAUDIO_EMITTER *emitter, UINT32 flags, X3DAUDIO_DSP_SETTINGS *dspSettings);
+
+	/// The newer creation export, the older one when the DLL has only that
+	TCreateWithVersionInfo CreateWithVersionInfo;
+	TCreate Create;
+	TCreateReverb CreateReverb;
+	TInitialize3D Initialize3D;
+	TCalculate3D Calculate3D;
+
+	/// The functions, NULL when the DLL or one of them is missing. Loaded by the first call; the DLL is never freed,
+	/// the threads of XAudio2 may run on after the engine is released.
+	static const CXAudio2Dll *get();
+	HRESULT createEngine(IXAudio2 **xaudio2) const;
+
+private:
+	bool load();
+};
+
+/// Takes the critical error of the engine it is registered with. It runs on the thread of the engine and only
+/// leaves word for the sound thread.
+class CEngineCallbackXAudio2 : public IXAudio2EngineCallback
+{
+public:
+	/// The error once the engine had a critical one, 0 before: its device is gone, it plays nothing more.
+	NLMISC::CAtomicInt CriticalError;
+
+	void STDMETHODCALLTYPE OnProcessingPassStart() { }
+	void STDMETHODCALLTYPE OnProcessingPassEnd() { }
+	// an error is a failure code, never 0
+	void STDMETHODCALLTYPE OnCriticalError(HRESULT error) { CriticalError.store((int)error); }
+};
+
+/// Takes the device changes Windows tells, on a thread of its audio service, and only leaves word for the sound
+/// thread. A COM object: the enumerator it is registered with holds references.
+class CDeviceNotifierXAudio2 : public IMMNotificationClient
+{
+public:
+	/// 1 when the default output device changed.
+	NLMISC::CAtomicInt DefaultDeviceChanged;
+	/// 1 when an output device was added or became active.
+	NLMISC::CAtomicInt DeviceAdded;
+
+	CDeviceNotifierXAudio2() : DefaultDeviceChanged(0), DeviceAdded(0), m_References(1) { }
+
+	ULONG STDMETHODCALLTYPE AddRef();
+	ULONG STDMETHODCALLTYPE Release();
+	HRESULT STDMETHODCALLTYPE QueryInterface(REFIID iid, void **object);
+	HRESULT STDMETHODCALLTYPE OnDefaultDeviceChanged(EDataFlow flow, ERole role, LPCWSTR deviceId);
+	HRESULT STDMETHODCALLTYPE OnDeviceAdded(LPCWSTR deviceId);
+	HRESULT STDMETHODCALLTYPE OnDeviceRemoved(LPCWSTR deviceId) { nlunreferenced(deviceId); return S_OK; }
+	HRESULT STDMETHODCALLTYPE OnDeviceStateChanged(LPCWSTR deviceId, DWORD newState);
+	HRESULT STDMETHODCALLTYPE OnPropertyValueChanged(LPCWSTR deviceId, const PROPERTYKEY key) { nlunreferenced(deviceId); nlunreferenced(key); return S_OK; }
+
+private:
+	LONG m_References;
+};
 
 /**
  * \brief CSoundDriverXAudio2
@@ -48,12 +117,34 @@ protected:
 	IXAudio2MasteringVoice *_MasteringVoice;
 	/// The name of the device the mastering voice is on
 	std::string m_DeviceName;
-	
+	/// The device that initDevice was asked by its name and found. Empty when the default device is in use.
+	std::string m_ChosenDevice;
+	/// The DeviceID of the device the mastering voice is on
+	std::wstring m_DeviceId;
+	/// The callback of _XAudio2, made and deleted with it.
+	CEngineCallbackXAudio2 *m_EngineCallback;
+	/// Device enumerator of Windows, made with the driver: the devices are listed and opened by their id. The notifier
+	/// registered with it is NULL when the registration failed: only a lost device is handled then.
+	IMMDeviceEnumerator *m_DeviceEnumerator;
+	CDeviceNotifierXAudio2 *m_DeviceNotifier;
+	/// The output device is lost, as updateDevice found it; the streaming sources read it through isAudioDeviceLost
+	NLMISC::CAtomicBool m_DeviceLost;
+	/// The default device changed and the output is not on it yet
+	bool m_DefaultDeviceChanged;
+	/// Attempts left to make at the short interval
+	uint m_ReopenAttempts;
+	/// Time of the last attempt, 0 to make the next one at once
+	NLMISC::TTime m_ReopenTime;
+	/// Number of times the sources were moved to another engine, read by the streaming sources
+	NLMISC::CAtomicInt m_DeviceLossCount;
+
 	// system vars
 	/// If XAudio2 is fully initialized.
 	bool _SoundDriverOk;
 	/// If CoInitializeEx has been called.
 	bool _CoInitOk;
+	/// The thread that called CoInitializeEx, the only one that may uninitialize it.
+	size_t _CoInitThread;
 	/// Empty 3D Listener.
 	X3DAUDIO_LISTENER _EmptyListener;
 	/// Listener created by client code.
@@ -139,9 +230,21 @@ public:
 	virtual void initDevice(const std::string &device, TSoundOptions options);
 	/// The device that is open, by its name of getDevices().
 	virtual std::string getDeviceName() const { return m_DeviceName; }
+	virtual bool isDeviceChosen() const { return !m_ChosenDevice.empty(); }
+	/// True from the critical error of the engine until the sources are on a new one.
+	virtual bool isAudioDeviceLost() const { return m_DeviceLost || (m_EngineCallback && m_EngineCallback->CriticalError.load() != 0); }
+	virtual uint32 getAudioDeviceLossCount() const { return (uint32)m_DeviceLossCount.load(); }
 
-	/// (Internal) Get device index and details from string.
-	uint getDeviceIndex(const std::string &device, XAUDIO2_DEVICE_DETAILS *deviceDetails);
+	/// (Internal) The id and name of the default output device. False when there is none.
+	bool getDefaultDevice(std::wstring &deviceId, std::string &deviceName);
+	/// (Internal) The id of the first output device of that name. False when there is none.
+	bool findDevice(const std::string &deviceName, std::wstring &deviceId);
+	/// (Internal) Make a mastering voice on a device of an engine. NULL on failure.
+	IXAudio2MasteringVoice *createMasteringVoice(IXAudio2 *xaudio2, const std::wstring &deviceId);
+	/// (Internal) Find a lost device and a new default device, and move to another device when that is due.
+	void updateDevice();
+	/// (Internal) Move the output to the default device on a new engine. False when it cannot be done now: what plays stays.
+	bool switchDevice();
 
 	/// Return options that are enabled (including those that cannot be disabled on this driver).
 	virtual TSoundOptions getOptions();

@@ -1283,7 +1283,7 @@ void CFarTP::disconnectFromPreviousShard()
 			// Loading Music Loop.ogg
 			LoadingMusic = ClientCfg.LoadingMusic;
 			// SoundMngr->playEventMusic(LoadingMusic, CSoundManager::LoadingMusicXFade, true);
-			SoundMngr->playMusic(LoadingMusic, 0, false, true, true);
+			SoundMngr->playMusic(LoadingMusic, 0, false, true);
 		}
 	}
 
@@ -1588,6 +1588,7 @@ void CFarTP::exitIfFailed()
 	quitCrashReport();
 	NLMISC::NL3D_BlockMemoryAssertOnPurge = false;
 	ClientCtrl::setExitReason("a far teleport failed: " + m_FailureMessage);
+	NLSOUND::UAudioMixer::stopAudioThreads();
 	exit(EXIT_FAILURE);
 }
 

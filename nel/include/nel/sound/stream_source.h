@@ -22,6 +22,7 @@
 #include <nel/misc/types_nl.h>
 
 // STL includes
+#include <deque>
 
 // NeL includes
 #include <nel/misc/mutex.h>
@@ -69,8 +70,11 @@ public:
 	virtual void					stop() NL_OVERRIDE;
 	/// Get playing state. Return false even if the source has stopped on its own.
 	virtual bool					isPlaying() NL_OVERRIDE;
+	virtual bool					isWaitingForTrack() const NL_OVERRIDE		{ return m_WaitingForPlay; }
 	/// Returns the number of milliseconds the source has been playing
 	virtual uint32					getTime() NL_OVERRIDE;
+	/// Play on the tracks of the music channels, set before the first play
+	void							setMusic(bool music)						{ m_Music = music; }
 	//@}
 		
 	/// \name Source properties
@@ -101,6 +105,10 @@ public:
 	
 	/// \name Streaming source controls
 	//@{
+	/// A recommended buffer plays this part of a second
+	static const uint BuffersPerSecond = 25;
+	/// The longest recommended sleep time, in ms
+	static const uint32 MaxSleepTime = 80;
 	/// Set the sample format. (channels = 1, 2, ...; bitsPerSample = 8, 16; frequency = samples per second, 44100, ...)
 	virtual void					setFormat(uint8 channels, uint8 bitsPerSample, uint32 frequency) NL_OVERRIDE;
 	/// Return the sample format information.
@@ -116,6 +124,11 @@ public:
 	/// Return if there are still buffers available for playback.
 	virtual bool					hasFilledBuffersAvailable() const NL_OVERRIDE;
 	//@}
+
+	/// True when the physical source has refused buffers for longer than the audio it had queued then lasts
+	bool							isSubmissionStalled();
+	/// Filled buffers not yet played: the ones waiting for submission and the ones the physical source holds
+	uint							countUsedBuffers();
 	
 	/// Prepare the buffers in this stream for the given maximum capacity. (TODO: Move this into UStreamSource)
 	void preAllocate(uint capacity);
@@ -145,6 +158,15 @@ protected:
 
 	/// Update available buffers
 	void							updateAvailableBuffers();
+
+	/// Queue the filled buffers the physical source has not taken yet, in order. The buffer mutex is held by the caller.
+	void							submitBuffers();
+	/// Start counting a stall: the buffers queued now play out first. Started again after a device loss. The buffer mutex is held by the caller.
+	void							startRejection(uint queued);
+	/// True when the stall outlasted the queued buffers. The buffer mutex is held by the caller.
+	bool							rejectionExpired() const;
+	/// Add the frames of the buffers the physical source finished since the last call to m_PlayedFrames
+	void							countPlayedFrames();
 	
 	/// The simple sound of this source.
 	CStreamSound					*m_StreamSound;
@@ -163,6 +185,24 @@ protected:
 	
 	/// Next buffer to use
 	uint							m_NextBuffer;
+
+	/// Filled buffers the physical source has not taken yet, the newest ones before m_NextBuffer
+	uint							m_UnsubmittedBuffers;
+
+	/// The buffer lock() handed out, until unlock()
+	IBuffer							*m_LockedBuffer;
+
+	/// A stop came between lock() and unlock(): the data written to the buffer is not played
+	bool							m_LockedBufferDropped;
+
+	/// When the physical source started to refuse buffers, or the driver to load none, 0 when they go through
+	NLMISC::TTime					m_RejectedSince;
+
+	/// How long the buffers queued at m_RejectedSince play, in milliseconds
+	uint32							m_RejectedQueueTime;
+
+	/// The device loss count of the driver at m_RejectedSince
+	uint32							m_RejectedLossCount;
 	
 	/// The last buffer size submitted.
 	uint							m_LastSize;
@@ -175,12 +215,21 @@ protected:
 
 	/// The bytes per second according to the buffer format
 	uint							m_BytesPerSecond;
+	uint							m_BytesPerFrame;
+
+	/// Frames of each buffer the physical source holds, oldest first
+	std::deque<uint>				m_QueuedFrames;
+	/// Frames of the buffers the physical source finished since the play started
+	uint64							m_PlayedFrames;
 
 	/// Waiting for play for high priority sources
 	bool							m_WaitingForPlay;
 
 	/// Inverse pitch
 	float							m_PitchInv;
+
+	/// Plays on the tracks of the music channels
+	bool							m_Music;
 
 }; /* class CStreamSource */
 

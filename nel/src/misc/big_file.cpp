@@ -155,6 +155,7 @@ bool CBigFile::add (const std::string &sBigFileName, uint32 nOptions)
 {
 	// Is already the same bigfile name ?
 	string bigfilenamealone = toLowerAscii(CFile::getFilename (sBigFileName));
+	CAutoMutex<CMutex> lock(_BNPsMutex);
 	if (_BNPs.find(bigfilenamealone) != _BNPs.end())
 	{
 		nlwarning ("CBigFile::add : bigfile %s already added.", bigfilenamealone.c_str());
@@ -215,6 +216,7 @@ bool CBigFile::add (const std::string &sBigFileName, uint32 nOptions)
 // ***************************************************************************
 void CBigFile::remove (const std::string &sBigFileName)
 {
+	CAutoMutex<CMutex> lock(_BNPsMutex);
 	if (_BNPs.find (sBigFileName) != _BNPs.end())
 	{
 		map<string, BNP>::iterator it = _BNPs.find (sBigFileName);
@@ -648,6 +650,7 @@ bool CBigFile::isBigFileAdded(const std::string &sBigFileName) const
 {
 	// Is already the same bigfile name ?
 	string bigfilenamealone = CFile::getFilename (sBigFileName);
+	CAutoMutex<CMutex> lock(_BNPsMutex);
 	return _BNPs.find(bigfilenamealone) != _BNPs.end();
 }
 
@@ -655,6 +658,7 @@ bool CBigFile::isBigFileAdded(const std::string &sBigFileName) const
 std::string CBigFile::getBigFileName(const std::string &sBigFileName) const
 {
 	string bigfilenamealone = CFile::getFilename (sBigFileName);
+	CAutoMutex<CMutex> lock(_BNPsMutex);
 	map<string, BNP>::const_iterator it = _BNPs.find(bigfilenamealone);
 	if (it != _BNPs.end())
 		return it->second.BigFileName;
@@ -667,6 +671,7 @@ std::string CBigFile::getBigFileName(const std::string &sBigFileName) const
 void CBigFile::list (const std::string &sBigFileName, std::vector<std::string> &vAllFiles)
 {
 	string lwrFileName = toLowerAscii(sBigFileName);
+	CAutoMutex<CMutex> lock(_BNPsMutex);
 	if (_BNPs.find (lwrFileName) == _BNPs.end())
 		return;
 	vAllFiles.clear ();
@@ -682,10 +687,14 @@ void CBigFile::list (const std::string &sBigFileName, std::vector<std::string> &
 // ***************************************************************************
 void CBigFile::removeAll ()
 {
-	while (_BNPs.begin() != _BNPs.end())
+	std::vector<std::string> names;
 	{
-		remove (_BNPs.begin()->first);
+		CAutoMutex<CMutex> lock(_BNPsMutex);
+		for (std::map<std::string, BNP>::const_iterator it = _BNPs.begin(); it != _BNPs.end(); ++it)
+			names.push_back(it->first);
 	}
+	for (uint i = 0; i < names.size(); ++i)
+		remove (names[i]);
 }
 
 struct CBNPFileComp
@@ -756,6 +765,7 @@ FILE* CBigFile::getFile (const std::string &sFileName, uint32 &rFileSize,
 {
 	BNP		*bnp = nullptr;
 	BNPFile	*bnpFile = nullptr;
+	CAutoMutex<CMutex> lock(_BNPsMutex);
 	if(!getFileInternal(sFileName, bnp, bnpFile))
 	{
 		nlwarning ("BF: Couldn't load '%s'", sFileName.c_str());
@@ -790,6 +800,7 @@ bool CBigFile::getFileInfo (const std::string &sFileName, uint32 &rFileSize, uin
 {
 	BNP		*bnp = nullptr;
 	BNPFile	*bnpFile = nullptr;
+	CAutoMutex<CMutex> lock(_BNPsMutex);
 	if(!getFileInternal(sFileName, bnp, bnpFile))
 	{
 		nlwarning ("BF: Couldn't find '%s' for info", sFileName.c_str());
@@ -807,6 +818,7 @@ bool CBigFile::getFileInfo (const std::string &sFileName, uint32 &rFileSize, uin
 char *CBigFile::getFileNamePtr(const std::string &sFileName, const std::string &sBigFileName)
 {
 	string bigfilenamealone = CFile::getFilename (sBigFileName);
+	CAutoMutex<CMutex> lock(_BNPsMutex);
 	if (_BNPs.find(bigfilenamealone) != _BNPs.end())
 	{
 		BNP &rbnp = _BNPs.find (bigfilenamealone)->second;
@@ -835,6 +847,7 @@ char *CBigFile::getFileNamePtr(const std::string &sFileName, const std::string &
 void CBigFile::getBigFilePaths(std::vector<std::string> &bigFilePaths)
 {
 	bigFilePaths.clear();
+	CAutoMutex<CMutex> lock(_BNPsMutex);
 	for(std::map<std::string, BNP>::iterator it = _BNPs.begin(); it != _BNPs.end(); ++it)
 	{
 		bigFilePaths.push_back(it->second.BigFileName);

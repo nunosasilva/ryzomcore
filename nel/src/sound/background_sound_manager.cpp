@@ -22,6 +22,7 @@
 #include "stdsound.h"
 
 #include "nel/misc/file.h"
+#include "nel/misc/mem_stream.h"
 #include "nel/misc/i_xml.h"
 #include "nel/misc/path.h"
 #include "nel/misc/hierarchical_timer.h"
@@ -49,11 +50,13 @@ namespace NLSOUND {
 // external sound are cliping after 10 meter inside the inner patate
 const float	INSIDE_FALLOF = 10.0f;
 const float BACKGROUND_SOUND_ALTITUDE = 5.0f;
+/// Version of the .background_primitive files
+const uint32 PACKED_VERSION = 1;
 
 
 
 CBackgroundSoundManager::CBackgroundSoundManager()
-: _Playing(false), _DoFade(false), _LastPosition(0,0,0)
+: _Playing(false), _DoFade(false), _LastPosition(0,0,0), _LastEnv(CStringMapper::emptyId())
 {
 	for (uint i=0; i<UAudioMixer::TBackgroundFlags::NB_BACKGROUND_FLAGS; ++i)
 	{
@@ -610,21 +613,20 @@ void CBackgroundSoundManager::addSampleBank(const std::vector<std::string> &bank
 //		play();
 //}
 
-void CBackgroundSoundManager::load (const string &continent, NLLIGO::CLigoConfig &config)
+void CBackgroundSoundManager::readContinent(const string &continent, NLLIGO::CLigoConfig &config, const string &packedSheetPath, bool packedSheetUpdate, CContinentFiles &files)
 {
-	uint32	PACKED_VERSION = 1;
 	// First, try to load from a .primitive file (contain everythink)
 	{
 		CIFile file;
 //		CPrimRegion region;
-		CPrimitives primitives;
-		primitives.RootNode = new CPrimNode;
 		string fn = continent+"_audio.primitive";
 
 		string path = CPath::lookup(fn, false);
 
 		if(!path.empty() && file.open (path))
 		{
+			files.Found = true;
+
 			// first, try to load the binary version (if up to date)
 			{
 				uint32 version;
@@ -639,15 +641,10 @@ void CBackgroundSoundManager::load (const string &continent, NLLIGO::CLigoConfig
 					if (version == PACKED_VERSION)
 					{
 						nlinfo ("loading '%s'", filename.c_str());
-						_Banks.clear();
-						binFile.serialCont(_Banks);
-						for (uint i=0; i<BACKGROUND_LAYER; ++i)
-						{
-							_Layers[i].clear();
-							binFile.serialCont(_Layers[i]);
-						}
-						_FxZones.clear();
-						binFile.serialCont(_FxZones);
+						// the sound ids in it are resolved by loadContinent
+						files.Packed.resize(binFile.getFileSize() - binFile.getPos());
+						if (!files.Packed.empty())
+							binFile.serialBuffer(&files.Packed[0], (uint)files.Packed.size());
 
 						// jobs done !
 						return;
@@ -665,30 +662,15 @@ void CBackgroundSoundManager::load (const string &continent, NLLIGO::CLigoConfig
 
 			{
 				H_AUTO(BackgroundSoundMangerLoad_primitive_read);
-				primitives.read(xml.getRootNode(), fn.c_str(), config);
+				files.Primitives.read(xml.getRootNode(), fn.c_str(), config);
 			}
 //			region.serial(xml);
 			file.close ();
-
-			{
-				H_AUTO(BackgroundSoundMangerLoad_loadAudioFromPrimitive);
-				loadAudioFromPrimitives(*primitives.RootNode);
-			}
+			files.Parsed = true;
 
 			// store the binary version of the audio primitive for later use
-			CAudioMixerUser *mixer = CAudioMixerUser::instance();
-			if (mixer->getPackedSheetUpdate())
-			{
-				// need to update packed sheet, so write the binary primitive version
-				string filename = mixer->getPackedSheetPath()+"/"+continent+".background_primitive";
-				COFile file(filename);
-
-				file.serial(PACKED_VERSION);
-				file.serialCont(_Banks);
-				for (uint i=0; i<BACKGROUND_LAYER; ++i)
-					file.serialCont(_Layers[i]);
-				file.serialCont(_FxZones);
-			}
+			if (packedSheetUpdate)
+				files.PackedFile = packedSheetPath+"/"+continent+".background_primitive";
 
 			////////////////////////////////////////////////
 			// Jobs done !
@@ -766,6 +748,57 @@ void CBackgroundSoundManager::load (const string &continent, NLLIGO::CLigoConfig
 //			loadSamplesFromRegion(region);
 //		}
 //	}
+}
+
+void CBackgroundSoundManager::loadContinent(const CContinentFiles &files)
+{
+	if (!files.Found)
+		return;
+
+	if (!files.Parsed)
+	{
+		CMemStream packed(true);
+		if (!files.Packed.empty())
+			packed.fill(&files.Packed[0], (uint32)files.Packed.size());
+
+		// the sources of the layers it replaces are deleted, as a primitive load does
+		bool oldState = _Playing;
+		unload();
+		packed.serialCont(_Banks);
+		for (uint i=0; i<BACKGROUND_LAYER; ++i)
+			packed.serialCont(_Layers[i]);
+		_FxZones.clear();
+		packed.serialCont(_FxZones);
+		if (oldState)
+			play();
+		return;
+	}
+
+	{
+		H_AUTO(BackgroundSoundMangerLoad_loadAudioFromPrimitive);
+		loadAudioFromPrimitives(*files.Primitives.RootNode);
+	}
+
+	if (!files.PackedFile.empty())
+	{
+		// need to update packed sheet, so write the binary primitive version
+		COFile file(files.PackedFile);
+
+		uint32 version = PACKED_VERSION;
+		file.serial(version);
+		file.serialCont(_Banks);
+		for (uint i=0; i<BACKGROUND_LAYER; ++i)
+			file.serialCont(_Layers[i]);
+		file.serialCont(_FxZones);
+	}
+}
+
+void CBackgroundSoundManager::load (const string &continent, NLLIGO::CLigoConfig &config)
+{
+	CAudioMixerUser *mixer = CAudioMixerUser::instance();
+	CContinentFiles files;
+	readContinent(continent, config, mixer->getPackedSheetPath(), mixer->getPackedSheetUpdate(), files);
+	loadContinent(files);
 }
 
 
@@ -849,6 +882,11 @@ void CBackgroundSoundManager::setListenerPosition (const CVector &listenerPositi
 	updateBackgroundStatus();
 }
 
+bool CBackgroundSoundManager::smallerSurface(const std::pair<float, TSoundStatus> &a, const std::pair<float, TSoundStatus> &b)
+{
+	return a.first < b.first;
+}
+
 void CBackgroundSoundManager::updateBackgroundStatus()
 {
 	H_AUTO(NLSOUND_UpdateBackgroundSound)
@@ -864,10 +902,9 @@ void CBackgroundSoundManager::updateBackgroundStatus()
 
 	// special case for clustered sound management. If the listener is not
 	// in the global cluster, it's background listening place could be different
-	CClusteredSound *clusteredSound = mixer->getClusteredSound();
-	if (clusteredSound != nullptr)
+	if (mixer->getRootCluster() != nullptr)
 	{
-		const CClusteredSound::CClusterSoundStatus *css = clusteredSound->getClusterSoundStatus(clusteredSound->getRootCluster());
+		const CClusteredSound::CClusterSoundStatus *css = mixer->getClusterSoundStatus(mixer->getRootCluster());
 		if (css != nullptr)
 		{
 			listener = css->Position;
@@ -879,9 +916,7 @@ void CBackgroundSoundManager::updateBackgroundStatus()
 	if (mixer->useReverb())
 	{
 		H_AUTO(NLSOUND_EvaluateEnvFx)
-		NL3D::CCluster *rootCluster = nullptr;
-		if (mixer->getClusteredSound())
-			rootCluster = mixer->getClusteredSound()->getRootCluster();
+		NL3D::CCluster *rootCluster = mixer->getRootCluster();
 
 		std::vector<TFxZone>::iterator first(_FxZones.begin()), last(_FxZones.end());
 		for (; first != last; ++first)
@@ -896,8 +931,10 @@ void CBackgroundSoundManager::updateBackgroundStatus()
 					// stop at the first zone !
 					if (rootCluster)
 					{
-						// use the cluster system
-						rootCluster->setEnvironmentFx(first->FxName);
+						// use the cluster system: the caller writes it into the root cluster of its scene
+						mixer->setRootEnvironmentFx(rootCluster, first->FxName);
+						// the next zone without clusters sets its env again, even the one set before them
+						_LastEnv = CStringMapper::emptyId();
 					}
 					else
 					{
@@ -932,8 +969,9 @@ void CBackgroundSoundManager::updateBackgroundStatus()
 				// bounding box ok,
 				if (CPrimZone::contains(listener, first->Points))
 				{
-					// add the banks of this zone in the n
-					newBanks.insert(first->Banks.begin(), first->Banks.end());
+					// add the banks of this zone in the n; without their case, as the sample bank manager finds them
+					for (uint i = 0; i < first->Banks.size(); ++i)
+						newBanks.insert(toLowerAscii(first->Banks[i]));
 				}
 			}
 		}
@@ -999,9 +1037,7 @@ void CBackgroundSoundManager::updateBackgroundStatus()
 
 	H_BEFORE(NLSOUND_UpdateSoundLayer)
 	// retreive the root cluster...
-	NL3D::CCluster *rootCluster = nullptr;
-	if (mixer->getClusteredSound() != nullptr)
-		rootCluster = mixer->getClusteredSound()->getRootCluster();
+	NL3D::CCluster *rootCluster = mixer->getRootCluster();
 
 	// Apply the same algo for each sound layer.
 	for (uint i=0; i<BACKGROUND_LAYER; ++i)
@@ -1091,6 +1127,8 @@ void CBackgroundSoundManager::updateBackgroundStatus()
 					// store the status.
 					status.push_back(make_pair(sd.Surface, TSoundStatus(sd, pos, gain, distance, inside)));
 				}
+				// the smaller zone masks the bigger one, whatever the order of the primitives
+				status.sort(smallerSurface);
 			}
 			// second loop thrue the surface ordered selected sound.
 			{

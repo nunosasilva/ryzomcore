@@ -37,13 +37,13 @@ CBackgroundSource::CBackgroundSource(CBackgroundSound *backgroundSound, bool spa
 
 CBackgroundSource::~CBackgroundSource()
 {
-	if (_Playing)
-		stop();
+	stopInt();
 }
 
 TSoundId CBackgroundSource::getSound()
 {
-	return nullptr;
+	// a pattern sound plays it as a child, and reads its pitch and duration
+	return _BackgroundSound;
 }
 
 void CBackgroundSource::setGain( float gain )
@@ -111,20 +111,18 @@ void CBackgroundSource::setDirection( const NLMISC::CVector& dir )
 
 void CBackgroundSource::play()
 {
-	if (_Playing)
-		stop();
+	stopInt();
 
 	CAudioMixerUser *mixer = CAudioMixerUser::instance();
 
 	const vector<CBackgroundSound::TSoundInfo> &sounds = _BackgroundSound->getSounds();
 	vector<CBackgroundSound::TSoundInfo>::const_iterator first(sounds.begin()), last(sounds.end());
 
+	_BankWait = BankWaitNone;
 	for (; first != last; ++first)
 	{
 		TSubSource subSource;
-		subSource.Source = mixer->createSource(first->SoundName, false, nullptr, nullptr, _Cluster, nullptr, _GroupController);
-		if (subSource.Source != nullptr)
-			subSource.Source->setPriority(_Priority);
+		createSubSource(subSource, first->SoundName);
 		subSource.Filter = first->Filter;
 		subSource.Status = SUB_STATUS_STOP;
 		_Sources.push_back(subSource);
@@ -135,8 +133,78 @@ void CBackgroundSource::play()
 	CSourceCommon::play();
 }
 
+void CBackgroundSource::createSubSource(TSubSource &subSource, const NLMISC::TStringId &soundName)
+{
+	CAudioMixerUser *mixer = CAudioMixerUser::instance();
+	subSource.Wait = BankWaitNone;
+	subSource.Source = mixer->createSource(soundName, false, nullptr, nullptr, _Cluster, nullptr, _GroupController);
+	if (subSource.Source != nullptr)
+	{
+		static_cast<CSourceCommon *>(subSource.Source)->setRootSpawn(_RootSpawn);
+		subSource.Source->setPriority(_Priority);
+	}
+	else if (mixer->getCreateFailure() == CAudioMixerUser::SampleComing)
+	{
+		subSource.Wait = BankWaitComing;
+	}
+	else if (mixer->getCreateFailure() == CAudioMixerUser::SampleNotComing && !_RootSpawn)
+	{
+		subSource.Wait = BankWaitNotComing;
+	}
+	_BankWait = max(_BankWait, subSource.Wait);
+}
+
+void CBackgroundSource::retryWaiting()
+{
+	const vector<CBackgroundSound::TSoundInfo> &sounds = _BackgroundSound->getSounds();
+	_BankWait = BankWaitNone;
+	// _Sources holds one entry per sound, in order
+	for (uint i = 0; i < _Sources.size(); ++i)
+	{
+		if (_Sources[i].Wait != BankWaitNone)
+			createSubSource(_Sources[i], sounds[i].SoundName);
+	}
+	// only the filter values start a sub source, as in play()
+	updateFilterValues(CAudioMixerUser::instance()->getBackgroundSoundManager()->getFilterValues());
+}
+
+void CBackgroundSource::checkup()
+{
+	// a looping sub source stopped by an unload plays again once its sample is back; a non-looping one keeps its end
+	std::vector<TSubSource>::iterator first(_Sources.begin()), last(_Sources.end());
+	for (; first != last; ++first)
+	{
+		USource *source = first->Source;
+		if (source == nullptr || first->Status != SUB_STATUS_PLAY)
+			continue;
+		if (source->getSound()->getLooping() && !source->isPlaying() && isChildLoaded(source))
+			source->play();
+		if (source->getSound()->getSoundType() != CSound::SOUND_SIMPLE)
+			static_cast<CSourceCommon *>(source)->checkup();
+	}
+}
+
+void CBackgroundSource::setCluster(NL3D::CCluster *cluster)
+{
+	CSourceCommon::setCluster(cluster);
+	std::vector<TSubSource>::iterator first(_Sources.begin()), last(_Sources.end());
+	for (; first != last; ++first)
+	{
+		if (first->Source != nullptr)
+			static_cast<CSourceCommon *>(first->Source)->setCluster(cluster);
+	}
+}
+
 void CBackgroundSource::stop()
 {
+	if (!stopInt())
+		return;
+	endSpawn();
+}
+
+bool CBackgroundSource::stopInt()
+{
+	bool playing = _Playing;
 	if (_Playing)
 	{
 		while (!_Sources.empty())
@@ -153,6 +221,7 @@ void CBackgroundSource::stop()
 	CSourceCommon::stop();
 
 	CAudioMixerUser::instance()->unregisterUpdate(this);
+	return playing;
 }
 
 void CBackgroundSource::updateFilterValues(const float *filterValues)
@@ -222,7 +291,9 @@ void CBackgroundSource::onUpdate()
 		TSubSource &ss = *first;
 		if (ss.Status == SUB_STATUS_PLAY_FAIL)
 		{
-			ss.Source->play();
+			// a sample that is not loaded is not looked up at each update
+			if (isChildLoaded(ss.Source))
+				ss.Source->play();
 			// some sub sound can be too far from the listener,
 			// we must handle this in order to start them when the listener
 			// is closer

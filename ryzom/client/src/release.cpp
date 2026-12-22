@@ -525,6 +525,9 @@ void releaseOutGame()
 		delete SoundMngr;
 		SoundMngr = nullptr;
 	}
+	NLSOUND::CSoundAnimManager::release();
+	// a device closed in background by a sound option change: its thread ends before the rest of the client goes
+	NLSOUND::UAudioMixer::stopAudioThreads();
 
 	// Delete the driver.
 	if(Driver)
@@ -690,6 +693,9 @@ void release()
 		delete SoundMngr;
 		SoundMngr = nullptr;
 	}
+	NLSOUND::CSoundAnimManager::release();
+	// a device closed in background by a sound option change: its thread ends before the rest of the client goes
+	NLSOUND::UAudioMixer::stopAudioThreads();
 
 	// Release the Entities Animation Manager
 	CEntityAnimationManager::delInstance();
@@ -760,6 +766,8 @@ void release()
 	CInterfaceManager::destroy();
 	CDDXManager::releaseInstance();
 	R2::CObjectSerializer::releaseInstance();
+	// a sound thread that hung may still run its decoders, which end their use of the big files on their own thread
+	NLSOUND::UAudioMixer::stopAudioThreads();
 	NLMISC::CBigFile::getInstance().removeAll();
 	NLMISC::CBigFile::releaseInstance();
 	NLMISC::CStreamedPackageManager::releaseInstance();

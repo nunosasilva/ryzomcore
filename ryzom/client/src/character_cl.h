@@ -455,9 +455,6 @@ public:
 	/// Ask if the entity is afk (a character is never afk but players can be)
 	virtual bool isAFK() const {return false;}
 
-	// reset all sound anim id this entity may own
-	virtual void resetAllSoundAnimId() NL_OVERRIDE;
-
 	// manually set/get the job animation state
 	void	setAnimJobSpecialisation(uint32 state) {_AnimJobSpecialisation= state;}
 	uint32	getAnimJobSpecialisation() const {return _AnimJobSpecialisation;}

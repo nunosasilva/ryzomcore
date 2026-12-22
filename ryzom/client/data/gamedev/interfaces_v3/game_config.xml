@@ -798,7 +798,8 @@
 				<link expr="@UI:TEMP:SOUND_DRIVER" action="game_config_change_sound_driver" />
 			</group>
 			<instance template="tgcw_checkbox" id="useeax" text="uiUseEax" posref="BL TL" posparent="driver_gr" x="0" y="-12" />
-			<instance template="tgcw_checkbox" id="forcesoftbuf" text="uiSoundFSB" posref="BL TL" posparent="useeax" x="0" y="-12" />
+			<instance template="tgcw_checkbox" id="usehrtf" text="uiUseHrtf" posref="BL TL" posparent="useeax" x="0" y="-12" />
+			<instance template="tgcw_checkbox" id="forcesoftbuf" text="uiSoundFSB" posref="BL TL" posparent="usehrtf" x="0" y="-12" />
 			<view style="sgc_title2" type="text" id="perf" posparent="forcesoftbuf" posref="BL TL" x="0" y="-8" hardtext="uiSoundPerf" />
 			<instance template="tgcw_scrollbarint" id="maxtrack" text="uiMaxTracks" posparent="perf" posref="BL TL" x="20" y="-2" />
 			<view style="sgc_title2" type="text" id="volume" posparent="maxtrack" posref="BL TL" x="-20" y="-2" hardtext="uiSoundVolume" />
@@ -1117,6 +1118,7 @@
 
 			<param ui="sound:enabler:c" type="cfg" widget="boolbut" link="SoundOn" realtime="true" />
 			<param ui="sound:useeax:c" type="cfg" widget="boolbut" link="UseEax" realtime="true" />
+			<param ui="sound:usehrtf:c" type="cfg" widget="boolbut" link="UseHrtf" realtime="true" />
 			<param ui="sound:forcesoftbuf:c" type="cfg" widget="boolbut" link="SoundForceSoftwareBuffer" realtime="true" />
 			<param ui="sound:maxtrack:c" type="cfg" widget="sbint" link="MaxTrack" realtime="end_scroll" ui_view="sound:maxtrack:c_res" />
 			<param ui="sound:sfx_volume:c" type="cfg" widget="sbfloat" link="SoundSFXVolume" realtime="true" />

@@ -2078,6 +2078,8 @@ int drmp3dec_decode_frame(drmp3dec *dec, const unsigned char *mp3, int mp3_bytes
             drmp3dec_init(dec);
             return 0;
         }
+        /* a granule that reuses the scale factors (scfsi) of the first one copies its intensity stereo positions: they must not come from the stack */
+        memset(scratch.ist_pos, 0, sizeof(scratch.ist_pos));
         success = drmp3_L3_restore_reservoir(dec, bs_frame, &scratch, main_data_begin);
         if (success && pcm != NULL)
         {

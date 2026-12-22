@@ -26,6 +26,7 @@ add_test_executable(nel_misc_test
         ut_misc_debug.test.cpp
         ut_misc_dynlibload.test.cpp
         ut_misc_file.test.cpp
+        ut_misc_hierarchical_timer.test.cpp
         ut_misc_config_file.test.cpp
         ut_misc_i18n.test.cpp
         ut_misc_json.test.cpp
@@ -384,6 +385,17 @@ if (WITH_SOUND AND TARGET Vorbis::vorbisfile AND TARGET Vorbis::vorbis)
     set_tests_properties(nel_sound_test PROPERTIES TIMEOUT 120)
 elseif (WITH_SOUND)
     message(STATUS "nel_sound_test: left out, the Vorbis targets are not visible from the unit test directory")
+endif ()
+
+if (WITH_SOUND)
+    add_test_executable(nel_sound_thread_test
+            ut_sound_thread_event.test.cpp
+    )
+    target_link_libraries(nel_sound_thread_test
+            PRIVATE
+            NeL::misc
+            NeL::sound
+    )
 endif ()
 
 if (WITH_DRIVER_OPENAL)

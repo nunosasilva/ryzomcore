@@ -42,10 +42,19 @@ CStreamSource::CStreamSource(CStreamSound *streamSound, bool spawn, TSpawnEndCal
     , 
 	m_FreeBuffers(3),
 	m_NextBuffer(0),
+	m_UnsubmittedBuffers(0),
+	m_LockedBuffer(nullptr),
+	m_LockedBufferDropped(false),
+	m_RejectedSince(0),
+	m_RejectedQueueTime(0),
+	m_RejectedLossCount(0),
 	m_LastSize(0),
 	m_BytesPerSecond(0),
+	m_BytesPerFrame(0),
+	m_PlayedFrames(0),
 	m_WaitingForPlay(false),
-	m_PitchInv(1.0f)
+	m_PitchInv(1.0f),
+	m_Music(false)
 {
 	nlassert(m_StreamSound != nullptr);
 
@@ -78,7 +87,7 @@ CStreamSource::~CStreamSource()
 void CStreamSource::initPhysicalSource()
 {
 	CAudioMixerUser *mixer = CAudioMixerUser::instance();
-	CTrack *track = mixer->getFreeTrack(this);
+	CTrack *track = m_Music ? mixer->getFreeMusicTrack(this) : mixer->getFreeTrack(this);
 	if (track != nullptr)
 	{
 		nlassert(track->hasPhysicalSource());
@@ -98,7 +107,13 @@ void CStreamSource::releasePhysicalSource()
 		// free the track
 		pSource->stop();
 		pSource->setStreaming(false);
-		if (mixer) mixer->freeTrack(m_Track);
+		if (mixer)
+		{
+			if (m_Music)
+				mixer->freeMusicTrack(m_Track);
+			else
+				mixer->freeTrack(m_Track);
+		}
 		m_Track = nullptr;
 	}
 }
@@ -135,12 +150,12 @@ CVector CStreamSource::getVirtualPos() const
 	if (getCluster() != nullptr)
 	{
 		// need to check the cluster status
-		const CClusteredSound::CClusterSoundStatus *css = CAudioMixerUser::instance()->getClusteredSound()->getClusterSoundStatus(getCluster());
+		const CClusteredSound::CClusterSoundStatus *css = CAudioMixerUser::instance()->getClusterSoundStatus(getCluster());
 		if (css != nullptr)
 		{
 			// there is some data here, update the virtual position of the sound.
 			float dist = (css->Position - getPos()).norm();
-			CVector vpos(CAudioMixerUser::instance()->getListenPosVector() + css->Direction * (css->Dist + dist));
+			CVector vpos(CAudioMixerUser::instance()->getClusterListenPos() + css->Direction * (css->Dist + dist));
 			vpos = _Position * (1-css->PosAlpha) + vpos*(css->PosAlpha);
 			return vpos;
 		}
@@ -178,6 +193,18 @@ bool CStreamSource::playInt()
 		
 		CAudioMixerUser *mixer = CAudioMixerUser::instance();
 
+		// a play outside the mixer's waiting pass that waits again is queued again below
+		mixer->removeSourceWaitingForPlay(this);
+
+		// a caller of the mixer front gets no refused unlock back: a stream whose first blocks the driver refused
+		// has nothing to play, and takes no track
+		if (!m_UnsubmittedBuffers)
+		{
+			m_WaitingForPlay = false;
+			nlwarning("AM: Cannot play a stream without a buffer the driver accepted");
+			return false;
+		}
+
 		if (!hasPhysicalSource())
 			initPhysicalSource();
 
@@ -185,11 +212,10 @@ bool CStreamSource::playInt()
 		{
 			ISource *pSource = getPhysicalSource();
 			nlassert(pSource != NULL);
-			
-			uint nbS = m_NextBuffer;
-			if (!m_NextBuffer && !m_FreeBuffers) nbS = 3;
-			for (uint i = 0; i < nbS; ++i)
-				pSource->submitStreamingBuffer(m_Buffers[i]);
+
+			// a source that refuses the first buffers starts with the first one it takes; one that refuses them for good
+			// ends once the stall time that submitBuffers() starts is over
+			submitBuffers();
 			
 			// pSource->setPos( _Position, false);
 			pSource->setPos(getVirtualPos(), false);
@@ -210,15 +236,17 @@ bool CStreamSource::playInt()
 			// pSource->setLooping(_Looping);
 			pSource->setPitch(_Pitch);
 			pSource->setAlpha(m_Alpha);
-			
+			// the first samples already have the cluster's gain and filters, and none a former owner of the track left
+			mixer->applyClusterStatus(*this, *pSource);
+
 			// and play the sound
-			nlassert(nbS); // must have buffered already!
 			play = pSource->play();
 			// nldebug("CStreamSource %p : REAL play done", (CAudioMixerUser::IMixerEvent*)this);
 		}
 		else
 		{
-			if (_Priority == HighestPri)
+			// a music fader that has no track left plays nothing
+			if (_Priority == HighestPri && !m_Music)
 			{
 				// This sound is not discardable, add it in waiting playlist
 				mixer->addSourceWaitingForPlay(this);
@@ -235,7 +263,12 @@ bool CStreamSource::playInt()
 		
 		if (play)
 		{
+			// the mixer sets the gain or the pitch of a source with a user controlled variable when it is registered,
+			// which takes the buffer mutex again: it is registered once the mutex is released
+			NLMISC::TStringId userVarControler = _UserVarControler;
+			_UserVarControler = CStringMapper::emptyId();
 			CSourceCommon::play();
+			_UserVarControler = userVarControler;
 			m_WaitingForPlay = false;
 #ifdef NLSOUND_DEBUG_STREAM
 			// Dump source info
@@ -271,11 +304,20 @@ bool CStreamSource::playInt()
 			// stopInt() only releases the track of a playing source
 			releasePhysicalSource();
 			m_WaitingForPlay = false;
+			// a refused start is no stall of a later play
+			m_RejectedSince = 0;
 		}
 	}
 
-	if (!play)
+	if (play)
+	{
+		if (_UserVarControler != CStringMapper::emptyId())
+			mixer->addUserControledSource(this, _UserVarControler);
+	}
+	else
+	{
 		nlwarning("Failed to play physical sound source. This is a serious error");
+	}
 	return play;
 }
 
@@ -293,6 +335,15 @@ void CStreamSource::stopInt()
 		mixer->removeSourceWaitingForPlay(this);
 	}
 	
+	// a waiting source has buffers filled too, which a next play must not queue
+	m_FreeBuffers = 3;
+	m_NextBuffer = 0;
+	m_UnsubmittedBuffers = 0;
+	m_LockedBufferDropped = m_LockedBuffer != nullptr;
+	m_RejectedSince = 0;
+	m_QueuedFrames.clear();
+	m_PlayedFrames = 0;
+
 	if (!_Playing)
 	{
 		m_WaitingForPlay = false;
@@ -303,9 +354,6 @@ void CStreamSource::stopInt()
 		releasePhysicalSource();
 	
 	CSourceCommon::stop();
-
-	m_FreeBuffers = 3;
-	m_NextBuffer = 0;
 	
 	m_WaitingForPlay = false;
 }
@@ -315,12 +363,7 @@ void CStreamSource::stop()
 {
 	stopInt();
 	
-	if (_Spawn)
-	{
-		if (_SpawnEndCb != nullptr)
-			_SpawnEndCb(this, _CbUserParam);
-		delete this;
-	}
+	endSpawn();
 }
 
 void CStreamSource::setPos(const NLMISC::CVector& pos)
@@ -362,20 +405,14 @@ void CStreamSource::applyDirection(const NLMISC::CVector &dir)
 	{
 		if (!m_Buffers[0]->isStereo())
 		{
-			static bool coneset = false;
 			if (dir.isNull()) // workaround // For what?
 			{
 				getPhysicalSource()->setCone(float(Pi * 2), float(Pi * 2), 1.0f); // because the direction with 0 is not enough for a non-directional source!
 				getPhysicalSource()->setDirection(CVector::I);  // Don't send a 0 vector, DSound will complain. Send (1,0,0), it's omnidirectional anyway.
-				coneset = false;
 			}
 			else
 			{
-//				if (!coneset)
-				{
-					getPhysicalSource()->setCone(m_StreamSound->getConeInnerAngle(), m_StreamSound->getConeOuterAngle(), m_StreamSound->getConeOuterGain());
-					coneset = true;
-				}
+				getPhysicalSource()->setCone(m_StreamSound->getConeInnerAngle(), m_StreamSound->getConeOuterAngle(), m_StreamSound->getConeOuterGain());
 				getPhysicalSource()->setDirection(dir);
 			}
 		}
@@ -393,6 +430,13 @@ void CStreamSource::updateFinalGain()
 void CStreamSource::setPitch(float pitch)
 {
 	CAutoMutex<CMutex> autoMutex(m_BufferMutex);
+	if (m_RejectedSince && pitch > 0.0f && getPitch() > 0.0f)
+	{
+		// the queued buffers that did not play yet play at the new pitch
+		TTime waited = CTime::getLocalTime() - m_RejectedSince;
+		if (waited >= 0 && waited < (TTime)m_RejectedQueueTime)
+			m_RejectedQueueTime = (uint32)waited + (uint32)((float)(m_RejectedQueueTime - (uint32)waited) / (m_PitchInv * pitch));
+	}
 	m_PitchInv = 1.0f / pitch;
 	CSourceCommon::setPitch(pitch);
 	if (hasPhysicalSource())
@@ -418,6 +462,7 @@ void CStreamSource::setFormat(uint8 channels, uint8 bitsPerSample, uint32 freque
 	m_Buffers[2]->setFormat(IBuffer::FormatPcm, channels, bitsPerSample, frequency);
 
 	m_BytesPerSecond = ((uint)bitsPerSample * (uint)frequency * (uint)channels) / 8;
+	m_BytesPerFrame = ((uint)bitsPerSample * (uint)channels) / 8;
 }
 
 /// Return the sample format information.
@@ -430,42 +475,137 @@ void CStreamSource::getFormat(uint8 &channels, uint8 &bitsPerSample, uint32 &fre
 
 void CStreamSource::updateAvailableBuffers()
 {
-	if (hasPhysicalSource())
+	// a reused voice can still hold buffers of its old queue
+	uint used = m_UnsubmittedBuffers + (hasPhysicalSource() ? getPhysicalSource()->countStreamingBuffers() : 0);
+	m_FreeBuffers = used < 3 ? 3 - used : 0;
+}
+
+void CStreamSource::submitBuffers()
+{
+	if (!hasPhysicalSource())
+		return;
+	ISource *pSource = getPhysicalSource();
+	while (m_UnsubmittedBuffers)
 	{
-		// a reused voice can still hold buffers of its old queue
-		uint queued = getPhysicalSource()->countStreamingBuffers();
-		m_FreeBuffers = queued < 3 ? 3 - queued : 0;
+		uint queued = pSource->countStreamingBuffers();
+		IBuffer *buffer = m_Buffers[(m_NextBuffer + 3 - m_UnsubmittedBuffers) % 3];
+		if (!pSource->submitStreamingBuffer(buffer))
+		{
+			// The source plays what it has and takes the buffer later. If it stops taking any, the stream ends once
+			// the queued buffers would have played, and not before one buffer would have: an XAudio2 ring of flushed
+			// buffers refuses with an empty queue until the voice releases them.
+			startRejection(queued);
+			return;
+		}
+		--m_UnsubmittedBuffers;
+		m_RejectedSince = 0;
+		m_QueuedFrames.push_back(m_BytesPerFrame ? buffer->getSize() / m_BytesPerFrame : 0);
 	}
+}
+
+void CStreamSource::countPlayedFrames()
+{
+	uint queued = hasPhysicalSource() ? getPhysicalSource()->countStreamingBuffers() : 0;
+	while (m_QueuedFrames.size() > queued)
+	{
+		m_PlayedFrames += m_QueuedFrames.front();
+		m_QueuedFrames.pop_front();
+	}
+	// a driver that counts the frames it played tells where in a buffer it is, also a paused one
+	uint64 frames;
+	if (hasPhysicalSource() && getPhysicalSource()->getPlayedFrames(frames))
+		m_PlayedFrames = frames;
+}
+
+void CStreamSource::startRejection(uint queued)
+{
+	// no time from before, during or at the switch of a device loss counts: the device took no buffer then
+	ISoundDriver *driver = CAudioMixerUser::instance()->getSoundDriver();
+	uint32 lossCount = driver->getAudioDeviceLossCount();
+	TTime now = CTime::getLocalTime();
+	// a clock that went back (timeGetTime wraps, without a performance counter) starts the timeout again
+	if (m_RejectedSince && m_RejectedLossCount == lossCount && !driver->isAudioDeviceLost() && now >= m_RejectedSince)
+		return;
+	m_RejectedSince = now;
+	m_RejectedLossCount = lossCount;
+	// the queued buffers are not all as long as the last one written, the longest bounds them
+	uint longest = std::max(m_Buffers[0]->getSize(), std::max(m_Buffers[1]->getSize(), m_Buffers[2]->getSize()));
+	uint waited = queued ? queued : 1;
+	// a pitch controller starts at 0, where nothing plays: the time is counted at the normal speed
+	float pitchInv = getPitch() > 0.0f ? m_PitchInv : 1.0f;
+	m_RejectedQueueTime = m_BytesPerSecond ? (uint32)((1000.0f * ((float)(waited * longest) / (float)m_BytesPerSecond)) * pitchInv) : 0;
+}
+
+bool CStreamSource::rejectionExpired() const
+{
+	if (!m_RejectedSince)
+		return false;
+	// the next refusal or stall check starts the timeout again
+	ISoundDriver *driver = CAudioMixerUser::instance()->getSoundDriver();
+	if (m_RejectedLossCount != driver->getAudioDeviceLossCount() || driver->isAudioDeviceLost())
+		return false;
+	// one that went back expires at none: the next refusal starts it again
+	TTime now = CTime::getLocalTime();
+	return now >= m_RejectedSince && now - m_RejectedSince > (TTime)m_RejectedQueueTime;
+}
+
+uint CStreamSource::countUsedBuffers()
+{
+	CAutoMutex<CMutex> autoMutex(m_BufferMutex);
+	submitBuffers();
+	countPlayedFrames();
+	return m_UnsubmittedBuffers + (hasPhysicalSource() ? getPhysicalSource()->countStreamingBuffers() : 0);
+}
+
+bool CStreamSource::isSubmissionStalled()
+{
+	CAutoMutex<CMutex> autoMutex(m_BufferMutex);
+	// the waiting buffer is offered once more before it gives up
+	submitBuffers();
+	if (m_RejectedSince)
+		startRejection(hasPhysicalSource() ? getPhysicalSource()->countStreamingBuffers() : 0);
+	return rejectionExpired();
 }
 
 /// Get a writable pointer to the buffer of specified size. Use capacity to specify the required bytes. Returns NULL when all the buffer space is already filled. Call setFormat() first.
 uint8 *CStreamSource::lock(uint capacity)
 {
 	CAutoMutex<CMutex> autoMutex(m_BufferMutex);
+	submitBuffers();
 	updateAvailableBuffers();
 	if (m_FreeBuffers > 0)
-		return m_Buffers[m_NextBuffer]->lock(capacity);
+	{
+		// a stop before unlock() resets the buffer order, unlock() then knows the buffer from here
+		m_LockedBuffer = m_Buffers[m_NextBuffer];
+		m_LockedBufferDropped = false;
+		return m_LockedBuffer->lock(capacity);
+	}
 	return nullptr;
 }
 
 /// Notify that you are done writing to the locked buffer, so it can be copied over to hardware if needed. Set size to the number of bytes actually written to the buffer. Returns true if ok.
 bool CStreamSource::unlock(uint size)
 {
-	nlassert(m_FreeBuffers > 0);
-	
 	CAutoMutex<CMutex> autoMutex(m_BufferMutex);
-	IBuffer *buffer = m_Buffers[m_NextBuffer];
+	nlassert(m_LockedBuffer);
+	IBuffer *buffer = m_LockedBuffer;
+	m_LockedBuffer = nullptr;
 	bool result = buffer->unlock(size);
 
-	if (size > 0)
+	// a buffer the driver could not load is not queued, it would be refused for good; the next lock() fills it again,
+	// and the stream ends like one whose buffers are refused when the driver loads none of them
+	if (size > 0 && !result && !m_LockedBufferDropped)
+		startRejection(hasPhysicalSource() ? getPhysicalSource()->countStreamingBuffers() : 0);
+	if (size > 0 && result && !m_LockedBufferDropped)
 	{
+		// without a track nothing is refused, the timer only counts load errors then
+		if (!hasPhysicalSource())
+			m_RejectedSince = 0;
 		++m_NextBuffer; m_NextBuffer %= 3;
-		--m_FreeBuffers;
-		if (hasPhysicalSource())
-		{
-			getPhysicalSource()->submitStreamingBuffer(buffer);
-		}
+		++m_UnsubmittedBuffers;
 		m_LastSize = size;
+		submitBuffers();
+		updateAvailableBuffers();
 	}
 
 	return result;
@@ -480,27 +620,29 @@ void CStreamSource::getRecommendedBufferSize(uint &samples, uint &bytes) const
 	uint32 frequency;
 	m_Buffers[0]->getFormat(bufferFormat, channels, bitsPerSample, frequency);
 
-	samples = frequency / 25; // 25 is a good value
+	samples = frequency / BuffersPerSecond;
 	bytes = ((uint)bitsPerSample * samples * (uint)channels) / 8;
 }
 
 /// Get the recommended sleep time based on the size of the last submitted buffer and the available buffer space
 uint32 CStreamSource::getRecommendedSleepTime() const
 {
+	CAutoMutex<CMutex> autoMutex(const_cast<CStreamSource *>(this)->m_BufferMutex);
 	if (m_FreeBuffers > 0) return 0;
 	uint32 sleepTime = (uint32)((1000.0f * ((float)m_LastSize) / (float)m_BytesPerSecond) * m_PitchInv);
-	clamp(sleepTime, (uint32)0, (uint32)80);
+	clamp(sleepTime, (uint32)0, (uint32)MaxSleepTime);
 	return sleepTime;
 }
 
 /// Return if there are still buffers available for playback.
 bool CStreamSource::hasFilledBuffersAvailable() const
 {
-	// called by the decoder thread, stopInt() releases the track from the main thread
 	CStreamSource *self = const_cast<CStreamSource *>(this);
 	CAutoMutex<CMutex> autoMutex(self->m_BufferMutex);
+	self->submitBuffers();
 	self->updateAvailableBuffers();
-	return m_FreeBuffers < 3;
+	// buffers the source refuses for good do not play
+	return m_FreeBuffers < 3 && !rejectionExpired();
 }
 
 void CStreamSource::preAllocate(uint capacity)
