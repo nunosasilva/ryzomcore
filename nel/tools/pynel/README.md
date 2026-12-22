@@ -60,6 +60,18 @@ for line in LogFollower("/var/log/foo.log"):
 		print(line)
 ```
 
+To go on where a previous run stopped, save `position()` and `head()` (hash of
+the first line, to recognise a new file that got the same inode) and give them
+back as `start` and `start_head`; only complete lines are then yielded:
+
+```python
+follower = LogFollower("/var/log/foo.log", start=(device, inode, offset), start_head=head)
+for line in follower:
+	...
+	device, inode, offset = follower.position()
+	head = follower.head()
+```
+
 ## Planned: Georges sheets (`.creature`, `.item`, ...)
 
 Not implemented yet. See [`docs/georges_sheets.md`](docs/georges_sheets.md)

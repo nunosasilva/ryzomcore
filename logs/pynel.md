@@ -1,5 +1,17 @@
 # Changelog
 
+## 2026-12-22 — ✨ Nexus outposts: `monitor_outposts.py` survives an outage, LogFollower can resume
+
+- **`LogFollower`** (`nel/tools/pynel/pynel/log_follower.py`): optional `start`, `start_head` and `on_missing`, methods `position()` and `head()`.
+  A saved position is found again after a restart, also when the log was renamed. Without `start` nothing changes for the other tools.
+- **`ryzom/server/tools/monitoring/monitor_outposts.py`**: sends each outpost line of the EGS log to `check_nexus_outposts.php` of app_arcc by
+  POST (`token`, `id` = sha256 of the line, `line`), with its own token `[shard] nexus_token` of `/etc/ryzom/shard.ini` (before: the salt of
+  ryzom-api, in the URL). 200 and 400: next line; anything else: the same line is sent again, after 5 s, then up to 60 s. The position is kept in
+  `/srv/shard/cache/monitor_outposts.json`; first start: end of the log. It waits for a missing log (Stop Shard deletes them) and for a missing
+  token, and never exits for them.
+- Limit: a line not sent yet when Stop Shard deletes the logs is lost if the script is stopped too.
+- [MEASURED on the PC] `ryzom/server/tools/monitoring/tests/test_monitor_outposts.py`: 20 tests OK, against a local fake server. NOT deployed.
+
 ## 2026-08-29 — ✨ Add .hlsinfo writer + CConfigFile port (ryzom-cfg)
 
 Two additions to pynel, part of the panoply_maker Python port:
