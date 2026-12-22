@@ -2714,7 +2714,12 @@ CTextureVulkan *CDriverVulkan::getTextureVulkan(ITexture &tex)
 	{
 		CTextureVulkan created;
 		if (!uploadTextureVulkan(tex, created, true))
+		{
+			// No copy command references a failed fresh upload: free any
+			// partial image/memory/view now instead of retrying and leaking.
+			freeTextureObjects(created);
 			return NULL;
+		}
 		setTextureImage(*info, created);
 	}
 	// The sampler follows the ITexture state (wrap, filters, anisotropy),
@@ -2899,7 +2904,10 @@ bool CDriverVulkan::setupTextureEx(ITexture &tex, bool bUpload, bool &bAllUpload
 		}
 		CTextureVulkan created;
 		if (!uploadTextureVulkan(tex, created, false))
+		{
+			freeTextureObjects(created);
 			return false;
+		}
 		setTextureImage(*info, created);
 		tex.clearTouched();
 		bAllUploaded = true;
@@ -3006,7 +3014,10 @@ bool CDriverVulkan::setupTextureEx(ITexture &tex, bool bUpload, bool &bAllUpload
 
 	CTextureVulkan created;
 	if (!uploadTextureVulkan(tex, created, bUpload))
+	{
+		freeTextureObjects(created);
 		return false;
+	}
 	setTextureImage(*info, created);
 	if (bUpload && _FrameOpen)
 		info->LastUploadStagedFrame = _SwapBufferCounter;
@@ -3044,7 +3055,10 @@ bool CDriverVulkan::uploadTexture(ITexture &tex, CRect &rect, uint8 nNumMipMap)
 	{
 		CTextureVulkan created;
 		if (!uploadTextureVulkan(tex, created, false))
+		{
+			freeTextureObjects(created);
 			return false;
+		}
 		setTextureImage(*info, created);
 	}
 	else if (texWidth == 0 || texHeight == 0)
@@ -3057,7 +3071,10 @@ bool CDriverVulkan::uploadTexture(ITexture &tex, CRect &rect, uint8 nNumMipMap)
 	{
 		CTextureVulkan created;
 		if (!uploadTextureVulkan(tex, created, false))
+		{
+			freeTextureObjects(created);
 			return false;
+		}
 		setTextureImage(*info, created);
 	}
 
