@@ -617,6 +617,10 @@ void initMainLoop()
 		Scene = Driver->createScene(false);
 		if(Scene == nullptr)
 			nlerror("initMainLoop : Cannot create a Scene.");
+		// Scene shadow defaults are driver tuning knobs (GL/GL3 keep 64px/16,
+		// Vulkan's legacy shadow path uses 128px cells and no in-screen budget).
+		Scene->setShadowMapTextureSize(Driver->getDefaultShadowMapTextureSize());
+		Scene->setShadowMapMaxCasterInScreen(Driver->getDefaultShadowMapMaxCasterInScreen());
 
 		// create effects
 		if (ClientCfg.FXAA && !FXAA) FXAA = new NL3D::CFXAA(Driver);
@@ -673,6 +677,8 @@ void initMainLoop()
 
 		// Create the background scene
 		SceneRoot = Driver->createScene(true);
+		SceneRoot->setShadowMapTextureSize(Driver->getDefaultShadowMapTextureSize());
+		SceneRoot->setShadowMapMaxCasterInScreen(Driver->getDefaultShadowMapMaxCasterInScreen());
 		// enable Scene Lighting
 		SceneRoot->enableLightingSystem(true);
 		SceneRoot->setAmbientGlobal(CRGBA::Black);

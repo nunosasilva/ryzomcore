@@ -51,6 +51,19 @@ namespace NLVULKAN {
 using namespace NL3D;
 using namespace NLMISC;
 
+/// Developer A/B environment switch. Returns the value in development builds
+/// (FINAL_VERSION=0) and NULL in final builds, so a stray environment variable
+/// cannot silently change rendering there. See docs/vulkan-driver-knobs.md.
+inline const char *nlvkDevEnv(const char *name)
+{
+#if FINAL_VERSION
+	(void)name;
+	return NULL;
+#else
+	return getenv(name);
+#endif
+}
+
 class CDriverVulkan;
 class COcclusionQueryVulkan;
 
@@ -782,7 +795,7 @@ struct SMegaDescCacheEntry
 	VkDescriptorSet Set;
 	uint64 Hash;
 	uint32 Generation;
-	uint32 _pad;
+	uint32 _pad; // 4 (trailing padding)
 };
 
 /// A compiled pipeline for a given key.
@@ -1031,6 +1044,16 @@ public:
 	virtual NLMISC::IEventEmitter *getEventEmitter() override;
 	virtual const char *getDriverInformation() override;
 	virtual const char *getVideocardInformation() override;
+	/// The legacy shadow path needs 128px cells, a total 8-texel caster margin,
+	/// every visible caster (not the 16-caster in-screen budget), and refreshes
+	/// up to 24 casters per frame; GL/GL3 keep the upstream scene defaults.
+	uint getDefaultShadowMapTextureSize() const override { return 128u; }
+	uint getDefaultShadowMapMaxCasterInScreen() const override { return 0xFFFFFFFFu; }
+	uint getShadowMapCasterMargin() const override { return 8u; }
+	uint getShadowMapCastersPerFrame() const override { return 24u; }
+	/// A full scene reflection pass is CPU-bound here; a distant pond/fountain
+	/// below this projected area keeps the envmap look instead (GL/D3D keep 0).
+	float getWaterReflectionMinPixels() const override { return 256.f; }
 	virtual ITexture *getRenderTarget() const override;
 	virtual IOcclusionQuery *createOcclusionQuery() override;
 	virtual bool bindUniformBuffer(TUBBinding binding, CUniformBuffer *ub) override;

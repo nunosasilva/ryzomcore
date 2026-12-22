@@ -573,6 +573,9 @@ public:
 
 	virtual	bool				supportLargeUBOArrays() const NL_OVERRIDE;
 
+	virtual	uint				getDefaultShadowMapTextureSize() const NL_OVERRIDE;
+	virtual	uint				getDefaultShadowMapMaxCasterInScreen() const NL_OVERRIDE;
+
 	virtual void getDriverReport(CDriverReport &report) NL_OVERRIDE;
 
 	/// \name Bench

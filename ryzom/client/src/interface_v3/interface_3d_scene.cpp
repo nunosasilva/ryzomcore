@@ -181,6 +181,8 @@ bool CInterface3DScene::parse (xmlNodePtr cur, CInterfaceGroup *parentGroup)
 	nlassert ( Driver != NULL);
 
 	_Scene = Driver->createScene(true);
+	_Scene->setShadowMapTextureSize(Driver->getDefaultShadowMapTextureSize());
+	_Scene->setShadowMapMaxCasterInScreen(Driver->getDefaultShadowMapMaxCasterInScreen());
 
 	_Scene->enableLightingSystem(true);
 

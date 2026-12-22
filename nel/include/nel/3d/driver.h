@@ -1857,6 +1857,22 @@ protected:
 	virtual void fillDriverReport(CDriverReport &report) const { (void)report; }
 	// @}
 
+public:
+	/// \name Driver tuning capabilities used by the shared scene code
+	// @{
+	/// Default shadow map cell size this driver recommends (the upstream scene default is 64).
+	virtual uint getDefaultShadowMapTextureSize() const { return 64; }
+	/// Default in-screen shadow caster budget this driver recommends (the upstream scene default is 16).
+	virtual uint getDefaultShadowMapMaxCasterInScreen() const { return 16; }
+	/// Total texel margin reserved around each shadow map caster (the upstream value is 2).
+	virtual uint getShadowMapCasterMargin() const { return 2; }
+	/// Maximum shadow maps refreshed per frame (the upstream value is 8).
+	virtual uint getShadowMapCastersPerFrame() const { return 8; }
+	/// Minimum projected water plane area in pixels for a realtime reflection pass.
+	/// Zero (the default, upstream GL/D3D behaviour) keeps every admitted plane.
+	virtual float getWaterReflectionMinPixels() const { return 0.f; }
+	// @}
+
 private:
 	bool					_StaticMemoryToVRAM;
 

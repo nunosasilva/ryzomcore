@@ -45,7 +45,7 @@ using namespace NLMISC;
 /// environment for every draw.
 static bool noCullEnabled()
 {
-	static const bool enabled = getenv("NLVK_NOCULL") != NULL;
+	static const bool enabled = NLVULKAN::nlvkDevEnv("NLVK_NOCULL") != NULL;
 	return enabled;
 }
 
@@ -1350,7 +1350,7 @@ void CVBDrvInfosVulkan::ensureCapacity(uint32 size)
 		// Ask for cached host memory when the device has it: the GPU reads it
 		// just as well and the engine's writes get cheaper too. NLVK_VB_UNCACHED=1
 		// keeps the old memory type for A/B runs.
-		static const bool cachedHostMemory = getenv("NLVK_VB_UNCACHED") == NULL;
+		static const bool cachedHostMemory = NLVULKAN::nlvkDevEnv("NLVK_VB_UNCACHED") == NULL;
 		static bool loggedCoWMemory = false;
 		const VkMemoryPropertyFlags memProps = VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK_MEMORY_PROPERTY_HOST_COHERENT_BIT;
 		const VkMemoryPropertyFlags wantCached = (_CopyOnWrite && cachedHostMemory) ? VK_MEMORY_PROPERTY_HOST_CACHED_BIT : 0;

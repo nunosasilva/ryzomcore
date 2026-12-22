@@ -28,6 +28,7 @@
 #include "nel/misc/system_info.h"
 
 #include <stdlib.h>
+#include <bitset>
 
 
 using namespace NLMISC;
@@ -42,9 +43,11 @@ namespace NL3D {
 
 /// One-shot warning flags for the far-bank coverage checks in rebuildPatch().
 /// A zone/bank mismatch hits thousands of tiles per relight cycle, so a plain
-/// nlwarning() flooded the log (14k lines in one session). Tile ids are uint16.
-static bool	_WarnedTile128[0x10000];
-static bool	_WarnedTileMissing[0x10000];
+/// nlwarning() flooded the log (14k lines in one session). Tile ids are uint16;
+/// one bit per id keeps these two sets (and the far-DLM set in
+/// patchdlm_context.cpp) to 24 KiB instead of 192 KiB of BSS.
+static std::bitset<0x10000>	_WarnedTile128;
+static std::bitset<0x10000>	_WarnedTileMissing;
 
 CRGBA CTextureFar::_LightmapExpanded[NL_NUM_PIXELS_ON_FAR_TILE_EDGE*NL_MAX_TILES_BY_PATCH_EDGE*NL_NUM_PIXELS_ON_FAR_TILE_EDGE*NL_MAX_TILES_BY_PATCH_EDGE];
 uint8 CTextureFar::_LumelExpanded[(NL_MAX_TILES_BY_PATCH_EDGE*NL_LUMEL_BY_TILE+1)*(NL_MAX_TILES_BY_PATCH_EDGE*NL_LUMEL_BY_TILE+1)];
@@ -463,10 +466,15 @@ void CTextureFar::doGenerate (bool async)
 		// atlas/lightmap). Black is what the far material expects for an
 		// unlit / unavailable tile; uninitialised heap never is.
 		//
-		// RYZOM_FARDBG=1 fills with a sentinel instead and reports how many
+		// NL3D_FARDBG=1 fills with a sentinel instead and reports how many
 		// texels stayed unwritten, which is the only way to tell a healthy
-		// atlas from one fed by the wrong tile bank.
-		static const bool farDbg = getenv("RYZOM_FARDBG") != NULL;
+		// atlas from one fed by the wrong tile bank. (The old RYZOM_FARDBG
+		// name is still read in development builds; final builds ignore both.)
+#if !FINAL_VERSION
+		static const bool farDbg = getenv("NL3D_FARDBG") != NULL || getenv("RYZOM_FARDBG") != NULL;
+#else
+		static const bool farDbg = false;
+#endif
 		CRGBA *pixels = (CRGBA*)&(getPixels()[0]);
 		const uint atlasPixels = NL_FAR_TEXTURE_EDGE_SIZE * NL_FAR_TEXTURE_EDGE_SIZE;
 		const CRGBA sentinel (255, 0, 255, 255);
@@ -479,7 +487,7 @@ void CTextureFar::doGenerate (bool async)
 		// uninitialised heap bytes, and the bilinear edge of each patch
 		// samples the uninitialised texel next to it. The atlas was just
 		// cleared above, so rebuildPatch() does not need to clear each tile
-		// again (and the RYZOM_FARDBG sentinel must survive for its count).
+		// again (and the NL3D_FARDBG sentinel must survive for its count).
 		_AtlasClearedForRebuild = true;
 		TPosToPatchMap::iterator itPosToPid = _PosToPatchMap.begin();
 		while (itPosToPid != _PosToPatchMap.end())
@@ -498,7 +506,7 @@ void CTextureFar::doGenerate (bool async)
 				if (p.R == sentinel.R && p.G == sentinel.G && p.B == sentinel.B)
 					++unwritten;
 			}
-			nlwarning("RYZOM_FARDBG: %ux%u far atlas with %u patch rects: %u/%u texels never written (%.1f%%)",
+			nlwarning("NL3D_FARDBG: %ux%u far atlas with %u patch rects: %u/%u texels never written (%.1f%%)",
 				(uint)NL_FAR_TEXTURE_EDGE_SIZE, (uint)NL_FAR_TEXTURE_EDGE_SIZE, (uint)_PosToPatchMap.size(),
 				unwritten, atlasPixels, 100.f * unwritten / atlasPixels);
 		}
@@ -752,9 +760,9 @@ void CTextureFar::rebuildPatch (const CVector2s texturePos, const CPatchIdent &p
 					// This pointer must not be null, else the farBank is not valid!
 					// Report it once per tile id: a truncated/mismatched far bank can
 					// hit this for every patch of every relight.
-					if (pTile == nullptr && !_WarnedTileMissing[tile & 0xFFFF])
+					if (pTile == nullptr && !_WarnedTileMissing[(uint16)tile])
 					{
-						_WarnedTileMissing[tile & 0xFFFF] = true;
+						_WarnedTileMissing.set((uint16)tile);
 						nlwarning ("FarBank is not valid for tile %d: the loaded far bank does not match the zone tile bank; the tile is left black.", tile);
 					}
 
@@ -780,9 +788,9 @@ void CTextureFar::rebuildPatch (const CVector2s texturePos, const CPatchIdent &p
 						if (pTile->isFill (CTileFarBank::diffuse) && nbDiffuse >= tilePixels
 						    && (!hasAdditive || nbAdditive >= tilePixels))
 						{
-							if (is256x256 && !has256 && !_WarnedTile128[tile & 0xFFFF])
+							if (is256x256 && !has256 && !_WarnedTile128[(uint16)tile])
 							{
-								_WarnedTile128[tile & 0xFFFF] = true;
+								_WarnedTile128.set((uint16)tile);
 								nlwarning ("ASSET ERROR: far bank tile %d only has the 128x128 layout (%u pixels at order %d), but the zone flags its element as 256x256; drawing the 128 tile instead. Check that the far bank matches the zone tile bank.",
 									tile, nbDiffuse, (sint)orderX);
 							}
@@ -907,9 +915,9 @@ void CTextureFar::rebuildPatch (const CVector2s texturePos, const CPatchIdent &p
 							// against another tile bank, or the bank is
 							// truncated). Leave the rect black (the atlas is
 							// cleared before the rebuild) and say it once.
-							if (!_WarnedTileMissing[tile & 0xFFFF])
+							if (!_WarnedTileMissing[(uint16)tile])
 							{
-								_WarnedTileMissing[tile & 0xFFFF] = true;
+								_WarnedTileMissing.set((uint16)tile);
 								nlwarning ("ASSET ERROR: far bank tile %d has no usable pixels at order %d (%u diffuse, %u additive); the tile is left black. The loaded far bank does not match the zone tile bank.",
 									tile, (sint)orderX, nbDiffuse, nbAdditive);
 							}

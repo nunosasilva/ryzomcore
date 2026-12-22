@@ -57,7 +57,6 @@
 #include "nel/3d/skeleton_spawn_script.h"
 
 
-#include <cstring>
 #include <memory>
 
 #include "nel/misc/time_nl.h"
@@ -198,9 +197,6 @@ CScene::CScene(bool bSmallScene) : LightTrav(bSmallScene)
 	_ShadowMapDistFadeEnd= NL3D_SCENE_DEFAULT_SHADOW_MAP_DIST_FADE_END;
 	_ShadowMapMaxCasterInScreen= NL3D_SCENE_DEFAULT_SHADOW_MAP_MAX_CASTER_IN_SCREEN;
 	_ShadowMapMaxCasterAround= NL3D_SCENE_DEFAULT_SHADOW_MAP_MAX_CASTER_AROUND;
-	_ShadowMapTextureSizeConfigured= false;
-	_ShadowMapMaxCasterConfigured= false;
-	_ShadowMapVulkanDefaults= false;
 	_VisualCollisionManagerForShadow = nullptr;
 
 	_GPUSkinningEnabled = true;
@@ -780,31 +776,6 @@ void CScene::updateWaitingInstances(double systemTimeEllapsed)
 void	CScene::setDriver(IDriver *drv)
 {
 	RenderTrav.setDriver(drv);
-
-	// The Vulkan legacy shadow path uses 128px maps and keeps every visible
-	// caster faded in. OpenGL/OpenGL3 keep the upstream defaults. Only touch
-	// values the application did not configure, and undo them when the scene
-	// is rebound to another driver (or a null driver on destruction).
-	const char	*driverInfo= drv ? drv->getDriverInformation() : nullptr;
-	const bool	vulkan= driverInfo && strcmp(driverInfo, "Vulkan")==0;
-	if(vulkan)
-	{
-		if(!_ShadowMapTextureSizeConfigured &&
-			_ShadowMapTextureSize==NL3D_SCENE_DEFAULT_SHADOW_MAP_SIZE)
-			_ShadowMapTextureSize= 128;
-		if(!_ShadowMapMaxCasterConfigured &&
-			_ShadowMapMaxCasterInScreen==NL3D_SCENE_DEFAULT_SHADOW_MAP_MAX_CASTER_IN_SCREEN)
-			_ShadowMapMaxCasterInScreen= 0xFFFFFFFFu;
-		_ShadowMapVulkanDefaults= true;
-	}
-	else if(_ShadowMapVulkanDefaults)
-	{
-		if(!_ShadowMapTextureSizeConfigured && _ShadowMapTextureSize==128)
-			_ShadowMapTextureSize= NL3D_SCENE_DEFAULT_SHADOW_MAP_SIZE;
-		if(!_ShadowMapMaxCasterConfigured && _ShadowMapMaxCasterInScreen==0xFFFFFFFFu)
-			_ShadowMapMaxCasterInScreen= NL3D_SCENE_DEFAULT_SHADOW_MAP_MAX_CASTER_IN_SCREEN;
-		_ShadowMapVulkanDefaults= false;
-	}
 }
 
 // ***************************************************************************
@@ -1513,7 +1484,6 @@ void			CScene::setShadowMapTextureSize(uint size)
 	size= max(size, 2U);
 	size= raiseToNextPowerOf2(size);
 	_ShadowMapTextureSize= size;
-	_ShadowMapTextureSizeConfigured= true;
 }
 
 // ***************************************************************************
@@ -1549,7 +1519,6 @@ void			CScene::setShadowMapDistFadeEnd(float dist)
 void			CScene::setShadowMapMaxCasterInScreen(uint num)
 {
 	_ShadowMapMaxCasterInScreen= num;
-	_ShadowMapMaxCasterConfigured= true;
 }
 // ***************************************************************************
 void			CScene::setShadowMapMaxCasterAround(uint num)

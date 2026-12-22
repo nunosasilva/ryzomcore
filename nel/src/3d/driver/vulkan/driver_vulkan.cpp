@@ -55,8 +55,6 @@ static uint64 nowNs()
 
 namespace NLVULKAN {
 
-#define VK_STUB(name) nlwarning("Vulkan: '%s' not implemented yet", name)
-
 static const char *s_ValidationLayers[] = { "VK_LAYER_KHRONOS_validation" };
 
 /// X error handler that ignores protocol errors. Xlib's default handler exits
@@ -113,6 +111,112 @@ static const char *vkResultName(VkResult res)
 	case VK_ERROR_OUT_OF_HOST_MEMORY: return "VK_ERROR_OUT_OF_HOST_MEMORY";
 	case VK_ERROR_OUT_OF_DEVICE_MEMORY: return "VK_ERROR_OUT_OF_DEVICE_MEMORY";
 	default: return "VkResult";
+	}
+}
+
+/// Copy an environment value for one log line: printable, bounded, no raw
+/// newlines or control characters.
+static void sanitizeKnobValue(const char *value, char *out, size_t outSize)
+{
+	size_t n = 0;
+	if (!value || !*value)
+	{
+		strncpy(out, "<empty>", outSize - 1);
+		out[outSize - 1] = 0;
+		return;
+	}
+	for (; *value && n + 1 < outSize; ++value)
+	{
+		const unsigned char c = (unsigned char)*value;
+		if (n == 60)
+		{
+			out[n++] = '.';
+			out[n++] = '.';
+			out[n++] = '.';
+			break;
+		}
+		out[n++] = (c >= 32 && c < 127) ? (char)c : '?';
+	}
+	out[n] = 0;
+}
+
+/// Log every recognized Vulkan environment knob that is set, once at startup.
+/// Developer A/B knobs ignored in FINAL_VERSION builds are named as ignored, so
+/// a stray variable in the environment cannot silently change rendering.
+/// Path-like values are reported only as `<set>`; pipeline-cache path/tag
+/// knobs are reported (without values) only when the cache is opted in.
+/// Values are sanitized and truncated.
+static void logVulkanKnobs()
+{
+	enum ELogMode { LogValue, LogPresence, LogWhenCache };
+	struct CKnob
+	{
+		const char *Name;
+		bool DevOnly;
+		ELogMode Mode;
+	};
+	static const CKnob knobs[] =
+	{
+		{ "NLVK_MEGA", true, LogValue },
+		{ "NLVK_NOVP", true, LogValue },
+		{ "NLVK_GPUSKIN", true, LogValue },
+		{ "NLVK_NOUBO", true, LogValue },
+		{ "NLVK_NOCLIP", true, LogValue },
+		{ "NLVK_VB_SHADOW", true, LogValue },
+		{ "NLVK_NO_VB_SNAPSHOT", true, LogValue },
+		{ "NLVK_NO_PARTIAL_UPLOAD", true, LogValue },
+		{ "NLVK_NO_TEX_CLEAR", true, LogValue },
+		{ "NLVK_NOQUERIES", true, LogValue },
+		{ "NLVK_TESTTRI", true, LogValue },
+		{ "NLVK_TEXTEST", true, LogValue },
+		{ "NLVK_FORCECLEAR", true, LogValue },
+		{ "NLVK_NOCULL", true, LogValue },
+		{ "NLVK_VB_UNCACHED", true, LogValue },
+		{ "NLVK_VB_INFLIGHT", true, LogValue },
+		{ "NL3D_FARDBG", true, LogValue },
+		{ "RYZOM_FARDBG", true, LogValue },
+		{ "NLVK_VALIDATION", false, LogValue },
+		{ "NLVK_STATS", false, LogValue },
+		{ "NLVK_TEXDBG", false, LogValue },
+		{ "NLVK_PRESENT_LOG", false, LogValue },
+		{ "NLVK_RT_FEEDBACK_DBG", false, LogValue },
+		{ "NLVK_VP_DUMP", false, LogPresence },
+		{ "NLVK_SCREENSHOT", false, LogPresence },
+		{ "NLVK_SCREENSHOT_SEQ", false, LogValue },
+		{ "NLVK_SCREENSHOT_EVERY", false, LogValue },
+		{ "NLVK_SCREENSHOT_FRAME", false, LogValue },
+		{ "NLVK_PIPELINE_CACHE", false, LogValue },
+		{ "NLVK_PIPELINE_CACHE_PATH", false, LogWhenCache },
+		{ "NLVK_PIPELINE_CACHE_DIR", false, LogWhenCache },
+		{ "NLVK_PIPELINE_CACHE_TAG", false, LogWhenCache },
+	};
+	// The client injects the default pipeline cache DIR and TAG every Vulkan
+	// launch (see ryzom/client/src/init.cpp). Only report cache path knobs when
+	// the opt-in on-disk cache is actually on, and never print a raw path.
+	const char *cacheEnv = getenv("NLVK_PIPELINE_CACHE");
+	const bool cacheOn = cacheEnv && atoi(cacheEnv) != 0;
+	for (uint i = 0; i < sizeof(knobs) / sizeof(knobs[0]); ++i)
+	{
+		const char *value = getenv(knobs[i].Name);
+		if (!value)
+			continue;
+		if (knobs[i].Mode == LogWhenCache && !cacheOn)
+			continue;
+		char shown[80];
+		if (knobs[i].Mode == LogValue)
+			sanitizeKnobValue(value, shown, sizeof(shown));
+		else
+			strncpy(shown, "<set>", sizeof(shown));
+#if FINAL_VERSION
+		if (knobs[i].DevOnly)
+		{
+			if (knobs[i].Mode == LogValue)
+				sanitizeKnobValue(value, shown, sizeof(shown));
+			nlinfo("Vulkan: %s=%s ignored in final build", knobs[i].Name, shown);
+			continue;
+		}
+#endif
+		nlinfo("Vulkan: environment %s=%s", knobs[i].Name, shown);
 	}
 }
 
@@ -295,7 +399,7 @@ CDriverVulkan::CDriverVulkan()
 	//   NLVK_MEGA=0  force the simple shader everywhere it is still possible
 	//   NLVK_MEGA=1  additionally force the mega shader on material classes
 	//                canUseMegaPath() declines (debug)
-	const char *megaEnv = getenv("NLVK_MEGA");
+	const char *megaEnv = nlvkDevEnv("NLVK_MEGA");
 	_MegaEnabled = !(megaEnv && megaEnv[0] == '0' && megaEnv[1] == '\0');
 	_MegaForceAll = megaEnv && megaEnv[0] == '1' && megaEnv[1] == '\0';
 	_MegaVertexShaderFailed = false;
@@ -310,30 +414,30 @@ CDriverVulkan::CDriverVulkan()
 	memset(_UserUBStageSize, 0, sizeof(_UserUBStageSize));
 	// Developer A/B switches the engine polls per instance per frame: read
 	// once here, so supportVertexProgram() and friends never call getenv().
-	_NoVP = getenv("NLVK_NOVP") != NULL;
+	_NoVP = nlvkDevEnv("NLVK_NOVP") != NULL;
 	// GPU skinning (glsl3vi insert vertex programs) is enabled by default;
 	// NLVK_GPUSKIN=0 is the CPU-skinning fallback / A/B switch.
-	const char *gpuSkinEnv = getenv("NLVK_GPUSKIN");
+	const char *gpuSkinEnv = nlvkDevEnv("NLVK_GPUSKIN");
 	_GpuSkin = !(gpuSkinEnv && gpuSkinEnv[0] == '0' && gpuSkinEnv[1] == '\0');
-	_NoUBO = getenv("NLVK_NOUBO") != NULL;
-	_NoClip = getenv("NLVK_NOCLIP") != NULL;
+	_NoUBO = nlvkDevEnv("NLVK_NOUBO") != NULL;
+	_NoClip = nlvkDevEnv("NLVK_NOCLIP") != NULL;
 	// F1 follow-up: CpuReadWrite buffers write cached host memory (the shadow)
 	// instead of a write-combined ring slice. NLVK_VB_SHADOW=0 is the A/B.
-	_VbShadow = getenv("NLVK_VB_SHADOW") == NULL;
-	_VbSnapshots = getenv("NLVK_NO_VB_SNAPSHOT") == NULL;
+	_VbShadow = nlvkDevEnv("NLVK_VB_SHADOW") == NULL;
+	_VbSnapshots = nlvkDevEnv("NLVK_NO_VB_SNAPSHOT") == NULL;
 	// Both are checked per vertex buffer / per texture, i.e. many times at
 	// load and while a new zone streams in: read them once here too.
-	_PartialUploadEnabled = getenv("NLVK_NO_PARTIAL_UPLOAD") == NULL;
-	_TextureClearEnabled = getenv("NLVK_NO_TEX_CLEAR") == NULL;
-	_NoQueries = getenv("NLVK_NOQUERIES") != NULL;
+	_PartialUploadEnabled = nlvkDevEnv("NLVK_NO_PARTIAL_UPLOAD") == NULL;
+	_TextureClearEnabled = nlvkDevEnv("NLVK_NO_TEX_CLEAR") == NULL;
+	_NoQueries = nlvkDevEnv("NLVK_NOQUERIES") != NULL;
 	_RTFeedbackDbg = getenv("NLVK_RT_FEEDBACK_DBG") != NULL;
 	// Frame-path debug switches: read once, the frame code must not call
 	// getenv(). 0 = a single dump at NLVK_SCREENSHOT_FRAME; a nonzero
 	// _ScreenshotEvery dumps every N frames (each frame named after its
 	// number), which is how NLVK_SCREENSHOT_SEQ is expressed.
-	_TestTriangle = getenv("NLVK_TESTTRI") != NULL;
-	_TextureBlitTest = getenv("NLVK_TEXTEST") != NULL;
-	_ForceClear = getenv("NLVK_FORCECLEAR") != NULL;
+	_TestTriangle = nlvkDevEnv("NLVK_TESTTRI") != NULL;
+	_TextureBlitTest = nlvkDevEnv("NLVK_TEXTEST") != NULL;
+	_ForceClear = nlvkDevEnv("NLVK_FORCECLEAR") != NULL;
 	const char *screenshotEnv = getenv("NLVK_SCREENSHOT");
 	if (screenshotEnv)
 		_ScreenshotPath = screenshotEnv;
@@ -349,13 +453,11 @@ CDriverVulkan::CDriverVulkan()
 	const char *dumpFrame = getenv("NLVK_SCREENSHOT_FRAME");
 	_ScreenshotFrame = dumpFrame ? atoi(dumpFrame) : 120;
 	_StatsEnabled = getenv("NLVK_STATS") != NULL;
+	logVulkanKnobs();
 	{
-		const char *inFlight = getenv("NLVK_VB_INFLIGHT");
+		const char *inFlight = nlvkDevEnv("NLVK_VB_INFLIGHT");
 		const int margin = inFlight ? atoi(inFlight) : 0;
 		_FrameInFlightMargin = margin > 0 ? (uint64)margin : 0;
-		if (_FrameInFlightMargin)
-			nlinfo("Vulkan: NLVK_VB_INFLIGHT=%llu: the engine's deferred vertex frees will run",
-				(unsigned long long)_FrameInFlightMargin);
 	}
 	_StatsDraws = 0;
 	_StatsOcclusionIssued = 0;

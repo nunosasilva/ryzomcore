@@ -934,6 +934,14 @@ public:
 		virtual bool pasteTextFromClipboard(std::string &text) =0;
 	// @}
 
+	/// \name Driver tuning defaults for scenes (see IDriver)
+	// @{
+	/// Recommended shadow map cell size for this driver (upstream scene default 64).
+	virtual uint getDefaultShadowMapTextureSize() const { return 64; }
+	/// Recommended in-screen shadow caster budget for this driver (upstream 16).
+	virtual uint getDefaultShadowMapMaxCasterInScreen() const { return 16; }
+	// @}
+
 public:
 
 	/**

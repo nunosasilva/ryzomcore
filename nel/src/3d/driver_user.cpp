@@ -1915,6 +1915,18 @@ bool CDriverUser::supportLargeUBOArrays() const
 }
 
 // ***************************************************************************
+uint CDriverUser::getDefaultShadowMapTextureSize() const
+{
+	return _Driver->getDefaultShadowMapTextureSize();
+}
+
+// ***************************************************************************
+uint CDriverUser::getDefaultShadowMapMaxCasterInScreen() const
+{
+	return _Driver->getDefaultShadowMapMaxCasterInScreen();
+}
+
+// ***************************************************************************
 void CDriverUser::getDriverReport(CDriverReport &report)
 {
 	NL3D_HAUTO_UI_DRIVER

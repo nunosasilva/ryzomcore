@@ -66,11 +66,7 @@ static const float WATER_REFLECTION_MARGIN = 0.02f;
 static const uint WATER_REFLECTION_SNAP = 32;
 // Minimum height of the camera above the plane for a reflection
 static const float WATER_REFLECTION_MIN_CAM_HEIGHT = 0.05f;
-// Vulkan: water covering fewer pixels than this does not justify a full scene
-// render per frame (a distant pond or fountain can project to a tiny sliver
-// while still costing a complete reflection pass). Such planes keep the
-// envmap look. The GL/D3D drivers keep their upstream behaviour.
-static const float WATER_REFLECTION_MIN_PIXELS = 256.f;
+// (requested threshold: IDriver::getWaterReflectionMinPixels; 0 keeps all)
 // Hysteresis: a challenger plane must beat an incumbent by this factor
 static const float WATER_REFLECTION_HYSTERESIS = 1.25f;
 // Packed tiles are NOT padded apart, deliberately: each tile's outermost
@@ -353,8 +349,6 @@ uint CWaterReflectionManager::beginPasses()
 	const CViewport viewport = _Scene->getViewport();
 	const float windowPixels = (float)passWinW * (float)passWinH;
 	const float viewportPixels = windowPixels * viewport.getWidth() * viewport.getHeight();
-	const bool vulkanDriver = strcmp(gateDrv->getDriverInformation(), "Vulkan") == 0;
-
 	// Build candidate list: allowed planes with the camera above them.
 	// Hysteresis: planes admitted last frame get a sticky area bonus so a
 	// challenger must clearly out-rank them before stealing a slot.
@@ -364,7 +358,8 @@ uint CWaterReflectionManager::beginPasses()
 		const CPlaneStats &st = m_FrameStats[i];
 		if (!(st.Allowed || _ForceReflections)) continue;
 		if (camZ <= st.PlaneZ + WATER_REFLECTION_MIN_CAM_HEIGHT) continue; // underwater / grazing: envmap fallback
-		if (vulkanDriver && !_ForceReflections && st.Area * viewportPixels < WATER_REFLECTION_MIN_PIXELS) continue; // negligible on screen
+		const float minPixels = gateDrv->getWaterReflectionMinPixels();
+		if (!_ForceReflections && minPixels > 0.f && st.Area * viewportPixels < minPixels) continue; // driver's negligible-on-screen threshold (0 on GL/D3D)
 		float effArea = st.Area;
 		if (std::find(_PrevAdmitted.begin(), _PrevAdmitted.end(), st.Key) != _PrevAdmitted.end())
 			effArea *= WATER_REFLECTION_HYSTERESIS;

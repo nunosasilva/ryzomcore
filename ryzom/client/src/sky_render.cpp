@@ -64,6 +64,8 @@ void createSkyScene()
 	if (!Scene) return;
 	// Create the scene for the sky.
 	SkyScene = Driver->createScene(true);
+	SkyScene->setShadowMapTextureSize(Driver->getDefaultShadowMapTextureSize());
+	SkyScene->setShadowMapMaxCasterInScreen(Driver->getDefaultShadowMapMaxCasterInScreen());
 	// enable Scene Lighting
 	SkyScene->enableLightingSystem(true);
 	SkyScene->setAmbientGlobal(CRGBA::Black);

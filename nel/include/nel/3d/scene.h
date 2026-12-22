@@ -923,9 +923,6 @@ private:
 	float			_ShadowMapDistFadeEnd;
 	uint			_ShadowMapMaxCasterInScreen;
 	uint			_ShadowMapMaxCasterAround;
-	bool			_ShadowMapTextureSizeConfigured;
-	bool			_ShadowMapMaxCasterConfigured;
-	bool			_ShadowMapVulkanDefaults;
 	CVisualCollisionManager		*_VisualCollisionManagerForShadow;
 
 	// GPU Skinning

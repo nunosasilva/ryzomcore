@@ -107,6 +107,8 @@ void CSky::init(UDriver *drv, const CSkySheet &sheet, bool forceFallbackVersion 
 	_Driver = drv;
 	// create a new scene for the sky
 	_Scene = _Driver->createScene(true);
+	_Scene->setShadowMapTextureSize(_Driver->getDefaultShadowMapTextureSize());
+	_Scene->setShadowMapMaxCasterInScreen(_Driver->getDefaultShadowMapMaxCasterInScreen());
 	_Scene->setupTransparencySorting(99, 1); // only sort by priority (99 of them)
 	_AnimLengthInSeconds = sheet.AnimLengthInSeconds;
 	// create animation set

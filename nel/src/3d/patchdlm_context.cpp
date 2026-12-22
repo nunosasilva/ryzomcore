@@ -27,6 +27,7 @@
 #include "nel/misc/system_info.h"
 #include "nel/misc/fast_mem.h"
 
+#include <bitset>
 
 using namespace std;
 using namespace NLMISC;
@@ -44,7 +45,8 @@ namespace NL3D
 
 /// One-shot warning flags for the far-bank coverage check in computeTextureFar().
 /// Tile ids are uint16; a zone/bank mismatch must not flood the log every patch.
-static bool		_WarnedFarDlmTile[0x10000];
+/// A bit per tile id keeps the process's static footprint small (8 KiB).
+static std::bitset<0x10000>		_WarnedFarDlmTile;
 
 
 // ***************************************************************************
@@ -1034,9 +1036,9 @@ void			CPatchDLMContext::computeTextureFar()
 						const bool use256 = is256x256 && nbDiffuse >= 16;
 						if (nbDiffuse < 4)
 						{
-							if (!_WarnedFarDlmTile[tileId & 0xFFFF])
+							if (!_WarnedFarDlmTile[tileId])
 							{
-								_WarnedFarDlmTile[tileId & 0xFFFF] = true;
+								_WarnedFarDlmTile.set(tileId);
 								nlwarning("ASSET ERROR: far bank tile %u has no usable pixels at order 1 (needs 4); it is left black. The loaded far bank does not match the zone tile bank.", (uint)tileId);
 							}
 							// go to next tile.

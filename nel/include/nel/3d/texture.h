@@ -342,28 +342,6 @@ public:
 	 */
 	virtual bool			supportSharing() const {return false;}
 
-	/** True when this texture is updated several times per frame and the draws
-	 *  between two updates must each see the version current at their own draw
-	 *  time. Immediate-upload drivers (GL) get that for free, but a driver that
-	 *  batches texture copies into one submission before the frame's draws (the
-	 *  Vulkan driver) must keep a separate image per in-frame version.
-	 *
-	 *  CTextureDLM opts in: CLandscape::render() fills it with a different
-	 *  modulation for the near pass, the far pass and the vegetable pass of the
-	 *  same frame (landscape.cpp compileLighting calls), and each pass samples
-	 *  it. Without this contract the later modulation would be used by every
-	 *  draw of the frame (wrong lightmaps on patch-lit terrain).
-	 */
-	virtual bool			requiresInFrameVersions() const {return false;}
-
-	/** Called by a driver that is about to upload the whole bitmap of a
-	 *  procedurally generated texture (a fresh GPU image). A texture that
-	 *  normally regenerates only its invalid rectangles can use this to rebuild
-	 *  and initialise its full content before that upload; the GL drivers keep
-	 *  their incremental path and never call it.
-	 */
-	virtual void			requestFullGenerate() {}
-
 	/**
 	 * Return the Unique ident/name of the texture, used for Driver sharing caps.
 	 * Deriver should add a prefix for their texture type. eg "file::pipoland", "noise::4-4-2" etc....
@@ -450,6 +428,31 @@ protected:
 	 * \see getReleasable(), setReleasable()
 	 */
 	virtual void doGenerate(bool async = false) = 0;
+
+public:
+	// Driver-facing texture capabilities, appended at the end of the vtable so
+	// separately built drivers keep the existing virtual slots.
+	/** True when this texture is updated several times per frame and the draws
+	 *  between two updates must each see the version current at their own draw
+	 *  time. Immediate-upload drivers (GL) get that for free, but a driver that
+	 *  batches texture copies into one submission before the frame's draws (the
+	 *  Vulkan driver) must keep a separate image per in-frame version.
+	 *
+	 *  CTextureDLM opts in: CLandscape::render() fills it with a different
+	 *  modulation for the near pass, the far pass and the vegetable pass of the
+	 *  same frame (landscape.cpp compileLighting calls), and each pass samples
+	 *  it. Without this contract the later modulation would be used by every
+	 *  draw of the frame (wrong lightmaps on patch-lit terrain).
+	 */
+	virtual bool			requiresInFrameVersions() const {return false;}
+
+	/** Called by a driver that is about to upload the whole bitmap of a
+	 *  procedurally generated texture (a fresh GPU image). A texture that
+	 *  normally regenerates only its invalid rectangles can use this to rebuild
+	 *  and initialise its full content before that upload; the GL drivers keep
+	 *  their incremental path and never call it.
+	 */
+	virtual void			requestFullGenerate() {}
 
 
 private:

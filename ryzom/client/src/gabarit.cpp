@@ -208,6 +208,11 @@ void CGabaritSet::loadGabarits (NLMISC::IProgressCallback &progress)
 	{
 		nlwarning("CGabaritSet::loadGabarits : can't create scene to load skeletons");
 	}
+	else
+	{
+		scene->setShadowMapTextureSize(Driver->getDefaultShadowMapTextureSize());
+		scene->setShadowMapMaxCasterInScreen(Driver->getDefaultShadowMapMaxCasterInScreen());
+	}
 
 	for(uint g = 0; g < NumGender; ++g)
 	{
