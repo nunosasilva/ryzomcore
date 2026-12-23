@@ -186,6 +186,11 @@ using NLMISC::CVector;
 #define NL3D_GL3_PERSISTENT_RING_MAX (4 * NL3D_GL3_BUFFER_QUEUE_MAX)
 
 namespace NL3D {
+
+// Forward declarations for the contrast/luminosity/gamma post-process pass
+class CTextureBlank;
+class CUniformBufferFormat;
+
 namespace NLDRIVERGL3 {
 
 class	CDriverGL3;
@@ -2370,6 +2375,55 @@ private:
 	  * Setup is done for texture currently bind to the gl, so calling bindTextureWithMode is necessary
 	  */
 	inline void setupTextureBasicParameters(ITexture &tex);
+
+	// Contrast / luminosity / gamma post-process pass.
+	// Uniforms stored in a small user UBO; the pass is applied to the backbuffer
+	// after the frame is fully rendered and before the OS swap (and at screenshot time).
+	float				_Contrast[3];
+	float				_Luminosity[3];
+	float				_Gamma[3];
+	// Per-channel terms precomputed in setMonitorColorProperties() from the
+	// values above: pow(3, Contrast) and the gamma exponent (1 - 3*gamma/4 for
+	// gamma > 0, 1 - gamma otherwise), so the shader needs one pow() per channel.
+	float				_ContrastScale[3];
+	float				_GammaExp[3];
+
+	CVertexProgram		*_ToneMapVP;
+	CPixelProgram		*_ToneMapPP;
+	CMaterial			*_ToneMapMaterial;
+	CTextureBlank		*_ToneMapTexture;
+	CVertexBuffer		*_ToneMapVB;
+	NLMISC::CSmartPtr<CUniformBuffer>	_ToneMapUB;
+	NLMISC::CSmartPtr<CUniformBufferFormat>	_ToneMapUBFormat;
+	int				_ToneMapContrastOffset;
+	int				_ToneMapLuminosityOffset;
+	int				_ToneMapGammaOffset;
+	// _ToneMapAppliedThisFrame: single-shot flag for the post-process pass.
+	// Set in swapBuffers() (and in getBufferPart() for screenshots) once
+	// applyToneMapPass() has successfully run; reset at the very end of
+	// swapBuffers() so the pass runs at most once per frame, and a screenshot
+	// inside a frame does not double-apply the ramp. This assumes getBufferPart()
+	// is used at the end of a frame (the client's screenshot path); a mid-frame
+	// readback (e.g. /bugReport) consumes the pass for that frame.
+	bool				_ToneMapAppliedThisFrame;
+	// Last values actually sent to the UBO (and whether anything was sent) —
+	// used to skip the UBO lock/set/unlock cycle when the ramp is unchanged.
+	float				_ToneMapLastContrast[3];
+	float				_ToneMapLastLuminosity[3];
+	float				_ToneMapLastGamma[3];
+	bool				_ToneMapValuesSent;
+
+	bool				ensureToneMapPass();
+	bool				applyToneMapPass();
+	// _ToneMapBroken: latched when ensureToneMapPass() fails (shader compile,
+	// texture/VB/material setup) or when the pass draw fails. While latched,
+	// applyToneMapPass() early-outs — matching the Vulkan latch pattern — so a
+	// permanent failure does not re-run the shader compile every frame. Reset in
+	// releaseToneMapPass() (on reinit/release) and in setMonitorColorProperties()
+	// when the ramp goes all-zero (a subsequent non-zero ramp retries).
+	bool				_ToneMapBroken;
+	void				releaseToneMapPass();
+	bool				monitorColorPropertiesActive() const;
 
 };
 
