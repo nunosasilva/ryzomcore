@@ -66,7 +66,8 @@ CVegetableManager::CVegetableManager(uint maxVertexVbHardUnlit, uint maxVertexVb
 	uint	i;
 
 	// Optional hard/soft vegetation VB usage diagnostic.
-	_VegVBStatsEnabled= getenv("RYZOM_VEG_VB_STATS") != NULL;
+	const char *statsEnv= getenv("RYZOM_VEG_VB_STATS");
+	_VegVBStatsEnabled= statsEnv != NULL && statsEnv[0] != '\0' && statsEnv[0] != '0';
 	_VegVBFrame= 0;
 	_VegVBPeakFrame= 0;
 	_VegVBPeakTime= 0;

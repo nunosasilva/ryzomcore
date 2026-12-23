@@ -51,7 +51,8 @@ float	CVegetableExtra::getDensityScale()
 	if(scale < 0.f)
 	{
 		scale= 1.0f;
-		if(getenv("RYZOM_VEG_VB_STATS") != NULL)
+		const char	*statsEnv= getenv("RYZOM_VEG_VB_STATS");
+		if(statsEnv != NULL && statsEnv[0] != '\0' && statsEnv[0] != '0')
 		{
 			const char	*env= getenv("RYZOM_VEG_EXTRA_DENSITY");
 			if(env != NULL)

@@ -490,7 +490,7 @@ public:
 	 */
 	void		enableVegetable(bool enable);
 
-	/** Opt-in doubled microvegetation distance (client.cfg MicroVegetExtra).
+	/** Selectable doubled microvegetation distance (client.cfg MicroVegetExtra).
 	 *	Must be called before the first vegetable block is created.
 	 */
 	void		setVegetableExtra(bool enable);

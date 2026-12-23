@@ -51,7 +51,7 @@ ninja -C build-static ryzom_client
 ```
 
 `FINAL_VERSION=OFF` keeps the debug client (target `ryzom_client`, output
-`bin/ryzom_client_dev`), including the chat/Lua commands used for testing.
+`bin/ryzom_client_dev_extra`), including the chat/Lua commands used for testing.
 `WITH_STATIC=ON` makes `WITH_STATIC_LIBXML2` default to ON and enables the
 static build; `WITH_STATIC_EXTERNAL` still defaults to OFF. If the
 distribution has no static libxml2, or the static link fails in it, add:
@@ -65,7 +65,7 @@ loader, glslang/SPIR-V, OpenAL, libc/libstdc++); only the NeL libraries and
 the 3D drivers are inside it. Check with:
 
 ```sh
-ldd build-static/bin/ryzom_client_dev   # no libnel*.so, no libnel_drv_*.so
+ldd build-static/bin/ryzom_client_dev_extra   # no libnel*.so, no libnel_drv_*.so
 ```
 
 ## Optimized build that keeps the debug commands
@@ -120,7 +120,7 @@ cmake -S . -B build-static-release -G Ninja \
 ninja -C build-static-release ryzom_client
 ```
 
-The output keeps the `_dev` name (`bin/ryzom_client_dev`). Copy it next to the debug build or give it another
+The output carries the extra-branch postfix (`bin/ryzom_client_dev_extra`). Copy it next to the debug build or give it another
 name so both can be kept. `/luaScript` needs `AllowDebugLua = 1;` in
 `client.cfg`; `/setLightHour 12` works as a normal chat command and a negative
 value resets the automatic cycle.
@@ -173,8 +173,8 @@ On a distribution where the Lua lookup picks a static `libm.a`, point
 Verify the result:
 
 ```sh
-readelf -d build-static-tier1/bin/ryzom_client_dev | grep NEEDED
-ldd build-static-tier1/bin/ryzom_client_dev | grep -E \
+readelf -d build-static-tier1/bin/ryzom_client_dev_extra | grep NEEDED
+ldd build-static-tier1/bin/ryzom_client_dev_extra | grep -E \
   'liblua|libxml2|libpng|libjpeg|libgif|libz|libvorbis' || true
 ```
 
@@ -185,7 +185,7 @@ usual modal, not a link failure.
 
 ## Run from a normal install
 
-Copy `build-static/bin/ryzom_client_dev` into the install directory (for
+Copy `build-static/bin/ryzom_client_dev_extra` into the install directory (for
 example the install directory). `Driver3D = "Auto"` keeps the upstream
 choice (OpenGL3 on a 64-bit client, Direct3D on Windows, OpenGL elsewhere). To
 use the Vulkan driver, set it in that directory's `client.cfg`:

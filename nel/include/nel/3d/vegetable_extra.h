@@ -27,7 +27,10 @@ namespace NL3D
 
 // ***************************************************************************
 /**
- * Opt-in doubled microvegetation distance (client.cfg MicroVegetExtra).
+ * Selectable doubled microvegetation distance (client.cfg MicroVegetExtra).
+ *
+ * Default off in NeL; the Ryzom client enables it by default in
+ * client_default.cfg (1 = 100m, 0 = stock 50m).
  *
  * Off: the stock layout, five 10m bands from 0 to 50m.
  * On:  the same five authored bands with twice the width, 20m each, from

@@ -594,8 +594,8 @@ void			CLandscape::setDriver(IDriver *drv)
 
 		// Does the driver has sufficient requirements for Vegetable???
 		// only if VP supported by GPU, and Only if max vertices allowed.
-		// The hard cap is 512000 now, but the gate keeps the legacy 65530
-		// minimum so old GL2/NV (65535) and D3D devices do not lose vegetation.
+		// The hard cap is 512000 now, but the gate keeps the legacy 50000
+		// minimum so older drivers do not lose vegetation.
 		const uint32 driverMaxVertices= _Driver->getMaxVerticesByVertexBufferHard();
 		_DriverOkForVegetable = _VertexShaderOk && (driverMaxVertices>=(uint32)NL3D_LANDSCAPE_VEGETABLE_MIN_AGP_VERTEX);
 		const uint32 unlitHardCap= driverMaxVertices < (uint32)NL3D_LANDSCAPE_VEGETABLE_MAX_AGP_VERTEX_UNLIT
@@ -3480,16 +3480,23 @@ bool		CLandscape::isVegetableActive() const
 // ***************************************************************************
 void		CLandscape::setVegetableExtra(bool enable)
 {
-	// A vegetable block caches the bucket bounds of the layout that was active
-	// when it was created. Only login (or a MicroVeget off/on cycle, which
-	// deletes every block first) may change this; warn instead of rebuilding.
+	// Existing instance groups keep the blend distances they were built with
+	// and are not rebuilt live. Only login or a MicroVeget off/on cycle may
+	// change this; reject a change while blocks exist instead of mixing layouts.
+	if(enable && _Driver && _Driver->getMaxVerticesByVertexBufferHard() <= 65535)
+	{
+		nlwarning("VEGETABLE: MicroVegetExtra disabled: the driver's hard vertex buffer limit (%u) does not hold 32-bit vegetation indices",
+			_Driver->getMaxVerticesByVertexBufferHard());
+		enable= false;
+	}
 	if(_VegetableManager->getExtra().isEnabled() == enable)
 		return;
 	if(_VegetableBlockList.size() != 0)
 	{
 		nlwarning("VEGETABLE: MicroVegetExtra set to %s while %d vegetable block(s) are alive; "
-			"existing blocks keep the old distance layout until they are recreated (next login)",
+			"change requires a relog, keeping the existing distance layout",
 			enable ? "on" : "off", _VegetableBlockList.size());
+		return;
 	}
 	_VegetableManager->setExtraEnabled(enable);
 }

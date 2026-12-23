@@ -3275,8 +3275,7 @@
                type="cfg"
                widget="boolbut"
                realtime="false"
-               link="MicroVegetExtra"
-               preset="UI:TEMP:PRESET_LAND" />
+               link="MicroVegetExtra" />
         <param ui="char:maxpoly:c"
                type="cfg"
                widget="sbint"

@@ -803,7 +803,7 @@ void IDriver::getDriverReport(CDriverReport &report)
 		const bool landscapePrograms = !isVertexProgramEmulated() && supportVertexProgram(IProgram::nelvp);
 		report.addYesNo(CDriverReportEntry::Feature, "landscape_vertex_programs", "Landscape drawn with vertex programs", landscapePrograms,
 		    landscapePrograms ? "" : "the landscape is transformed on the processor, which is slower");
-		const bool vegetation = landscapePrograms && getMaxVerticesByVertexBufferHard() >= (uint)NL3D_LANDSCAPE_VEGETABLE_MAX_AGP_VERTEX_MAX;
+		const bool vegetation = landscapePrograms && getMaxVerticesByVertexBufferHard() >= (uint)NL3D_LANDSCAPE_VEGETABLE_MIN_AGP_VERTEX;
 		report.addYesNo(CDriverReportEntry::Feature, "micro_vegetation", "Micro-vegetation", vegetation,
 		    vegetation ? "" : (landscapePrograms ? "the vertex buffers of the device are too small for it" : "needs the landscape drawn with vertex programs"));
 

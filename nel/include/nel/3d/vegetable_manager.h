@@ -194,7 +194,7 @@ public:
 	 */
 	float			getGlobalDensity() const {return _GlobalDensity;}
 
-	/** Opt-in doubled microvegetation distance. Set it before the first
+	/** Selectable doubled microvegetation distance. Set it before the first
 	 *	vegetable block is created.
 	 */
 	const CVegetableExtra	&getExtra() const { return _Extra; }
@@ -415,7 +415,7 @@ private:
 	/// For Alpha Blend rdrPass, ordering into layers.
 	uint					_NumZSortBlendLayers;
 	float					_ZSortLayerDistMax;
-	/// Opt-in doubled microvegetation distance (20 m bands, 100 m far edge).
+	/// Selectable doubled microvegetation distance (20 m bands, 100 m far edge).
 	CVegetableExtra			_Extra;
 	/// RYZOM_VEG_VB_STATS=1 diagnostic state. Usage is sampled once per render().
 	bool					_VegVBStatsEnabled;

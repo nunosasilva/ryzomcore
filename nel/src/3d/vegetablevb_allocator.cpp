@@ -208,11 +208,12 @@ void			CVegetableVBAllocator::setMaxVertexInBufferHard(uint maxVertices)
 		return;
 
 	// The platform gate calls this before the first IG is created. Changing
-	// the cap with live vertices would invalidate their hard slot range.
-	if(getNumUserVerticesAllocated() != 0)
+	// the cap after any vertex was allocated would invalidate the existing
+	// free-list slots and hard range.
+	if(_NumVerticesAllocated != 0)
 	{
-		nlwarning("VEGETABLE: cannot change hard VB cap from %u to %u with %u live vertices",
-			_MaxVertexInBufferHard, maxVertices, getNumUserVerticesAllocated());
+		nlwarning("VEGETABLE: cannot change hard VB cap from %u to %u after %u vertices were allocated",
+			_MaxVertexInBufferHard, maxVertices, _NumVerticesAllocated);
 		return;
 	}
 
