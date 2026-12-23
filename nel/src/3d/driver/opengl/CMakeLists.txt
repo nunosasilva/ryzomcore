@@ -33,7 +33,10 @@ SOURCE_GROUP(rendering FILES
 		driver_opengl_matrix.cpp
 		driver_opengl_uniform.cpp
 		driver_opengl_states.cpp
-		driver_opengl_states.h)
+		driver_opengl_states.h
+		# compiled on every platform; the Windows/GLES runtime guards are
+		# inside applyToneMapPass() in the file
+		driver_opengl_tonemap.cpp)
 
 SOURCE_GROUP(program FILES
 		driver_opengl_vertex_program.cpp

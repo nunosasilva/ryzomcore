@@ -4117,8 +4117,15 @@ bool CDriverGL::supportMonitorColorProperties () const
 {
 #ifdef NL_OS_WINDOWS
 	return _NeedToRestoreGammaRamp;
-#else
+#elif defined(USE_OPENGLES)
 	return false;
+#else
+	// On Linux and macOS the legacy driver applies the ramp with a fullscreen
+	// post-process pass (driver_opengl_tonemap.cpp) instead of a display LUT.
+	// It needs an ARB vertex program (fullscreen clip-space quad) and an ARB
+	// fragment program (the ramp itself); both are available on the Mac GL 2.1
+	// renderers and on Linux Mesa compatibility contexts.
+	return _Extensions.ARBVertexProgram && _Extensions.ARBFragmentProgram;
 #endif
 }
 
@@ -4172,14 +4179,38 @@ bool CDriverGL::setMonitorColorProperties (const CMonitorColorProperties &proper
 		nlwarning ("(CDriverGL::setMonitorColorProperties): can't create DC");
 	}
 
-#elif defined(NL_OS_MAC)
-	// TODO for Mac: implement CDriverGL::setMonitorColorProperties
-	nlwarning ("CDriverGL::setMonitorColorProperties not implemented");
+#elif defined(USE_OPENGLES)
+	// The GLES build has no ARB vertex/fragment programs, so the pass is not
+	// available there.
+	return false;
 
-#elif defined (NL_OS_UNIX)
-	// TODO for Linux: implement CDriverGL::setMonitorColorProperties
-	nlwarning ("CDriverGL::setMonitorColorProperties not implemented");
-
+#else
+	// Linux and macOS use the backbuffer post-process pass instead of a
+	// display gamma ramp. Store the values and precompute the per-channel
+	// terms the fragment program uses; the pass itself is created lazily on
+	// the first frame that has a non-zero ramp.
+	bool allZero = true;
+	for (uint i = 0; i < 3; ++i)
+	{
+		_Contrast[i] = properties.Contrast[i];
+		_Luminosity[i] = properties.Luminosity[i];
+		_Gamma[i] = properties.Gamma[i];
+		// Same per-channel terms as the legacy Win32 ramp formula:
+		// contrast is a pow(3, contrast) scale around 0.5, gamma is an
+		// exponent (1 - 3*gamma/4 for positive gamma, 1 - gamma otherwise).
+		_ContrastScale[i] = (float)pow(3.0, (double)_Contrast[i]);
+		_GammaExp[i] = _Gamma[i] > 0.f ? 1.f - 3.f * _Gamma[i] / 4.f : 1.f - _Gamma[i];
+		if (_Contrast[i] != 0.f || _Luminosity[i] != 0.f || _Gamma[i] != 0.f)
+			allZero = false;
+	}
+	// An all-zero ramp clears the failure latch, so a later non-zero ramp
+	// retries the pass creation (the failure may have been transient). The
+	// pass resources themselves are kept until driver shutdown: releasing
+	// and recreating the texture/programs on every slider change would be
+	// more expensive than the all-zero call-site skip.
+	if (allZero)
+		_ToneMapBroken = false;
+	return true;
 #endif
 
 	return false;

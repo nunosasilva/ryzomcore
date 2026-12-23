@@ -339,6 +339,24 @@ CDriverGL::CDriverGL()
 
 	_ProjMatDirty = true;
 
+	// Contrast / luminosity / gamma post-process.
+	for (i = 0; i < 3; ++i)
+	{
+		_Contrast[i] = 0.f;
+		_Luminosity[i] = 0.f;
+		_Gamma[i] = 0.f;
+		_ContrastScale[i] = 1.f; // pow(3, 0)
+		_GammaExp[i] = 1.f;      // 1 - 0
+	}
+	_ToneMapTexture = nullptr;
+	_ToneMapVP = nullptr;
+	_ToneMapPP = nullptr;
+	_ToneMapMaterial = nullptr;
+	_ToneMapVB = nullptr;
+	_ToneMapAppliedThisFrame = false;
+	_ToneMapBroken = false;
+	_ColorMask[0] = _ColorMask[1] = _ColorMask[2] = _ColorMask[3] = true;
+
 	std::fill(_StageSupportEMBM, _StageSupportEMBM + IDRV_MAT_MAXTEXTURES, false);
 
 	ATIWaterShaderHandleNoDiffuseMap = 0;
@@ -551,6 +569,7 @@ bool CDriverGL::setupDisplay()
 
 	_CurrViewport.init(0.f, 0.f, 1.f, 1.f);
 	_CurrScissor.initFullScreen();
+	_ColorMask[0] = _ColorMask[1] = _ColorMask[2] = _ColorMask[3] = true;
 	_CurrentGlNormalize= false;
 	_ForceNormalize= false;
 	// Setup defaults for blend, lighting ...
@@ -1071,6 +1090,10 @@ bool CDriverGL::clearStencilBuffer(sint stencilval)
 void CDriverGL::setColorMask (bool bRed, bool bGreen, bool bBlue, bool bAlpha)
 {
 	H_AUTO_OGL(CDriverGL_setColorMask )
+	_ColorMask[0] = bRed;
+	_ColorMask[1] = bGreen;
+	_ColorMask[2] = bBlue;
+	_ColorMask[3] = bAlpha;
 	glColorMask (bRed, bGreen, bBlue, bAlpha);
 }
 
@@ -1156,6 +1179,17 @@ bool CDriverGL::swapBuffers()
 		if (_VRAMVertexArrayRange) _VRAMVertexArrayRange->updateLostBuffers();
 	}
 
+	// Contrast / luminosity / gamma post-process pass (no-op when all values
+	// are zero or the pass already ran this frame, e.g. for a screenshot).
+	// Deliberately not gated on _WndActive: it is focus state on Windows and
+	// is not maintained by the macOS window code; the zero-size window case
+	// is skipped inside applyToneMapPass().
+	if (!_ToneMapAppliedThisFrame && monitorColorPropertiesActive())
+	{
+		if (applyToneMapPass())
+			_ToneMapAppliedThisFrame = true;
+	}
+
 #ifdef NL_OS_WINDOWS
 	// In the picture mode of a minimized window the frame that ends was drawn into the frame buffer object
 	// that stands for the window: it is the picture of the window, when the desktop compositor waits for one
@@ -1210,6 +1244,10 @@ bool CDriverGL::swapBuffers()
 	//===========================================================
 	// Same reasoning as textures :)
 	_DriverGLStates.forceDefaults(inlGetNumTextStages());
+	// forceDefaults() disables all user clip planes but does not know about the
+	// driver mirror; keep the mirror in sync so the next frame does not select
+	// a clip variant for a plane that is already off.
+	_UserClipPlaneEnableMask = 0;
 	if (_NVTextureShaderEnabled)
 	{
 		glDisable(GL_TEXTURE_SHADER_NV);
@@ -1238,6 +1276,9 @@ bool CDriverGL::swapBuffers()
 	// on ati, if the window is inactive, check all vertex buffer to see which one are lost
 	if (_AGPVertexArrayRange) _AGPVertexArrayRange->updateLostBuffers();
 	if (_VRAMVertexArrayRange) _VRAMVertexArrayRange->updateLostBuffers();
+
+	_ToneMapAppliedThisFrame = false;
+
 	return true;
 }
 
@@ -1271,6 +1312,11 @@ bool CDriverGL::release()
 
 	// hide window
 	showWindow(false);
+
+	// Release the tone map pass while the GL context is still current: its
+	// material/texture/programs must be deleted before the driver lists that
+	// own their driver-side data are cleared by IDriver::release().
+	releaseToneMapPass();
 
 	// Call IDriver::release() before, to destroy textures, shaders and VBs...
 	IDriver::release();
@@ -1595,6 +1641,13 @@ void CDriverGL::getBufferPart (CBitmap &bitmap, NLMISC::CRect &rect)
 
 	if(clipRect(rect))
 	{
+		// The contrast/luminosity/gamma pass must be applied before the
+		// readback (no-op if swapBuffers() already applied it this frame).
+		if (!_ToneMapAppliedThisFrame && monitorColorPropertiesActive())
+		{
+			if (applyToneMapPass())
+				_ToneMapAppliedThisFrame = true;
+		}
 		bitmap.resize(rect.Width, rect.Height, CBitmap::RGBA);
 		glReadPixels (rect.X, rect.Y, rect.Width, rect.Height, GL_RGBA, GL_UNSIGNED_BYTE, bitmap.getPixels ().getPtr());
 	}

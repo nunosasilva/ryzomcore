@@ -99,6 +99,8 @@ using NLMISC::CVector;
 
 namespace NL3D {
 
+class	CTextureBlank;
+
 #ifdef NL_STATIC
 #ifdef USE_OPENGLES
 namespace NLDRIVERGLES {
@@ -1839,6 +1841,51 @@ private:
 	  * Setup is done for texture currently bind to the gl, so calling bindTextureWithMode is necessary
 	  */
 	inline void setupTextureBasicParameters(ITexture &tex);
+
+	// Current color write mask, tracked so the pass does not need a
+	// synchronous glGetBooleanv() every frame.
+	bool					_ColorMask[4];
+
+	/// \name Contrast / luminosity / gamma post-process.
+	// On Linux and macOS the legacy driver applies the ramp with a fullscreen
+	// pass on the backbuffer (implemented in driver_opengl_tonemap.cpp),
+	// because it has no portable display gamma ramp. Windows keeps the
+	// existing SetDeviceGammaRamp() path; the pass is never applied there.
+	// The pass runs at most once per frame, either in swapBuffers() or before
+	// a screenshot readback in getBufferPart(). It is created lazily and only
+	// entered when at least one of the values is non-zero.
+	// @{
+	float					_Contrast[3];
+	float					_Luminosity[3];
+	float					_Gamma[3];
+	// Per-channel terms precomputed in setMonitorColorProperties(), matching
+	// the legacy Win32 ramp formula: pow(3, contrast) and the gamma exponent
+	// (1 - 3*gamma/4 for gamma > 0, 1 - gamma otherwise).
+	float					_ContrastScale[3];
+	float					_GammaExp[3];
+
+	CTextureBlank			*_ToneMapTexture;	// power-of-two backbuffer copy
+	CVertexProgram			*_ToneMapVP;		// fullscreen clip-space quad
+	CPixelProgram			*_ToneMapPP;		// contrast / gamma / luminosity ramp
+	CMaterial				*_ToneMapMaterial;	// unlit, no blend/zwrite
+	CVertexBuffer			*_ToneMapVB;		// four clip-space vertices
+	// Set when applyToneMapPass() succeeded for the current frame; reset at
+	// the end of swapBuffers() so the pass is applied exactly once. This
+	// assumes getBufferPart() is called at the end of a frame (the client's
+	// screenshot path); a mid-frame readback (e.g. /bugReport) consumes the
+	// pass for that frame, as in the GL3 driver.
+	bool					_ToneMapAppliedThisFrame;
+	// Latched after a creation/draw failure. While set, the pass is skipped;
+	// it is cleared when the client sets the ramp back to all-zero (a later
+	// non-zero ramp may retry) and in releaseToneMapPass().
+	bool					_ToneMapBroken;
+
+	bool					monitorColorPropertiesActive() const;
+	bool					ensureToneMapPass();
+	bool					applyToneMapPass();
+	void					restoreToneMapPrograms(bool vpWasEnabled, CVertexProgram *vp, bool ppWasEnabled, CPixelProgram *pp);
+	void					releaseToneMapPass();
+	// @}
 
 };
 
