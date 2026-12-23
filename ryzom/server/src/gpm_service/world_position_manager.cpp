@@ -1066,7 +1066,7 @@ void	CWorldPositionManager::link(CWorldEntity* entity, sint32 cell)
 		}
 	}
 	// if cell is explicited, find indoor cell
-	else if (cell < -1 && -cell < (sint32)_IndoorCellContainer.size())
+	else if (isIndoorCell(cell))
 	{
 		pcell = _IndoorCellContainer[-cell];
 	}

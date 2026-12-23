@@ -299,6 +299,15 @@ public:
 	static void createIndoorCell(sint32 cellId);
 
 	/**
+	 * Whether a cell id names an indoor cell that exists (ids of indoor cells are negative, see link())
+	 */
+	static bool isIndoorCell(sint32 cellId)
+	{
+		// compared without negating cellId: the lowest sint32 has no positive counterpart
+		return cellId < -1 && cellId > -(sint32)_IndoorCellContainer.size() && _IndoorCellContainer[-cellId] != NULL;
+	}
+
+	/**
 	 * Init patat manager
 	 * Loads all prim file in data_leveldesign/leveldesign/World/
 	 */
