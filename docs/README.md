@@ -19,3 +19,4 @@
 - [sound-driver-selection.md](sound-driver-selection.md): what the `Auto` sound driver stands for (OpenAL everywhere, XAudio2 fallback on Windows), its limits, and the OpenAL Soft version.
 - [shard-admin-tools.md](shard-admin-tools.md): `ryzom/server/tools/shard_admin.py`, the Python replacement of the PHP shard admin tools (kick all players, stop the EGS, shutdown broadcast, connected players, get/send any EGS command) through the admin service; the EGS ark commands for missions and web tools (`resetInventory`).
 - [log-password-masking.md](log-password-masking.md): `NLMISC::maskPasswords`, which hides the value of `password=`, `pass=`, `pwd=` in the logged command lines and module parameters, and where it is used.
+- [ui/README.md](ui/README.md): the XML/Lua interface: how to write a complete window, with the reference of every view, ctrl and group, the styles and templates, the action handlers, the expressions and the Lua functions.

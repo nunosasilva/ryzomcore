@@ -1,5 +1,9 @@
 # ryzom-core
 
+## 2026-12-23 — 📝 the XML/Lua interface, how to write a complete window
+
+New `docs/ui/`: a guide with a complete example window (XML and Lua) and its pitfalls (`README.md`), and the reference of the 79 types of views, ctrls and groups with their attributes and Lua properties (`elements.md`), the styles and the 400 templates (`widgets.md`), the 783 action handlers and the procedures (`action-handlers.md`), the expressions, links and database (`expressions.md`), the Lua functions (`lua.md`). The tables are extracted by a script from `nel/src/gui`, `ryzom/client/src/interface_v3` and the files of `interfaces_v3`. [MEASURED] the types and attributes written in the 6151 elements of `interfaces_v3` were compared with the ones extracted from the code; the examples of the guide were checked by a script (types, attributes, styles, templates, parameters, handlers, Lua syntax). The example window was not displayed in the client.
+
 ## 2026-12-23 — 📝 what the game binlogs hold
 
 New `docs/logger-binlogs.md`: the events really written by the logger service, what is not logged (dappers, XP gains, stack size changes, outpost results, ...), and the retention: the `hourly_*.binlog` files are never deleted by the service. The query example of the logger service README used `Item_Destroy`, which is not an event: now `Item_Delete`. Read from the code, no real file analysed.
