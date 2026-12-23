@@ -1,5 +1,9 @@
 # ryzom-core
 
+## 2026-12-23 — 🐛 the items with an old atys.ryzom.com/start url are fixed at login
+
+Character save version 30 (`CCharacterVersionAdapter::adaptToVersion30`): in the custom text of the items of every inventory of the character and of the player room, `http(s)://atys.ryzom.com/start/<app>.php` becomes `https://app.ryzom.com/<app>/index.php`, the query is kept. Guild chests and items on sale in the shops are not covered. [MEASURED] the url rewrite passes on sample texts in a standalone program, and `character_version_adapter.cpp` passes a syntax-only g++ check (libxml headers stubbed). EGS not built here, not tested in game. `docs/character-save-versions.md`.
+
 ## 2026-12-15 — 🐛 bnp_make unpacks a bnp with an empty entry
 
 `CBigFile::BNP::unpack` read and wrote each entry with `fread(ptr, Size, 1, ...)` / `fwrite(ptr, Size, 1, ...)` and took a result other than 1 for an error; for an entry of 0 bytes both return 0, so the empty `bot_names.txt` of a gamedev.bnp threw `EWriteError` and `bnp_make -u` aborted (SIGABRT, "Write Error in file '.../current/bot_names.txt'") [MEASURED by User, stderr of the build-live run of 2026-12-15 00:13]. Fix (`nel/src/misc/big_file.cpp`): an entry of size 0 is only created, nothing is read or written. `big_file.cpp` passes a syntax-only g++ check; NeL not built here.

@@ -58,6 +58,9 @@ public:
 	void updateInventoryToVersion6 ( CInventoryBase *inventory, INVENTORIES::TInventory inventoryType, CCharacter * character )const;
 
 	void setToolsToMaxHP(CInventoryBase * pInv) const;
+
+	/// replace the old web app urls (atys.ryzom.com/start) in the custom text of the items of an inventory
+	void updateItemsWebAppUrls(CInventoryBase *inventory) const;
 	
 private:
 	/// adapter methods
@@ -90,6 +93,7 @@ private:
 	void adaptToVersion27(CCharacter &character) const;
 	void adaptToVersion28(CCharacter &character) const;
 	void adaptToVersion29(CCharacter &character) const;
+	void adaptToVersion30(CCharacter &character) const;
 private:
 	/// unique instance
 	static CCharacterVersionAdapter*			_Instance;

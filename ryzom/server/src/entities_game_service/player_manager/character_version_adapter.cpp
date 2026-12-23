@@ -101,8 +101,9 @@ uint32 CCharacterVersionAdapter::currentVersionNumber() const
 	// 27 : (10/10/2017) fix /learnAllBrick exploit
 	// 28 : (21/07/2018) fix amps HP reset
 	// 29 : (16/06/2022) set setDefaultHair and setDefaultHairColor to current Hair and HairColor
+	// 30 : (23/12/2026) replace the old atys.ryzom.com/start urls in the custom text of the items
 	////////////////////////////////////
-	return 29;
+	return 30;
 }
 
 
@@ -141,6 +142,7 @@ void CCharacterVersionAdapter::adaptCharacterFromVersion( CCharacter &character,
 	case 26: adaptToVersion27(character);
 	case 27: adaptToVersion28(character);
 	case 28: adaptToVersion29(character);
+	case 29: adaptToVersion30(character);
 	default:;
 	}
 }
@@ -1480,3 +1482,70 @@ void CCharacterVersionAdapter::adaptToVersion29(CCharacter &character) const
 	}
 }
 
+//---------------------------------------------------
+// http(s)://atys.ryzom.com/start/<app>.php => https://app.ryzom.com/<app>/index.php
+// What follows the path (the query) is kept, any other url is left as it is.
+static string updateWebAppUrls(const string &text)
+{
+	static const char *oldPrefixes[] = { "http://atys.ryzom.com/start/", "https://atys.ryzom.com/start/" };
+	static const string extension = ".php";
+
+	string result = text;
+	for (uint i = 0; i < sizeof(oldPrefixes) / sizeof(oldPrefixes[0]); ++i)
+	{
+		const string prefix = oldPrefixes[i];
+		string::size_type pos = 0;
+		while ((pos = result.find(prefix, pos)) != string::npos)
+		{
+			const string::size_type pathBegin = pos + prefix.size();
+			string::size_type pathEnd = result.find_first_of("?&#|<>\"' \t\r\n", pathBegin);
+			if (pathEnd == string::npos)
+				pathEnd = result.size();
+
+			const string path = result.substr(pathBegin, pathEnd - pathBegin);
+			if (path.size() <= extension.size() || path.compare(path.size() - extension.size(), extension.size(), extension) != 0)
+			{
+				pos = pathEnd;
+				continue;
+			}
+
+			const string newUrl = "https://app.ryzom.com/" + path.substr(0, path.size() - extension.size()) + "/index.php";
+			result.replace(pos, pathEnd - pos, newUrl);
+			pos += newUrl.size();
+		}
+	}
+	return result;
+}
+
+//---------------------------------------------------
+void CCharacterVersionAdapter::updateItemsWebAppUrls(CInventoryBase *inventory) const
+{
+	if (inventory == NULL)
+		return;
+
+	for (uint i = 0; i < inventory->getSlotCount(); ++i)
+	{
+		CGameItemPtr item = inventory->getItem(i);
+		if (item == NULL || item->getCustomText().empty())
+			continue;
+
+		const string oldText = item->getCustomText().toUtf8();
+		const string newText = updateWebAppUrls(oldText);
+		if (newText == oldText)
+			continue;
+
+		ucstring customText;
+		customText.fromUtf8(newText);
+		item->setCustomText(customText);
+	}
+}
+
+//---------------------------------------------------
+void CCharacterVersionAdapter::adaptToVersion30(CCharacter &character) const
+{
+	for (uint i = 0; i < INVENTORIES::NUM_INVENTORY; ++i)
+		updateItemsWebAppUrls(character._Inventory[i]);
+
+	if (character._PlayerRoom)
+		updateItemsWebAppUrls(character._PlayerRoom->getInventory());
+}
