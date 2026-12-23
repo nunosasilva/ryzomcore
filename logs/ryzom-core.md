@@ -1,5 +1,9 @@
 # ryzom-core
 
+## 2026-12-23 — 🐛 the logger service keeps all the minutely logs left by a crash
+
+At startup, `consolidatePreviousFiles()` (`logger_service.cpp`) loaded every `minutely_*.binlog` left by a crash or a kill in the same storage. `loadLogs()` replaces the content of the storage, so only the last file went in the rebuilt `hourly_*` file, and the others were deleted: up to an hour of logs lost. Each file is now loaded in its own storage, in the order of the dates of their names, and appended with the new `CLogStorage::mergeLogs()` (`log_storage.h`). [MEASURED] standalone program on `log_storage.h` with 4 files: the old way keeps 2 logs, the new one the 8, also after a save and a reload; two definitions with the same name and different params are both kept. `logger_service.cpp` passes a syntax-only g++ check. LGS not built here, not tested on a shard. `docs/logger-binlogs.md`.
+
 ## 2026-12-23 — 📝 the XML/Lua interface, how to write a complete window
 
 New `docs/ui/`: a guide with a complete example window (XML and Lua) and its pitfalls (`README.md`), and the reference of the 79 types of views, ctrls and groups with their attributes and Lua properties (`elements.md`), the styles and the 400 templates (`widgets.md`), the 783 action handlers and the procedures (`action-handlers.md`), the expressions, links and database (`expressions.md`), the Lua functions (`lua.md`). The tables are extracted by a script from `nel/src/gui`, `ryzom/client/src/interface_v3` and the files of `interfaces_v3`. [MEASURED] the types and attributes written in the 6151 elements of `interfaces_v3` were compared with the ones extracted from the code; the examples of the guide were checked by a script (types, attributes, styles, templates, parameters, handlers, Lua syntax). The example window was not displayed in the client.
