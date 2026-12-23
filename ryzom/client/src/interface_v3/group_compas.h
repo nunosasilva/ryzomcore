@@ -101,6 +101,10 @@ public:
 	// force the compass to blink (for example to indicate that a new target has been selected)
 	void blink();
 
+	/// Authored layout size before screen scaling (0 until captured).
+	sint32 getBaseLayoutWidth() const { return _BaseLayoutWidth; }
+	sint32 getBaseLayoutHeight() const { return _BaseLayoutHeight; }
+
 
 	virtual bool wantSerialConfig() const NL_OVERRIDE;
 	// config serialization will save the current compass direction
@@ -179,9 +183,6 @@ private:
 	sint32							_LayoutScreenHeight;
 	float							_LayoutScale;
 	bool							_BaseLayoutCaptured;
-	sint32							_LastWindowX;
-	sint32							_LastWindowY;
-	bool							_LastWindowValid;
 };
 
 /**

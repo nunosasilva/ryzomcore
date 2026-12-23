@@ -23,8 +23,10 @@
 
 #include "interface_config.h"
 #include "interface_manager.h"
+#include "group_compas.h"
 #include "nel/gui/group_container.h"
 #include "nel/gui/ctrl_scroll.h"
+#include "nel/gui/view_renderer.h"
 
 using namespace NLMISC;
 using namespace std;
@@ -199,6 +201,77 @@ void CInterfaceConfig::SCont::serial(NLMISC::IStream &f)
 
 
 
+static sint32 absDelta(sint32 v)
+{
+	return v < 0 ? -v : v;
+}
+
+/// Save the compass desktop rectangle against its authored size. Its visible
+/// size scales with the screen, so desktop-position mapping and setTo() must
+/// use the same base rectangle at every resolution; keep the same screen
+/// anchor the fresh window would get.
+static void saveCompassBaseRect(CGroupContainer *pGC, sint32 &X, sint32 &Y, sint32 &W, sint32 &H)
+{
+	CGroupCompas *compas = dynamic_cast<CGroupCompas*>(pGC);
+	if (compas == nullptr)
+		return;
+	const sint32 baseW = compas->getBaseLayoutWidth();
+	const sint32 baseH = compas->getBaseLayoutHeight();
+	if (baseW <= 0 || baseH <= 0)
+		return;
+
+	uint32 screenW = 0, screenH = 0;
+	CViewRenderer::getInstance()->getScreenSize(screenW, screenH);
+	if (screenW > 0 && screenH > 0)
+	{
+		const sint32 actualW = W;
+		const sint32 actualH = H;
+		const sint32 sw = (sint32)screenW;
+		const sint32 sh = (sint32)screenH;
+
+		const sint32 posXToLeft = X;
+		const sint32 posXToMiddle = X + actualW / 2 - sw / 2;
+		const sint32 posXToRight = sw - (X + actualW);
+		sint32 bestXVal = posXToLeft;
+		sint32 bestX = 0;
+		if (absDelta(posXToMiddle) < bestXVal)
+		{
+			bestXVal = absDelta(posXToMiddle);
+			bestX = 1;
+		}
+		if (posXToRight < bestXVal)
+		{
+			bestXVal = posXToRight;
+			bestX = 2;
+		}
+		if (bestX == 1)
+			X = sw / 2 + posXToMiddle - baseW / 2;
+		else if (bestX == 2)
+			X = sw - posXToRight - baseW;
+
+		const sint32 posYToBottom = Y - actualH;
+		const sint32 posYToMiddle = Y - actualH / 2 - sh / 2;
+		const sint32 posYToTop = sh - Y;
+		sint32 bestYVal = posYToBottom;
+		sint32 bestY = 0;
+		if (absDelta(posYToMiddle) * 6 < bestYVal)
+		{
+			bestYVal = absDelta(posYToMiddle) * 6;
+			bestY = 1;
+		}
+		if (posYToTop < bestYVal)
+			bestY = 2;
+		if (bestY == 1)
+			Y = sh / 2 + posYToMiddle + baseH / 2;
+		else if (bestY == 2)
+			Y = sh - posYToTop;
+		else
+			Y = posYToBottom + baseH;
+	}
+	W = baseW;
+	H = baseH;
+}
+
 // ***************************************************************************
 void CInterfaceConfig::SCont::setFrom (CGroupContainer *pGC)
 {
@@ -230,6 +303,7 @@ void CInterfaceConfig::SCont::setFrom (CGroupContainer *pGC)
 		Y = pGC->getY();
 		W = pGC->getW(false);
 		H = pGC->getH(false);
+		saveCompassBaseRect(pGC, X, Y, W, H);
 		//
 		BgAlpha = pGC->getContainerAlpha();
 		ContentAlpha = pGC->getContentAlpha();

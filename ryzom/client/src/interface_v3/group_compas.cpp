@@ -31,6 +31,7 @@
 #include "nel/gui/action_handler.h"
 #include "nel/gui/view_bitmap.h"
 #include "nel/gui/view_text.h"
+#include "nel/gui/ctrl_button.h"
 
 #include <cmath>
 #include <limits>
@@ -155,9 +156,6 @@ CGroupCompas::CGroupCompas(const TCtorParam &param)
 	_LayoutScreenHeight = 0;
 	_LayoutScale = 0.f;
 	_BaseLayoutCaptured = false;
-	_LastWindowX = 0;
-	_LastWindowY = 0;
-	_LastWindowValid = false;
 
 	CCDBNodeLeaf *pRC = CDBManager::getInstance()->getDbProp("UI:SAVE:RADAR:USE_CAMERA");
 	if (pRC)
@@ -220,9 +218,6 @@ void CGroupCompas::updateCoords()
 		clampWindowToScreen(_LayoutScreenWidth, _LayoutScreenHeight);
 	CGroupContainer::updateCoords();
 	fixContainerScaledLayout();
-	_LastWindowX = getX();
-	_LastWindowY = getY();
-	_LastWindowValid = true;
 
 	// Set the compas
 	if (_ArrowShape == nullptr)
@@ -336,6 +331,9 @@ void CGroupCompas::captureBaseLayoutElement(CInterfaceElement *element)
 	CViewBitmap *bitmap = dynamic_cast<CViewBitmap*>(element);
 	if (bitmap && !bitmap->getScale())
 		base.EnableBitmapScale = true;
+	CCtrlButton *button = dynamic_cast<CCtrlButton*>(element);
+	if (button && !button->getScale())
+		base.EnableBitmapScale = true;
 
 	_BaseLayoutElements.push_back(base);
 }
@@ -357,6 +355,9 @@ void CGroupCompas::applyScaledElement(const SBaseLayoutElement &base, CInterface
 		CViewBitmap *bitmap = dynamic_cast<CViewBitmap*>(element);
 		if (bitmap && !bitmap->getScale())
 			bitmap->setScale(true);
+		CCtrlButton *button = dynamic_cast<CCtrlButton*>(element);
+		if (button && !button->getScale())
+			button->setScale(true);
 	}
 
 	if (base.FontSize > 0)
@@ -429,9 +430,10 @@ void CGroupCompas::fixContainerScaledLayout()
 		if (element == nullptr)
 			continue;
 		applyScaledElement(base, element, scale);
-		element->updateCoords();
 	}
-	CInterfaceElement::updateCoords();
+	// Re-run the base group layout against the final root size so bottom and
+	// centre anchored (non-owned) children refresh their real coordinates.
+	CInterfaceGroup::updateCoords();
 }
 
 // ***************************************************************************
@@ -450,12 +452,12 @@ void CGroupCompas::updateLayoutScale()
 
 	// Preserve a right-edge gap (the default compass sits 4 px from the right)
 	// when the window grows or the screen changes; CWidgetManager positions
-	// windows with the previous width before this scaling pass.
-	const sint32 oldScreenW = _LayoutScreenWidth > 0 ? _LayoutScreenWidth : (sint32)screenW;
+	// windows with the previous width before this scaling pass, so the current
+	// X plus the old width still gives the gap on the current screen.
 	const sint32 oldW = _LayoutScale > 0.f ? scaledLayoutValue(_BaseLayoutWidth, _LayoutScale) : _BaseLayoutWidth;
-	const sint32 oldX = _LastWindowValid ? _LastWindowX : getX();
-	const sint32 oldRightGap = oldScreenW - (oldX + oldW);
-	const bool preserveRightGap = oldRightGap >= 0 && oldRightGap < oldX;
+	const sint32 currentX = getX();
+	const sint32 oldRightGap = (sint32)screenW - (currentX + oldW);
+	const bool preserveRightGap = oldRightGap >= 0 && oldRightGap < currentX;
 	_LayoutScreenWidth = (sint32)screenW;
 	_LayoutScreenHeight = (sint32)screenH;
 
@@ -798,9 +800,6 @@ bool CGroupCompas::parse (xmlNodePtr cur, CInterfaceGroup *parentGroup)
 	_LayoutScreenHeight = 0;
 	_LayoutScale = 0.f;
 	_BaseLayoutCaptured = false;
-	_LastWindowX = 0;
-	_LastWindowY = 0;
-	_LastWindowValid = false;
 
 	// Look for the arrow shape
 	_ArrowShape = nullptr;
