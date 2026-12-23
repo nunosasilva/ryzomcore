@@ -310,8 +310,18 @@ CDriverVulkan::CDriverVulkan()
 	_ScreenshotMemory = VK_NULL_HANDLE;
 	_ScreenshotMapped = NULL;
 	_ScreenshotSize = 0;
-	_ScreenshotPending = false;
 	memset(&_DeviceProps, 0, sizeof(_DeviceProps));
+	memset(&_MonitorColor, 0, sizeof(_MonitorColor));
+	_MonitorColorActive = false;
+	_ScenePassBeganThisFrame = false;
+	_SceneTargetBroken = false;
+	_FinalPassRenderPass = VK_NULL_HANDLE;
+	_FinalPipelineLayout = VK_NULL_HANDLE;
+	_FinalDescriptorSetLayout = VK_NULL_HANDLE;
+	_FinalPipeline = VK_NULL_HANDLE;
+	_FinalSampler = VK_NULL_HANDLE;
+	_FinalPassBroken = false;
+	_FinalFramebuffersBroken = false;
 
 	// Zero every Vulkan handle/state that is not in the member init list.
 	_VkPipelineCache = VK_NULL_HANDLE;
@@ -1287,6 +1297,7 @@ bool CDriverVulkan::createSwapchain()
 	_SwapchainImages.resize(imageCount);
 	vkGetSwapchainImagesKHR(_Device, _Swapchain, &imageCount, &_SwapchainImages[0]);
 
+	_SwapchainImagePresented.assign(imageCount, 0);
 	_SwapchainViews.resize(imageCount);
 	for (uint i = 0; i < imageCount; ++i)
 	{
@@ -1430,6 +1441,52 @@ bool CDriverVulkan::createRenderPass()
 	attachments[1].initialLayout = VK_IMAGE_LAYOUT_DEPTH_STENCIL_ATTACHMENT_OPTIMAL;
 	attachments[1].finalLayout = VK_IMAGE_LAYOUT_DEPTH_STENCIL_ATTACHMENT_OPTIMAL;
 	if (!checkVk(vkCreateRenderPass(_Device, &rpci, NULL, &_OffscreenRenderPass), "vkCreateRenderPass(offscreen)"))
+		return false;
+
+	// Final present pass: a single UNORM colour attachment (no depth), the
+	// same swapchain format and PRESENT_SRC_KHR final layout as the swapchain
+	// pass, so the final pass can write the image straight into the swapchain
+	// and the screenshot copy / present keep working unchanged. The frame is
+	// always overwritten by the fullscreen triangle, so the load op is skipped
+	// entirely (DONT_CARE).
+	VkAttachmentDescription finalAttachments[1];
+	memset(finalAttachments, 0, sizeof(finalAttachments));
+	finalAttachments[0].format = _SwapchainFormat;
+	finalAttachments[0].samples = VK_SAMPLE_COUNT_1_BIT;
+	finalAttachments[0].loadOp = VK_ATTACHMENT_LOAD_OP_DONT_CARE;
+	finalAttachments[0].storeOp = VK_ATTACHMENT_STORE_OP_STORE;
+	finalAttachments[0].stencilLoadOp = VK_ATTACHMENT_LOAD_OP_DONT_CARE;
+	finalAttachments[0].stencilStoreOp = VK_ATTACHMENT_STORE_OP_DONT_CARE;
+	finalAttachments[0].initialLayout = VK_IMAGE_LAYOUT_PRESENT_SRC_KHR;
+	finalAttachments[0].finalLayout = VK_IMAGE_LAYOUT_PRESENT_SRC_KHR;
+
+	VkAttachmentReference finalColorRef;
+	finalColorRef.attachment = 0;
+	finalColorRef.layout = VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL;
+	VkSubpassDescription finalSubpass;
+	memset(&finalSubpass, 0, sizeof(finalSubpass));
+	finalSubpass.pipelineBindPoint = VK_PIPELINE_BIND_POINT_GRAPHICS;
+	finalSubpass.colorAttachmentCount = 1;
+	finalSubpass.pColorAttachments = &finalColorRef;
+	finalSubpass.pDepthStencilAttachment = NULL;
+	VkSubpassDependency finalDependency;
+	memset(&finalDependency, 0, sizeof(finalDependency));
+	finalDependency.srcSubpass = VK_SUBPASS_EXTERNAL;
+	finalDependency.dstSubpass = 0;
+	finalDependency.srcStageMask = VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT;
+	finalDependency.dstStageMask = VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT;
+	finalDependency.srcAccessMask = 0;
+	finalDependency.dstAccessMask = VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT;
+	VkRenderPassCreateInfo finalRpci;
+	memset(&finalRpci, 0, sizeof(finalRpci));
+	finalRpci.sType = VK_STRUCTURE_TYPE_RENDER_PASS_CREATE_INFO;
+	finalRpci.attachmentCount = 1;
+	finalRpci.pAttachments = finalAttachments;
+	finalRpci.subpassCount = 1;
+	finalRpci.pSubpasses = &finalSubpass;
+	finalRpci.dependencyCount = 1;
+	finalRpci.pDependencies = &finalDependency;
+	if (!checkVk(vkCreateRenderPass(_Device, &finalRpci, NULL, &_FinalPassRenderPass), "vkCreateRenderPass(final)"))
 		return false;
 
 	return true;
@@ -1625,10 +1682,24 @@ void CDriverVulkan::destroySwapchain()
 	for (uint i = 0; i < _Framebuffers.size(); ++i)
 		if (_Framebuffers[i]) vkDestroyFramebuffer(_Device, _Framebuffers[i], NULL);
 	_Framebuffers.clear();
+	for (uint i = 0; i < _FinalFramebuffers.size(); ++i)
+		if (_FinalFramebuffers[i]) vkDestroyFramebuffer(_Device, _FinalFramebuffers[i], NULL);
+	_FinalFramebuffers.clear();
+	// The lazy final framebuffers were destroyed: allow a retry once the
+	// swapchain is recreated (a fresh swapchain may resize or be restored
+	// clean). Note the latch is reset here, before any scene pass of the
+	// next frame.
+	_FinalFramebuffersBroken = false;
+	// The scene targets are sized to the swapchain: they are recreated at the
+	// next scene pass of each frame slot. A new swapchain is a fresh chance for
+	// a scene-target creation that failed earlier.
+	destroySceneTargets();
+	_SceneTargetBroken = false;
 	for (uint i = 0; i < _SwapchainViews.size(); ++i)
 		if (_SwapchainViews[i]) vkDestroyImageView(_Device, _SwapchainViews[i], NULL);
 	_SwapchainViews.clear();
 	_SwapchainImages.clear();
+	_SwapchainImagePresented.clear();
 	destroyDepthResources();
 	// The render pass only depends on the attachment formats, which do not change
 	// with the swapchain size: keep it (and therefore every cached pipeline).
@@ -1961,6 +2032,10 @@ void CDriverVulkan::shutdownVulkan()
 			_PipelineLookupCache[i].Pipeline = VK_NULL_HANDLE;
 		}
 		if (_TestPipeline) { vkDestroyPipeline(_Device, _TestPipeline, NULL); _TestPipeline = VK_NULL_HANDLE; }
+		if (_FinalPipeline) { vkDestroyPipeline(_Device, _FinalPipeline, NULL); _FinalPipeline = VK_NULL_HANDLE; }
+		if (_FinalSampler) { vkDestroySampler(_Device, _FinalSampler, NULL); _FinalSampler = VK_NULL_HANDLE; }
+		if (_FinalPipelineLayout) { vkDestroyPipelineLayout(_Device, _FinalPipelineLayout, NULL); _FinalPipelineLayout = VK_NULL_HANDLE; }
+		if (_FinalDescriptorSetLayout) { vkDestroyDescriptorSetLayout(_Device, _FinalDescriptorSetLayout, NULL); _FinalDescriptorSetLayout = VK_NULL_HANDLE; }
 		// All pipelines are gone: the cache can be written and destroyed.
 		savePipelineCache();
 		if (_PipelineLayout) { vkDestroyPipelineLayout(_Device, _PipelineLayout, NULL); _PipelineLayout = VK_NULL_HANDLE; }
@@ -2007,10 +2082,10 @@ void CDriverVulkan::shutdownVulkan()
 		if (_ScreenshotMemory) { vkFreeMemory(_Device, _ScreenshotMemory, NULL); _ScreenshotMemory = VK_NULL_HANDLE; }
 		_ScreenshotMapped = NULL;
 		_ScreenshotSize = 0;
-		_ScreenshotPending = false;
 
 		// The render passes are kept for the lifetime of the device.
 		if (_OffscreenRenderPass) { vkDestroyRenderPass(_Device, _OffscreenRenderPass, NULL); _OffscreenRenderPass = VK_NULL_HANDLE; }
+		if (_FinalPassRenderPass) { vkDestroyRenderPass(_Device, _FinalPassRenderPass, NULL); _FinalPassRenderPass = VK_NULL_HANDLE; }
 		if (_ResumeRenderPass) { vkDestroyRenderPass(_Device, _ResumeRenderPass, NULL); _ResumeRenderPass = VK_NULL_HANDLE; }
 		if (_RenderPass) { vkDestroyRenderPass(_Device, _RenderPass, NULL); _RenderPass = VK_NULL_HANDLE; }
 		destroyDepthTargets();
@@ -2767,7 +2842,10 @@ bool CDriverVulkan::beginFrame()
 	// Cached user-block offsets point into this frame's half of the ring.
 	memset(_UserUBStageCache, 0, sizeof(_UserUBStageCache));
 	memset(_UserUBStageSize, 0, sizeof(_UserUBStageSize));
-	if (_TestTriangle)
+	// The NLVK_TESTTRI pipeline is built for the swapchain render pass. While the
+	// monitor-color scene target is the main target, skip it (dev-only path; the
+	// scene pass requires the offscreen pipeline variant).
+	if (_TestTriangle && !_ScenePassBeganThisFrame)
 		drawTestTriangle(cmd);
 	// NLVK_TEXTEST=1: one-shot compressed stretchRect check (see
 	// driver_vulkan_target.cpp). Inert unless the variable is set.
@@ -2905,6 +2983,17 @@ bool CDriverVulkan::swapBuffers()
 	}
 
 	vkCmdEndRenderPass(cmd);
+	// The present pass: draw the scene target through the contrast/luminosity/
+	// gamma ramp into the swapchain image. The screenshot copy (and the present)
+	// then read the post-processed frame. The main-target choice was made by
+	// beginMainPass(); a frame that used the scene pass must be presented through
+	// it. Only a frame that actually wrote the image is marked as presented
+	// below, so the first-use layout tracking stays correct on a failed pass.
+	const bool scenePassThisFrame = _ScenePassBeganThisFrame;
+	bool wroteSwapchain = !scenePassThisFrame;
+	bool transitionedSwapchain = false;
+	if (scenePassThisFrame && recordFinalPass(cmd, transitionedSwapchain))
+		wroteSwapchain = true;
 	if (_GpuTimeEnabled)
 		vkCmdWriteTimestamp(cmd, VK_PIPELINE_STAGE_BOTTOM_OF_PIPE_BIT, _GpuTimeQuery, frame * 2 + 1);
 
@@ -2916,8 +3005,21 @@ bool CDriverVulkan::swapBuffers()
 		else
 			wantScreenshot = _SwapBufferCounter == (uint64)_ScreenshotFrame;
 	}
+	// Only copy (and later write) the swapchain image when this frame wrote it:
+	// on a scene-pass failure the image may hold stale content (a valid layout
+	// after the first-use barrier, but not the current frame). Gating the copy
+	// alone would still write the previous copy's staging buffer to the file, so
+	// the write is gated on the copy actually being recorded as well.
+	bool screenshotCopied = false;
 	if (wantScreenshot)
-		recordScreenshotCopy(cmd);
+	{
+		if (!wroteSwapchain)
+			nlwarning("Vulkan: screenshot skipped, this frame did not write the swapchain image");
+		else if (!recordScreenshotCopy(cmd))
+			nlwarning("Vulkan: screenshot skipped, copy setup failed");
+		else
+			screenshotCopied = true;
+	}
 
 	if (!checkVk(vkEndCommandBuffer(cmd), "vkEndCommandBuffer"))
 	{
@@ -2967,6 +3069,13 @@ bool CDriverVulkan::swapBuffers()
 		_Lost = true;
 		return false;
 	}
+	// The submitted frame leaves the acquired image in PRESENT_SRC_KHR (the
+	// final layout of both the plain swapchain pass and the final pass). The
+	// next use of this image may rely on that initial layout. A failed final
+	// pass marks the image only when its first-use barrier was recorded; a
+	// failure before that leaves it untouched and unmarked.
+	if ((wroteSwapchain || transitionedSwapchain) && _ImageIndex < _SwapchainImagePresented.size())
+		_SwapchainImagePresented[_ImageIndex] = 1;
 
 	// The loading phase can fill the staging ring to tens of MiB in one frame;
 	// in game the texture traffic is a few KiB of font-glyph updates per frame.
@@ -2990,7 +3099,7 @@ bool CDriverVulkan::swapBuffers()
 		_StagingRingIdleFrames = 0;
 	}
 
-	if (wantScreenshot)
+	if (screenshotCopied)
 	{
 		const VkResult waitResult = vkWaitForFences(_Device, 1, &_Fences[frame], VK_TRUE, UINT64_MAX);
 		noteDeviceLost(waitResult);
@@ -3361,26 +3470,27 @@ void CDriverVulkan::countVertexFormat(uint32 flags, uint32 stride)
 	}
 }
 
-void CDriverVulkan::recordScreenshotCopy(VkCommandBuffer cmd)
+bool CDriverVulkan::recordScreenshotCopy(VkCommandBuffer cmd)
 {
 	VkDeviceSize size = (VkDeviceSize)_SwapchainExtent.width * _SwapchainExtent.height * 4;
 	if (_ScreenshotBuffer == VK_NULL_HANDLE || _ScreenshotSize < size)
 	{
-		if (_ScreenshotMapped)
-		{
-			vkUnmapMemory(_Device, _ScreenshotMemory);
-			_ScreenshotMapped = NULL;
-		}
 		if (_ScreenshotBuffer)
 		{
+			if (_ScreenshotMapped)
+			{
+				vkUnmapMemory(_Device, _ScreenshotMemory);
+				_ScreenshotMapped = NULL;
+			}
 			vkDestroyBuffer(_Device, _ScreenshotBuffer, NULL);
-			_ScreenshotBuffer = VK_NULL_HANDLE;
-		}
-		if (_ScreenshotMemory)
-		{
 			vkFreeMemory(_Device, _ScreenshotMemory, NULL);
-			_ScreenshotMemory = VK_NULL_HANDLE;
 		}
+		// Reset everything before creating: a creation failure leaves the output
+		// handle undefined (the spec does not require VK_NULL_HANDLE), and the
+		// stale mapping/size must not survive a partial allocation.
+		_ScreenshotBuffer = VK_NULL_HANDLE;
+		_ScreenshotMemory = VK_NULL_HANDLE;
+		_ScreenshotMapped = NULL;
 		_ScreenshotSize = 0;
 
 		VkBufferCreateInfo bci;
@@ -3393,7 +3503,7 @@ void CDriverVulkan::recordScreenshotCopy(VkCommandBuffer cmd)
 		{
 			nlwarning("Vulkan: screenshot readback buffer creation failed (%u bytes)", (unsigned)size);
 			_ScreenshotBuffer = VK_NULL_HANDLE;
-			return;
+			return false;
 		}
 		VkMemoryRequirements req;
 		vkGetBufferMemoryRequirements(_Device, _ScreenshotBuffer, &req);
@@ -3409,32 +3519,27 @@ void CDriverVulkan::recordScreenshotCopy(VkCommandBuffer cmd)
 			vkDestroyBuffer(_Device, _ScreenshotBuffer, NULL);
 			_ScreenshotBuffer = VK_NULL_HANDLE;
 			_ScreenshotMemory = VK_NULL_HANDLE;
-			return;
+			_ScreenshotMapped = NULL;
+			_ScreenshotSize = 0;
+			return false;
 		}
-		if (vkBindBufferMemory(_Device, _ScreenshotBuffer, _ScreenshotMemory, 0) != VK_SUCCESS)
-		{
-			nlwarning("Vulkan: screenshot readback buffer bind failed");
-			vkDestroyBuffer(_Device, _ScreenshotBuffer, NULL);
-			vkFreeMemory(_Device, _ScreenshotMemory, NULL);
-			_ScreenshotBuffer = VK_NULL_HANDLE;
-			_ScreenshotMemory = VK_NULL_HANDLE;
-			return;
-		}
-		if (vkMapMemory(_Device, _ScreenshotMemory, 0, VK_WHOLE_SIZE, 0, &_ScreenshotMapped) != VK_SUCCESS ||
+		if (vkBindBufferMemory(_Device, _ScreenshotBuffer, _ScreenshotMemory, 0) != VK_SUCCESS ||
+			vkMapMemory(_Device, _ScreenshotMemory, 0, VK_WHOLE_SIZE, 0, &_ScreenshotMapped) != VK_SUCCESS ||
 			!_ScreenshotMapped)
 		{
-			nlwarning("Vulkan: screenshot readback buffer map failed");
+			nlwarning("Vulkan: screenshot readback buffer bind/map failed");
 			vkDestroyBuffer(_Device, _ScreenshotBuffer, NULL);
 			vkFreeMemory(_Device, _ScreenshotMemory, NULL);
 			_ScreenshotBuffer = VK_NULL_HANDLE;
 			_ScreenshotMemory = VK_NULL_HANDLE;
 			_ScreenshotMapped = NULL;
-			return;
+			_ScreenshotSize = 0;
+			return false;
 		}
 		_ScreenshotSize = size;
 	}
 	if (_ScreenshotBuffer == VK_NULL_HANDLE || !_ScreenshotMapped)
-		return;
+		return false;
 
 	// The image is in PRESENT_SRC layout at the end of the render pass.
 	VkImageMemoryBarrier barrier;
@@ -3464,12 +3569,17 @@ void CDriverVulkan::recordScreenshotCopy(VkCommandBuffer cmd)
 	barrier.srcAccessMask = VK_ACCESS_TRANSFER_READ_BIT;
 	barrier.dstAccessMask = 0;
 	vkCmdPipelineBarrier(cmd, VK_PIPELINE_STAGE_TRANSFER_BIT, VK_PIPELINE_STAGE_BOTTOM_OF_PIPE_BIT, 0, 0, NULL, 0, NULL, 1, &barrier);
+	return true;
 }
 
 void CDriverVulkan::writeScreenshot(const char *path)
 {
-	if (!_ScreenshotMapped)
+	const VkDeviceSize size = (VkDeviceSize)_SwapchainExtent.width * _SwapchainExtent.height * 4;
+	if (!_ScreenshotMapped || _ScreenshotSize < size)
+	{
+		nlwarning("Vulkan: screenshot not written: staging buffer unavailable or too small");
 		return;
+	}
 	FILE *fp = fopen(path, "wb");
 	if (!fp)
 		return;
