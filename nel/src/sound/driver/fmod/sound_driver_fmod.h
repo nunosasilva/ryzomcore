@@ -111,13 +111,6 @@ public:
 	/// Create a music channel, destroy with destroyMusicChannel
 	virtual IMusicChannel *createMusicChannel();
 	
-	/** Get music info. Returns false if the song is not found or the function is not implemented.
-	 *  \param filepath full path to file
-	 *  \param artist returns the song artist (empty if not available)
-	 *  \param title returns the title (empty if not available)
-	 */
-	virtual bool getMusicInfo(const std::string &filepath, std::string &artist, std::string &title, float &length);
-
 	// also check that the channel still exist (avoid any free problem)
 	void markMusicChannelEnded(void *stream, CMusicChannelFMod *musicChannel);
 

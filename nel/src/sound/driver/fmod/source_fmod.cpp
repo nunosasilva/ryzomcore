@@ -142,7 +142,7 @@ IBuffer *CSourceFMod::getStaticBuffer()
 
 /// Add a buffer to the streaming queue.  A buffer of 100ms length is optimal for streaming.
 /// Should be called by a thread which checks countStreamingBuffers every 100ms.
-void CSourceFMod::submitStreamingBuffer(IBuffer * /* buffer */)
+bool CSourceFMod::submitStreamingBuffer(IBuffer * /* buffer */)
 {
 	throw ESoundDriverNoBufferStreaming();
 }

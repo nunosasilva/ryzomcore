@@ -111,6 +111,10 @@ public:
 
 	void							checkup() NL_OVERRIDE;
 
+	void							setCluster(NL3D::CCluster *cluster) NL_OVERRIDE;
+
+	void							retryWaiting() NL_OVERRIDE;
+
 private:
 
 	TSOURCE_TYPE getType() const NL_OVERRIDE {return SOURCE_COMPLEX;}
@@ -119,19 +123,48 @@ private:
 	void onUpdate() NL_OVERRIDE;
 	/// Mixer event implementation.
 	void onEvent() NL_OVERRIDE;
-	/// Do the dirty work of starting to play. Called by play and by setGain or setRelativeGain when the source is muted.
-	void playStuf();
+	/** Do the dirty work of starting to play. Called by play and by the unmute event.
+	 *	Return false when it created no child, scheduled no event and waits for no bank: the source ends.
+	 */
+	bool playStuf();
+	/// Stop playing without the spawn end. Return false when the source was not playing.
+	bool stopInt();
+	/// Give the children the gain of the source, or unmute it from an event.
+	void updateGain();
+	/// Create a child at the source's priority, position and pitch, or tell in wait whether it waits for a bank.
+	USource *createChild(CSound *sound, TBankWait &wait);
+	/// How long a child plays at the pitch it got
+	static uint32 playedDuration(USource *child);
+	/// Chained: prepare the next sound and the cross-fade after _Source1, or end after it when there is none.
+	void chainNext(CSound *sound2);
+	/// Sparse: play the next child and schedule the event after it.
+	void playSparseChild(bool firstChild);
+	/// All-in-one: create and play one child, or keep it as missing while it waits.
+	void playAllInOneChild(const NLMISC::TStringId &name);
+	void updateAllInOneWait();
+	/// Schedule the end of a non-looping all-in-one once no child waits for a bank that loads.
+	void scheduleAllInOneStop();
 
 	USource			*_Source1;
 	USource			*_Source2;
+	/// _Source2 plays: checkup() does not start a next sound that is only prepared
+	bool			_Source2Started;
 
 	std::vector<USource	*>	_AllSources;
+	/// The all-in-one children that wait for their bank
+	std::vector<std::pair<NLMISC::TStringId, TBankWait> >	_MissingSounds;
+	/// The all-in-one stop event is set
+	bool			_StopScheduled;
+	/// All-in-one: when the last of the children started since the play ends
+	NLMISC::TTime	_ChildrenEnd;
 
 	/** When play is called but the gain is 0, then the sound is muted.
 	 *	This flag keek track of this to restart the source when the
 	 *	gain is updated.
 	 */
 	bool				_Muted;
+	/// The unmute event is scheduled
+	bool				_UnmutePending;
 
 //	NLMISC::TTime	_Length1;
 //	NLMISC::TTime	_Length2;
@@ -148,6 +181,8 @@ private:
 	uint			_DelaySeqIndex;
 
 	bool			_LastSparseEvent;
+	/// The sparse child that waits for its bank is the first one
+	bool			_SparseFirstWaits;
 
 	/// The reference Sound.
 	CComplexSound	*_PatternSound;

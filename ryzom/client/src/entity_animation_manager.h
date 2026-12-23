@@ -342,10 +342,6 @@ public :
 			return false;
 	}
 
-	/// For Reload Sound feature
-	void	resetAllSoundAnimId();
-	void	reloadAllSoundAnim();
-
 	/**
 	 * Create an uninitialized playlist for the face animations.
 	 * \param type : type of the play list to create.

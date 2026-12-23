@@ -762,7 +762,7 @@ namespace NLNET
 			nlinfo("Creating module '%s' of class '%s' with params '%s'",
 				moduleName.c_str(),
 				moduleClass.c_str(),
-				moduleArgs.c_str());
+				maskPasswords(moduleArgs).c_str());
 			// create the module instance
 			IModule *module = createModule(moduleClass, moduleName, moduleArgs);
 

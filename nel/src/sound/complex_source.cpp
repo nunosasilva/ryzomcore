@@ -35,7 +35,14 @@ CComplexSource::CComplexSource	(CComplexSound *soundPattern, bool spawn, TSpawnE
     ,
 	_Source2(nullptr)
     ,
-	_Muted(false)
+	_Source2Started(false),
+	_StopScheduled(false),
+	_ChildrenEnd(0),
+	_Muted(false),
+	_UnmutePending(false),
+	_StartTime1(0),
+	_LastSparseEvent(false),
+	_SparseFirstWaits(false)
 {
 	nlassert(soundPattern->getSoundType() == CSound::SOUND_COMPLEX);
 	_PatternSound = static_cast<CComplexSound*>(soundPattern);
@@ -50,17 +57,8 @@ CComplexSource::CComplexSource	(CComplexSound *soundPattern, bool spawn, TSpawnE
 
 CComplexSource::~CComplexSource()
 {
-//	CAudioMixerUser *mixer = CAudioMixerUser::instance();
-	// security
-	CAudioMixerUser::instance()->unregisterUpdate(this);
-	CAudioMixerUser::instance()->removeEvents(this);
-
-	std::vector<USource	*>::iterator first(_AllSources.begin()), last(_AllSources.end());
-	for (; first != last; ++first)
-	{
-		//mixer->removeSource(*first);
-		delete *first;
-	}
+	// the one who deletes the source knows that it ends: no spawn end
+	stopInt();
 }
 
 
@@ -89,21 +87,68 @@ bool CComplexSource::isPlaying()
 
 void CComplexSource::play()
 {
+	// chained and sparse start their children anew and would lose the ones playing; all-in-one replays its own
+	if (_Playing && _PatternSound->getPatternMode() != CComplexSound::MODE_ALL_IN_ONE)
+		stopInt();
+	// a user var applied here can mute or unmute the source, so the gain is read after it
+	CSourceCommon::play();
 	if (_Gain == 0)
 	{
+		// a muted sound that does not loop still ends at its time, also the replay of an all-in-one whose stop was set
+		// for the play before; an unmute plays it from its start instead
+		CAudioMixerUser *mixer = CAudioMixerUser::instance();
+		mixer->removeEvents(this);
+		_UnmutePending = false;
+		_StopScheduled = false;
 		_Muted = true;
+		if (!_Looping)
+			mixer->addEvent(this, _PlayStart + _PatternSound->getPlayedDuration(_Pitch));
 	}
-	else
+	else if (!playStuf())
 	{
-		playStuf();
+		stop();
 	}
-	CSourceCommon::play();
 }
 
-void CComplexSource::playStuf()
+uint32 CComplexSource::playedDuration(USource *child)
+{
+	return child->getSound()->getPlayedDuration(child->getPitch());
+}
+
+USource *CComplexSource::createChild(CSound *sound, TBankWait &wait)
+{
+	CAudioMixerUser *mixer = CAudioMixerUser::instance();
+	wait = BankWaitNone;
+	USource *child = mixer->createSource(sound, false, nullptr, nullptr, _Cluster, nullptr, _GroupController);
+	if (child == nullptr)
+	{
+		// a spawned source ends in finite time: it waits only for a bank that loads
+		CAudioMixerUser::TSampleState state = mixer->getCreateFailure();
+		if (state == CAudioMixerUser::SampleComing)
+			wait = BankWaitComing;
+		else if (state == CAudioMixerUser::SampleNotComing && !_RootSpawn)
+			wait = BankWaitNotComing;
+		return nullptr;
+	}
+	static_cast<CSourceCommon *>(child)->setRootSpawn(_RootSpawn);
+	child->setPriority(_Priority);
+	child->setPos(_Position);
+	child->setPitch(child->getSound()->getPitch() * _Pitch);
+	return child;
+}
+
+bool CComplexSource::playStuf()
 {
 	CAudioMixerUser *mixer = CAudioMixerUser::instance();
 	NLMISC::TTime now = NLMISC::CTime::getLocalTime();
+
+	_Muted = false;
+	// this play is the unmute: the pending unmute event would read as the stop of an all-in-one sound
+	if (_UnmutePending)
+	{
+		mixer->removeEvents(this);
+		_UnmutePending = false;
+	}
 
 	switch (_PatternSound->getPatternMode())
 	{
@@ -112,120 +157,75 @@ void CComplexSource::playStuf()
 			_SoundSeqIndex = 0;
 			_FadeFactor = 1.0f;
 			const vector<uint32>	&soundSeq = _PatternSound->getSoundSeq();
-			if (!soundSeq.empty())
+			if (soundSeq.empty())
+				return false;
+
+			CSound *sound = mixer->getSoundId(_PatternSound->getSound(soundSeq[_SoundSeqIndex++]));
+			TBankWait wait;
+			_Source2 = createChild(sound, wait);
+			if (_Source2 == nullptr)
 			{
-				CSound *sound = mixer->getSoundId(_PatternSound->getSound(soundSeq[_SoundSeqIndex++]));
-
-				if (sound == nullptr)
-					return;
-
-				if (_PatternSound->doFadeIn())
-					_FadeLength = min(uint32(_PatternSound->getFadeLength()/_TickPerSecond), sound->getDuration() /2);
-				else
-					_FadeLength = 0;
-
-				_Source2 = mixer->createSource(sound, false, nullptr, nullptr, _Cluster, nullptr, _GroupController);
-				if (_Source2 == nullptr)
-					return;
-				_Source2->setPriority(_Priority);
-				_Source2->setRelativeGain(0);
-				_Source2->setPos(_Position);
-				_Source2->setPitch(_Source2->getSound()->getPitch() * _Pitch);
-				_Source2->play();
-				_StartTime2 = now;
-
-				// register for fade in.
-				mixer->registerUpdate(this);
+				_BankWait = wait;
+				return wait != BankWaitNone;
 			}
+
+			if (_PatternSound->doFadeIn())
+				_FadeLength = min(uint32(_PatternSound->getFadeLength()/_TickPerSecond), playedDuration(_Source2) /2);
+			else
+				_FadeLength = 0;
+
+			_Source2->setRelativeGain(0);
+			_Source2->play();
+			_Source2Started = true;
+			_StartTime2 = now;
+
+			// register for fade in.
+			mixer->registerUpdate(this);
 		}
-		break;
+		return true;
 	case CComplexSound::MODE_SPARSE:
 		{
 			// use Source1, sound sequence, delay sequence and event.
 			_SoundSeqIndex = 0;
 			_DelaySeqIndex = 0;
+			_LastSparseEvent = false;
 
 			const std::vector<uint32> &delaySeq = _PatternSound->getDelaySeq();
 
 			if (!delaySeq.empty() && delaySeq[_DelaySeqIndex] != 0)
 			{
-				_LastSparseEvent = false;
 				// begin with a delay
 				mixer->addEvent(this, uint64(now + delaySeq[_DelaySeqIndex++]/_TickPerSecond));
-			}
-			else
-			{
-				if (!delaySeq.empty())
-					_DelaySeqIndex = 1;
-				const vector<uint32>	&soundSeq = _PatternSound->getSoundSeq();
-				if (!soundSeq.empty())
-				{
-					CSound *sound = mixer->getSoundId(_PatternSound->getSound(soundSeq[_SoundSeqIndex++]));
-
-					_Source1 = mixer->createSource(sound, false, nullptr, nullptr, _Cluster, nullptr, _GroupController);
-					if (_Source1 == nullptr)
-						return;
-					_Source1->setPriority(_Priority);
-					_Source1->setRelativeGain(_Gain*_Gain*_Gain);
-					_Source1->setPos(_Position);
-					_Source1->setPitch(_Source1->getSound()->getPitch() * _Pitch);
-					_Source1->play();
-					_StartTime1 = now;
-
-					// register event for next sound.
-					const std::vector<uint32> &delaySeq = _PatternSound->getDelaySeq();
-					if (!delaySeq.empty() && _DelaySeqIndex < delaySeq.size())
-					{
-						// event for next sound.
-						mixer->addEvent(this, uint64(now + sound->getDuration() + delaySeq[_DelaySeqIndex++]/_TickPerSecond));
-						if (_DelaySeqIndex >= delaySeq.size() && !_Looping)
-							_LastSparseEvent = true;
-						else
-							_LastSparseEvent = false;
-					}
-					else
-					{
-						_LastSparseEvent = true;
-						// event for stop
-						mixer->addEvent(this, now + sound->getDuration());
-					}
-				}
+				return true;
 			}
 
+			if (!delaySeq.empty())
+				_DelaySeqIndex = 1;
+			if (_PatternSound->getSoundSeq().empty())
+				return false;
+			playSparseChild(true);
 		}
-		break;
+		return true;
 	case CComplexSound::MODE_ALL_IN_ONE:
 		{
-			// just spanw all the listed source.
-			const std::vector<NLMISC::TStringId> &sounds = _PatternSound->getSounds();
-
-			std::vector<NLMISC::TStringId>::const_iterator first(sounds.begin()), last(sounds.end());
-
-			if (_AllSources.empty())
+			_ChildrenEnd = now;
+			// children still waiting for their bank are created by the retry, not a second time here
+			if (_AllSources.empty() && _MissingSounds.empty())
 			{
 				// create the sources
+				const std::vector<NLMISC::TStringId> &sounds = _PatternSound->getSounds();
+				std::vector<NLMISC::TStringId>::const_iterator first(sounds.begin()), last(sounds.end());
 				for (; first != last; ++first)
-				{
-					CSound *sound = mixer->getSoundId(*first);
-					if (sound != nullptr)
-					{
-						USource *source = mixer->createSource(sound, false, nullptr, nullptr, _Cluster, nullptr, _GroupController);
-						if (source != nullptr)
-						{
-							source->setPriority(_Priority);
-							source->setRelativeGain(_Gain*_Gain*_Gain);
-							source->setPos(_Position);
-							source->setPitch(source->getSound()->getPitch() * _Pitch);
-							source->play();
-
-							_AllSources.push_back(source);
-						}
-					}
-				}
+					playAllInOneChild(*first);
 			}
 			else
 			{
-				// just replay the existing source.
+				// just replay the existing source. The stop set for the play before would end this one at its time.
+				if (_StopScheduled)
+				{
+					mixer->removeEvents(this);
+					_StopScheduled = false;
+				}
 				std::vector<USource	*>::iterator first(_AllSources.begin()), last(_AllSources.end());
 
 				for (; first != last; ++first)
@@ -234,23 +234,201 @@ void CComplexSource::playStuf()
 					(*first)->setPos(_Position);
 					(*first)->setPitch((*first)->getSound()->getPitch() * _Pitch);
 					(*first)->play();
+					_ChildrenEnd = max(_ChildrenEnd, now + playedDuration(*first));
 				}
 			}
 
-			if (!_Looping)
-			{
-				// event to stop the sound
-				mixer->addEvent(this, NLMISC::CTime::getLocalTime() + _PatternSound->getDuration());
-			}
+			updateAllInOneWait();
+			scheduleAllInOneStop();
+			return !_AllSources.empty() || !_MissingSounds.empty();
 		}
-		break;
 	default:
 		nldebug("Unknow pattern mode. Can't play.");
 	}
-
-	_Muted = false;
+	return false;
 }
+
+void CComplexSource::chainNext(CSound *sound2)
+{
+	CAudioMixerUser *mixer = CAudioMixerUser::instance();
+	NLMISC::TTime now = NLMISC::CTime::getLocalTime();
+	uint32 duration1 = playedDuration(_Source1);
+
+	if (sound2 != nullptr)
+	{
+		//nldebug("CS : Chaining to sound %s", CStringMapper::unmap(sound2->getName()).c_str());
+		TBankWait wait;
+		_Source2 = createChild(sound2, wait);
+		if (_Source2)
+		{
+			_Source2Started = false;
+			// determine the XFade length (if next sound is too short), from the variant a context child resolved to.
+			_FadeLength = minof<uint32>(uint32(_PatternSound->getFadeLength()/_TickPerSecond), playedDuration(_Source2) / 2, duration1 / 2);
+			// there is a next sound, add event for xfade; a bank that arrived late starts it at once.
+			mixer->addEvent(this, max(now, NLMISC::TTime(_StartTime1 + duration1 - _FadeLength)));
+			return;
+		}
+		if (wait != BankWaitNone)
+		{
+			// the current sound plays on, the next one is created when its bank arrives
+			_BankWait = wait;
+			return;
+		}
+	}
+
+	// no sound after, just set an event at end of current sound to stop the complex sound.
+	nldebug("Setting last event for sound %s in %u millisec.", CStringMapper::unmap(_Source1->getSound()->getName()).c_str(), duration1);
+	_FadeLength = min(uint32(_PatternSound->getFadeLength()/_TickPerSecond), duration1 / 2);
+	if (_PatternSound->doFadeOut())
+	{
+		// set the event to begin fade out.
+		mixer->addEvent(this, max(now, NLMISC::TTime(_StartTime1 + duration1 - _FadeLength)));
+	}
+	else
+	{
+		// set the event at end of sound.
+		mixer->addEvent(this, max(now, NLMISC::TTime(_StartTime1 + duration1)));
+	}
+}
+
+void CComplexSource::playSparseChild(bool firstChild)
+{
+	CAudioMixerUser *mixer = CAudioMixerUser::instance();
+	NLMISC::TTime now = NLMISC::CTime::getLocalTime();
+	const std::vector<uint32> &delaySeq = _PatternSound->getDelaySeq();
+	const vector<uint32>	&soundSeq = _PatternSound->getSoundSeq();
+
+	// wrap around sound sequence until there are delays...
+	if (_SoundSeqIndex >= soundSeq.size())
+		_SoundSeqIndex = 0;
+
+	CSound *sound = mixer->getSoundId(_PatternSound->getSound(soundSeq[_SoundSeqIndex++]));
+	TBankWait wait;
+	_Source1 = createChild(sound, wait);
+	// a child that can never play is skipped, as if it had played with duration 0
+	uint32 duration = 0;
+	if (_Source1 != nullptr)
+	{
+		_Source1->setRelativeGain(_Gain*_Gain*_Gain);
+		_Source1->play();
+		_StartTime1 = now;
+		duration = playedDuration(_Source1);
+	}
+	else if (wait != BankWaitNone)
+	{
+		// the retry plays this child when its bank arrives
+		_BankWait = wait;
+		_SparseFirstWaits = firstChild;
+		return;
+	}
+
+	// register event for next sound.
+	if (!delaySeq.empty() && _DelaySeqIndex < delaySeq.size())
+	{
+		// event for next sound.
+		mixer->addEvent(this, uint64(now + duration + delaySeq[_DelaySeqIndex++]/_TickPerSecond));
+		_LastSparseEvent = _DelaySeqIndex >= delaySeq.size() && !_Looping;
+	}
+	else
+	{
+		// event for stop; a first child without a delay after it ends a looping sound too, as it always did
+		_LastSparseEvent = firstChild || !_Looping;
+		mixer->addEvent(this, now + duration);
+	}
+}
+
+void CComplexSource::playAllInOneChild(const NLMISC::TStringId &name)
+{
+	TBankWait wait;
+	USource *source = createChild(CAudioMixerUser::instance()->getSoundId(name), wait);
+	if (source != nullptr)
+	{
+		source->setRelativeGain(_Gain*_Gain*_Gain);
+		source->play();
+		_AllSources.push_back(source);
+		_ChildrenEnd = max(_ChildrenEnd, NLMISC::CTime::getLocalTime() + playedDuration(source));
+	}
+	else if (wait != BankWaitNone)
+	{
+		_MissingSounds.push_back(std::make_pair(name, wait));
+	}
+}
+
+void CComplexSource::updateAllInOneWait()
+{
+	_BankWait = BankWaitNone;
+	for (uint i = 0; i < _MissingSounds.size(); ++i)
+		_BankWait = max(_BankWait, _MissingSounds[i].second);
+	// a waiting composite child makes its parent wait
+	for (uint i = 0; i < _AllSources.size(); ++i)
+	{
+		CSourceCommon *child = static_cast<CSourceCommon *>(_AllSources[i]);
+		if (child->isPlaying())
+			_BankWait = max(_BankWait, child->getBankWait());
+	}
+}
+
+void CComplexSource::scheduleAllInOneStop()
+{
+	// A child whose bank loads holds the stop, which is set once; children created late by the retries end late, so
+	// the stop is due when the last child started ends.
+	if (_Looping || _StopScheduled || _BankWait == BankWaitComing)
+		return;
+	_StopScheduled = true;
+	NLMISC::TTime stopTime = max(_ChildrenEnd, NLMISC::TTime(_PlayStart + _PatternSound->getPlayedDuration(_Pitch)));
+	CAudioMixerUser::instance()->addEvent(this, stopTime);
+}
+
+void CComplexSource::retryWaiting()
+{
+	_BankWait = BankWaitNone;
+	switch (_PatternSound->getPatternMode())
+	{
+	case CComplexSound::MODE_CHAINED:
+		if (_Source1 == nullptr)
+		{
+			// the first sound failed
+			if (!playStuf())
+				stop();
+		}
+		else
+		{
+			// a later sound failed: _SoundSeqIndex is past it, the looping wrap included
+			const vector<uint32>	&soundSeq = _PatternSound->getSoundSeq();
+			chainNext(CAudioMixerUser::instance()->getSoundId(_PatternSound->getSound(soundSeq[_SoundSeqIndex - 1])));
+		}
+		break;
+	case CComplexSound::MODE_SPARSE:
+		// the same child again, without the first delay
+		--_SoundSeqIndex;
+		playSparseChild(_SparseFirstWaits);
+		break;
+	case CComplexSound::MODE_ALL_IN_ONE:
+		{
+			std::vector<std::pair<NLMISC::TStringId, TBankWait> > missing;
+			missing.swap(_MissingSounds);
+			for (uint i = 0; i < missing.size(); ++i)
+				playAllInOneChild(missing[i].first);
+			updateAllInOneWait();
+			scheduleAllInOneStop();
+			// nothing plays or waits any more
+			if (_AllSources.empty() && _MissingSounds.empty())
+				stop();
+		}
+		break;
+	default:
+		break;
+	}
+}
+
 void CComplexSource::stop()
+{
+	if (!stopInt())
+		return;
+	endSpawn();
+}
+
+bool CComplexSource::stopInt()
 {
 	CAudioMixerUser *mixer = CAudioMixerUser::instance();
 	if (_Source1)
@@ -269,6 +447,7 @@ void CComplexSource::stop()
 
 		_Source2 = nullptr;
 	}
+	_Source2Started = false;
 
 	std::vector<USource	*>::iterator first(_AllSources.begin()), last(_AllSources.end());
 	for (; first != last; ++first)
@@ -278,23 +457,18 @@ void CComplexSource::stop()
 		delete *first;
 	}
 	_AllSources.clear();
+	_MissingSounds.clear();
+	_StopScheduled = false;
+	_Muted = false;
+	_UnmutePending = false;
 
-	switch (_PatternSound->getPatternMode())
-	{
-	case CComplexSound::MODE_CHAINED:
-		mixer->unregisterUpdate(this);
-		mixer->removeEvents(this);
-		break;
-	case CComplexSound::MODE_SPARSE:
-	case CComplexSound::MODE_ALL_IN_ONE:
-		mixer->removeEvents(this);
-		break;
-	case CComplexSound::MODE_UNDEFINED:
-	default:
-		break;
-	}
+	mixer->unregisterUpdate(this);
+	mixer->removeEvents(this);
 
+	if (!_Playing)
+		return false;
 	CSourceCommon::stop();
+	return true;
 }
 
 /*void CComplexSource::unregisterSpawnCallBack()
@@ -359,65 +533,51 @@ void CComplexSource::getDirection( NLMISC::CVector& dir ) const
 void CComplexSource::setGain( float gain )
 {
 	CSourceCommon::setGain(gain);
-
-	// update the gain of the played source.
-	if (_PatternSound->getPatternMode() == CComplexSound::MODE_CHAINED)
-	{
-		// set sub source volume with fade value.
-		if (_Source1 != nullptr)
-			_Source1->setRelativeGain((1.0f - _FadeFactor) * _Gain*_Gain*_Gain);
-		if (_Source2 != nullptr)
-			_Source2->setRelativeGain(_FadeFactor * _Gain*_Gain*_Gain);
-
-	}
-	else
-	{
-		if (_Source1 != nullptr)
-			_Source1->setRelativeGain(_Gain*_Gain*_Gain);
-		if (_Source2 != nullptr)
-			_Source2->setRelativeGain(_Gain*_Gain*_Gain);
-	}
-
-	std::vector<USource	*>::iterator first(_AllSources.begin()), last(_AllSources.end());
-	for (; first != last; ++first)
-	{
-		(*first)->setGain(_Gain);
-	}
-
-	if (_Muted && _Playing)
-		playStuf();
+	updateGain();
 }
 
 void CComplexSource::setRelativeGain( float gain )
 {
 	CSourceCommon::setRelativeGain(gain);
+	updateGain();
+}
+
+void CComplexSource::updateGain()
+{
+	// children keep their sheet gain and get the source's gain as relative gain
+	float gain = _Gain*_Gain*_Gain;
 
 	// update the gain of the played source.
 	if (_PatternSound->getPatternMode() == CComplexSound::MODE_CHAINED)
 	{
 		// set sub source volume with fade value.
 		if (_Source1 != nullptr)
-			_Source1->setRelativeGain((1.0f - _FadeFactor) * _Gain*_Gain*_Gain);
+			_Source1->setRelativeGain((1.0f - _FadeFactor) * gain);
 		if (_Source2 != nullptr)
-			_Source2->setRelativeGain(_FadeFactor * _Gain*_Gain*_Gain);
+			_Source2->setRelativeGain(_FadeFactor * gain);
 
 	}
 	else
 	{
 		if (_Source1 != nullptr)
-			_Source1->setRelativeGain(_Gain*_Gain*_Gain);
+			_Source1->setRelativeGain(gain);
 		if (_Source2 != nullptr)
-			_Source2->setRelativeGain(_Gain*_Gain*_Gain);
+			_Source2->setRelativeGain(gain);
 	}
 
 	std::vector<USource	*>::iterator first(_AllSources.begin()), last(_AllSources.end());
 	for (; first != last; ++first)
 	{
-		(*first)->setRelativeGain(_Gain);
+		(*first)->setRelativeGain(gain);
 	}
 
-	if (_Muted && _Playing)
-		playStuf();
+	// Called inside the mixer's walk of a user var's sources and inside play(), where a stop would break the walk or be
+	// undone: the children start from an event.
+	if (_Muted && _Playing && !_UnmutePending)
+	{
+		_UnmutePending = true;
+		CAudioMixerUser::instance()->addEvent(this, NLMISC::CTime::getLocalTime());
+	}
 }
 
 /*
@@ -475,10 +635,13 @@ void CComplexSource::onUpdate()
 	else
 		_FadeFactor = 1.0f;
 
+	float gain = _Gain*_Gain*_Gain;
 //	nldebug("Fade factor = %f", _FadeFactor);
 	if (_FadeFactor >= 1.0)
 	{
 		_FadeFactor = 1.0f;
+		// remove from the update list
+		mixer->unregisterUpdate(this);
 		// fade end !
 		if (_Source1)
 		{
@@ -490,12 +653,13 @@ void CComplexSource::onUpdate()
 		if (_Source2)
 		{
 			// set max volume
-			_Source2->setRelativeGain(1.0f * _Gain);
+			_Source2->setRelativeGain(gain);
 			// 'swap' the source
 			_Source1 = _Source2;
 			_FadeFactor = 0.0f;
 			_StartTime1 = _StartTime2;
 			_Source2 = nullptr;
+			_Source2Started = false;
 			// if there is a next sound available, program an event for the next xfade.
 			CSound	*sound2 = nullptr;
 //			_SoundSeqIndex++;
@@ -511,49 +675,13 @@ void CComplexSource::onUpdate()
 				sound2 = mixer->getSoundId(_PatternSound->getSound(soundSeq[_SoundSeqIndex++]));
 			}
 
-
-			if (sound2 != nullptr)
-			{
-				//nldebug("CS : Chaining to sound %s", CStringMapper::unmap(sound2->getName()).c_str());
-				CAudioMixerUser	*mixer = CAudioMixerUser::instance();
-
-				// determine the XFade length (if next sound is too short.
-				_FadeLength = minof<uint32>(uint32(_PatternSound->getFadeLength()/_TickPerSecond), (sound2->getDuration()) / 2, (_Source1->getSound()->getDuration())/2);
-				_Source2 = mixer->createSource(sound2, false, nullptr, nullptr, _Cluster, nullptr, _GroupController);
-				if (_Source2)
-				{
-					_Source2->setPriority(_Priority);
-					// there is a next sound, add event for xfade.
-					//nldebug("Seting event for sound %s in %u millisec (XFade = %u).", CStringMapper::unmap(_Source1->getSound()->getName()).c_str(), _Source1->getSound()->getDuration()-_FadeLength, _FadeLength);
-					mixer->addEvent(this, _StartTime1 + _Source1->getSound()->getDuration() - _FadeLength);
-				}
-			}
-			else
-			{
-				// no sound after, just set an event at end of current sound to stop the complex sound.
-				nldebug("Setting last event for sound %s in %u millisec.", CStringMapper::unmap(_Source1->getSound()->getName()).c_str(), _Source1->getSound()->getDuration());
-				if (_PatternSound->doFadeOut())
-				{
-					// set the event to begin fade out.
-					mixer->addEvent(this, _StartTime1 + _Source1->getSound()->getDuration() - _PatternSound->getFadeLength());
-				}
-				else
-				{
-					// set the event at end of sound.
-					mixer->addEvent(this, _StartTime1 + _Source1->getSound()->getDuration());
-				}
-			}
+			chainNext(sound2);
 		}
-		else
+		else if (_PatternSound->doFadeOut())
 		{
-			if (_PatternSound->doFadeOut())
-			{
-				// update is responsible for stoping the sound.
-				_Playing = false;
-			}
+			// the fade out of the last sound ended
+			stop();
 		}
-		// remove from the update list
-		mixer->unregisterUpdate(this);
 	}
 	else
 	{
@@ -563,14 +691,14 @@ void CComplexSource::onUpdate()
 		if (_Source1)
 		{
 			// lower the sound 1.
-			_Source1->setRelativeGain((1.0f - _FadeFactor) * _Gain);
+			_Source1->setRelativeGain((1.0f - _FadeFactor) * gain);
 
 		}
 		if (_Source2)
 		{
 			// lower the sound 1.
 //			_Source2->setRelativeGain(float(sqrt(_FadeFactor)) * _Gain);
-			_Source2->setRelativeGain(_FadeFactor * _Gain);
+			_Source2->setRelativeGain(_FadeFactor * gain);
 		}
 	}
 }
@@ -579,6 +707,29 @@ void CComplexSource::onEvent()
 {
 	CAudioMixerUser *mixer = CAudioMixerUser::instance();
 	NLMISC::TTime now = NLMISC::CTime::getLocalTime();
+
+	if (_Muted)
+	{
+		// the end of a muted sound
+		if (!_UnmutePending)
+		{
+			stop();
+			return;
+		}
+		_UnmutePending = false;
+		// the end set while muted does not hold for the play the unmute starts
+		mixer->removeEvents(this);
+		if (_Gain > 0)
+		{
+			if (!playStuf())
+				stop();
+		}
+		else if (!_Looping)
+		{
+			mixer->addEvent(this, _PlayStart + _PatternSound->getPlayedDuration(_Pitch));
+		}
+		return;
+	}
 
 	switch (_PatternSound->getPatternMode())
 	{
@@ -595,6 +746,7 @@ void CComplexSource::onEvent()
 				_Source2->setPos(_Position);
 				// start the source 2
 				_Source2->play();
+				_Source2Started = true;
 				// register for update.
 				mixer->registerUpdate(this);
 			}
@@ -609,11 +761,7 @@ void CComplexSource::onEvent()
 				else
 				{
 					// end the sound.
-//					_Source1->stop();
-//					mixer->removeSource(_Source1);
-					delete _Source1;
-					_Source1 = nullptr;
-					_Playing = false;
+					stop();
 				}
 			}
 		}
@@ -642,42 +790,7 @@ void CComplexSource::onEvent()
 
 			if (!soundSeq.empty() && !_LastSparseEvent)
 			{
-				// wrap around sound sequence until there are delays...
-				if (_SoundSeqIndex >= soundSeq.size())
-					_SoundSeqIndex = 0;
-
-				CSound *sound = mixer->getSoundId(_PatternSound->getSound(soundSeq[_SoundSeqIndex++]));
-
-				_Source1 = mixer->createSource(sound, false, nullptr, nullptr, _Cluster, nullptr, _GroupController);
-				if (_Source1 == nullptr)
-				{
-					stop();
-					return;
-				}
-				_Source1->setPriority(_Priority);
-				_Source1->setRelativeGain(_Gain*_Gain*_Gain);
-				_Source1->setPitch(_Source1->getSound()->getPitch() * _Pitch);
-				_Source1->setPos(_Position);
-				_Source1->play();
-				_StartTime1 = now;
-
-				// register event for next sound.
-				if (!delaySeq.empty() && _DelaySeqIndex < delaySeq.size())
-				{
-					// event for next sound.
-					mixer->addEvent(this, uint64(now + sound->getDuration() + delaySeq[_DelaySeqIndex++]/_TickPerSecond));
-					if (_DelaySeqIndex == delaySeq.size() && !_Looping)
-						_LastSparseEvent = true;
-				}
-				else
-				{
-					// event for stop ?
-					if (!_Looping)
-						_LastSparseEvent = true;
-					else
-						_LastSparseEvent = false;
-					mixer->addEvent(this, now + sound->getDuration());
-				}
+				playSparseChild(false);
 			}
 			else
 			{
@@ -701,9 +814,10 @@ void CComplexSource::checkup()
 	if (_Muted)
 		return;
 
-	if (_Source1 != nullptr && _Source1->getSound()->getLooping() && !_Source1->isPlaying())
+	// a looping child is restarted only while its sample is loaded, and a chained next sound only once its fade began
+	if (_Source1 != nullptr && _Source1->getSound()->getLooping() && !_Source1->isPlaying() && isChildLoaded(_Source1))
 		_Source1->play();
-	if (_Source2 != nullptr && _Source2->getSound()->getLooping() && !_Source2->isPlaying())
+	if (_Source2 != nullptr && _Source2Started && _Source2->getSound()->getLooping() && !_Source2->isPlaying() && isChildLoaded(_Source2))
 		_Source2->play();
 
 	std::vector<USource	*>::iterator first(_AllSources.begin()), last(_AllSources.end());
@@ -712,10 +826,25 @@ void CComplexSource::checkup()
 		USource *source = *first;
 		if (source == nullptr)
 			continue;
-		if (source->getSound()->getLooping() && !source->isPlaying())
+		if (source->getSound()->getLooping() && !source->isPlaying() && isChildLoaded(source))
 			source->play();
 		if (source->getSound()->getSoundType() != CSound::SOUND_SIMPLE)
 			static_cast<CSourceCommon*>(source)->checkup();
+	}
+}
+
+void CComplexSource::setCluster(NL3D::CCluster *cluster)
+{
+	CSourceCommon::setCluster(cluster);
+	if (_Source1 != nullptr)
+		static_cast<CSourceCommon *>(_Source1)->setCluster(cluster);
+	if (_Source2 != nullptr)
+		static_cast<CSourceCommon *>(_Source2)->setCluster(cluster);
+	std::vector<USource	*>::iterator first(_AllSources.begin()), last(_AllSources.end());
+	for (; first != last; ++first)
+	{
+		if (*first != nullptr)
+			static_cast<CSourceCommon *>(*first)->setCluster(cluster);
 	}
 }
 

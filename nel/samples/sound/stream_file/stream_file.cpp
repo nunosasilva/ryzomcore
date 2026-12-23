@@ -34,9 +34,9 @@
 #include <nel/sound/u_group_controller.h>
 #include <nel/misc/hierarchical_timer.h>
 
-// For direct play/pause control.
+// For direct play/pause control: the sources the mixer gives are its fronts.
 // You should never include this!
-#include <nel/sound/stream_file_source.h>
+#include <nel/sound/audio_mixer_front.h>
 
 // Project includes
 
@@ -55,7 +55,7 @@ namespace NLSAMPLE {
 
 static UAudioMixer *s_AudioMixer = nullptr;
 static USource *s_Source = nullptr;
-static CStreamFileSource *s_StreamFileSource = nullptr;
+static CSourceFront *s_StreamFileSource = nullptr;
 static UGroupController *s_GroupController = nullptr;
 
 static void initSample()
@@ -67,8 +67,11 @@ static void initSample()
 	printf("Sample demonstrating OGG playback using stream file .sound sheets.");
 	printf("\n\n");
 	
+	// the stream sheets look their music file up when the mixer loads them
+	CPath::addSearchPath(RYZOM_DATA, true, false);
+
 	s_AudioMixer = UAudioMixer::createAudioMixer();
-	
+
 	// Set the sample path before init, this allow the mixer to build the sample banks
 	s_AudioMixer->setSamplePath(NL_SOUND_DATA"/data/samplebank");
 	// Packed sheet option, this mean we want packed sheet generated in 'data' folder
@@ -93,13 +96,11 @@ static void initSample()
 	s_AudioMixer->getListener()->setPos(initpos);
 	s_AudioMixer->getListener()->setOrientation(frontvec, upvec);
 
-	CPath::addSearchPath(RYZOM_DATA, true, false);
-	
 	//NLMISC::CHTimer::startBench();
 
 	s_Source = s_AudioMixer->createSource(CStringMapper::map("stream_file"));
 	nlassert(s_Source);
-	s_StreamFileSource = dynamic_cast<CStreamFileSource *>(s_Source);
+	s_StreamFileSource = dynamic_cast<CSourceFront *>(s_Source);
 	nlassert(s_StreamFileSource);
 	// s_Source->setSourceRelativeMode(true);	
 	// s_Source->setPitch(2.0f);

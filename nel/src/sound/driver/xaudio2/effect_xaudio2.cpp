@@ -30,99 +30,161 @@ using namespace NLMISC;
 
 namespace NLSOUND {
 
-CEffectXAudio2::CEffectXAudio2(CSoundDriverXAudio2 *soundDriver, uint channels) : _SoundDriver(soundDriver), _DryVoice(NULL), _FilterVoice(NULL), _Effect(NULL)
+CEffectXAudio2::CEffectXAudio2(CSoundDriverXAudio2 *soundDriver, uint channels) : _SoundDriver(soundDriver), _DryVoice(NULL), _FilterVoice(NULL), _Effect(NULL),
+m_PreparedDryVoice(NULL), m_PreparedFilterVoice(NULL), m_PreparedEffect(NULL), m_Channels(channels)
+{
+	// not virtual here: a subclass adds its part in its own constructor
+	if (!CEffectXAudio2::prepareVoices(soundDriver->getXAudio2(), soundDriver->getListener()->getDryVoice()))
+		{ release(); _SoundDriver = NULL; return; }
+	CEffectXAudio2::swapVoices();
+}
+
+/// (Internal) Make the voices of the effect on an engine, sending to the dry voice of its listener, kept aside until swapVoices().
+bool CEffectXAudio2::prepareVoices(IXAudio2 *xaudio2, IXAudio2Voice *listenerDryVoice)
 {
 	HRESULT hr;
 
 	XAUDIO2_VOICE_DETAILS voice_details;
-	soundDriver->getListener()->getDryVoice()->GetVoiceDetails(&voice_details);
+	listenerDryVoice->GetVoiceDetails(&voice_details);
 
-	if (channels == 0)
-		channels = voice_details.InputChannels;
+	uint channels = m_Channels ? m_Channels : voice_details.InputChannels;
 
 	// Mix voice
 	{
-		if (FAILED(hr = soundDriver->getXAudio2()->CreateSubmixVoice(&_DryVoice, channels, min(max(20000, (int)voice_details.InputSampleRate), 48000), 0, 4510, NULL, NULL)))
-			{ release(); _SoundDriver = NULL; nlwarning(NLSOUND_XAUDIO2_PREFIX "FAILED CreateSubmixVoice _DryVoice!"); return; }
+		if (FAILED(hr = xaudio2->CreateSubmixVoice(&m_PreparedDryVoice, channels, min(max(20000, (int)voice_details.InputSampleRate), 48000), 0, 4510, NULL, NULL)))
+			{ m_PreparedDryVoice = NULL; nlwarning(NLSOUND_XAUDIO2_PREFIX "FAILED CreateSubmixVoice _DryVoice!"); return false; }
 		
 		XAUDIO2_VOICE_SENDS voiceSends;
 		XAUDIO2_SEND_DESCRIPTOR sendDescriptor;
 		voiceSends.pSends = &sendDescriptor;
 		voiceSends.SendCount = 1;
 		sendDescriptor.Flags = 0;
-		sendDescriptor.pOutputVoice = soundDriver->getListener()->getDryVoice();
-		_DryVoice->SetOutputVoices(&voiceSends);
+		sendDescriptor.pOutputVoice = listenerDryVoice;
+		if (FAILED(hr = m_PreparedDryVoice->SetOutputVoices(&voiceSends)))
+			{ releasePreparedVoices(); nlwarning(NLSOUND_XAUDIO2_PREFIX "FAILED SetOutputVoices _DryVoice!"); return false; }
 
 		if (channels == 1)
 		{
 			FLOAT32 outputMatrix[32];
 			for (uint32 i = 0; i < voice_details.InputChannels; ++i)
 				outputMatrix[i] = 1.0f;
-			_DryVoice->SetOutputMatrix(sendDescriptor.pOutputVoice, 1, voice_details.InputChannels, outputMatrix);
+			m_PreparedDryVoice->SetOutputMatrix(sendDescriptor.pOutputVoice, 1, voice_details.InputChannels, outputMatrix);
 		}
 	}
 
 	// Filter dummy voice
 	{
-		if (FAILED(hr = soundDriver->getXAudio2()->CreateSubmixVoice(&_FilterVoice, channels, voice_details.InputSampleRate, 0, 4500, NULL, NULL)))
-			{ release(); _SoundDriver = NULL; nlwarning(NLSOUND_XAUDIO2_PREFIX "FAILED CreateSubmixVoice _FilterVoice!"); return; }
+		if (FAILED(hr = xaudio2->CreateSubmixVoice(&m_PreparedFilterVoice, channels, voice_details.InputSampleRate, 0, 4500, NULL, NULL)))
+			{ m_PreparedFilterVoice = NULL; releasePreparedVoices(); nlwarning(NLSOUND_XAUDIO2_PREFIX "FAILED CreateSubmixVoice _FilterVoice!"); return false; }
 
 		XAUDIO2_VOICE_SENDS voiceSends;
 		XAUDIO2_SEND_DESCRIPTOR sendDescriptor;
 		voiceSends.pSends = &sendDescriptor;
 		voiceSends.SendCount = 1;
 		sendDescriptor.Flags = 0;
-		sendDescriptor.pOutputVoice = _DryVoice;
-		_FilterVoice->SetOutputVoices(&voiceSends);
+		sendDescriptor.pOutputVoice = m_PreparedDryVoice;
+		if (FAILED(hr = m_PreparedFilterVoice->SetOutputVoices(&voiceSends)))
+			{ releasePreparedVoices(); nlwarning(NLSOUND_XAUDIO2_PREFIX "FAILED SetOutputVoices _FilterVoice!"); return false; }
 	}
+	return true;
+}
+
+/// (Internal) Use the prepared voices, the ones in use become the prepared ones.
+void CEffectXAudio2::swapVoices()
+{
+	std::swap(_DryVoice, m_PreparedDryVoice);
+	std::swap(_FilterVoice, m_PreparedFilterVoice);
+	std::swap(_Effect, m_PreparedEffect);
+}
+
+/// (Internal) Destroy the prepared voices.
+void CEffectXAudio2::releasePreparedVoices()
+{
+	// the filter voice sends to the dry voice, the dry voice holds a reference on the effect
+	if (m_PreparedFilterVoice) { m_PreparedFilterVoice->DestroyVoice(); m_PreparedFilterVoice = NULL; }
+	if (m_PreparedDryVoice) { m_PreparedDryVoice->DestroyVoice(); m_PreparedDryVoice = NULL; }
+	if (m_PreparedEffect) { m_PreparedEffect->Release(); m_PreparedEffect = NULL; }
 }
 
 CEffectXAudio2::~CEffectXAudio2()
 {
+	CSoundDriverXAudio2 *soundDriver = _SoundDriver;
 	release();
-	if (_SoundDriver) { _SoundDriver->removeEffect(this); _SoundDriver = NULL; }
+	if (soundDriver) soundDriver->removeEffect(this);
 }
 
-void CEffectXAudio2::release()
+void CEffectXAudio2::release() // called by driver or destructor, whichever is first
 {
 	if (_FilterVoice) { _FilterVoice->DestroyVoice(); _FilterVoice = NULL; }
 	if (_DryVoice) { _DryVoice->DestroyVoice(); _DryVoice = NULL; }
+	releasePreparedVoices();
+	_SoundDriver = NULL;
 }
 
-CReverbEffectXAudio2::CReverbEffectXAudio2(CSoundDriverXAudio2 *soundDriver) : CEffectXAudio2(soundDriver, 1)
+CReverbEffectXAudio2::CReverbEffectXAudio2(CSoundDriverXAudio2 *soundDriver) : CEffectXAudio2(soundDriver, 1), m_RoomSize(100.0f)
 {
 	// FIXME: Reverb must be within [20000, 48000] Hz and has limited input and output channel configurations...
 
 	if (_DryVoice)
 	{
-		HRESULT hr;
+		_Effect = createReverb(_DryVoice);
+		if (!_Effect)
+			{ release(); return; }
 
-		uint flags = 0;
-	#ifdef NL_DEBUG
-		flags |= XAUDIO2FX_DEBUG;
-	#endif		
-		if (FAILED(hr = XAudio2CreateReverb(&_Effect, flags)))
-			{ release(); nlwarning(NLSOUND_XAUDIO2_PREFIX "XAudio2CreateReverb FAILED"); return; }
-
-		XAUDIO2_VOICE_DETAILS voice_details;
-		_DryVoice->GetVoiceDetails(&voice_details);
-		XAUDIO2_EFFECT_DESCRIPTOR effect_descriptor;
-		effect_descriptor.InitialState = TRUE;
-		effect_descriptor.OutputChannels = voice_details.InputChannels; // FIXME
-		effect_descriptor.pEffect = _Effect;
-		XAUDIO2_EFFECT_CHAIN effect_chain;
-		effect_chain.EffectCount = 1;
-		effect_chain.pEffectDescriptors = &effect_descriptor;
-		if (FAILED(hr = _DryVoice->SetEffectChain(&effect_chain)))
-			{ release(); nlwarning(NLSOUND_XAUDIO2_PREFIX "SetEffectChain FAILED"); return; }
-		
 		setEnvironment();
 	}
 }
 
+/// (Internal) Make a reverb in the effect chain of a voice. NULL on failure.
+IUnknown *CReverbEffectXAudio2::createReverb(IXAudio2SubmixVoice *voice)
+{
+	HRESULT hr;
+
+	// the debug variant of the reverb went with XAudio2 2.7
+	IUnknown *effect = NULL;
+	if (FAILED(hr = CXAudio2Dll::get()->CreateReverb(&effect)))
+		{ nlwarning(NLSOUND_XAUDIO2_PREFIX "CreateAudioReverb FAILED"); return NULL; }
+
+	XAUDIO2_VOICE_DETAILS voice_details;
+	voice->GetVoiceDetails(&voice_details);
+	XAUDIO2_EFFECT_DESCRIPTOR effect_descriptor;
+	effect_descriptor.InitialState = TRUE;
+	effect_descriptor.OutputChannels = voice_details.InputChannels; // FIXME
+	effect_descriptor.pEffect = effect;
+	XAUDIO2_EFFECT_CHAIN effect_chain;
+	effect_chain.EffectCount = 1;
+	effect_chain.pEffectDescriptors = &effect_descriptor;
+	if (FAILED(hr = voice->SetEffectChain(&effect_chain)))
+		{ effect->Release(); nlwarning(NLSOUND_XAUDIO2_PREFIX "SetEffectChain FAILED"); return NULL; }
+	return effect;
+}
+
+/// (Internal) Make the voices and the reverb on an engine, kept aside until swapVoices().
+bool CReverbEffectXAudio2::prepareVoices(IXAudio2 *xaudio2, IXAudio2Voice *listenerDryVoice)
+{
+	if (!CEffectXAudio2::prepareVoices(xaudio2, listenerDryVoice))
+		return false;
+	m_PreparedEffect = createReverb(m_PreparedDryVoice);
+	if (!m_PreparedEffect)
+	{
+		releasePreparedVoices();
+		return false;
+	}
+	return true;
+}
+
+/// (Internal) Use the prepared voices and reverb, with the environment that was set.
+void CReverbEffectXAudio2::swapVoices()
+{
+	CEffectXAudio2::swapVoices();
+	// the parameters are scaled to the rate of the voice, which follows the device
+	setEnvironment(m_Environment, m_RoomSize);
+}
+
 CReverbEffectXAudio2::~CReverbEffectXAudio2()
 {
-	
+	// not release(), the base destructor still needs the driver to unregister
+	if (_Effect) { _Effect->Release(); _Effect = NULL; }
 }
 
 void CReverbEffectXAudio2::release()
@@ -138,6 +200,8 @@ void CReverbEffectXAudio2::release()
 /// Set the environment (you have full control now, have fun)
 void CReverbEffectXAudio2::setEnvironment(const CEnvironment &environment, float roomSize)
 {
+	m_Environment = environment;
+	m_RoomSize = roomSize;
 	CEnvironment env = environment;
 	env.resize(roomSize);
 
@@ -163,6 +227,8 @@ void CReverbEffectXAudio2::setEnvironment(const CEnvironment &environment, float
 	_ReverbParams.RoomFilterFreq = 5000.0f * scaleRate;
 	clamp(_ReverbParams.RoomFilterFreq, XAUDIO2FX_REVERB_MIN_ROOM_FILTER_FREQ, XAUDIO2FX_REVERB_MAX_ROOM_FILTER_FREQ);
 	_ReverbParams.WetDryMix = 100.0f;
+	// the late field stays on: before XAudio2 2.9 it could not be turned off
+	_ReverbParams.DisableLateField = FALSE;
 
 	// Directly mapped
 	_ReverbParams.Density = env.Density;

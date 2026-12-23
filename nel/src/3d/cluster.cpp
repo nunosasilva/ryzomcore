@@ -433,36 +433,50 @@ bool CCluster::clip ()
 void CCluster::traverseClip ()
 {
 	// This is the root call called by the SceneRoot
-	recursTraverseClip(nullptr);
+	CClipTrav &clipTrav = getOwnerScene()->getClipTrav();
+	recursTraverseClip(nullptr, clipTrav.WorldPyramid, clipTrav.CamPos, nullptr, nullptr);
 }
 
 
 // ***************************************************************************
-void CCluster::recursTraverseClip(CTransform *caller)
+void CCluster::recursTraverseClip(CTransform *caller, std::vector<CPlane> &pyramid, CVector &camPos,
+	std::vector<std::vector<CPlane> > *rootPyramids, uint *numRootPyramids)
 {
+	CClipTrav &clipTrav = getOwnerScene()->getClipTrav();
+	if (rootPyramids && this == clipTrav.RootCluster)
+	{
+		// The walk ends at the root: below it lie only the clusters the root sees, which add no new view of it
+		if (*numRootPyramids == rootPyramids->size())
+			rootPyramids->resize(*numRootPyramids + 1);
+		(*rootPyramids)[(*numRootPyramids)++] = pyramid;
+		return;
+	}
+
 	if (_Visited)
 		return;
 	_Visited = true;
 
-	// The cluster is visible because we are in it
-	// So clip the models attached (with MOT links) to the cluster
-	uint	num= clipGetNumChildren();
 	uint32	i;
-	for(i=0;i<num;i++)
-		clipGetChild(i)->traverseClip();
-
-	// Debug visible clusters
-	CClipTrav &clipTrav = getOwnerScene()->getClipTrav();
-	if (clipTrav.getClusterVisibilityTracking())
+	if (!rootPyramids)
 	{
-		clipTrav.addVisibleCluster(this);
+		// The cluster is visible because we are in it
+		// So clip the models attached (with MOT links) to the cluster
+		uint	num= clipGetNumChildren();
+		for(i=0;i<num;i++)
+			clipGetChild(i)->traverseClip();
+
+		// Debug visible clusters
+		if (clipTrav.getClusterVisibilityTracking())
+		{
+			clipTrav.addVisibleCluster(this);
+		}
 	}
 
 	// And look through portals
 	for (i = 0; i < getNbPortals(); ++i)
 	{
 		CPortal*pPortal = getPortal (i);
-		vector<CPlane> WorldPyrTemp = clipTrav.WorldPyramid;
+		vector<CPlane> WorldPyrTemp = pyramid;
 		bool backfaceclipped = false;
 		CCluster *pOtherSideCluster;
 		if (pPortal->getCluster(0) == this)
@@ -474,7 +488,7 @@ void CCluster::recursTraverseClip(CTransform *caller)
 		if (caller == Father) // If the caller is the father
 		if (VisibleFromFather)
 			// Backface clipping
-			if( !pPortal->isInFront( clipTrav.CamPos ))
+			if( !pPortal->isInFront( camPos ))
 				backfaceclipped = true;
 
 		if (!backfaceclipped && pOtherSideCluster)
@@ -483,26 +497,26 @@ void CCluster::recursTraverseClip(CTransform *caller)
 				This is important to landscape test, to ensure that pyramid are strictly equal from 2 paths which
 				come from the 2 clusters where the camera start
 			*/
-			if (pOtherSideCluster->isCameraIn() || pPortal->clipPyramid (clipTrav.CamPos, clipTrav.WorldPyramid))
+			if (pOtherSideCluster->isCameraIn() || pPortal->clipPyramid (camPos, pyramid))
 			{
-				pOtherSideCluster->recursTraverseClip(this);
+				pOtherSideCluster->recursTraverseClip(this, pyramid, camPos, rootPyramids, numRootPyramids);
 			}
 		}
 
-		clipTrav.WorldPyramid = WorldPyrTemp;
+		pyramid = WorldPyrTemp;
 	}
 
 	// Link up in hierarchy
 	if ((FatherVisible)&&(Father != nullptr))
 	{
-		Father->recursTraverseClip(this);
+		Father->recursTraverseClip(this, pyramid, camPos, rootPyramids, numRootPyramids);
 	}
 
 	// Link down in hierarchy
 	for (i = 0; i < Children.size(); ++i)
 	if (Children[i]->VisibleFromFather)
 	{
-		Children[i]->recursTraverseClip(this);
+		Children[i]->recursTraverseClip(this, pyramid, camPos, rootPyramids, numRootPyramids);
 	}
 
 	_Visited = false;

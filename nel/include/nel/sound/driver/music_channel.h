@@ -21,6 +21,7 @@
 #define NLSOUND_MUSIC_CHANNEL_H
 
 #include "nel/misc/types_nl.h"
+#include "nel/misc/debug.h"
 
 namespace NLSOUND
 {
@@ -63,8 +64,14 @@ public:
 	/// Return true if the song is still loading asynchronously and hasn't started playing yet (false if not async), used to delay fading
 	virtual bool isLoadingAsync() =0;
 	
-	/// Return the total length (in second) of the music currently played
-	virtual float getLength() =0;
+	/// The next play() starts at this position in milliseconds; a channel that cannot seek starts at the beginning
+	virtual void setStartPosition(uint32 position) { nlunreferenced(position); }
+
+	/// Milliseconds of the song played so far, 0 for a channel that does not count them
+	virtual uint32 getPosition() { return 0; }
+
+	/// The song played last was heard, also once it ended: false when its file failed or gave no data
+	virtual bool hasPlayed() { return true; }
 	
 	/** Set the music volume (if any music played). (volume value inside [0 , 1]) (default: 1)
 	 *	NB: the volume of music is NOT affected by IListener::setGain()

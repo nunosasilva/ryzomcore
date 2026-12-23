@@ -4,8 +4,10 @@
   mesh against an equipped hat's volume.
 
 - [build-version-info.md](build-version-info.md): build-time generation of the client version string and build date, and when `macosx-build/build.sh` reconfigures.
+- [character-save-versions.md](character-save-versions.md): the version number of a character save and the fixes applied once when the EGS loads an older one (`CCharacterVersionAdapter`).
 - [chat.md](chat.md): chat sharing of items, actions, positions and macros, quotes, mentions, emoji and the chat window, from client request to IOS delivery.
 - [client-pacs-primitives.md](client-pacs-primitives.md): lifecycle of the client PACS move container and of every `UMovePrimitive` handle held by client objects.
+- [logger-binlogs.md](logger-binlogs.md): what the `.binlog` files of the logger service hold (events, contexts), what is not logged, and their retention.
 - [macos-build.md](macos-build.md): macOS client build scripts and the two-Mac `lipo` assembly pipeline (fv/steam).
 - [crash-debug-logs.md](crash-debug-logs.md): the `nlcrashdbg` macro for temporary crash investigation logs, tagged with the crash group id so the crash report tool can pick them up in `client.log`.
 - [needcheck-flag.md](needcheck-flag.md): `CPath::requestFileCheck`, the empty `needcheck.flag` file in the logs folder that tells the launcher to rescan the files when a required file is missing, and where it is called.
@@ -15,4 +17,6 @@
 - [quic-frontend.md](quic-frontend.md): what QUIC is, the QUIC transport of the frontend service (MsQuic, `WITH_MSQUIC`), and why its code must stay C++11 for the server build.
 - [rytranszulip-players.md](rytranszulip-players.md): how RyTransZulip writes in Zulip in the name of the players (account creation, group, permissions of the bot, instance ids in `rtz.ini`).
 - [sound-driver-selection.md](sound-driver-selection.md): what the `Auto` sound driver stands for (OpenAL everywhere, XAudio2 fallback on Windows), its limits, and the OpenAL Soft version.
-- [shard-admin-tools.md](shard-admin-tools.md): `ryzom/server/tools/shard_admin.py`, the Python replacement of the PHP shard admin tools (kick all players, stop the EGS, shutdown broadcast, connected players, get/send any EGS command) through the admin service.
+- [shard-admin-tools.md](shard-admin-tools.md): `ryzom/server/tools/shard_admin.py`, the Python replacement of the PHP shard admin tools (kick all players, stop the EGS, shutdown broadcast, connected players, get/send any EGS command) through the admin service; the EGS ark commands for missions and web tools (`resetInventory`).
+- [log-password-masking.md](log-password-masking.md): `NLMISC::maskPasswords`, which hides the value of `password=`, `pass=`, `pwd=` in the logged command lines and module parameters, and where it is used.
+- [ui/README.md](ui/README.md): the XML/Lua interface: how to write a complete window, with the reference of every view, ctrl and group, the styles and templates, the action handlers, the expressions and the Lua functions.

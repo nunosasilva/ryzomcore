@@ -47,11 +47,11 @@ using namespace NLNET;
 
 NLMISC_COMMAND(test, "none", "none")
 {
-	log.displayNL("Raw cmd line : '%s'", rawCommandString.c_str());
+	log.displayNL("Raw cmd line : '%s'", NLMISC::maskPasswords(rawCommandString).c_str());
 	log.displayNL("Dumping %u parameters :", args.size());
 	for (uint i=0; i<args.size(); ++i)
 	{
-		log.displayNL("  %u : '%s'", i, args[i].c_str());
+		log.displayNL("  %u : '%s'", i, NLMISC::maskPasswords(args[i]).c_str());
 	}
 	return true;
 }

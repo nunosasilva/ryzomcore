@@ -560,6 +560,16 @@ namespace NLGUI
 		return !options.trustedHttpsOnly || toLowerAscii(scheme) == "https";
 	}
 
+	// libcurl rejects a url with a raw space (CURLE_URL_MALFORMAT), a web browser sends it as %20.
+	// Only the url handed to curl is changed, cache names are still made from the url of the page.
+	static std::string escapeUrlSpaces(const std::string &url)
+	{
+		if (url.find(' ') == std::string::npos)
+			return url;
+
+		return strFindReplaceAll(url, std::string(" "), std::string("%20"));
+	}
+
 	// An http url to a host that sent Strict-Transport-Security is upgraded to https. When trusted domains are
 	// only trusted over https, an http url to a trusted domain is upgraded too, so a plain http link or
 	// redirect handed out by the web side keeps the page trusted instead of losing its Lua and auth key.
@@ -900,7 +910,7 @@ namespace NLGUI
 		curl_easy_setopt(curl, CURLOPT_CONNECTTIMEOUT, download->ConnectionTimeout);
 
 		curl_easy_setopt(curl, CURLOPT_NOPROGRESS, true);
-		curl_easy_setopt(curl, CURLOPT_URL, download->url.c_str());
+		curl_easy_setopt(curl, CURLOPT_URL, escapeUrlSpaces(download->url).c_str());
 
 		// limit curl to HTTP and HTTPS protocols only
 		curl_easy_setopt(curl, CURLOPT_PROTOCOLS, CURLPROTO_HTTP | CURLPROTO_HTTPS);
@@ -4000,7 +4010,7 @@ namespace NLGUI
 		curl_easy_setopt(curl, CURLOPT_REDIR_PROTOCOLS, CURLPROTO_HTTP | CURLPROTO_HTTPS);
 
 		// Destination
-		curl_easy_setopt(curl, CURLOPT_URL, url.c_str());
+		curl_easy_setopt(curl, CURLOPT_URL, escapeUrlSpaces(url).c_str());
 
 		// User-Agent:
 		std::string userAgent = options.appName + "/" + options.appVersion;

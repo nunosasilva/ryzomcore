@@ -391,6 +391,7 @@ public:
 
 	NL3D::UDriver &driver() { return *m_Driver; }
 	NL3D::UScene &scene() { return *m_Scene; }
+	bool drawsReflections() { return static_cast<NL3D::CDriverUser *>(m_Driver)->getDriver()->supportVertexProgramClipPlanes(); }
 
 	/// A new animation step of the scene
 	void animate()
@@ -530,7 +531,7 @@ TEST_P(CUT3DParticleLookAt, billboardsFaceTheCameraOfEachRender)
 			// the camera of the frame is set up before the passes are chosen
 			renders.setView(0, yaw);
 			numPasses = renders.scene().beginWaterReflectionPasses();
-			if (numPasses == 0)
+			if (!renders.drawsReflections())
 				GTEST_SKIP() << "the " << driverName(c.Driver) << " driver renders no water reflection (no user clip planes with vertex programs)";
 			ASSERT_EQ(numPasses, 1u);
 		}

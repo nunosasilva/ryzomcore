@@ -41,6 +41,9 @@ protected:
 	IXAudio2SubmixVoice *_DryVoice;
 	/// Dummy passtrough submix voice for the setting up the filtered send
 	IXAudio2SubmixVoice *_FilterVoice;
+	/// The voices made on a new engine until they are used, then the old ones until they are destroyed.
+	IXAudio2SubmixVoice *m_PreparedDryVoice;
+	IXAudio2SubmixVoice *m_PreparedFilterVoice;
 	
 	// instances
 	/// X3DAudio data for listener position in space.
@@ -64,6 +67,13 @@ public:
 	inline X3DAUDIO_LISTENER *getListener() { return &_Listener; }
 	inline IXAudio2SubmixVoice *getDryVoice() { return _DryVoice; }
 	inline IXAudio2SubmixVoice *getFilterVoice() { return _FilterVoice; }
+	inline IXAudio2SubmixVoice *getPreparedDryVoice() { return m_PreparedDryVoice; }
+	/// (Internal) Make the voices of the listener on an engine, kept aside until swapVoices().
+	bool prepareVoices(IXAudio2 *xaudio2, IXAudio2MasteringVoice *masteringVoice);
+	/// (Internal) Use the prepared voices, the ones in use become the prepared ones.
+	void swapVoices();
+	/// (Internal) Destroy the prepared voices.
+	void releasePreparedVoices();
 	inline float getDopplerScaler() { return _DopplerScaler; }
 	inline float getRolloffScaler() { return _RolloffScaler; }
 

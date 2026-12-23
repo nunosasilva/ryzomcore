@@ -496,7 +496,7 @@ void initMainLoop()
 		// no fadein, and not async because don't work well because of loading in the main thread
 		// Force use GameMusic volume
 		const uint fadeInTime = 500;
-		SoundMngr->playMusic(LoadingMusic, fadeInTime, false, true, true);
+		SoundMngr->playMusic(LoadingMusic, fadeInTime, false, true);
 		// Because of blocking loading, force the fadeIn
 		TTime t0 = ryzomGetLocalTime();
 		TTime t1;
@@ -585,7 +585,7 @@ void initMainLoop()
 		H_AUTO(InitRZSound)
 
 		// Initialize Sound System
-		if(NLSOUND::CSoundAnimManager::instance() == nullptr)
+		if(SoundMngr == nullptr)
 			nlwarning("initMainLoop : Sound System not Initialized.");
 
 		// During load of the game, fade completely out SFX, and leave outgame music
@@ -729,6 +729,10 @@ void initMainLoop()
 			#endif
 			{
 				H_AUTO(InitRZEAM)
+				// The sound animations load with the animations, also without sound: when the sound is switched on in game
+				// they are there
+				if(NLSOUND::CSoundAnimManager::instance() == nullptr)
+					new NLSOUND::CSoundAnimManager(SoundMngr ? SoundMngr->getMixer() : nullptr);
 				// Create the Entity Animation Manager
 				EAM = CEntityAnimationManager::getInstance();
 				EAM->load(ProgressBar);

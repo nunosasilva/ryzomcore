@@ -210,6 +210,38 @@ bool	CMeshInstance::intersectSkin(const CMatrix &toRaySpace, float &dist2D, floa
 }
 
 // ***************************************************************************
+bool	CMeshInstance::supportShadowSkinGrouping() const
+{
+	if(Shape)
+	{
+		CMesh	*pMesh= safe_cast<CMesh*>((IShape*)Shape);
+		return	pMesh->getMeshGeom().supportShadowSkinGrouping();
+	}
+	else
+		return false;
+}
+
+// ***************************************************************************
+sint	CMeshInstance::renderShadowSkinGeom(uint remainingVertices, uint8 *vbDest)
+{
+	// Get a pointer on the shape
+	CMesh		*pMesh = NLMISC::safe_cast<CMesh *>((IShape*)Shape);
+	// render the meshGeom
+	CMeshGeom	&meshGeom= const_cast<CMeshGeom&>(pMesh->getMeshGeom ());
+	return meshGeom.renderShadowSkinGeom(this, remainingVertices, vbDest);
+}
+
+// ***************************************************************************
+void	CMeshInstance::renderShadowSkinPrimitives(CMaterial &castMat, IDriver *drv, uint baseVertex)
+{
+	// Get a pointer on the shape
+	CMesh		*pMesh = NLMISC::safe_cast<CMesh *>((IShape*)Shape);
+	// render the meshGeom
+	CMeshGeom	&meshGeom= const_cast<CMeshGeom&>(pMesh->getMeshGeom ());
+	meshGeom.renderShadowSkinPrimitives(castMat, drv, baseVertex);
+}
+
+// ***************************************************************************
 // ***************************************************************************
 // ShadowMapping
 // ***************************************************************************

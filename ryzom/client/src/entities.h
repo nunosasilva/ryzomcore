@@ -390,9 +390,6 @@ public:
 	void removeColUserOther();
 	void restoreColUserOther();
 
-	// For Sound Reset/Reload
-	void	resetAllSoundAnimId();
-
 	///////////
 	// DEBUG //
 	///////////

@@ -57,16 +57,7 @@ namespace NLMISC
  */
 class CSoundManager
 {
-public:
-	typedef uint32 TSourceId;
-
 private:
-	typedef CHashMultiMap<NLMISC::CEntityId, TSourceId, NLMISC::CEntityIdHashMapTraits> TMultiMapEntityToSource;
-	typedef NLMISC::CFastIdMap<TSourceId, NLSOUND::USource *> TMapIdToSource;
-
-	/// Load the properties for this sound and aplly them.
-	void loadProperties(const string &soundName, USource *source);
-
 	/// Load the positioned sounds
 	//void loadPositionedSounds();
 
@@ -91,47 +82,9 @@ public:
 	/// Return the audio mixer instance pointer.
 	NLSOUND::UAudioMixer *getMixer();
 
-	TSourceId	addSource( const NLMISC::TStringId &soundName, const NLMISC::CVector &position, bool play = true , bool loop = false,  const NLMISC::CEntityId &id = NLMISC::CEntityId::Unknown );
-
-	/// spawn a new source to the world but sound manager don't keep any link and the sound will be automatically deleted when finnished
-	bool	spawnSource (const NLMISC::TStringId &soundName, NLSOUND::CSoundContext &context);
 
 	/// spawn a new source to the world but sound manager don't keep any link and the sound will be automatically deleted when finnished
 	bool	spawnSource( const NLMISC::TStringId &soundName, const NLMISC::CVector &position );
-
-	/**
-	 * remove a source
-	 * \param uint32 source id
-	 */
-	void removeSource( TSourceId sourceId );
-
-
-	/**
-	 * update the pos of all the sounds attached to that entity
-	 * \param NLMISC::CEntityId& id of the entity
-	 * \param CVector& new position
-	 */
-	void updateEntityPos( const NLMISC::CEntityId &id, const NLMISC::CVector &pos);
-
-	/**
-	 * update the velocity of all the sounds attached to that entity
-	 * \param NLMISC::CEntityId& id of the entity
-	 * \param CVector& new velocity
-	 */
-	void updateEntityVelocity( const NLMISC::CEntityId &id, const NLMISC::CVector &velocity);
-
-	/**
-	 * update the direction of all the sounds attached to that entity
-	 * \param NLMISC::CEntityId& id of the entity
-	 * \param CVector& new direction
-	 */
-	void updateEntityDirection( const NLMISC::CEntityId &id, const NLMISC::CVector &dir );
-
-	/**
-	 * remove an entity from the view : delete all the sounds attached to that entity
-	 * \param NLMISC::CEntityId& id of the entity to remove
-	 */
-	void removeEntity( const NLMISC::CEntityId &id);
 
 	/**
 	 * set the listener position
@@ -139,25 +92,11 @@ public:
 	 */
 	inline void setListenerPos( const NLMISC::CVector &pos)
 	{
-		static NLMISC::CVector oldPos(0.0f, 0.0f, 0.0f);
-		if(oldPos != pos)
+		if(!_ListenerPosSet || _ListenerPos != pos)
 		{
 			_AudioMixer->setListenerPos( pos );
-			oldPos = pos;
-		}
-	}
-
-	/**
-	 * set the listener velocity
-	 * \param CVector& new velocity
-	 */
-	inline void setListenerVelocity( const NLMISC::CVector &velocity)
-	{
-		static NLMISC::CVector oldVelocity(1564152.0f,1561.0f,846.0f);
-		if(oldVelocity != velocity)
-		{
-			_AudioMixer->getListener()->setVelocity( velocity );
-			oldVelocity = velocity;
+			_ListenerPos = pos;
+			_ListenerPosSet = true;
 		}
 	}
 
@@ -168,12 +107,12 @@ public:
 	 */
 	inline void setListenerOrientation( const NLMISC::CVector &front, const NLMISC::CVector &up = NLMISC::CVector(0.0f,0.0f,1.0f) )
 	{
-		static NLMISC::CVector oldFront(1564152.0f,1561.0f,846.0f), oldUp(1564152.0f,1561.0f,846.0f);
-		if(oldFront != front || oldUp != up)
+		if(!_ListenerOrientationSet || _ListenerFront != front || _ListenerUp != up)
 		{
 			_AudioMixer->getListener()->setOrientation( front, up );
-			oldFront = front;
-			oldUp = up;
+			_ListenerFront = front;
+			_ListenerUp = up;
+			_ListenerOrientationSet = true;
 		}
 	}
 
@@ -183,94 +122,17 @@ public:
 	 */
 	float getUserEntitySoundLevel() {return _UserEntitySoundLevel; }
 
+	/// Make the mixer again; its device opens in the background, the game goes on meanwhile without sound
 	void reset ();
+	/// What the game loaded into a new mixer of the running game: the interface sounds and the sounds of the place
+	void reloadGameSounds();
+	/// When the device of the mixer opened; 0 when it did not open
+	NLMISC::TTime getDeviceOpenedTime() const { return _DeviceOpenedTime; }
 
 	void setFilterState(uint filter, bool state);
 
 	void playBackgroundSound ();
 	void stopBackgroundSound ();
-
-	/**
-	 * set sound position (sound must exist)
-	 * \param uint32 source id
-	 * \param CVector& new position
-	 */
-	void setSoundPosition( TSourceId sourceId, const NLMISC::CVector &position);
-
-	/**
-	 * loop a sound (or stop looping)
-	 * \param uint32 source id
-	 * \param bool loop (true = loop)
-	 */
-	void loopSound( TSourceId sourceId, bool loop);
-
-	/**
-	 * play or stop a sound
-	 * \param uint32 source id
-	 * \param bool play (true = play, false = stop)
-	 */
-	void playSound( TSourceId sourceId, bool play);
-
-	/**
-	 * test whether the sepcified source is playing or not
-	 * \param uint32 source id
-	 * \return bool true if the source is playing
-	 */
-	bool isPlaying( TSourceId sourceId );
-
-	/**
-	 * select the env effect corresponding to tag
-	 * \param string& tag
-	 */
-	inline void selectEnvEffect( const std::string &tag)
-	{
-		nlassert( _AudioMixer );
-		_AudioMixer->selectEnvEffects( tag);
-	}
-
-	/**
-	 * select the env corresponding to tag
-	 * \param string& tag
-	 */
-	void selectEnv( const std::string &tag);
-
-	/**
-	 * set source Gain
-	 * (Set the gain amount (value inside [0, 1]) to map between 0 and the nominal gain
-	 * (which is getSource()->getGain()). Does nothing if getSource() is null )
-	 * \param uint32 sourceId
-	 * \param float new gain (0-1)
-	 */
-	void setSourceGain(  TSourceId sourceId, float gain);
-
-	/**
-	 * get source Gain
-	 * \param uint32 sourceId
-	 * \return float new gain (0-1) (-1 if source not found)
-	 */
-	float getSourceGain( TSourceId sourceId );
-
-	/**
-	 * set source Pitch
-	 * (Shift the frequency. 1.0f equals identity, each reduction of 50% equals a pitch shift of one octave. 0 is not a legal value.)
-	 * \param uint32 sourceId
-	 * \param float new Pitch (0-1)
-	 */
-	void setSourcePitch(  TSourceId sourceId, float gain);
-
-	/**
-	 * get source Pitch
-	 * \param uint32 sourceId
-	 * \return float new Pitch (0-1) (>0) (-1 if source not found)
-	 */
-	float getSourcePitch( TSourceId sourceId );
-
-	/**
-	 * Play all the positioned sounds which are near the given position
-	 *
-	 * \param pos is the position of the user
-	 */
-	void playPositionedSounds( const NLMISC::CVector& pos );
 
 	void update ();
 
@@ -284,8 +146,6 @@ public:
 	/// Return the memory size for samples.
 	uint		getLoadingSamplesSize() const	{ if (_AudioMixer) return _AudioMixer->getLoadedSampleSize(); else return 0; };
 
-	void		switchSoundState ();
-
 	/// Load all stuffs for a continent (must be "lesfalaises", "tryker" ... look ryzom.world for good name)
 	void		loadContinent (const std::string &name, const NLMISC::CVector& pos);
 
@@ -293,15 +153,18 @@ public:
 	void		drawSounds(float camHeight);
 
 	/// Play Music (see UAudioMixer for detail). NB: the background music system is disabled until the music is stopped
-	void		playMusic(const string &fileName, uint xFadeTime= 2000, bool async= true, bool loop=true, bool forceGameMusicVolume= false);
+	void		playMusic(const string &fileName, uint xFadeTime= 2000, bool async= true, bool loop=true);
 	/// Stop Music. NB: the background music system is then reenabled
 	void		stopMusic(uint xFadeTime= 2000);
-	/// Pause Music
-	void		pauseMusic();
-	/// Resume Music
-	void		resumeMusic();
-	/// Is Music ended ?
-	bool		isMusicEnded();
+	/// The music player's song, on a channel of its own (see UAudioMixer). reset() plays it on in the new mixer.
+	bool		playUserMusic(const string &fileName, bool loop, uint32 startPosition = 0, bool paused = false);
+	void		stopUserMusic();
+	void		pauseUserMusic();
+	void		resumeUserMusic();
+	bool		isUserMusicEnded();
+	bool		hasUserMusicPlayed();
+	/// False when no user song plays on
+	bool		getUserMusicPosition(uint32 &position);
 	/// set game music volume (0-1) (outgame and ingame music)
 	void		setGameMusicVolume(float val);
 	/// set user music volume (0-1) (mp3 player)
@@ -326,12 +189,24 @@ public:
 	 * Initialize the audio mixer, load the sound banks, called by the constructors
 	 * \param string& sound buffer file (.nss)
 	 */
-	void init(NLMISC::IProgressCallback *progressCallBack = nullptr);
+	void init(NLMISC::IProgressCallback *progressCallBack = nullptr, bool openInBackground = false);
+
+	/// The device 'SoundDevice' names was not there or was lost: the sound opens the default device until another device is chosen
+	static bool DeviceChoiceLost;
+	/// Another device or driver was chosen since the mixer opened: what that mixer lost is no reason to skip the new choice
+	static bool DeviceChoiceChanged;
 
 private:
-	// attributes------------------------------
-	bool	_PlaySound;
+	/// Before the mixer goes: a device asked for that its output lost keeps the next mixer on the default device
+	void keepDeviceChoiceLost();
+	/// The devices of the driver go to the log: the SoundDevice key takes one of these names
+	void logDevices();
+	/// The init of a mixer whose device is open
+	void finishInit(const std::string &deviceName);
+	/// The user song and a looping event music go on in a new mixer
+	void replayMusic();
 
+	// attributes------------------------------
 	/// Pointer on the audio mixer object
 	NLSOUND::UAudioMixer		*_AudioMixer;
 
@@ -347,17 +222,8 @@ private:
 	/// The current filter state.
 	NLSOUND::UAudioMixer::TBackgroundFlags	_BackgroundFlags;
 
-	/// map attached sounds to the parent entity
-	TMultiMapEntityToSource		_AttachedSources;
-
-	/// map sound Id to sound object
-	TMapIdToSource				_Sources;
-
 	/// all the step sounds
 	//CStepSounds					_StepSounds;
-
-	/// list of positioned sounds
-	std::list<TSourceId>		_PositionedSounds;
 
 	/// Gain value for user entity sound.
 	float						_UserEntitySoundLevel;
@@ -365,27 +231,45 @@ private:
 	/// Music Player and outgame music: re-enable the background music after a while
 	NLMISC::TTime				_EnableBackgroundMusicAtTime;
 
-	/// release SoundAnim system
-	void		releaseSoundAnim();
-
 	// volume
 	float						_SFXVolume;
 	float						_GameMusicVolume;
 	float						_UserMusicVolume;
-	bool						_UseGameMusicVolume;
 	// if event music is possible
 	bool						_EventMusicEnabled;
 	// if event music is currently  playing, the name of it
 	std::string					_EventMusicPlayed;
 	// if the event music currently playing is looping
 	bool						_EventMusicLoop;
-	// the fading music volume during TP
+	// the looping event music ended without being stopped: it could not be played. The name stays, so the
+	// death music is not asked for again every frame, but the game music is no longer faded out for it
+	bool						_EventMusicFailed;
+	// the listener as last given to the mixer: a new mixer is given it again
+	NLMISC::CVector				_ListenerPos;
+	NLMISC::CVector				_ListenerFront;
+	NLMISC::CVector				_ListenerUp;
+	bool						_ListenerPosSet;
+	bool						_ListenerOrientationSet;
+	// the user song last asked for, while it is not stopped
+	std::string					_UserMusicFile;
+	bool						_UserMusicLoop;
+	bool						_UserMusicPaused;
+	bool						_UserMusicActive;
+	// where the user song goes on in the mixer of reset()
+	uint32						_UserMusicPosition;
+	// the mixer of reset() opens its device: the user song and the event music wait for it
+	bool						_Starting;
+	// since when, and whether the player was told that it takes too long
+	NLMISC::TTime				_StartingSince;
+	bool						_StartingTold;
+	NLMISC::TTime				_DeviceOpenedTime;
+	// the game asked for the background sound, which a new mixer plays again
+	bool						_BackgroundSoundPlaying;
+	// the targets of the game fade during TP, which the mixer ramps
 	float						_FadeGameMusicVolume;
-	// the fading game music volume that raise when an event music is playing (replacing the background music)
-	float						_FadeGameMusicVolumeDueToEvent;
 	float						_FadeSFXVolume;
 	void						updateVolume();
-	void						setGameMusicMode(bool enableBackground, bool useGameMusicVolume);
+	void						setGameMusicMode(bool enableBackground);
 	void						fadeGameSound(bool fadeIn,sint32 timeFadeMs);
 	void						updateEventAndGameMusicVolume();
 };

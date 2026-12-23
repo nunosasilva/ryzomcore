@@ -25,7 +25,6 @@
 #include "nel/sound/driver/buffer.h"
 #include "nel/misc/path.h"
 #include "nel/misc/file.h"
-#include "nel/sound/async_file_manager_sound.h"
 #include "nel/sound/background_sound_manager.h"
 #include "nel/sound/sound_bank.h"
 
@@ -36,16 +35,15 @@ using namespace NLMISC;
 
 namespace NLSOUND {
 
-/// Constante for the number of file to load asynchronously at a time.
-uint32		ASYNC_LOADING_SPLIT = 10;		// 10 file by 10 file
-
 
 // ********************************************************
 
 CSampleBank::CSampleBank(NLMISC::TStringId name, CSampleBankManager *sampleBankManager)
-	: _SampleBankManager(sampleBankManager), _Name(name), _Loaded(false), _LoadingDone(true), _ByteSize(0)
+	: _SampleBankManager(sampleBankManager), _Name(name), _Loaded(false), _LoadingDone(true), _ByteSize(0),
+	_LoadFile(nullptr), _LoadSeekStart(0), _LoadNext(0)
 {
-	_SampleBankManager->m_Banks.insert(make_pair(name, this));
+	// without its case, as its file is found and the sample index names it
+	_SampleBankManager->m_Banks.insert(make_pair(CStringMapper::map(toLowerAscii(CStringMapper::unmap(name))), this));
 }
 
 
@@ -53,12 +51,9 @@ CSampleBank::CSampleBank(NLMISC::TStringId name, CSampleBankManager *sampleBankM
 
 CSampleBank::~CSampleBank()
 {
-	_SampleBankManager->m_AudioMixer->unregisterUpdate(this);
-	while (!_LoadingDone)
-	{
-		// need to wait for loading end.
-		nlSleep(100);
-	}
+	// the slices load on this thread: the load ends here with the samples it has
+	if (!_LoadingDone)
+		endLoad();
 
 	if (_Loaded)
 		unload();
@@ -91,34 +86,18 @@ CSampleBank::~CSampleBank()
 
 void CSampleBank::load(bool async)
 {
-	// TODO : add async loading support !
-
-	CSampleBankManager::TVirtualBankCont::iterator it(_SampleBankManager->m_VirtualBanks.find(_Name));
-	if (it != _SampleBankManager->m_VirtualBanks.end())
-	{
-		// this is a virtual sample bank !
-		nlinfo("Loading virtual sample bank %s", CStringMapper::unmap(_Name).c_str());
-		
-		const CAudioMixerUser::TBackgroundFlags &flags = _SampleBankManager->m_AudioMixer->getBackgroundFlags();
-		
-		for (uint i=0; i<it->second.size(); ++i)
-		{
-			if (flags.Flags[it->second[i].Filter])
-			{
-				CSampleBank *bank = _SampleBankManager->findSampleBank(it->second[i].BankName);
-				if (bank)
-					bank->load(async);
-			}
-		}
-	}
-
 	//nlinfo("Loading sample bank %s %", CStringMapper::unmap(_Name).c_str(), async?"":"Asynchronously");
-
-	vector<string> filenames;
-//	vector<string>::iterator iter;
 
 	if (_Loaded)
 	{
+		// the slices only go on in mixer updates: a synchronous load loads the rest now
+		if (!async && !_LoadingDone)
+		{
+			while (loadNextSample())
+			{
+			}
+			return;
+		}
 		nlwarning("Trying to load an already loaded bank : %s", CStringMapper::unmap(_Name).c_str ());
 		return;
 	}
@@ -126,242 +105,181 @@ void CSampleBank::load(bool async)
 
 	// Load the sample bank from the builded sample_bank file.
 	string bankName(CStringMapper::unmap(_Name)+".sample_bank");
-	string filename = CPath::lookup(bankName, false);
-	if (filename.empty())
+	_LoadFileName = _SampleBankManager->getSampleBankPath(_Name);
+	if (_LoadFileName.empty())
 	{
 		nlwarning("Could not find sample bank [%s]", bankName.c_str());
 		return;
 	}
 
+	_Loaded = true;
+	_LoadingDone = false;
+	_LoadNext = 0;
 	try
 	{
-
-		CIFile	sampleBank(filename);
-
-		CAudioMixerUser::TSampleBankHeader sbh;
-		sampleBank.serial(sbh);
-		_LoadingDone = false;
-
-		sint32 seekStart = sampleBank.getPos();
-
-
-		uint8	*data = nullptr;
-		uint	i;
-		for (i=0; i<sbh.Name.size(); ++i)
-		{
-			IBuffer *ibuffer = _SampleBankManager->m_AudioMixer->getSoundDriver()->createBuffer();
-			nlassert(ibuffer);
-
-			TStringId	nameId = CStringMapper::map(CFile::getFilenameWithoutExtension(sbh.Name[i]));
-			ibuffer->setName(nameId);
-
-	/*		{
-				sint16 *data16 = new sint16[sbh.NbSample[i]];
-				IBuffer::TADPCMState	state;
-				state.PreviousSample = 0;
-				state.StepIndex = 0;
-				uint count =0;
-				for (count=0; count+1024<sbh.NbSample[i]; count+=1024)
-				{
-					IBuffer::decodeADPCM(data+count/2, data16+count, 1024, state);
-				}
-				IBuffer::decodeADPCM(data+count/2, data16+count, sbh.NbSample[i]-count, state);
-
-				state.PreviousSample = 0;
-				state.StepIndex = 0;
-				sint16	*data16_2 = new sint16[sbh.NbSample[i]];
- 				IBuffer::decodeADPCM(data, data16_2, sbh.NbSample[i], state);
-
-				for (uint j=0; j<sbh.NbSample[i]; ++j)
-				{
-					if (data16[j] != data16_2[j])
-					{
-						nlwarning("Sample differ at %u", j);
-					}
-				}
-
-				_SoundDriver->readRawBuffer(ibuffer, sbh.Name[i], (uint8*)data16, sbh.NbSample[i]*2, Mono16, sbh.Freq[i]);
-				delete [] data16;
-				delete [] data16_2;
-			}
-	*/
-
-			if (_SampleBankManager->m_AudioMixer->useAPDCM())
-			{
-				data = (uint8*) realloc(data, sbh.SizeAdpcm[i]);
-				sampleBank.seek(seekStart + sbh.OffsetAdpcm[i], CIFile::begin);
-				sampleBank.serialBuffer(data, sbh.SizeAdpcm[i]);
-				ibuffer->setFormat(IBuffer::FormatDviAdpcm, 1, 16, sbh.Freq[i]);
-				if (!ibuffer->fill(data, sbh.SizeAdpcm[i]))
-					nlwarning("AM: ibuffer->fill returned false with FormatADPCM");
-			}
-			else
-			{
-				data = (uint8*) realloc(data, sbh.SizeMono16[i]);
-				sampleBank.seek(seekStart + sbh.OffsetMono16[i], CIFile::begin);
-				sampleBank.serialBuffer(data, sbh.SizeMono16[i]);
-				ibuffer->setFormat(IBuffer::FormatPcm, 1, 16, sbh.Freq[i]);
-				if (!ibuffer->fill(data, sbh.SizeMono16[i]))
-					nlwarning("AM: ibuffer->fill returned false with FormatPCM");
-			}
-
-			_ByteSize += ibuffer->getSize();
-
-			_Samples[nameId] = ibuffer;
-
-			// Warn the sound bank that the sample are available.
-			CAudioMixerUser::getInstance()->getSoundBank()->bufferLoaded(nameId, ibuffer);
-		}
-		free(data);
-
-		_SampleBankManager->m_LoadedSize += _ByteSize;
+		_LoadFile = new CIFile();
+		// each slice reads its own samples: a big file member would else be read whole on open
+		_LoadFile->setCacheFileOnOpen(false);
+		_LoadFile->allowBNPCacheFileOnOpen(false);
+		if (!_LoadFile->open(_LoadFileName))
+			throw EFileNotOpened(_LoadFileName);
+		_LoadFile->serial(_LoadHeader);
+		// each sample is read by its index in every list
+		uint count = (uint)_LoadHeader.Name.size();
+		if (_LoadHeader.Freq.size() != count || _LoadHeader.OffsetMono16.size() != count || _LoadHeader.OffsetAdpcm.size() != count
+			|| _LoadHeader.SizeMono16.size() != count || _LoadHeader.SizeAdpcm.size() != count)
+			throw EStream(*_LoadFile, "damaged sample bank header");
+		_LoadSeekStart = _LoadFile->getPos();
 	}
 	catch(const Exception &e)
 	{
-		// loading failed !
-		nlwarning("Exception %s during loading of sample bank %s", e.what(), filename.c_str());
-
-		if (_SampleBankManager->m_AudioMixer->getPackedSheetUpdate())
-		{
-			nlinfo("Deleting offending sound bank, you need to restart to recreate it!");
-			CFile::deleteFile(filename);
-		}
-	}
-
-	_Loaded = true;
-	_LoadingDone = true;
-
-
-
-///////////////////////////////////////// OLD Version //////////////////////////////////////
-/*
-
-	std::string list = CPath::lookup(CStringMapper::unmap(_Name)+CAudioMixerUser::SampleBankListExt, false);
-	if (list.empty())
-	{
-		nlwarning("File %s not found to load sample bank %s", (CStringMapper::unmap(_Name)+CAudioMixerUser::SampleBankListExt).c_str(), CStringMapper::unmap(_Name).c_str());
+		loadFailed(e);
 		return;
 	}
 
-
-	NLMISC::CIFile sampleBankList(list);
-	sampleBankList.serialCont(filenames);
-
-	for (iter = filenames.begin(); iter != filenames.end(); iter++)
+	if (async)
 	{
-		IBuffer* ibuffer = NULL;
-		try
-		{
-			ibuffer = _SoundDriver->createBuffer();
-			nlassert(ibuffer);
-
-//			std::string sampleName(CFile::getFilenameWithoutExtension(*iter));
-			NLMISC::TStringId sampleName(CStringMapper::map(CFile::getFilenameWithoutExtension(*iter)));
-
-			if (async)
-			{
-				ibuffer->presetName(sampleName);
-				nldebug("Preloading sample [%s]", CStringMapper::unmap(sampleName).c_str());
-			}
-			else
-			{
-				std::string fullName = NLMISC::CPath::lookup(*iter, false);
-				if (!fullName.empty())
-				{
-					NLMISC::CIFile	ifile(fullName);
-					uint size = ifile.getFileSize();
-					uint8 *buffer = new uint8[ifile.getFileSize()];
-					ifile.serialBuffer(buffer, size);
-
-					_SoundDriver->readWavBuffer(ibuffer, fullName, buffer, size);
-					_ByteSize += ibuffer->getSize();
-
-					delete [] buffer;
-				}
-			}
-			_Samples[sampleName] = ibuffer ;
-
-			// Warn the sound bank that the sample are available.
-			CSoundBank::instance()->bufferLoaded(sampleName, ibuffer);
-		}
-		catch (const ESoundDriver &e)
-		{
-			if (ibuffer != NULL) {
-				delete ibuffer;
-				ibuffer = NULL;
-			}
-			nlwarning("Problem with file '%s': %s", (*iter).c_str(), e.what());
-		}
+		// the samples load in slices, one per mixer update
+		_SampleBankManager->m_AudioMixer->registerUpdate(this);
+		return;
 	}
-
-	_Loaded = true;
-
-	if (!async)
+	while (loadNextSample())
 	{
-		_LoadingDone = true;
-		// compute the sample bank size.
-		_LoadedSize += _ByteSize;
 	}
-	else
-	{
-		// fill the loading list.
-		TSampleTable::iterator first(_Samples.begin()), last(_Samples.end());
-		for (; first != last; ++first)
-		{
-			_LoadList.push_back(make_pair(first->second, first->first));
-		}
-		_SplitLoadDone = false;
-		// send the first files
-		for (uint i=0; i<ASYNC_LOADING_SPLIT && !_LoadList.empty(); ++i)
-		{
-			CAsyncFileManagerSound::getInstance().loadWavFile(_LoadList.front().first, CStringMapper::unmap(_LoadList.front().second)+".wav");
-			_LoadList.pop_front();
-		}
-		// add a end loading event...
-		CAsyncFileManagerSound::getInstance().signal(&_SplitLoadDone);
-		// and register for update on the mixer
-		CAudioMixerUser::instance()->registerUpdate(this);
-	}
-	*/
 }
 
-void CSampleBank::onUpdate()
+// ********************************************************
+
+bool CSampleBank::loadNextSample()
 {
-	if (_SplitLoadDone)
+	if (_LoadNext >= _LoadHeader.Name.size())
 	{
-		nldebug("Some samples have been loaded");
-		if (_LoadList.empty())
+		endLoad();
+		return false;
+	}
+
+	uint i = _LoadNext++;
+	CAudioMixerUser::TSampleBankHeader &sbh = _LoadHeader;
+	IBuffer *ibuffer = nullptr;
+	try
+	{
+		ibuffer = _SampleBankManager->m_AudioMixer->getSoundDriver()->createBuffer();
+		nlassert(ibuffer);
+
+		TStringId	nameId = CStringMapper::map(CFile::getFilenameWithoutExtension(sbh.Name[i]));
+		ibuffer->setName(nameId);
+
+		bool filled;
+		if (_SampleBankManager->m_AudioMixer->useAPDCM())
 		{
-			// all the samples are loaded, we can compute the bank size.
-			TSampleTable::iterator	first(_Samples.begin()), last(_Samples.end());
-			for (; first != last; ++first)
-			{
-				_ByteSize += first->second->getSize();
-			}
-
-			_SampleBankManager->m_LoadedSize += _ByteSize;
-
-			// stop the update.
-			_SampleBankManager->m_AudioMixer->unregisterUpdate(this);
-			_LoadingDone = true;
-
-			// Force an update in the background manager (can restar stopped sound).
-			_SampleBankManager->m_AudioMixer->getBackgroundSoundManager()->updateBackgroundStatus();
-
-			nlinfo("Sample bank %s loaded.", CStringMapper::unmap(_Name).c_str());
+			readSample(sbh.OffsetAdpcm[i], sbh.SizeAdpcm[i]);
+			ibuffer->setFormat(IBuffer::FormatDviAdpcm, 1, 16, sbh.Freq[i]);
+			filled = ibuffer->fill(&_LoadData[0], sbh.SizeAdpcm[i]);
+			if (!filled)
+				nlwarning("AM: ibuffer->fill returned false with FormatADPCM");
 		}
 		else
 		{
-			_SplitLoadDone = false;
-			for (uint i=0; i<ASYNC_LOADING_SPLIT && !_LoadList.empty(); ++i)
-			{
-				CAsyncFileManagerSound::getInstance().loadWavFile(_LoadList.front().first, CStringMapper::unmap(_LoadList.front().second)+".wav");
-				_LoadList.pop_front();
-			}
-			// add a end loading event...
-			CAsyncFileManagerSound::getInstance().signal(&_SplitLoadDone);
+			readSample(sbh.OffsetMono16[i], sbh.SizeMono16[i]);
+			ibuffer->setFormat(IBuffer::FormatPcm, 1, 16, sbh.Freq[i]);
+			filled = ibuffer->fill(&_LoadData[0], sbh.SizeMono16[i]);
+			if (!filled)
+				nlwarning("AM: ibuffer->fill returned false with FormatPCM");
 		}
+		// a big bank read from a slow disk is no hung sound thread for the watchdog
+		_SampleBankManager->m_AudioMixer->markProgress();
+		if (!filled)
+		{
+			// a buffer the driver refused plays nothing: the sample is missing from the bank, the others still load
+			delete ibuffer;
+			return true;
+		}
+
+		_ByteSize += ibuffer->getSize();
+
+		_Samples[nameId] = ibuffer;
+
+		// Warn the sound bank that the sample are available.
+		CAudioMixerUser::getInstance()->getSoundBank()->bufferLoaded(nameId, ibuffer);
+		// the bank owns it now
+		ibuffer = nullptr;
 	}
+	catch(const Exception &e)
+	{
+		// a buffer that is not in the bank yet
+		delete ibuffer;
+		loadFailed(e);
+		return false;
+	}
+	return true;
+}
+
+// ********************************************************
+
+void CSampleBank::readSample(uint32 offset, uint32 size)
+{
+	// a damaged header would else allocate any size before the read fails
+	if ((uint64)_LoadSeekStart + offset + size > _LoadFile->getFileSize())
+		throw EStream(*_LoadFile, "sample outside the sample bank");
+	// at least one byte, so &_LoadData[0] is a valid source for an empty sample too
+	_LoadData.resize(std::max(size, (uint32)1));
+	if (!_LoadFile->seek(_LoadSeekStart + offset, CIFile::begin))
+		throw EStream(*_LoadFile, "sample offset outside the sample bank");
+	_LoadFile->serialBuffer(&_LoadData[0], size);
+}
+
+// ********************************************************
+
+void CSampleBank::loadFailed(const NLMISC::Exception &e)
+{
+	// loading failed !
+	nlwarning("Exception %s during loading of sample bank %s", e.what(), _LoadFileName.c_str());
+	endLoad();
+
+	if (_SampleBankManager->m_AudioMixer->getPackedSheetUpdate())
+	{
+		nlinfo("Deleting offending sound bank, you need to restart to recreate it!");
+		CFile::deleteFile(_LoadFileName);
+	}
+}
+
+// ********************************************************
+
+void CSampleBank::endLoad()
+{
+	_SampleBankManager->m_AudioMixer->unregisterUpdate(this);
+	delete _LoadFile;
+	_LoadFile = nullptr;
+	// a loaded bank keeps neither the buffer of its biggest sample nor its file header
+	contReset(_LoadData);
+	_LoadHeader = CAudioMixerUser::TSampleBankHeader();
+	_SampleBankManager->m_LoadedSize += _ByteSize;
+	_LoadingDone = true;
+	// the sources that wait for one of its samples play, or stop waiting when it failed
+	_SampleBankManager->m_AudioMixer->sampleBanksChanged();
+}
+
+// ********************************************************
+
+void CSampleBank::onUpdate()
+{
+	// the loading banks share a part of the sound thread's pass: the streams and fades go on while big banks load
+	bool complete = false;
+	for (;;)
+	{
+		if (CTime::getLocalTime() >= _SampleBankManager->m_LoadSliceEnd)
+			return;
+		// a sample that fails ends the load as well, which loadFailed has logged
+		complete = _LoadNext >= _LoadHeader.Name.size();
+		if (!loadNextSample())
+			break;
+	}
+
+	// Force an update in the background manager (can restar stopped sound).
+	_SampleBankManager->m_AudioMixer->getBackgroundSoundManager()->updateBackgroundStatus();
+
+	if (complete)
+		nlinfo("Sample bank %s loaded.", CStringMapper::unmap(_Name).c_str());
 }
 
 // ********************************************************
@@ -377,9 +295,9 @@ bool				CSampleBank::unload()
 		return  true;
 	}
 
-	// need to wait end of load ?
+	// the slices load on this thread: the load ends here with the samples it has, as in the destructor
 	if (!_LoadingDone)
-		return false;
+		endLoad();
 
 	//nlinfo("Unloading sample bank %s", CStringMapper::unmap(_Name).c_str());
 
@@ -402,11 +320,14 @@ bool				CSampleBank::unload()
 			delete buffer;
 		}
 	}
+	// the sample count of a next load counts only the samples it loaded
+	_Samples.clear();
 
 	_Loaded = false;
 
 	_SampleBankManager->m_LoadedSize -= _ByteSize;
 	_ByteSize = 0;
+	_SampleBankManager->m_AudioMixer->sampleBanksChanged();
 
 	return true;
 }

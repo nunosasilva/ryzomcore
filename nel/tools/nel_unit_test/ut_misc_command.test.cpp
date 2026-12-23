@@ -17,6 +17,7 @@
 #include <gtest/gtest.h>
 
 #include <nel/misc/command.h>
+#include <nel/misc/mem_displayer.h>
 
 #include <string>
 #include <vector>
@@ -497,4 +498,40 @@ TEST_F(CUTMiscCommandLine, executeArgsGivesTheComposedLineAsRawString)
 	ASSERT_EQ(callList.size(), 2u);
 	EXPECT_EQ(callList[0], "utRecordArgs|a b||c;d");
 	EXPECT_EQ(callList[1], "utRecordArgs \"a b\" \"\" \"c;d\"");
+}
+
+TEST_F(CUTMiscCommandLine, executeNeverLogsAPasswordButPassesIt)
+{
+	NLMISC::CMemDisplayer displayer;
+	m_Log.addDisplayer(&displayer);
+
+	// the command gets the real value, only the logged line is masked
+	ASSERT_TRUE(NLMISC::ICommand::execute("utRecordPlain ring_db(host=db password=SECRET base=x)", m_Log, false));
+	ASSERT_EQ(callList.size(), 1u);
+	EXPECT_EQ(callList[0], "utRecordPlain|ring_db(host=db|password=SECRET|base=x)");
+
+	std::string logged;
+	displayer.write(logged);
+	m_Log.removeDisplayer(&displayer);
+	EXPECT_EQ(logged.find("SECRET"), std::string::npos);
+	EXPECT_NE(logged.find("password=***"), std::string::npos);
+}
+
+TEST_F(CUTMiscCommandLine, objectCommandNeverLogsAPassword)
+{
+	NLMISC::CMemDisplayer displayer;
+	m_Log.addDisplayer(&displayer);
+
+	// the line of the command handler of an object ("Execute command: ..."), as moduleManager.createModule
+	TTest object;
+	object.setName("utMaskedObject");
+	ASSERT_TRUE(NLMISC::ICommand::execute("utMaskedObject.theCommand1 ring_db(host=db password=SECRET base=x)", m_Log, false));
+	ASSERT_EQ(callList.size(), 1u);
+	EXPECT_EQ(callList[0], "utMaskedObject.theCommand1");
+
+	std::string logged;
+	displayer.write(logged);
+	m_Log.removeDisplayer(&displayer);
+	EXPECT_NE(logged.find("Execute command: "), std::string::npos);
+	EXPECT_EQ(logged.find("SECRET"), std::string::npos);
 }

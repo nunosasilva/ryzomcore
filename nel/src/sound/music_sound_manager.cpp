@@ -208,7 +208,7 @@ void	CMusicSoundManager::startMusic(CMusicSound *newMs, CMusicSource *newSrc)
 		xFade= min(xFade, _CurrentMusicPlaying->getFadeOutLength());
 
 	// start play the new music, xFade with the old
-	CAudioMixerUser::instance()->playMusic(CStringMapper::unmap(newMs->getFileName()), uint(xFade), true, newMs->getLooping());
+	CAudioMixerUser::instance()->playMusic(newMs->getFilePath(), uint(xFade), true, newMs->getLooping());
 
 	// Mark the old one as stopped
 	if(_CurrentMusicPlaying)

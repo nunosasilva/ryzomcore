@@ -1581,7 +1581,8 @@ int CLuaIHMRyzom::moveCam(CLuaState &ls)
 	float y = (float)ls.toNumber(2);
 	float z = (float)ls.toNumber(3);
 	CVector moves(x, y, z);
-	UserEntity->setCameraMoves(moves);
+	if (UserEntity)
+		UserEntity->setCameraMoves(moves);
 
 	return 0;
 }
@@ -1592,6 +1593,8 @@ int CLuaIHMRyzom::setCamMode(CLuaState &ls)
 	CLuaIHM::checkArgCount(ls, funcName, 1);
 
 	bool aiMode = ls.toBoolean(1);
+
+	if (!UserEntity) return 0;
 
 	if(aiMode)
 		UserControls.mode(CUserControls::AIMode);
@@ -1607,9 +1610,11 @@ int CLuaIHMRyzom::getPlayerPos(CLuaState &ls)
 {
 	//H_AUTO(Lua_CLuaIHM_getPlayerPos)
 	CLuaIHM::checkArgCount(ls, "getPlayerPos", 0);
-	ls.push(UserEntity->pos().x);
-	ls.push(UserEntity->pos().y);
-	ls.push(UserEntity->pos().z);
+	// the scripts of the interface also run without a player, during a far teleport
+	const CVectorD playerPos = UserEntity ? CVectorD(UserEntity->pos()) : CVectorD::Null;
+	ls.push(playerPos.x);
+	ls.push(playerPos.y);
+	ls.push(playerPos.z);
 	return 3;
 }
 
@@ -1617,7 +1622,7 @@ int CLuaIHMRyzom::getPlayerPos(CLuaState &ls)
 int CLuaIHMRyzom::getPlayerFront(CLuaState &ls)
 {
 	CLuaIHM::checkArgCount(ls, "getPlayerFront", 0);
-	ls.push(atan2(UserEntity->front().y, UserEntity->front().x));
+	ls.push(UserEntity ? atan2(UserEntity->front().y, UserEntity->front().x) : 0.f);
 	return 1;
 }
 
@@ -1625,7 +1630,7 @@ int CLuaIHMRyzom::getPlayerFront(CLuaState &ls)
 int CLuaIHMRyzom::getPlayerDirection(CLuaState &ls)
 {
 	CLuaIHM::checkArgCount(ls, "getPlayerDirection", 0);
-	ls.push(atan2(UserEntity->dir().y, UserEntity->dir().x));
+	ls.push(UserEntity ? atan2(UserEntity->dir().y, UserEntity->dir().x) : 0.f);
 	return 1;
 }
 
@@ -1633,7 +1638,7 @@ int CLuaIHMRyzom::getPlayerDirection(CLuaState &ls)
 int CLuaIHMRyzom::getPlayerGender(CLuaState &ls)
 {
 	CLuaIHM::checkArgCount(ls, "getPlayerGender", 0);
-	ls.push((uint8)UserEntity->getGender());
+	ls.push((uint8)(UserEntity ? UserEntity->getGender() : GSGENDER::unknown));
 	return 1;
 }
 
@@ -1641,7 +1646,7 @@ int CLuaIHMRyzom::getPlayerGender(CLuaState &ls)
 int CLuaIHMRyzom::getPlayerName(CLuaState &ls)
 {
 	CLuaIHM::checkArgCount(ls, "getPlayerName", 0);
-	ls.push(UserEntity->getEntityName());
+	ls.push(UserEntity ? UserEntity->getEntityName() : std::string());
 	return 1;
 }
 
@@ -1649,7 +1654,7 @@ int CLuaIHMRyzom::getPlayerName(CLuaState &ls)
 int CLuaIHMRyzom::getPlayerTitleRaw(CLuaState &ls)
 {
 	CLuaIHM::checkArgCount(ls, "getPlayerTitleRaw", 0);
-	ls.push(UserEntity->getTitleRaw());
+	ls.push(UserEntity ? UserEntity->getTitleRaw() : std::string());
 	return 1;
 }
 
@@ -1657,7 +1662,7 @@ int CLuaIHMRyzom::getPlayerTitleRaw(CLuaState &ls)
 int CLuaIHMRyzom::getPlayerTitle(CLuaState &ls)
 {
 	CLuaIHM::checkArgCount(ls, "getPlayerTitle", 0);
-	ls.push(UserEntity->getTitle());
+	ls.push(UserEntity ? UserEntity->getTitle() : std::string());
 	return 1;
 }
 
@@ -1668,7 +1673,7 @@ int CLuaIHMRyzom::getPlayerTag(CLuaState &ls)
 	CLuaIHM::checkArgType(ls, "getPlayerTag", 1, LUA_TNUMBER);
 
 	uint8 tagId = (uint8)ls.toInteger(1);
-	ls.push(UserEntity->getTag(tagId));
+	ls.push(UserEntity ? UserEntity->getTag(tagId) : std::string());
 	return 1;
 }
 
@@ -1676,7 +1681,7 @@ int CLuaIHMRyzom::getPlayerTag(CLuaState &ls)
 int CLuaIHMRyzom::getPlayerMode(CLuaState &ls)
 {
 	CLuaIHM::checkArgCount(ls, "getPlayerMode", 0);
-	ls.push(MBEHAV::modeToString(UserEntity->mode()));
+	ls.push(MBEHAV::modeToString(UserEntity ? UserEntity->mode() : MBEHAV::UNKNOWN_MODE));
 	return 1;
 }
 
@@ -1830,7 +1835,7 @@ int CLuaIHMRyzom::moveToTarget(CLuaState &ls)
 
 	const std::string &url = ls.toString(1);
 	CEntityCL *target = getTargetEntity();
-	if (!target) return 0;
+	if (!target || !UserEntity) return 0;
 
 	CLuaManager::getInstance().executeLuaScript("ArkTargetUrl = [["+url+"]]", 0);
 	UserEntity->moveTo(UserEntity->selection(), 1.0, CUserEntity::OpenArkUrl);
@@ -1987,7 +1992,8 @@ int CLuaIHMRyzom::getTargetSlot(CLuaState &ls)
 int CLuaIHMRyzom::setTargetAsInterlocutor(CLuaState &ls)
 {
 	uint32 slot = (uint32)getTargetSlotNr();
-	UserEntity->interlocutor(slot);
+	if (UserEntity)
+		UserEntity->interlocutor(slot);
 	return 0;
 }
 
@@ -1995,7 +2001,8 @@ int CLuaIHMRyzom::setTargetAsInterlocutor(CLuaState &ls)
 int CLuaIHMRyzom::unsetTargetAsInterlocutor(CLuaState &ls)
 {
 	uint32 slot = (uint32)getTargetSlotNr();
-	UserEntity->interlocutor(CLFECOMMON::INVALID_SLOT);
+	if (UserEntity)
+		UserEntity->interlocutor(CLFECOMMON::INVALID_SLOT);
 	return 0;
 }
 
@@ -2563,9 +2570,9 @@ int CLuaIHMRyzom::addShape(CLuaState &ls)
 
 	sint32 idx = -1;
 
-	if (!Scene)
+	if (!Scene || !UserEntity)
 	{
-		nlwarning("No scene available");
+		nlwarning("No scene or no player available");
 		ls.pushNil();
 		return 1;
 	}
@@ -4222,6 +4229,8 @@ string CLuaIHMRyzom::getRegionByAlias(uint32 alias)
 
 float CLuaIHMRyzom::getGroundZ(float x, float y)
 {
+	if (!UserEntity || !UserEntity->getCollisionEntity()) return 0.f;
+
 	CVector vect = UserEntity->pos();
 	vect.x = x;
 	vect.y = y;
@@ -4306,7 +4315,7 @@ void CLuaIHMRyzom::tell(const std::string &player, const std::string &msg)
 bool CLuaIHMRyzom::isRingAccessPointInReach()
 {
 	//H_AUTO(Lua_CLuaIHM_isRingAccessPointInReach)
-	if (BotChatPageAll->RingSessions->RingAccessPointPos == CVector::Null) return false;
+	if (!UserEntity || BotChatPageAll->RingSessions->RingAccessPointPos == CVector::Null) return false;
 
 	const CVectorD &vect1 = BotChatPageAll->RingSessions->RingAccessPointPos;
 	CVectorD vect2 = UserEntity->pos();

@@ -21,7 +21,6 @@ FILE(GLOB BACKGROUND_SOUND
 )
 
 FILE(GLOB BANKS
-	async_file_manager_sound.cpp ../../include/nel/sound/async_file_manager_sound.h
 	sample_bank.cpp ../../include/nel/sound/sample_bank.h
 	sample_bank_manager.cpp ../../include/nel/sound/sample_bank_manager.h
 	sound_bank.cpp ../../include/nel/sound/sound_bank.h

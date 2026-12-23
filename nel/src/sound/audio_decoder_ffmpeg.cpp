@@ -135,7 +135,17 @@ int avio_read_packet(void *opaque, uint8 *buf, int buf_size)
 	if (available == 0) return AVERROR_EOF;
 
 	buf_size = FFMIN(buf_size, available);
-	stream->serialBuffer((uint8 *)buf, buf_size);
+	// an exception must not go through the library, a failed read ends the music, a looping one too
+	try
+	{
+		stream->serialBuffer((uint8 *)buf, buf_size);
+	}
+	catch (const NLMISC::EStream &e)
+	{
+		nlwarning("FFMPEG: Cannot read '%s': %s", stream->getStreamName().c_str(), e.what());
+		decoder->setLooping(false);
+		return AVERROR(EIO);
+	}
 	return buf_size;
 }
 
@@ -145,11 +155,13 @@ sint64 avio_seek(void *opaque, sint64 offset, int whence)
 	NLMISC::IStream *stream = decoder->getStream();
 	nlassert(stream->isReading());
 
+	// the data can start inside the stream (a member of a big file), ffmpeg counts from the start of the data
 	NLMISC::IStream::TSeekOrigin origin;
 	switch(whence)
 	{
 		case SEEK_SET:
 			origin = NLMISC::IStream::begin;
+			offset += decoder->getStreamOffset();
 			break;
 		case SEEK_CUR:
 			origin = NLMISC::IStream::current;
@@ -158,13 +170,14 @@ sint64 avio_seek(void *opaque, sint64 offset, int whence)
 			origin = NLMISC::IStream::end;
 			break;
 		case AVSEEK_SIZE:
-			return decoder->getStreamSize();
+			return decoder->getStreamSize() - decoder->getStreamOffset();
 		default:
 			return -1;
 	}
 
-	stream->seek((sint32) offset, origin);
-	return stream->getPos();
+	if (!stream->seek((sint32) offset, origin))
+		return -1;
+	return stream->getPos() - decoder->getStreamOffset();
 }
 
 }//ns
@@ -176,10 +189,11 @@ namespace NLSOUND {
 #define FFMPEG_CHANNELS 2
 #define FFMPEG_BITS_PER_SAMPLE 16
 #define FFMPEG_SAMPLE_FORMAT  AV_SAMPLE_FMT_S16
+#define FFMPEG_BYTES_PER_SAMPLE_FRAME (FFMPEG_BITS_PER_SAMPLE / 8 * FFMPEG_CHANNELS)
 
 CAudioDecoderFfmpeg::CAudioDecoderFfmpeg(NLMISC::IStream *stream, bool loop)
 : IAudioDecoder(),
-	_Stream(stream), _Loop(loop), _IsMusicEnded(false), _StreamSize(0), _IsSupported(false),
+	_Stream(stream), _Loop(loop), _IsMusicEnded(false), _IsFileEnded(false), _StreamSize(0), _IsSupported(false),
 	_AvioContext(NULL), _FormatContext(NULL),
 	_AudioContext(NULL), _AudioStreamIndex(0),
 	_SwrContext(NULL), _Frame(NULL), _Packet(NULL)
@@ -376,7 +390,7 @@ bool CAudioDecoderFfmpeg::createResampler()
 
 uint32 CAudioDecoderFfmpeg::convertFrame(uint8 *buffer, uint32 maximum)
 {
-	uint32 out_bps = av_get_bytes_per_sample(FFMPEG_SAMPLE_FORMAT) * FFMPEG_CHANNELS;
+	uint32 out_bps = FFMPEG_BYTES_PER_SAMPLE_FRAME;
 	uint32 max_samples = maximum / out_bps;
 
 	uint32 out_samples = av_rescale_rnd(swr_get_delay(_SwrContext, _AudioContext->sample_rate) + _Frame->nb_samples,
@@ -385,14 +399,30 @@ uint32 CAudioDecoderFfmpeg::convertFrame(uint8 *buffer, uint32 maximum)
 	if (max_samples > out_samples)
 		max_samples = out_samples;
 
-	// samples that do not fit stay buffered in the resampler and come out with the next frame
+	// samples that do not fit stay buffered in the resampler, getNextBytes takes them before the next frame
 	sint converted = swr_convert(_SwrContext, &buffer, max_samples, (const uint8 **)_Frame->extended_data, _Frame->nb_samples);
 	if (converted < 0)
 	{
 		nlwarning("FFMPEG: error converting audio frame: %s", av_err2string(converted).c_str());
+		_Loop = false;
 		return 0;
 	}
 	return out_bps * (uint32)converted;
+}
+
+uint32 CAudioDecoderFfmpeg::convertBuffered(uint8 *buffer, uint32 maximum)
+{
+	// with planes and no samples the resampler gives what it holds; without planes it also gives the tail of
+	// its filter, and takes no more input
+	const uint8 *noSamples[AV_NUM_DATA_POINTERS] = { NULL };
+	sint converted = swr_convert(_SwrContext, &buffer, maximum / FFMPEG_BYTES_PER_SAMPLE_FRAME, _IsFileEnded ? NULL : noSamples, 0);
+	if (converted < 0)
+	{
+		nlwarning("FFMPEG: error converting buffered audio: %s", av_err2string(converted).c_str());
+		_Loop = false;
+		return 0;
+	}
+	return FFMPEG_BYTES_PER_SAMPLE_FRAME * (uint32)converted;
 }
 
 uint32 CAudioDecoderFfmpeg::getNextBytes(uint8 *buffer, uint32 minimum, uint32 maximum)
@@ -416,16 +446,40 @@ uint32 CAudioDecoderFfmpeg::getNextBytes(uint8 *buffer, uint32 minimum, uint32 m
 	}
 
 	uint32 bytes_read = 0;
+	// a rewind counts until a frame of the next pass came out
+	bool rewound = false;
+	uint32 rewoundAt = 0;
 
 	sint ret;
 	while(bytes_read < minimum)
 	{
+		// what the resampler holds comes out before more of the file is read, so it does not grow
+		uint32 buffered = convertBuffered(buffer, maximum - bytes_read);
+		bytes_read += buffered;
+		buffer += buffered;
+		if (bytes_read >= minimum)
+			break;
+		if (_IsFileEnded)
+		{
+			if (!buffered)
+			{
+				_IsMusicEnded = true;
+				break;
+			}
+			continue;
+		}
+
 		// read packet from stream; at the end of the stream the decoder is drained with an empty packet
 		bool draining = false;
 		if ((ret = av_read_frame(_FormatContext, _Packet)) < 0)
 		{
 			if (ret != AVERROR_EOF)
+			{
 				nlwarning("FFMPEG: error reading packet: %s", av_err2string(ret).c_str());
+				// only the end of the data starts the next pass: a demuxer, decoder or resampler error ends the music
+				// after this pass, so a damaged file does not repeat its readable part
+				_Loop = false;
+			}
 			draining = true;
 		}
 
@@ -435,6 +489,7 @@ uint32 CAudioDecoderFfmpeg::getNextBytes(uint8 *buffer, uint32 minimum, uint32 m
 			if (ret < 0 && ret != AVERROR_EOF)
 			{
 				nlwarning("FFMPEG: error sending packet to decoder: %s", av_err2string(ret).c_str());
+				_Loop = false;
 			}
 			else
 			{
@@ -450,16 +505,33 @@ uint32 CAudioDecoderFfmpeg::getNextBytes(uint8 *buffer, uint32 minimum, uint32 m
 				if (ret != AVERROR(EAGAIN) && ret != AVERROR_EOF)
 				{
 					nlwarning("FFMPEG: error decoding audio frame: %s", av_err2string(ret).c_str());
+					_Loop = false;
 				}
 			}
 		}
 
 		if (draining)
 		{
-			_IsMusicEnded = true;
-			// TODO: looping
-			break;
+			// a failed rewind, or a file without frames, would read the end again forever; samples the
+			// resampler still holds come out before those of the next pass
+			if (!_Loop || rewound)
+			{
+				_IsFileEnded = true;
+				continue;
+			}
+			if ((ret = av_seek_frame(_FormatContext, _AudioStreamIndex, 0, AVSEEK_FLAG_BACKWARD)) < 0)
+			{
+				nlwarning("FFMPEG: Cannot rewind '%s' to loop it: %s", _Stream->getStreamName().c_str(), av_err2string(ret).c_str());
+				_IsFileEnded = true;
+				continue;
+			}
+			avcodec_flush_buffers(_AudioContext);
+			rewound = true;
+			rewoundAt = bytes_read;
+			continue;
 		}
+		if (bytes_read > rewoundAt)
+			rewound = false;
 
 		av_packet_unref(_Packet);
 	}

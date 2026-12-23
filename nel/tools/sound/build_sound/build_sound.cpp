@@ -112,7 +112,7 @@ int main(int nNbArg, char **ppArgs)
 		CPath::addSearchPath(dfnDir, true, false);
 
 	// create the audio mixer
-	UAudioMixer *audioMixer = UAudioMixer::createAudioMixer();
+	UAudioMixer *audioMixer = UAudioMixer::createAudioMixer(false);
 	// set the sample path, sample banks will be found and built here
 	audioMixer->setSamplePaths(samplebanksDir, buildSampleBanksDir);
 	// set the location where the packed_sheets will be exported

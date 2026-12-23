@@ -7,7 +7,7 @@ cd nel_plugin_max_9_x86
 copy "%RC_ROOT%\build_win32\plugin_max\9_x86\bin\object_viewer_dll_r.dll" "object_viewer_dll_r.dll"
 copy "%RC_ROOT%\build_win32\plugin_max\9_x86\bin\nel_3dsmax_shared_r.dll" "nel_3dsmax_shared_r.dll"
 copy "%RC_ROOT%\build_win32\plugin_max\9_x86\bin\nel_drv_opengl_win_r.dll" "nel_drv_opengl_win_r.dll"
-copy "%RC_ROOT%\build_win32\plugin_max\9_x86\bin\nel_drv_xaudio2_win_r.dll" "nel_drv_xaudio2_win_r.dll"
+copy "%RC_ROOT%\build_win32\plugin_max\9_x86\bin\nel_drv_openal_win_r.dll" "nel_drv_openal_win_r.dll"
 if defined RC_SIGNTOOL_SHA1 "%RC_SIGNTOOL_EXE%" sign /sha1 %RC_SIGNTOOL_SHA1% /fd sha256 /tr %RC_SIGNTOOL_TIMESTAMP% /td sha256 "*.dll"
 copy "C:\2026q4_external_v90_x86\ogg\bin\ogg.dll" "ogg.dll"
 copy "C:\2026q4_external_v90_x86\libpng\bin\libpng16.dll" "libpng16.dll"

@@ -2423,7 +2423,7 @@ bool mainLoop()
 				H_AUTO_USE ( RZ_Client_Main_Loop_Sound )
 
 				// fade out loading music
-				if (SoundMngr->getEventMusicPlayed() == LoadingMusic)
+				if (!LoadingMusic.empty() && SoundMngr->getEventMusicPlayed() == LoadingMusic)
 				{
 					SoundMngr->stopEventMusic(LoadingMusic, CSoundManager::LoadingMusicXFade);
 				}
@@ -2930,6 +2930,7 @@ void	updateMovieShooting()
 //---------------------------------------------------
 void updateSound()
 {
+	restartSoundAfterStall();
 	if(SoundMngr)
 	{
 		SoundMngr->update ();

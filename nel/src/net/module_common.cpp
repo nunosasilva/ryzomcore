@@ -72,7 +72,11 @@ namespace NLNET
 		ret = ParamName;
 		if (!ParamValue.empty())
 		{
-			ret += " = "+ParamValue;
+			// a password is never written, this text goes to the logs
+			if (maskPasswords(ParamName + "=") != ParamName + "=")
+				ret += " = ***";
+			else
+				ret += " = "+ParamValue;
 		}
 
 		if (!SubParams.empty())
@@ -107,15 +111,15 @@ namespace NLNET
 				// this is a sub parameter list
 				if (SubParams.empty() || SubParams.back()->ParamName.empty())
 				{
-					nlwarning("While parsing param string '%s', missing param header", rawParamString.c_str());
+					nlwarning("While parsing param string '%s', missing param header", maskPasswords(rawParamString).c_str());
 					return false;
 				}
 				if (!SubParams.back()->ParamValue.empty())
 				{
 					nlwarning("While parsing param string '%s', Invalid sub param header '%s' for sub part '%s', must not define value",
-						rawParamString.c_str(),
+						maskPasswords(rawParamString).c_str(),
 						SubParams.back()->ParamName.c_str(),
-						part.c_str());
+						maskPasswords(part).c_str());
 
 					return false;
 				}
@@ -123,8 +127,8 @@ namespace NLNET
 				if (part[part.size()-1] != ')')
 				{
 					nlwarning("While parsing param string '%s', Invalid sub param value '%s' missing closing ')'",
-						rawParamString.c_str(),
-						part.c_str());
+						maskPasswords(rawParamString).c_str(),
+						maskPasswords(part).c_str());
 
 					return false;
 				}
@@ -135,15 +139,15 @@ namespace NLNET
 				{
 					nlwarning("Error parsing sub param list for header '%s' in '%s'",
 						SubParams.back()->ParamName.c_str(),
-						rawParamString.c_str());
+						maskPasswords(rawParamString).c_str());
 					return false;
 				}
 			}
 			else if (part[part.size()-1] == ')')
 			{
 				nlwarning("While parsing param string '%s', Invalid param value '%s' : missing openning '('",
-					rawParamString.c_str(),
-					part.c_str());
+					maskPasswords(rawParamString).c_str(),
+					maskPasswords(part).c_str());
 
 				return false;
 			}
@@ -152,10 +156,10 @@ namespace NLNET
 				// this is a quoted parameter value
 				if (SubParams.empty() || !SubParams.back()->ParamValue.empty())
 				{
-					nlwarning("While parsing param string '%s', param '%s' already have the value '%s'",
-						rawParamString.c_str(),
+					nlwarning("While parsing param string '%s', param '%s' already have a value (%s)",
+						maskPasswords(rawParamString).c_str(),
 						SubParams.back()->ParamName.c_str(),
-						SubParams.back()->ParamValue.c_str());
+						maskPasswords(SubParams.back()->ParamName + "=" + SubParams.back()->ParamValue).c_str());
 					return false;
 				}
 				SubParams.back()->ParamValue = part.unquote();
@@ -167,8 +171,8 @@ namespace NLNET
 				if (name.empty())
 				{
 					nlwarning("Can't find param name for value '%s' in the param string '%s'",
-						part.c_str(),
-						rawParamString.c_str());
+						maskPasswords(part).c_str(),
+						maskPasswords(rawParamString).c_str());
 					return false;
 				}
 				CSString value = part.strtok("=");

@@ -149,6 +149,103 @@ bool CWaterModel::isReflectionCapable() const
 }
 
 //=======================================================================
+bool CWaterModel::wantsReflection(bool perspective, float camZ) const
+{
+	// the simple water path ignores planar reflections
+	if (!perspective || forceWaterSimpleRender) return false;
+	return camZ > getWorldMatrix().getPos().z && isReflectionCapable();
+}
+
+//=======================================================================
+bool CWaterModel::drawsCalcReflectivity(bool above, bool planar) const
+{
+	// the render gives the water vertex buffer the per-vertex base channel
+	// whenever a surface in it wants it, on the water shader path
+	// (setupVertexBuffer)
+	return !planar && above && wantsCalcReflectivityUVs();
+}
+
+//=======================================================================
+bool CWaterModel::usesEnvMapFallback(bool above, bool calcReflectivity) const
+{
+	return (calcReflectivity || !above)
+		&& getOwnerScene()->getWaterReflectionManager().getEnvMapFallback() && isReflectionCapable();
+}
+
+//=======================================================================
+bool CWaterModel::usesShapeSceneEnvMap(bool above) const
+{
+	CWaterShape *shape = NLMISC::safe_cast<CWaterShape *>((IShape *) Shape);
+	// from below the envmap of the underwater side, when the shape has one
+	const uint side = (!above && shape->_EnvMap[1]) ? 1 : 0;
+	return shape->_UsesSceneWaterEnvMap[side] || getOwnerScene()->getForceWaterEnvMap();
+}
+
+//=======================================================================
+bool CWaterModel::wantsSceneWaterEnvMap(bool perspective, float camZ, bool hasPass, bool shaderPath) const
+{
+	// the simple uniform render draws no envmap
+	if (!perspective || forceWaterSimpleRender) return false;
+	const bool above = camZ > getWorldMatrix().getPos().z;
+	if (shaderPath)
+	{
+		// only a surface that takes its plane's pass draws it
+		const bool planar = hasPass && wantsReflection(perspective, camZ);
+		if (planar) return false;
+		if (usesEnvMapFallback(above, drawsCalcReflectivity(above, planar))) return true;
+	}
+	return usesShapeSceneEnvMap(above);
+}
+
+//=======================================================================
+bool CWaterModel::isInView(const std::vector<CPlane> &worldPyramid, NLMISC::CPolygon &clippedPoly) const
+{
+	if (!Shape || !isHrcVisible()) return false;
+	if (!(getOwnerScene()->getFilterRenderFlags() & _RenderFilterType)) return false;
+	// The world matrix comes from a hierarchy traversal, or stays as the last
+	// one computed for a model frozen out of the hierarchy (hrcUnlink); a new
+	// model linked to the root has none until its first traversal
+	if (_WorldDate < 0 && hrcGetParent()) return false;
+	// the box of the shape first: most water of the scene is out of view
+	if (!Shape->clip(worldPyramid, getWorldMatrix())) return false;
+	computeClippedPoly(worldPyramid, clippedPoly);
+	return !clippedPoly.Vertices.empty();
+}
+
+//=======================================================================
+void CWaterModel::computeScreenSurface(const NLMISC::CPolygon &clippedPoly, const NLMISC::CMatrix &viewMat, const CFrustum &frustum,
+	float &area, NLMISC::CVector2f &screenMin, NLMISC::CVector2f &screenMax) const
+{
+	// Vertices are frustum-clipped already, so no behind-camera guard needed.
+	const NLMISC::CMatrix &worldMat = getWorldMatrix();
+	const float ooW = 1.f / (frustum.Right - frustum.Left);
+	const float ooH = 1.f / (frustum.Top - frustum.Bottom);
+	const uint numVerts = (uint)clippedPoly.Vertices.size();
+	static std::vector<NLMISC::CVector2f> scr; // scratch, avoids per-frame alloc
+	scr.resize(numVerts);
+	screenMin.set(1.f, 1.f);
+	screenMax.set(0.f, 0.f);
+	for (uint k = 0; k < numVerts; ++k)
+	{
+		NLMISC::CVector p = viewMat * (worldMat * clippedPoly.Vertices[k]);
+		float invDepth = 1.f / std::max(p.y, frustum.Near);
+		scr[k].set(
+			(frustum.Near * p.x * invDepth - frustum.Left) * ooW,
+			(frustum.Near * p.z * invDepth - frustum.Bottom) * ooH);
+		screenMin.x = std::min(screenMin.x, scr[k].x); screenMin.y = std::min(screenMin.y, scr[k].y);
+		screenMax.x = std::max(screenMax.x, scr[k].x); screenMax.y = std::max(screenMax.y, scr[k].y);
+	}
+	float area2 = 0.f; // twice the polygon area (shoelace)
+	for (uint k = 0; k < numVerts; ++k)
+	{
+		const NLMISC::CVector2f &a = scr[k];
+		const NLMISC::CVector2f &b = scr[(k + 1) % numVerts];
+		area2 += a.x * b.y - b.x * a.y;
+	}
+	area = 0.5f * fabsf(area2);
+}
+
+//=======================================================================
 void CWaterModel::releasePlanarReflectionTexture()
 {
 	// stage 2 holds the reflection or the envmap of the last draw
@@ -184,6 +281,13 @@ CWaterModel::~CWaterModel()
 	}
 	// should be already unlinked, but security
 	unlink();
+}
+
+//=======================================================================
+void CWaterModel::initModel()
+{
+	CTransformShape::initModel();
+	getOwnerScene()->getWaterReflectionManager().addWaterModel(this, &_ReflectionNode);
 }
 
 //=======================================================================
@@ -1002,10 +1106,26 @@ void CWaterModel::setupMaterialNVertexShader(IDriver *drv, CWaterShape *shape, c
 	const bool planar = _PlanarReflection != nullptr && above;
 	// Calculated reflectivity over the artist envmap (fallback continuity /
 	// explicit shape option), when the per-vertex base channel is present
-	const bool envCalc = !planar && above
-		&& wantsCalcReflectivityUVs()
-		&& (scene->getWaterVB().getVertexFormat() & CVertexBuffer::TexCoord0Flag) != 0
-		&& scene->getWaterVB().getValueType(CVertexBuffer::TexCoord0) == CVertexBuffer::Float3;
+	const bool calcChannel = drawsCalcReflectivity(above, planar);
+	// A reflection-capable surface without its reflection pass may draw the
+	// scene water envmap, the sky the application renders, instead of its own
+	// envmap, where the reflection would draw: from above, with the calculated
+	// reflectivity. It is rendered only while water uses it.
+	const bool envMapFallback = usesEnvMapFallback(above, calcChannel);
+	const bool sceneEnvFallback = calcChannel && envMapFallback;
+	CWaterEnvMap *fallbackEnvMap = sceneEnvFallback ? scene->useWaterEnvMap() : nullptr;
+	// Until the scene water envmap is up to date (water the frame plan of the
+	// reflection manager did not see: a new surface at login or after a
+	// teleport, water in a cluster of its own), the legacy look: the envmap of
+	// the shape is authored for its texture alpha, the calculated reflectivity
+	// draws it nearly opaque. Water with no scene water envmap at all keeps
+	// the calculated reflectivity.
+	const bool envCalc = calcChannel
+		&& (!sceneEnvFallback || fallbackEnvMap || !scene->getWaterEnvMap() || shape->isEnvMapCalcReflectivityEnabled());
+	// Seen from below while in view, the surface keeps the scene water envmap
+	// rendered, so the sky is there in the frame the camera leaves the water
+	if (!above && envMapFallback)
+		scene->useWaterEnvMap();
 	CVertexProgramWaterVPNoWave *program = shape->_ColorMap
 		? (planar ? CWaterShape::_VertexProgramNoWavePlanarDiffuse
 			: (envCalc ? CWaterShape::_VertexProgramNoWaveEnvCalcDiffuse : CWaterShape::_VertexProgramNoWaveDiffuse))
@@ -1020,13 +1140,6 @@ void CWaterModel::setupMaterialNVertexShader(IDriver *drv, CWaterShape *shape, c
 	// select a water FP variant on this flag); legacy envmap draws keep the
 	// texture-alpha semantics
 	CWaterModel::_WaterMat.setWaterCalcReflectivity(planar || envCalc);
-	// A reflection-capable surface without its reflection pass may draw the
-	// scene water envmap, the sky the application renders, instead of its own
-	// envmap, where the reflection would draw: from above, with the calculated
-	// reflectivity. It is rendered only while water uses it.
-	const bool sceneEnvFallback = envCalc
-	    && scene->getWaterReflectionManager().getEnvMapFallback() && isReflectionCapable();
-	CWaterEnvMap *fallbackEnvMap = (!planar && sceneEnvFallback) ? scene->useWaterEnvMap() : nullptr;
 	if (planar)
 	{
 		CWaterModel::_WaterMat.setTexture(2, _PlanarReflection->Texture);
@@ -1037,7 +1150,7 @@ void CWaterModel::setupMaterialNVertexShader(IDriver *drv, CWaterShape *shape, c
 	}
 	else if (!above && shape->_EnvMap[1])
 	{
-		if (shape->_UsesSceneWaterEnvMap[1] || scene->getForceWaterEnvMap())
+		if (usesShapeSceneEnvMap(above))
 		{
 			CWaterEnvMap *envMap = scene->useWaterEnvMap();
 			if (envMap)
@@ -1056,7 +1169,7 @@ void CWaterModel::setupMaterialNVertexShader(IDriver *drv, CWaterShape *shape, c
 	}
 	else
 	{
-		if (shape->_UsesSceneWaterEnvMap[0] || scene->getForceWaterEnvMap())
+		if (usesShapeSceneEnvMap(above))
 		{
 			CWaterEnvMap *envMap = scene->useWaterEnvMap();
 			if (envMap)
@@ -1167,7 +1280,7 @@ void CWaterModel::setupSimpleRender(CWaterShape *shape, const NLMISC::CVector &o
 	CScene *scene = getOwnerScene();
 	if (!above && shape->_EnvMap[1])
 	{
-		if (shape->_UsesSceneWaterEnvMap[1] || scene->getForceWaterEnvMap())
+		if (usesShapeSceneEnvMap(above))
 		{
 			CWaterEnvMap *envMap = scene->useWaterEnvMap();
 			if (envMap)
@@ -1186,7 +1299,7 @@ void CWaterModel::setupSimpleRender(CWaterShape *shape, const NLMISC::CVector &o
 	}
 	else
 	{
-		if (shape->_UsesSceneWaterEnvMap[0] || scene->getForceWaterEnvMap())
+		if (usesShapeSceneEnvMap(above))
 		{
 			CWaterEnvMap *envMap = scene->useWaterEnvMap();
 			if (envMap)
@@ -1265,15 +1378,14 @@ void CWaterModel::setupSimpleRender(CWaterShape *shape, const NLMISC::CVector &o
 
 
 //================================================
-void CWaterModel::computeClippedPoly()
+void CWaterModel::computeClippedPoly(const std::vector<CPlane> &worldPyramid, NLMISC::CPolygon &clippedPoly) const
 {
 	CWaterShape	*shape = NLMISC::safe_cast<CWaterShape *>((IShape *) Shape);
-	const std::vector<CPlane>	&worldPyramid   = getOwnerScene()->getClipTrav().WorldFrustumPyramid;
-	_ClippedPoly.Vertices.resize(shape->_Poly.Vertices.size());
+	clippedPoly.Vertices.resize(shape->_Poly.Vertices.size());
 	uint k;
 	for (k = 0; k < shape->_Poly.Vertices.size(); ++k)
 	{
-		_ClippedPoly.Vertices[k].set(shape->_Poly.Vertices[k].x,
+		clippedPoly.Vertices[k].set(shape->_Poly.Vertices[k].x,
 									 shape->_Poly.Vertices[k].y,
 									 0.f
 								    );
@@ -1323,7 +1435,7 @@ void CWaterModel::computeClippedPoly()
 	{
 		tp[k] = worldPyramid[k] * getWorldMatrix();
 	}
-	_ClippedPoly.clip(tp);
+	clippedPoly.clip(tp);
 }
 
 // ***********************************************************************************************************
@@ -1387,39 +1499,17 @@ uint CWaterModel::getNumWantedVertices()
 		// Surfaces that can never use the reflection do not report:
 		// their stats would rank the plane and inflate the shared render
 		// target sub-region for pixels that never sample it
-		const bool mayReflect = isReflectionCapable();
-		const float planeZ = getWorldMatrix().getPos().z;
-		if (mayReflect && renderTrav.CamPos.z > planeZ)
+		if (wantsReflection(renderTrav.Perspective, renderTrav.CamPos.z))
 		{
-			// Project the frustum-clipped poly to screen space [0,1]:
-			// compute the on-screen AABB and area for plane prioritization.
-			// Vertices are frustum-clipped already, so no behind-camera guard needed.
-			const NLMISC::CMatrix &worldMat = getWorldMatrix();
-			const NLMISC::CMatrix &projViewMat = renderTrav.ViewMatrix;
-			const float ooW = 1.f / (renderTrav.Right - renderTrav.Left);
-			const float ooH = 1.f / (renderTrav.Top - renderTrav.Bottom);
-			const uint numVerts = (uint)_ClippedPoly.Vertices.size();
-			static std::vector<NLMISC::CVector2f> scr; // scratch, avoids per-frame alloc
-			scr.resize(numVerts);
-			NLMISC::CVector2f scrMin(1.f, 1.f), scrMax(0.f, 0.f);
-			for (uint k = 0; k < numVerts; ++k)
-			{
-				NLMISC::CVector p = projViewMat * (worldMat * _ClippedPoly.Vertices[k]);
-				float invDepth = 1.f / std::max(p.y, renderTrav.Near);
-				scr[k].set(
-					(renderTrav.Near * p.x * invDepth - renderTrav.Left) * ooW,
-					(renderTrav.Near * p.z * invDepth - renderTrav.Bottom) * ooH);
-				scrMin.x = std::min(scrMin.x, scr[k].x); scrMin.y = std::min(scrMin.y, scr[k].y);
-				scrMax.x = std::max(scrMax.x, scr[k].x); scrMax.y = std::max(scrMax.y, scr[k].y);
-			}
-			float area2 = 0.f; // twice the polygon area (shoelace)
-			for (uint k = 0; k < numVerts; ++k)
-			{
-				const NLMISC::CVector2f &a = scr[k];
-				const NLMISC::CVector2f &b = scr[(k + 1) % numVerts];
-				area2 += a.x * b.y - b.x * a.y;
-			}
-			reflMgr.reportVisibleSurface(planeZ, 0.5f * fabsf(area2), scrMin, scrMax, mayReflect);
+			// The on-screen AABB and area of the frustum-clipped poly, for
+			// plane prioritization
+			const float planeZ = getWorldMatrix().getPos().z;
+			const CFrustum frustum(renderTrav.Left, renderTrav.Right, renderTrav.Bottom, renderTrav.Top,
+				renderTrav.Near, renderTrav.Far, renderTrav.Perspective);
+			float area;
+			NLMISC::CVector2f scrMin, scrMax;
+			computeScreenSurface(_ClippedPoly, renderTrav.ViewMatrix, frustum, area, scrMin, scrMax);
+			reflMgr.reportVisibleSurface(planeZ, area, scrMin, scrMax, true);
 
 			// Use this frame's reflection if our plane got one
 			_PlanarReflection = reflMgr.getActiveReflection(planeZ);
@@ -2000,11 +2090,12 @@ bool CWaterModel::clip()
 	// scene filter configuration inside the reflection pass, so the
 	// UScene::FilterWater flag cannot carry this invariant.
 	if (getOwnerScene()->getWaterReflectionManager().isRenderingReflection()) return false;
-	CRenderTrav			&renderTrav= getOwnerScene()->getRenderTrav();
-	if (renderTrav.CamPos.z == getWorldMatrix().getPos().z) return false;
+	CClipTrav			&clipTrav= getOwnerScene()->getClipTrav();
+	// the camera of this clip: the render traversal still has the one of the previous render
+	if (clipTrav.CamPos.z == getWorldMatrix().getPos().z) return false;
 	if(Shape)
 	{
-		computeClippedPoly();
+		computeClippedPoly(clipTrav.WorldFrustumPyramid, _ClippedPoly);
 		if (_ClippedPoly.Vertices.empty()) return false;
 		// unlink from water model list
 		unlink();

@@ -27,14 +27,18 @@
 
 #include <nel/misc/types_nl.h>
 #include <nel/misc/matrix.h>
+#include <nel/misc/plane.h>
+#include <nel/misc/polygon.h>
 #include <nel/misc/smart_ptr.h>
 #include <nel/misc/uv.h>
 #include <nel/misc/vector_2f.h>
 
+#include <nel/3d/fast_ptr_list.h>
 #include <nel/3d/frustum.h>
 #include <nel/3d/skyline_packer.h>
 #include <nel/3d/viewport.h>
 
+#include <algorithm>
 #include <map>
 #include <string>
 #include <utility>
@@ -46,6 +50,8 @@ class CScene;
 class CCamera;
 class ITexture;
 class IDriver;
+class CWaterModel;
+class CCluster;
 
 /**
  * Realtime planar reflections for water surfaces (HL2-era).
@@ -55,9 +61,15 @@ class IDriver;
  *   reflection plane (world z), projected screen area, and screen-space
  *   AABB via reportVisibleSurface().
  * - Before the next main render (the render loop's scene reflections
- *   pass), beginPasses() ranks the reported planes by screen area (with
- *   hysteresis in favor of already-active planes) and admits up to the
- *   configured budget, returning the number of reflection passes. The
+ *   pass), beginPasses() plans the frame: the water models of the scene
+ *   are tested against the scene camera as it is set up for the frame, so
+ *   that water coming into view gets its pass in its first frame. The
+ *   planes the camera sees rank first by their screen area now, the
+ *   planes only the last main render reported (water only one eye of a
+ *   stereo view sees, surfaces reported by the application) after them,
+ *   by the area reported (both with hysteresis in favor of
+ *   already-active planes); up to the configured budget are admitted,
+ *   and the number of reflection passes is returned. The
  *   caller renders each pass through its own render logic — the render
  *   loop replays its scene rendering with the reflected camera the way
  *   the stereo pass system replicates passes — between beginPass() and
@@ -103,10 +115,10 @@ public:
 	// @{
 	// clang-format off
 	/// Maximum number of water planes with realtime reflection per frame. -1 = unlimited, 0 = disabled.
-	void			setMaxReflections(sint maxReflections) { _MaxReflections = maxReflections; if (maxReflections == 0) _HadReflections = false; }
+	void			setMaxReflections(sint maxReflections) { m_PlanStale = m_PlanStale || _MaxReflections != maxReflections; _MaxReflections = maxReflections; if (maxReflections == 0) _HadReflections = false; }
 	sint			getMaxReflections() const { return _MaxReflections; }
 	/// Enable realtime reflection on all water surfaces regardless of the per-shape artist flag.
-	void			setForceReflections(bool force) { _ForceReflections = force; }
+	void			setForceReflections(bool force) { m_PlanStale = m_PlanStale || _ForceReflections != force; _ForceReflections = force; }
 	bool			getForceReflections() const { return _ForceReflections; }
 	/** Realtime reflection as a whole (default true). When false, no surface
 	  * is reflection-capable: the shape flags, the reflection shape list and
@@ -131,18 +143,18 @@ public:
 	  * own envmap (default false): the envmap the application renders the
 	  * sky into (CScene::setWaterEnvMap), when the scene has one. Only with
 	  * the calculated reflectivity of the water shader, seen from above. */
-	void			setEnvMapFallback(bool envMapFallback) { m_EnvMapFallback = envMapFallback; }
+	void			setEnvMapFallback(bool envMapFallback) { m_PlanStale = m_PlanStale || m_EnvMapFallback != envMapFallback; m_EnvMapFallback = envMapFallback; }
 	bool			getEnvMapFallback() const { return m_EnvMapFallback; }
 	/// Render reflections at half resolution (default true)
-	void			setHalfRes(bool halfRes) { _HalfRes = halfRes; }
+	void			setHalfRes(bool halfRes) { m_PlanStale = m_PlanStale || _HalfRes != halfRes; _HalfRes = halfRes; }
 	bool			getHalfRes() const { return _HalfRes; }
 	/// Round render target sizes down to powers of two, bounds memory (default true)
-	void			setPow2(bool pow2) { _Pow2 = pow2; }
+	void			setPow2(bool pow2) { m_PlanStale = m_PlanStale || _Pow2 != pow2; _Pow2 = pow2; }
 	bool			getPow2() const { return _Pow2; }
 	/** Fixed render target allocation from the window size with an active
 	  * sub-region (default true, avoids per-frame reallocation stutter).
 	  * When false, targets are allocated at the active size (dynamic mode). */
-	void			setFixedSize(bool fixedSize) { _FixedSize = fixedSize; }
+	void			setFixedSize(bool fixedSize) { m_PlanStale = m_PlanStale || _FixedSize != fixedSize; _FixedSize = fixedSize; }
 	bool			getFixedSize() const { return _FixedSize; }
 	/** Maximum number of reflection render target textures per view (eye).
 	  * In fixed-size mode the passes' active sub-regions are packed as tiles
@@ -154,7 +166,7 @@ public:
 	  * draw as reflection-capable surfaces without a pass do).
 	  * -1 = as many textures as needed (default). Ignored in dynamic mode
 	  * (one texture per pass). */
-	void			setMaxTextures(sint maxTextures) { _MaxTextures = maxTextures; }
+	void			setMaxTextures(sint maxTextures) { m_PlanStale = m_PlanStale || _MaxTextures != maxTextures; _MaxTextures = maxTextures; }
 	sint			getMaxTextures() const { return _MaxTextures; }
 	/** Select the current view (eye), default 0. Reflections are rendered
 	  * and published per view: stereo render loops set the view before each
@@ -163,7 +175,7 @@ public:
 	  * target sub-region sizing are shared across views (stats are merged
 	  * from all views' scene renders); only the mirrored camera and the
 	  * render target contents are per-view. */
-	void			setCurrentView(uint view) { _CurrentView = view; }
+	void			setCurrentView(uint view) { _CurrentView = view; m_FrameViews = std::max(m_FrameViews, view + 1); }
 	uint			getCurrentView() const { return _CurrentView; }
 	// clang-format on
 	// @}
@@ -178,14 +190,17 @@ public:
 	/// \name Reflection render passes
 	// @{
 	/** Select the water planes to reflect this frame (consumes the merged
-	 * stats from the last main render). Returns the number of reflection
-	 * passes to render. Selection takes the height of the scene camera
-	 * and nothing else of it, so this may be called before the render
-	 * loop sets up the camera of a view and the count handed to the loop
-	 * driver (IStereoDisplay::setSceneReflectionPasses); each pass may
+	 * stats from the last main render, see planFrame()). Returns the number
+	 * of reflection passes to render. Call it, and CScene::updateWaterEnvMaps()
+	 * when it comes first, with the scene camera (local matrix and frustum,
+	 * cluster system) set up for the frame: in a stereo
+	 * render loop the camera with the clipping frustum of all its views,
+	 * before the camera of a view is set up and the count handed to the
+	 * loop driver (IStereoDisplay::setSceneReflectionPasses); each pass may
 	 * then be rendered once per view. In fixed-size mode the passes get
 	 * their tiles here, the same in every view, sized for the scene
-	 * viewport as it is at the call (where that is the last frame's, the
+	 * viewport as it is at the call that plans the frame (this one, or
+	 * CScene::updateWaterEnvMaps() before it; where that is the last frame's, the
 	 * tiles have the resolution that fitted the last frame); a plane
 	 * whose tile finds no room is not among the passes. For each pass,
 	 * set the current
@@ -193,6 +208,19 @@ public:
 	 * caller's own render logic, then endPass(); finish the frame with
 	 * endPasses() (safe to call when zero passes were returned). */
 	uint			beginPasses();
+	/** Plan the frame, once per frame of the scene (again after a setter of
+	  * the plan): the water models the scene camera sees, the passes, and
+	  * whether water in view draws the scene water envmap. Called by
+	  * beginPasses() and by CScene::updateWaterEnvMaps(), whichever comes
+	  * first; endPasses() lets the next beginPasses() plan anew. */
+	void			planFrame();
+	/** True when water the scene camera sees in this frame draws the scene
+	  * water envmap (a reflection-capable surface without its pass with the
+	  * envmap fallback, or a shape that draws it), as planFrame() found. */
+	bool			needsSceneWaterEnvMap() const { return m_NeedsSceneWaterEnvMap; }
+	/** Plan the frame again at the next call, with the same stats of the
+	  * last main render (a setting the plan depends on changed). */
+	void			invalidatePlan() { m_PlanStale = true; }
 	/** Set up reflection pass 'pass' for the current view: saves the scene
 	  * camera and driver state, binds the render target (cleared on its
 	  * first pass of the frame), restricts rendering to the pass's tile,
@@ -262,6 +290,9 @@ public:
 
 	/// Release render targets and the internal camera (driver reset / scene teardown).
 	void			release();
+
+	/// Called by CWaterModel::initModel(): the water models the frame plan tests against the scene camera.
+	void			addWaterModel(CWaterModel *model, CFastPtrListNode *node) { m_WaterModels.insert(model, node); }
 
 private:
 	// Quantize a plane height to a bucket key (1/16 m resolution)
@@ -345,6 +376,20 @@ private:
 	// lists that keep their memory from frame to frame: a frame has a handful
 	// of planes.
 	static CPlaneStats *findPlane(std::vector<CPlaneStats> &planes, sint32 key);
+	// Add a surface to the stats of its plane in a list: areas are summed,
+	// boxes united
+	static void mergeSurface(std::vector<CPlaneStats> &planes, float planeZ, float screenArea,
+	    const NLMISC::CVector2f &screenMin, const NLMISC::CVector2f &screenMax, bool shapeAllows);
+
+	// The water models the scene camera sees now: their planes into
+	// m_PlanStats, the models into m_SeenWater
+	void testCameraView();
+	// From the clusters of m_CameraClusters, the views through the portals
+	// into the RootCluster, into m_RootPyramids
+	void walkCameraClusters(NLMISC::CVector &camPos);
+	// The passes of the frame (fixed mode: with their tiles), from the planes
+	// the camera sees and the planes of the last main render
+	void selectPasses();
 
 	CCamera			*getReflCamera();
 	const CView		*currentView() const { return _CurrentView < _Views.size() ? &_Views[_CurrentView] : nullptr; }
@@ -382,7 +427,22 @@ private:
 	uint								_CurrentView;
 
 	std::vector<CPlaneStats>			_Collected;	// stats from the current main render, merged across views
-	std::vector<CPlaneStats>			m_FrameStats;	// the stats that beginPasses took from _Collected
+	std::vector<CPlaneStats>			m_FrameStats;	// the stats that planFrame took from _Collected
+	CFastPtrList<CWaterModel>			m_WaterModels;	// the water models of the scene
+	uint64								m_PlanFrameId;	// the frame of the plan in _Passes, or none (see planFrame)
+	bool								m_PlanStale;	// a setting of the plan changed: plan again, with the same stats
+	bool								m_NeedsSceneWaterEnvMap;
+	uint								m_FrameViews;	// the views set during the frame (setCurrentView)
+	uint								m_LastFrameViews;	// the views of the main render the stats come from
+	std::vector<CPlaneStats>			m_PlanStats;	// the camera's planes, then the planes only the main render reported
+	std::vector<CWaterModel *>			m_SeenWater;	// the water models the camera sees, valid during planFrame
+	std::vector<NLMISC::CPlane>			m_CameraPyramid;	// working memory of testCameraView
+	NLMISC::CPolygon					m_CameraPoly;	// idem
+	NLMISC::CPolygon					m_OpeningPoly;	// idem
+	std::vector<CCluster *>				m_CameraClusters;	// idem
+	std::vector<NLMISC::CPlane>			m_WalkPyramid;	// idem
+	std::vector<std::vector<NLMISC::CPlane> >	m_RootPyramids;	// the views into the RootCluster of a camera in a cluster, slots keep their memory
+	uint								m_NumRootPyramids;
 	std::vector<std::pair<float, sint32> >	m_Candidates;	// working list of beginPasses, kept for its memory
 	std::vector<CView>					_Views;		// per-view published reflections and render targets
 	std::vector<sint32>					_PrevAdmitted; // hysteresis: planes admitted last frame

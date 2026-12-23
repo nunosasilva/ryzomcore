@@ -32,6 +32,7 @@
 // STL includes
 
 // NeL includes
+#include <nel/misc/debug.h>
 
 // Project includes
 
@@ -72,9 +73,6 @@ public:
 	/// Get audio/container extensions that are currently supported by the nel sound library.
 	static void getMusicExtensions(std::vector<std::string> &extensions);
 
-	/// Return if a music extension is supported by the nel sound library.
-	static bool isMusicExtensionSupported(const std::string &extension);
-
 	/// Get how many bytes the music buffer requires for output minimum.
 	virtual uint32 getRequiredBytes() = 0;
 
@@ -98,6 +96,9 @@ public:
 
 	/// Set looping
 	virtual void setLooping(bool loop) = 0;
+
+	/// Continue decoding at this sample frame of the output. Return false when the format cannot seek.
+	virtual bool setPosition(uint64 frame) { nlunreferenced(frame); return false; }
 }; /* class IAudioDecoder */
 
 } /* namespace NLSOUND */

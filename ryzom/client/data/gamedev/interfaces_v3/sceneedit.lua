@@ -500,6 +500,9 @@ end
 function SceneEditor:doSpawnShape(shape, setup, x, y, z, rotx, roty, rotz, angle, scale, collisions, action, url, highlight, transparency, textures, skeleton, igzone)
 
 	local id = addShape(shape, x, y, z, angle, scale, collisions, misc:nilToEmpty(action), misc:nilToEmpty(url), highlight, transparency, misc:nilToEmpty(textures), misc:nilToEmpty(skeleton), igzone)
+	if id == nil then
+		return nil
+	end
 	rotateShape(id, tostring(rotx), tostring(roty), tostring(rotz))
 	setupShape(id, setup)
 	return id

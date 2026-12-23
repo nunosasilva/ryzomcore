@@ -39,7 +39,7 @@ using namespace std;
 namespace NLSOUND {
 
 CSourceMusicChannel::CSourceMusicChannel() : m_Source(nullptr)
-    , m_Gain(1.0f)
+    , m_Gain(1.0f), m_StartPosition(0), m_Played(false)
 {
 	
 }
@@ -53,17 +53,20 @@ CSourceMusicChannel::~CSourceMusicChannel()
 
 bool CSourceMusicChannel::play(const std::string &filepath, bool async, bool loop)
 {
-	// delete previous source if any
-	// note that this waits for the source's thread to finish if the source was still playing
-	if (m_Source)
-		delete m_Source;
+	// delete previous source if any, its decoder thread ends on its own
+	// cleared before the new one, whose buffers can throw
+	delete m_Source;
+	m_Source = nullptr;
 
 	m_Sound.setMusicFilePath(filepath, async, loop);
 
 	m_Source = new CStreamFileSource(&m_Sound, false, nullptr, nullptr, nullptr, nullptr);
+	m_Source->setMusic(true);
 	m_Source->setSourceRelativeMode(true);
 	m_Source->setPos(NLMISC::CVector::Null);
 	m_Source->setRelativeGain(m_Gain);
+	m_Source->setStartPosition(m_StartPosition);
+	m_StartPosition = 0;
 
 	m_Source->play();
 
@@ -72,9 +75,13 @@ bool CSourceMusicChannel::play(const std::string &filepath, bool async, bool loo
 
 void CSourceMusicChannel::stop()
 {
-	// stop but don't delete the source, deleting source may cause waiting for thread
+	// the decoder and its track buffers are freed now, not at the next song: a fader polls no stopped channel
 	if (m_Source)
-		m_Source->stop();
+	{
+		m_Played = m_Source->hasPlayed();
+		delete m_Source;
+		m_Source = nullptr;
+	}
 }
 
 void CSourceMusicChannel::reset()
@@ -102,7 +109,7 @@ bool CSourceMusicChannel::isEnded()
 	{
 		if (m_Source->isEnded())
 		{
-			// we can delete the source now without worrying about thread wait
+			m_Played = m_Source->hasPlayed();
 			delete m_Source;
 			m_Source = nullptr;
 			return true;
@@ -119,11 +126,23 @@ bool CSourceMusicChannel::isLoadingAsync()
 	return false;
 }
 
-float CSourceMusicChannel::getLength()
+void CSourceMusicChannel::setStartPosition(uint32 position)
+{
+	m_StartPosition = position;
+}
+
+bool CSourceMusicChannel::hasPlayed()
 {
 	if (m_Source)
-		return m_Source->getLength();
-	return 0.0f;
+		return m_Source->hasPlayed();
+	return m_Played;
+}
+
+uint32 CSourceMusicChannel::getPosition()
+{
+	if (m_Source)
+		return m_Source->getPosition();
+	return 0;
 }
 
 void CSourceMusicChannel::setVolume(float gain)

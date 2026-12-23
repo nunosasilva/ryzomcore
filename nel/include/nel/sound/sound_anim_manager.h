@@ -75,6 +75,11 @@ public:
 	CSoundAnimManager(UAudioMixer* mixer);
 	virtual ~CSoundAnimManager();
 
+	/** Play the animations with another mixer, or with none when nullptr. The animations hold only times and sound
+	 *  names, so they stay loaded and keep their ids.
+	 */
+	void							setMixer(UAudioMixer *mixer) { _Mixer = mixer; }
+
 	/** Load the sound animation with the specified name.
 	 *  Returns the id of the new animation, or CSoundAnimationNoId if the
 	 *  file could not be found.
