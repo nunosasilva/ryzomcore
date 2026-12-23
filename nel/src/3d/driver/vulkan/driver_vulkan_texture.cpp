@@ -438,7 +438,10 @@ bool CDriverVulkan::createTextureImage(uint32 width, uint32 height, uint mipCoun
 		stepStart = n;
 	}
 	if (vkAllocateMemory(_Device, &mai, NULL, &out.Memory) != VK_SUCCESS)
+	{
+		freeTextureObjects(out);
 		return false;
+	}
 	if (_StatsEnabled)
 	{
 		const uint64 n = uploadNowNs();
@@ -446,7 +449,10 @@ bool CDriverVulkan::createTextureImage(uint32 width, uint32 height, uint mipCoun
 		stepStart = n;
 	}
 	if (vkBindImageMemory(_Device, out.Image, out.Memory, 0) != VK_SUCCESS)
+	{
+		freeTextureObjects(out);
 		return false;
+	}
 
 	VkImageViewCreateInfo vci;
 	memset(&vci, 0, sizeof(vci));
@@ -458,7 +464,10 @@ bool CDriverVulkan::createTextureImage(uint32 width, uint32 height, uint mipCoun
 	vci.subresourceRange.levelCount = mipCount;
 	vci.subresourceRange.layerCount = layers;
 	if (vkCreateImageView(_Device, &vci, NULL, &out.View) != VK_SUCCESS)
+	{
+		freeTextureObjects(out);
 		return false;
+	}
 	if (_StatsEnabled)
 		_StatsTexImageViewNs += uploadNowNs() - stepStart;
 
@@ -594,132 +603,87 @@ VkImageView CDriverVulkan::getBlackTexture()
 /// from an incomplete texture (opaque black for a missing file).
 VkImageView CDriverVulkan::getSolidTexture(CTextureVulkan &target, uint8 r, uint8 g, uint8 b, uint8 a)
 {
-	if (target.Image == VK_NULL_HANDLE)
+	if (target.View != VK_NULL_HANDLE)
+		return target.View;
+	// A failed earlier attempt cleans up after itself; be defensive about any
+	// partial handles that may still be present before retrying.
+	if (target.Image != VK_NULL_HANDLE || target.Memory != VK_NULL_HANDLE)
+		freeTextureObjects(target);
+
+	const VkImageUsageFlags usage = VK_IMAGE_USAGE_SAMPLED_BIT | VK_IMAGE_USAGE_TRANSFER_DST_BIT;
+	if (!createTextureImage(1, 1, 1, usage, NL_VK_TEXTURE_FORMAT, target, 1, false))
+		return VK_NULL_HANDLE;
+
+	STextureStaging staging;
+	if (!allocTextureStaging(4, staging))
 	{
-		uint8 pixel[4] = { r, g, b, a };
-		VkBuffer staging = VK_NULL_HANDLE;
-		VkDeviceMemory stagingMemory = VK_NULL_HANDLE;
-		void *mapped = NULL;
-		staging = createStagingBuffer(4, &stagingMemory, &mapped);
-		if (staging == VK_NULL_HANDLE)
-			return VK_NULL_HANDLE;
-		memcpy(mapped, pixel, 4);
-
-		VkImageCreateInfo ici;
-		memset(&ici, 0, sizeof(ici));
-		ici.sType = VK_STRUCTURE_TYPE_IMAGE_CREATE_INFO;
-		ici.imageType = VK_IMAGE_TYPE_2D;
-		ici.extent.width = 1;
-		ici.extent.height = 1;
-		ici.extent.depth = 1;
-		ici.mipLevels = 1;
-		ici.arrayLayers = 1;
-		ici.format = NL_VK_TEXTURE_FORMAT;
-		ici.tiling = VK_IMAGE_TILING_OPTIMAL;
-		ici.initialLayout = VK_IMAGE_LAYOUT_UNDEFINED;
-		ici.usage = VK_IMAGE_USAGE_SAMPLED_BIT | VK_IMAGE_USAGE_TRANSFER_DST_BIT;
-		ici.samples = VK_SAMPLE_COUNT_1_BIT;
-		ici.sharingMode = VK_SHARING_MODE_EXCLUSIVE;
-		if (vkCreateImage(_Device, &ici, NULL, &target.Image) != VK_SUCCESS)
-			return VK_NULL_HANDLE;
-
-		VkMemoryRequirements req;
-		vkGetImageMemoryRequirements(_Device, target.Image, &req);
-		VkMemoryAllocateInfo mai;
-		memset(&mai, 0, sizeof(mai));
-		mai.sType = VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO;
-		mai.allocationSize = req.size;
-		mai.memoryTypeIndex = findMemoryType(req.memoryTypeBits, VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT);
-		vkAllocateMemory(_Device, &mai, NULL, &target.Memory);
-		vkBindImageMemory(_Device, target.Image, target.Memory, 0);
-
-		VkImageViewCreateInfo vci;
-		memset(&vci, 0, sizeof(vci));
-		vci.sType = VK_STRUCTURE_TYPE_IMAGE_VIEW_CREATE_INFO;
-		vci.image = target.Image;
-		vci.viewType = VK_IMAGE_VIEW_TYPE_2D;
-		vci.format = NL_VK_TEXTURE_FORMAT;
-		vci.subresourceRange.aspectMask = VK_IMAGE_ASPECT_COLOR_BIT;
-		vci.subresourceRange.levelCount = 1;
-		vci.subresourceRange.layerCount = 1;
-		vkCreateImageView(_Device, &vci, NULL, &target.View);
-
-		// Every texel of a 1x1 fallback is the same colour, so the sampler
-		// does not matter; use the shared default one.
-		target.SamplerState = defaultSamplerState(false);
-		target.Sampler = getSampler(target.SamplerState);
-
-		// Upload + transition in one submit.
-		vkDeviceWaitIdle(_Device);
-		VkCommandBuffer cmd = VK_NULL_HANDLE;
-		VkCommandBufferAllocateInfo cbi;
-		memset(&cbi, 0, sizeof(cbi));
-		cbi.sType = VK_STRUCTURE_TYPE_COMMAND_BUFFER_ALLOCATE_INFO;
-		cbi.commandPool = _CommandPool;
-		cbi.level = VK_COMMAND_BUFFER_LEVEL_PRIMARY;
-		cbi.commandBufferCount = 1;
-		vkAllocateCommandBuffers(_Device, &cbi, &cmd);
-		VkCommandBufferBeginInfo bi;
-		memset(&bi, 0, sizeof(bi));
-		bi.sType = VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO;
-		bi.flags = VK_COMMAND_BUFFER_USAGE_ONE_TIME_SUBMIT_BIT;
-		vkBeginCommandBuffer(cmd, &bi);
-		VkImageMemoryBarrier barrier;
-		memset(&barrier, 0, sizeof(barrier));
-		barrier.sType = VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER;
-		barrier.oldLayout = VK_IMAGE_LAYOUT_UNDEFINED;
-		barrier.newLayout = VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL;
-		barrier.srcQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
-		barrier.dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
-		barrier.image = target.Image;
-		barrier.subresourceRange.aspectMask = VK_IMAGE_ASPECT_COLOR_BIT;
-		barrier.subresourceRange.levelCount = 1;
-		barrier.subresourceRange.layerCount = 1;
-		barrier.dstAccessMask = VK_ACCESS_TRANSFER_WRITE_BIT;
-		vkCmdPipelineBarrier(cmd, VK_PIPELINE_STAGE_TOP_OF_PIPE_BIT, VK_PIPELINE_STAGE_TRANSFER_BIT, 0, 0, NULL, 0, NULL, 1, &barrier);
-		VkBufferImageCopy region;
-		memset(&region, 0, sizeof(region));
-		region.imageSubresource.aspectMask = VK_IMAGE_ASPECT_COLOR_BIT;
-		region.imageSubresource.layerCount = 1;
-		region.imageExtent.width = 1;
-		region.imageExtent.height = 1;
-		region.imageExtent.depth = 1;
-		vkCmdCopyBufferToImage(cmd, staging, target.Image, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, 1, &region);
-		barrier.oldLayout = VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL;
-		barrier.newLayout = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
-		barrier.srcAccessMask = VK_ACCESS_TRANSFER_WRITE_BIT;
-		barrier.dstAccessMask = VK_ACCESS_SHADER_READ_BIT;
-		vkCmdPipelineBarrier(cmd, VK_PIPELINE_STAGE_TRANSFER_BIT, VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT, 0, 0, NULL, 0, NULL, 1, &barrier);
-		vkEndCommandBuffer(cmd);
-		VkSubmitInfo si;
-		memset(&si, 0, sizeof(si));
-		si.sType = VK_STRUCTURE_TYPE_SUBMIT_INFO;
-		si.commandBufferCount = 1;
-		si.pCommandBuffers = &cmd;
-		vkQueueSubmit(_GraphicsQueue, 1, &si, VK_NULL_HANDLE);
-		vkQueueWaitIdle(_GraphicsQueue);
-		vkFreeCommandBuffers(_Device, _CommandPool, 1, &cmd);
-		vkDestroyBuffer(_Device, staging, NULL);
-		vkFreeMemory(_Device, stagingMemory, NULL);
+		freeTextureObjects(target);
+		return VK_NULL_HANDLE;
 	}
+	uint8 *pixel = (uint8 *)staging.Mapped;
+	pixel[0] = r;
+	pixel[1] = g;
+	pixel[2] = b;
+	pixel[3] = a;
+
+	STextureCopy copy;
+	memset(&copy, 0, sizeof(copy));
+	copy.Image = target.Image;
+	copy.OldLayout = target.Layout;
+	copy.BaseLevel = 0;
+	copy.LevelCount = 1;
+	copy.BaseLayer = 0;
+	copy.LayerCount = 1;
+	copy.Staging = staging.Buffer;
+	copy.StagingBytes = 4;
+	VkBufferImageCopy &region = copy.Regions[0];
+	memset(&region, 0, sizeof(region));
+	region.bufferOffset = staging.Offset;
+	region.imageSubresource.aspectMask = VK_IMAGE_ASPECT_COLOR_BIT;
+	region.imageSubresource.mipLevel = 0;
+	region.imageSubresource.layerCount = 1;
+	region.imageExtent.width = 1;
+	region.imageExtent.height = 1;
+	region.imageExtent.depth = 1;
+	copy.RegionCount = 1;
+	const bool recorded = recordTextureCopy(copy);
+	if (staging.Dedicated != VK_NULL_HANDLE)
+		deferDestroyBuffer(staging.Buffer, staging.Dedicated);
+	if (!recorded)
+	{
+		freeTextureObjects(target);
+		return VK_NULL_HANDLE;
+	}
+	// Every texel of a 1x1 fallback is the same colour, so the sampler does
+	// not matter; use the shared default one.
+	target.SamplerState = defaultSamplerState(false);
+	target.Sampler = getSampler(target.SamplerState);
+	target.Layout = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
+	target.Uploaded = true;
 	return target.View;
 }
 
 VkImageView CDriverVulkan::getWhiteCubeTexture()
 {
-	if (_WhiteCubeTexture.Image != VK_NULL_HANDLE)
+	if (_WhiteCubeTexture.View != VK_NULL_HANDLE)
 		return _WhiteCubeTexture.View;
+	if (_WhiteCubeTexture.Image != VK_NULL_HANDLE || _WhiteCubeTexture.Memory != VK_NULL_HANDLE)
+		freeTextureObjects(_WhiteCubeTexture);
 	const VkImageUsageFlags usage = VK_IMAGE_USAGE_SAMPLED_BIT | VK_IMAGE_USAGE_TRANSFER_DST_BIT;
 	if (!createTextureImage(1, 1, 1, usage, NL_VK_TEXTURE_FORMAT, _WhiteCubeTexture, 6, true))
 		return VK_NULL_HANDLE;
 
 	STextureStaging staging;
 	if (!allocTextureStaging(6 * 4, staging))
+	{
+		freeTextureObjects(_WhiteCubeTexture);
 		return VK_NULL_HANDLE;
+	}
 	for (uint i = 0; i < 6; ++i)
 		memset((uint8 *)staging.Mapped + i * 4, 255, 4);
 
 	STextureCopy copy;
+	memset(&copy, 0, sizeof(copy));
 	copy.Image = _WhiteCubeTexture.Image;
 	copy.OldLayout = _WhiteCubeTexture.Layout;
 	copy.BaseLevel = 0;
@@ -741,8 +705,14 @@ VkImageView CDriverVulkan::getWhiteCubeTexture()
 		region.imageExtent.depth = 1;
 		++copy.RegionCount;
 	}
-	if (!recordTextureCopy(copy))
+	const bool recorded = recordTextureCopy(copy);
+	if (staging.Dedicated != VK_NULL_HANDLE)
+		deferDestroyBuffer(staging.Buffer, staging.Dedicated);
+	if (!recorded)
+	{
+		freeTextureObjects(_WhiteCubeTexture);
 		return VK_NULL_HANDLE;
+	}
 	_WhiteCubeTexture.Layout = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
 	_WhiteCubeTexture.Uploaded = true;
 	return _WhiteCubeTexture.View;
@@ -1569,6 +1539,7 @@ bool CDriverVulkan::allocTextureStaging(VkDeviceSize size, STextureStaging &out)
 		}
 		if (fence != VK_SUCCESS)
 		{
+			noteDeviceLost(fence);
 			nlwarning("Vulkan: staging upload fence wait failed (%d)", (int)fence);
 			return false;
 		}
@@ -2790,7 +2761,7 @@ bool CDriverVulkan::setupTexture(ITexture &tex)
 
 bool CDriverVulkan::flushTextureUploads()
 {
-	if (!_Device || _ShuttingDown)
+	if (!_Device || _ShuttingDown || _Lost)
 		return false;
 
 	// Bring every touched texture to the GPU, the way a bind would during a
@@ -2819,10 +2790,14 @@ bool CDriverVulkan::flushTextureUploads()
 	if (!hasPendingCopies && !hasRetiredResources)
 		return ok;
 
-	if (vkDeviceWaitIdle(_Device) != VK_SUCCESS)
 	{
-		nlwarning("Vulkan: vkDeviceWaitIdle(flushTextureUploads) failed");
-		return false;
+		const VkResult idle = vkDeviceWaitIdle(_Device);
+		noteDeviceLost(idle);
+		if (idle != VK_SUCCESS)
+		{
+			nlwarning("Vulkan: vkDeviceWaitIdle(flushTextureUploads) failed (%d)", (int)idle);
+			return false;
+		}
 	}
 
 	// The device is idle: every prior submission is finished, so the staging
@@ -2896,6 +2871,7 @@ bool CDriverVulkan::flushTextureUploads()
 	si.pCommandBuffers = &_UploadCommandBuffers[_FrameIndex];
 
 	VkResult result = vkQueueSubmit(_GraphicsQueue, 1, &si, fence);
+	noteDeviceLost(result);
 	const bool submitted = (result == VK_SUCCESS);
 	if (submitted)
 	{
@@ -2906,6 +2882,7 @@ bool CDriverVulkan::flushTextureUploads()
 				break;
 			nlwarning("Vulkan: flushTextureUploads fence still unsignalled after 5 s (window minimized)");
 		}
+		noteDeviceLost(result);
 	}
 	if (result != VK_ERROR_DEVICE_LOST)
 		vkDestroyFence(_Device, fence, NULL);

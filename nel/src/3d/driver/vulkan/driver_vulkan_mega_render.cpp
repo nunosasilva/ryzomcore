@@ -268,6 +268,7 @@ bool CDriverVulkan::initMega()
 		if (vkCreateDescriptorSetLayout(_Device, &dslci, NULL, &_MegaDescriptorSetLayouts[layoutIndex]) != VK_SUCCESS)
 		{
 			nlwarning("Vulkan: mega descriptor set layout creation failed (layout %u)", layoutIndex);
+			shutdownMega();
 			return false;
 		}
 
@@ -279,6 +280,7 @@ bool CDriverVulkan::initMega()
 		if (vkCreatePipelineLayout(_Device, &plci, NULL, &_MegaPipelineLayouts[layoutIndex]) != VK_SUCCESS)
 		{
 			nlwarning("Vulkan: mega pipeline layout creation failed (layout %u)", layoutIndex);
+			shutdownMega();
 			return false;
 		}
 	}
@@ -295,6 +297,7 @@ bool CDriverVulkan::initMega()
 		if (vkCreateBuffer(_Device, &bci, NULL, &_MegaUserBuffer) != VK_SUCCESS)
 		{
 			nlwarning("Vulkan: mega user UBO placeholder creation failed");
+			shutdownMega();
 			return false;
 		}
 		VkMemoryRequirements req;
@@ -308,11 +311,22 @@ bool CDriverVulkan::initMega()
 		if (vkAllocateMemory(_Device, &mai, NULL, &_MegaUserBufferMemory) != VK_SUCCESS)
 		{
 			nlwarning("Vulkan: mega user UBO placeholder allocation failed");
+			shutdownMega();
 			return false;
 		}
-		vkBindBufferMemory(_Device, _MegaUserBuffer, _MegaUserBufferMemory, 0);
+		if (vkBindBufferMemory(_Device, _MegaUserBuffer, _MegaUserBufferMemory, 0) != VK_SUCCESS)
+		{
+			nlwarning("Vulkan: mega user UBO placeholder bind failed");
+			shutdownMega();
+			return false;
+		}
 		void *mapped = NULL;
-		vkMapMemory(_Device, _MegaUserBufferMemory, 0, VK_WHOLE_SIZE, 0, &mapped);
+		if (vkMapMemory(_Device, _MegaUserBufferMemory, 0, VK_WHOLE_SIZE, 0, &mapped) != VK_SUCCESS || mapped == NULL)
+		{
+			nlwarning("Vulkan: mega user UBO placeholder map failed");
+			shutdownMega();
+			return false;
+		}
 		memset(mapped, 0, NL_VK_MEGA_USER_BUFFER_SIZE);
 	}
 

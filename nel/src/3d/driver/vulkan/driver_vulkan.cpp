@@ -89,10 +89,12 @@ static VKAPI_ATTR VkBool32 VKAPI_CALL vulkanDebugCallback(
 	return VK_FALSE;
 }
 
-static bool checkVk(VkResult res, const char *what)
+bool CDriverVulkan::checkVk(VkResult res, const char *what)
 {
 	if (res == VK_SUCCESS) return true;
 	nlwarning("Vulkan: %s failed (%d)", what, (int)res);
+	if (res == VK_ERROR_DEVICE_LOST)
+		_Lost = true;
 	return false;
 }
 
@@ -234,6 +236,7 @@ CDriverVulkan::CDriverVulkan()
 	, _WindowVisible(false)
 	, _ShuttingDown(false)
 	, _SwapchainLost(false)
+	, _Lost(false)
 	, _SwapchainOutOfDate(false)
 	, _PresentLog(getenv("NLVK_PRESENT_LOG") != NULL)
 	, _LastAcquireResult(VK_SUCCESS)
@@ -303,6 +306,11 @@ CDriverVulkan::CDriverVulkan()
 {
 	_SwapchainExtent.width = 0;
 	_SwapchainExtent.height = 0;
+	_ScreenshotBuffer = VK_NULL_HANDLE;
+	_ScreenshotMemory = VK_NULL_HANDLE;
+	_ScreenshotMapped = NULL;
+	_ScreenshotSize = 0;
+	_ScreenshotPending = false;
 	memset(&_DeviceProps, 0, sizeof(_DeviceProps));
 
 	// Zero every Vulkan handle/state that is not in the member init list.
@@ -685,7 +693,7 @@ bool CDriverVulkan::activate()
 
 bool CDriverVulkan::isLost() const
 {
-	return false;
+	return _Lost;
 }
 
 uint64 CDriverVulkan::getSwapBufferCounter() const
@@ -1920,6 +1928,19 @@ void CDriverVulkan::shutdownVulkan()
 		if (black.View) vkDestroyImageView(_Device, black.View, NULL);
 		if (black.Image) vkDestroyImage(_Device, black.Image, NULL);
 		if (black.Memory) vkFreeMemory(_Device, black.Memory, NULL);
+		CTextureVulkan &whiteCube = _WhiteCubeTexture;
+		if (whiteCube.View) vkDestroyImageView(_Device, whiteCube.View, NULL);
+		if (whiteCube.Image) vkDestroyImage(_Device, whiteCube.Image, NULL);
+		if (whiteCube.Memory) vkFreeMemory(_Device, whiteCube.Memory, NULL);
+		white.View = VK_NULL_HANDLE;
+		white.Image = VK_NULL_HANDLE;
+		white.Memory = VK_NULL_HANDLE;
+		black.View = VK_NULL_HANDLE;
+		black.Image = VK_NULL_HANDLE;
+		black.Memory = VK_NULL_HANDLE;
+		whiteCube.View = VK_NULL_HANDLE;
+		whiteCube.Image = VK_NULL_HANDLE;
+		whiteCube.Memory = VK_NULL_HANDLE;
 		// Every texture only keeps a handle into this cache, so the samplers
 		// are destroyed here, once, after the device has been idled above.
 		for (std::map<CSamplerState, VkSampler>::iterator it = _Samplers.begin(); it != _Samplers.end(); ++it)
@@ -1981,8 +2002,12 @@ void CDriverVulkan::shutdownVulkan()
 		if (_ClearStaging) { vkDestroyBuffer(_Device, _ClearStaging, NULL); _ClearStaging = VK_NULL_HANDLE; }
 		if (_ClearStagingMemory) { vkFreeMemory(_Device, _ClearStagingMemory, NULL); _ClearStagingMemory = VK_NULL_HANDLE; }
 		_ClearStagingSize = 0;
+		if (_ScreenshotMapped) { vkUnmapMemory(_Device, _ScreenshotMemory); _ScreenshotMapped = NULL; }
 		if (_ScreenshotBuffer) { vkDestroyBuffer(_Device, _ScreenshotBuffer, NULL); _ScreenshotBuffer = VK_NULL_HANDLE; }
 		if (_ScreenshotMemory) { vkFreeMemory(_Device, _ScreenshotMemory, NULL); _ScreenshotMemory = VK_NULL_HANDLE; }
+		_ScreenshotMapped = NULL;
+		_ScreenshotSize = 0;
+		_ScreenshotPending = false;
 
 		// The render passes are kept for the lifetime of the device.
 		if (_OffscreenRenderPass) { vkDestroyRenderPass(_Device, _OffscreenRenderPass, NULL); _OffscreenRenderPass = VK_NULL_HANDLE; }
@@ -2437,6 +2462,8 @@ bool CDriverVulkan::beginFrame()
 {
 	if (_FrameOpen)
 		return true;
+	if (_Lost)
+		return false;
 	if (!_Device || _ShuttingDown)
 		return false;
 	if (_SwapchainLost || _Swapchain == VK_NULL_HANDLE)
@@ -2500,6 +2527,7 @@ bool CDriverVulkan::beginFrame()
 	if (fence != VK_SUCCESS)
 	{
 		++_SkippedFrames;
+		noteDeviceLost(fence);
 		nlwarning("Vulkan: vkWaitForFences(frame %u) failed (%d %s)", frame, (int)fence, vkResultName(fence));
 		return false;
 	}
@@ -2523,6 +2551,7 @@ bool CDriverVulkan::beginFrame()
 		uint64 times[2] = { 0, 0 };
 		const VkResult query = vkGetQueryPoolResults(_Device, _GpuTimeQuery, frame * 2, 2,
 			sizeof(times), times, sizeof(uint64), VK_QUERY_RESULT_64_BIT);
+		noteDeviceLost(query);
 		if (query == VK_SUCCESS && times[1] >= times[0])
 		{
 			_StatsGpuNs += (uint64)((double)(times[1] - times[0]) * _GpuTimePeriod + 0.5);
@@ -2588,12 +2617,36 @@ bool CDriverVulkan::beginFrame()
 		}
 	}
 
+	// Reset and begin this frame's command buffer before acquiring an image:
+	// nothing after a successful acquire can fail before this frame is handed
+	// to swapBuffers(), and a failure here leaves the fence signalled (the
+	// reset to unsignalled happens only immediately before the submit).
+	VkCommandBuffer cmd = _CommandBuffers[frame];
+	vkResetCommandBuffer(cmd, 0);
+	VkCommandBufferBeginInfo bi;
+	memset(&bi, 0, sizeof(bi));
+	bi.sType = VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO;
+	bi.flags = VK_COMMAND_BUFFER_USAGE_ONE_TIME_SUBMIT_BIT;
+	if (!checkVk(vkBeginCommandBuffer(cmd, &bi), "vkBeginCommandBuffer"))
+		return false;
+
 	// Acquire an image. A window resize often shows up here first: the surface
 	// no longer matches the swapchain, so the acquire returns OUT_OF_DATE.
 	// Replace the swapchain and retry once instead of failing the frame: the
 	// engine treats a false return from beginFrame() as "nothing to draw into"
 	// and keeps recording (setRenderTarget() ignores its return value), which
 	// used to leave the rest of the frame without a target.
+	// An acquire failure returns before any command references the swapchain;
+	// end the empty command buffer so the next beginFrame() can reset it.
+	auto endDiscardedFrame = [this, cmd]()
+	{
+		if (vkEndCommandBuffer(cmd) != VK_SUCCESS)
+		{
+			_Lost = true;
+			_SwapchainLost = true;
+			nlwarning("Vulkan: vkEndCommandBuffer(discarded frame) failed; rendering stopped");
+		}
+	};
 	const uint64 acquireStart = _StatsEnabled ? nowNs() : 0;
 	VkResult acquire = vkAcquireNextImageKHR(_Device, _Swapchain, UINT64_MAX,
 		_ImageAvailable[frame], VK_NULL_HANDLE, &_ImageIndex);
@@ -2604,8 +2657,12 @@ bool CDriverVulkan::beginFrame()
 		if (_PresentLog)
 			nlinfo("Vulkan present: frame %llu acquire %d (%s), replacing the swapchain",
 				(unsigned long long)_SwapBufferCounter, (int)acquire, vkResultName(acquire));
+		noteDeviceLost(acquire);
 		if (!recreateSwapchain(acquire == VK_ERROR_SURFACE_LOST_KHR ? "acquire: surface lost" : "acquire: out of date"))
+		{
+			endDiscardedFrame();
 			return false;
+		}
 		acquire = vkAcquireNextImageKHR(_Device, _Swapchain, UINT64_MAX,
 			_ImageAvailable[frame], VK_NULL_HANDLE, &_ImageIndex);
 	}
@@ -2616,30 +2673,24 @@ bool CDriverVulkan::beginFrame()
 	{
 		// Still out of date with a fresh swapchain: skip this frame.
 		++_SkippedFrames;
+		noteDeviceLost(acquire);
 		if (_PresentLog)
 			nlinfo("Vulkan present: frame %llu skipped: acquire %d (%s)",
 				(unsigned long long)_SwapBufferCounter, (int)acquire, vkResultName(acquire));
+		endDiscardedFrame();
 		return false;
 	}
 	if (acquire != VK_SUCCESS && acquire != VK_SUBOPTIMAL_KHR)
 	{
 		++_SkippedFrames;
+		noteDeviceLost(acquire);
 		nlwarning("Vulkan: vkAcquireNextImageKHR failed (%d %s)", (int)acquire, vkResultName(acquire));
+		endDiscardedFrame();
 		return false;
 	}
 	if (_PresentLog && acquire == VK_SUBOPTIMAL_KHR)
 		nlinfo("Vulkan present: frame %llu acquired suboptimal image %u (swapchain %u)",
 			(unsigned long long)_SwapBufferCounter, _ImageIndex, _SwapchainGeneration);
-	vkResetFences(_Device, 1, &_Fences[frame]);
-
-	VkCommandBuffer cmd = _CommandBuffers[frame];
-	vkResetCommandBuffer(cmd, 0);
-	VkCommandBufferBeginInfo bi;
-	memset(&bi, 0, sizeof(bi));
-	bi.sType = VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO;
-	bi.flags = VK_COMMAND_BUFFER_USAGE_ONE_TIME_SUBMIT_BIT;
-	if (!checkVk(vkBeginCommandBuffer(cmd, &bi), "vkBeginCommandBuffer"))
-		return false;
 
 	if (_GpuTimeEnabled)
 	{
@@ -2730,7 +2781,7 @@ bool CDriverVulkan::beginFrame()
 
 bool CDriverVulkan::clear2D(CRGBA rgba)
 {
-	if (_ShuttingDown || _SwapchainLost)
+	if (_ShuttingDown || _SwapchainLost || _Lost)
 		return false;
 	_ClearColor = rgba;
 	_ClearColorPending = true;
@@ -2764,7 +2815,7 @@ bool CDriverVulkan::clear2D(CRGBA rgba)
 
 bool CDriverVulkan::clearZBuffer(float zval)
 {
-	if (_ShuttingDown || _SwapchainLost)
+	if (_ShuttingDown || _SwapchainLost || _Lost)
 		return false;
 	_ClearDepth = zval;
 	_ClearDepthPending = true;
@@ -2799,6 +2850,11 @@ bool CDriverVulkan::swapBuffers()
 {
 	if (!_Device || _ShuttingDown)
 		return false;
+	if (_Lost)
+	{
+		_FrameOpen = false;
+		return false;
+	}
 	if (_SwapchainLost || _Swapchain == VK_NULL_HANDLE)
 		return false;
 
@@ -2864,7 +2920,14 @@ bool CDriverVulkan::swapBuffers()
 		recordScreenshotCopy(cmd);
 
 	if (!checkVk(vkEndCommandBuffer(cmd), "vkEndCommandBuffer"))
+	{
+		// The acquired image's ImageAvailable semaphore is signalled and the
+		// command buffer cannot be submitted. Stop rendering instead of
+		// signalling that binary semaphore a second time on a later acquire.
+		_FrameOpen = false;
+		_Lost = true;
 		return false;
+	}
 
 	// End the texture upload command buffer. It is submitted ahead of the frame
 	// in the same vkQueueSubmit: the copies and their barriers execute before
@@ -2890,10 +2953,20 @@ bool CDriverVulkan::swapBuffers()
 	si.pCommandBuffers = commandBuffers;
 	si.signalSemaphoreCount = 1;
 	si.pSignalSemaphores = &_RenderFinished[_ImageIndex];
+	// The fence stays signalled until this submit: any failure before it
+	// leaves the next beginFrame() free to retry instead of waiting forever
+	// on a fence that nothing will signal.
+	vkResetFences(_Device, 1, &_Fences[frame]);
 	VkResult submit = vkQueueSubmit(_GraphicsQueue, 1, &si, _Fences[frame]);
 	_LastSubmitResult = submit;
 	if (!checkVk(submit, "vkQueueSubmit"))
+	{
+		// The acquired image's semaphore is not consumed and the fence cannot
+		// signal; stop rendering rather than wait on it or reuse the semaphore.
+		_FrameOpen = false;
+		_Lost = true;
 		return false;
+	}
 
 	// The loading phase can fill the staging ring to tens of MiB in one frame;
 	// in game the texture traffic is a few KiB of font-glyph updates per frame.
@@ -2919,16 +2992,20 @@ bool CDriverVulkan::swapBuffers()
 
 	if (wantScreenshot)
 	{
-		vkWaitForFences(_Device, 1, &_Fences[frame], VK_TRUE, UINT64_MAX);
-		if (_ScreenshotEvery)
+		const VkResult waitResult = vkWaitForFences(_Device, 1, &_Fences[frame], VK_TRUE, UINT64_MAX);
+		noteDeviceLost(waitResult);
+		if (waitResult == VK_SUCCESS)
 		{
-			char path[512];
-			snprintf(path, sizeof(path), "%s.%llu.ppm", _ScreenshotPath.c_str(), (unsigned long long)_SwapBufferCounter);
-			writeScreenshot(path);
-		}
-		else
-		{
-			writeScreenshot(_ScreenshotPath.c_str());
+			if (_ScreenshotEvery)
+			{
+				char path[512];
+				snprintf(path, sizeof(path), "%s.%llu.ppm", _ScreenshotPath.c_str(), (unsigned long long)_SwapBufferCounter);
+				writeScreenshot(path);
+			}
+			else
+			{
+				writeScreenshot(_ScreenshotPath.c_str());
+			}
 		}
 	}
 
@@ -2954,7 +3031,20 @@ bool CDriverVulkan::swapBuffers()
 				(unsigned long long)_SwapBufferCounter, _ImageIndex, (int)present, vkResultName(present));
 	}
 	else if (present != VK_SUCCESS)
+	{
 		nlwarning("Vulkan: vkQueuePresentKHR failed (%d %s)", (int)present, vkResultName(present));
+		if (present == VK_ERROR_DEVICE_LOST)
+		{
+			_Lost = true;
+		}
+		else
+		{
+			// Surface lost or a repeated/unrecoverable present failure: stop
+			// presenting instead of logging every frame forever.
+			_SwapchainLost = true;
+			nlwarning("Vulkan: presentation failed (%d %s); rendering stopped", (int)present, vkResultName(present));
+		}
+	}
 
 	if (_PresentLog)
 	{
@@ -3276,11 +3366,23 @@ void CDriverVulkan::recordScreenshotCopy(VkCommandBuffer cmd)
 	VkDeviceSize size = (VkDeviceSize)_SwapchainExtent.width * _SwapchainExtent.height * 4;
 	if (_ScreenshotBuffer == VK_NULL_HANDLE || _ScreenshotSize < size)
 	{
+		if (_ScreenshotMapped)
+		{
+			vkUnmapMemory(_Device, _ScreenshotMemory);
+			_ScreenshotMapped = NULL;
+		}
 		if (_ScreenshotBuffer)
 		{
 			vkDestroyBuffer(_Device, _ScreenshotBuffer, NULL);
-			vkFreeMemory(_Device, _ScreenshotMemory, NULL);
+			_ScreenshotBuffer = VK_NULL_HANDLE;
 		}
+		if (_ScreenshotMemory)
+		{
+			vkFreeMemory(_Device, _ScreenshotMemory, NULL);
+			_ScreenshotMemory = VK_NULL_HANDLE;
+		}
+		_ScreenshotSize = 0;
+
 		VkBufferCreateInfo bci;
 		memset(&bci, 0, sizeof(bci));
 		bci.sType = VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO;
@@ -3288,7 +3390,11 @@ void CDriverVulkan::recordScreenshotCopy(VkCommandBuffer cmd)
 		bci.usage = VK_BUFFER_USAGE_TRANSFER_DST_BIT;
 		bci.sharingMode = VK_SHARING_MODE_EXCLUSIVE;
 		if (vkCreateBuffer(_Device, &bci, NULL, &_ScreenshotBuffer) != VK_SUCCESS)
+		{
+			nlwarning("Vulkan: screenshot readback buffer creation failed (%u bytes)", (unsigned)size);
+			_ScreenshotBuffer = VK_NULL_HANDLE;
 			return;
+		}
 		VkMemoryRequirements req;
 		vkGetBufferMemoryRequirements(_Device, _ScreenshotBuffer, &req);
 		VkMemoryAllocateInfo mai;
@@ -3298,11 +3404,37 @@ void CDriverVulkan::recordScreenshotCopy(VkCommandBuffer cmd)
 		mai.memoryTypeIndex = findMemoryType(req.memoryTypeBits,
 			VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK_MEMORY_PROPERTY_HOST_COHERENT_BIT);
 		if (vkAllocateMemory(_Device, &mai, NULL, &_ScreenshotMemory) != VK_SUCCESS)
+		{
+			nlwarning("Vulkan: screenshot readback memory allocation failed (%llu bytes)", (unsigned long long)req.size);
+			vkDestroyBuffer(_Device, _ScreenshotBuffer, NULL);
+			_ScreenshotBuffer = VK_NULL_HANDLE;
+			_ScreenshotMemory = VK_NULL_HANDLE;
 			return;
-		vkBindBufferMemory(_Device, _ScreenshotBuffer, _ScreenshotMemory, 0);
-		vkMapMemory(_Device, _ScreenshotMemory, 0, VK_WHOLE_SIZE, 0, &_ScreenshotMapped);
+		}
+		if (vkBindBufferMemory(_Device, _ScreenshotBuffer, _ScreenshotMemory, 0) != VK_SUCCESS)
+		{
+			nlwarning("Vulkan: screenshot readback buffer bind failed");
+			vkDestroyBuffer(_Device, _ScreenshotBuffer, NULL);
+			vkFreeMemory(_Device, _ScreenshotMemory, NULL);
+			_ScreenshotBuffer = VK_NULL_HANDLE;
+			_ScreenshotMemory = VK_NULL_HANDLE;
+			return;
+		}
+		if (vkMapMemory(_Device, _ScreenshotMemory, 0, VK_WHOLE_SIZE, 0, &_ScreenshotMapped) != VK_SUCCESS ||
+			!_ScreenshotMapped)
+		{
+			nlwarning("Vulkan: screenshot readback buffer map failed");
+			vkDestroyBuffer(_Device, _ScreenshotBuffer, NULL);
+			vkFreeMemory(_Device, _ScreenshotMemory, NULL);
+			_ScreenshotBuffer = VK_NULL_HANDLE;
+			_ScreenshotMemory = VK_NULL_HANDLE;
+			_ScreenshotMapped = NULL;
+			return;
+		}
 		_ScreenshotSize = size;
 	}
+	if (_ScreenshotBuffer == VK_NULL_HANDLE || !_ScreenshotMapped)
+		return;
 
 	// The image is in PRESENT_SRC layout at the end of the render pass.
 	VkImageMemoryBarrier barrier;
@@ -3361,16 +3493,49 @@ void CDriverVulkan::writeScreenshot(const char *path)
 
 void CDriverVulkan::getBuffer(CBitmap &bitmap)
 {
-	if (!_Device || _SwapchainImages.empty())
-	{
-		bitmap.resize(0, 0);
+	// Leave the output empty unless the readback completes.
+	bitmap.resize(0, 0);
+	if (!_Device || _SwapchainImages.empty() || _SwapchainExtent.width == 0 || _SwapchainExtent.height == 0)
 		return;
-	}
 
 	// Best-effort readback of the last presented image. Copying inside a frame
 	// (recordScreenshotCopy) is the well-defined path; this is used by the
 	// client's screenshot command outside the frame.
-	vkDeviceWaitIdle(_Device);
+	VkResult result = vkDeviceWaitIdle(_Device);
+	noteDeviceLost(result);
+	if (result != VK_SUCCESS)
+	{
+		nlwarning("Vulkan: vkDeviceWaitIdle(getBuffer) failed (%d %s)", (int)result, vkResultName(result));
+		return;
+	}
+
+	VkBuffer buffer = VK_NULL_HANDLE;
+	VkDeviceMemory memory = VK_NULL_HANDLE;
+	VkCommandBuffer cmd = VK_NULL_HANDLE;
+	void *mapped = NULL;
+	auto cleanup = [&]()
+	{
+		if (mapped)
+		{
+			vkUnmapMemory(_Device, memory);
+			mapped = NULL;
+		}
+		if (cmd != VK_NULL_HANDLE)
+		{
+			vkFreeCommandBuffers(_Device, _CommandPool, 1, &cmd);
+			cmd = VK_NULL_HANDLE;
+		}
+		if (buffer != VK_NULL_HANDLE)
+		{
+			vkDestroyBuffer(_Device, buffer, NULL);
+			buffer = VK_NULL_HANDLE;
+		}
+		if (memory != VK_NULL_HANDLE)
+		{
+			vkFreeMemory(_Device, memory, NULL);
+			memory = VK_NULL_HANDLE;
+		}
+	};
 
 	VkDeviceSize size = (VkDeviceSize)_SwapchainExtent.width * _SwapchainExtent.height * 4;
 	VkBufferCreateInfo bci;
@@ -3379,9 +3544,13 @@ void CDriverVulkan::getBuffer(CBitmap &bitmap)
 	bci.size = size;
 	bci.usage = VK_BUFFER_USAGE_TRANSFER_DST_BIT;
 	bci.sharingMode = VK_SHARING_MODE_EXCLUSIVE;
-	VkBuffer buffer = VK_NULL_HANDLE;
-	if (vkCreateBuffer(_Device, &bci, NULL, &buffer) != VK_SUCCESS)
+	result = vkCreateBuffer(_Device, &bci, NULL, &buffer);
+	if (result != VK_SUCCESS)
+	{
+		noteDeviceLost(result);
+		nlwarning("Vulkan: getBuffer vkCreateBuffer failed (%d %s)", (int)result, vkResultName(result));
 		return;
+	}
 	VkMemoryRequirements req;
 	vkGetBufferMemoryRequirements(_Device, buffer, &req);
 	VkMemoryAllocateInfo mai;
@@ -3390,27 +3559,49 @@ void CDriverVulkan::getBuffer(CBitmap &bitmap)
 	mai.allocationSize = req.size;
 	mai.memoryTypeIndex = findMemoryType(req.memoryTypeBits,
 		VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK_MEMORY_PROPERTY_HOST_COHERENT_BIT);
-	VkDeviceMemory memory = VK_NULL_HANDLE;
-	if (vkAllocateMemory(_Device, &mai, NULL, &memory) != VK_SUCCESS)
+	result = vkAllocateMemory(_Device, &mai, NULL, &memory);
+	if (result != VK_SUCCESS)
 	{
-		vkDestroyBuffer(_Device, buffer, NULL);
+		noteDeviceLost(result);
+		nlwarning("Vulkan: getBuffer vkAllocateMemory failed (%d %s)", (int)result, vkResultName(result));
+		cleanup();
 		return;
 	}
-	vkBindBufferMemory(_Device, buffer, memory, 0);
+	result = vkBindBufferMemory(_Device, buffer, memory, 0);
+	if (result != VK_SUCCESS)
+	{
+		noteDeviceLost(result);
+		nlwarning("Vulkan: getBuffer vkBindBufferMemory failed (%d %s)", (int)result, vkResultName(result));
+		cleanup();
+		return;
+	}
 
-	VkCommandBuffer cmd = VK_NULL_HANDLE;
 	VkCommandBufferAllocateInfo cbi;
 	memset(&cbi, 0, sizeof(cbi));
 	cbi.sType = VK_STRUCTURE_TYPE_COMMAND_BUFFER_ALLOCATE_INFO;
 	cbi.commandPool = _CommandPool;
 	cbi.level = VK_COMMAND_BUFFER_LEVEL_PRIMARY;
 	cbi.commandBufferCount = 1;
-	vkAllocateCommandBuffers(_Device, &cbi, &cmd);
+	result = vkAllocateCommandBuffers(_Device, &cbi, &cmd);
+	if (result != VK_SUCCESS)
+	{
+		noteDeviceLost(result);
+		nlwarning("Vulkan: getBuffer vkAllocateCommandBuffers failed (%d %s)", (int)result, vkResultName(result));
+		cleanup();
+		return;
+	}
 	VkCommandBufferBeginInfo bi;
 	memset(&bi, 0, sizeof(bi));
 	bi.sType = VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO;
 	bi.flags = VK_COMMAND_BUFFER_USAGE_ONE_TIME_SUBMIT_BIT;
-	vkBeginCommandBuffer(cmd, &bi);
+	result = vkBeginCommandBuffer(cmd, &bi);
+	if (result != VK_SUCCESS)
+	{
+		noteDeviceLost(result);
+		nlwarning("Vulkan: getBuffer vkBeginCommandBuffer failed (%d %s)", (int)result, vkResultName(result));
+		cleanup();
+		return;
+	}
 
 	VkImageMemoryBarrier barrier;
 	memset(&barrier, 0, sizeof(barrier));
@@ -3440,18 +3631,46 @@ void CDriverVulkan::getBuffer(CBitmap &bitmap)
 	barrier.srcAccessMask = VK_ACCESS_TRANSFER_READ_BIT;
 	barrier.dstAccessMask = 0;
 	vkCmdPipelineBarrier(cmd, VK_PIPELINE_STAGE_TRANSFER_BIT, VK_PIPELINE_STAGE_ALL_COMMANDS_BIT, 0, 0, NULL, 0, NULL, 1, &barrier);
-	vkEndCommandBuffer(cmd);
+	result = vkEndCommandBuffer(cmd);
+	if (result != VK_SUCCESS)
+	{
+		noteDeviceLost(result);
+		nlwarning("Vulkan: getBuffer vkEndCommandBuffer failed (%d %s)", (int)result, vkResultName(result));
+		cleanup();
+		return;
+	}
 
 	VkSubmitInfo si;
 	memset(&si, 0, sizeof(si));
 	si.sType = VK_STRUCTURE_TYPE_SUBMIT_INFO;
 	si.commandBufferCount = 1;
 	si.pCommandBuffers = &cmd;
-	vkQueueSubmit(_GraphicsQueue, 1, &si, VK_NULL_HANDLE);
-	vkQueueWaitIdle(_GraphicsQueue);
+	result = vkQueueSubmit(_GraphicsQueue, 1, &si, VK_NULL_HANDLE);
+	if (result != VK_SUCCESS)
+	{
+		noteDeviceLost(result);
+		nlwarning("Vulkan: getBuffer vkQueueSubmit failed (%d %s)", (int)result, vkResultName(result));
+		cleanup();
+		return;
+	}
+	result = vkQueueWaitIdle(_GraphicsQueue);
+	if (result != VK_SUCCESS)
+	{
+		noteDeviceLost(result);
+		nlwarning("Vulkan: getBuffer vkQueueWaitIdle failed (%d %s)", (int)result, vkResultName(result));
+		cleanup();
+		return;
+	}
 
-	void *mapped = NULL;
-	vkMapMemory(_Device, memory, 0, VK_WHOLE_SIZE, 0, &mapped);
+	result = vkMapMemory(_Device, memory, 0, VK_WHOLE_SIZE, 0, &mapped);
+	if (result != VK_SUCCESS || !mapped)
+	{
+		noteDeviceLost(result);
+		nlwarning("Vulkan: getBuffer vkMapMemory failed (%d %s)", (int)result, vkResultName(result));
+		mapped = NULL;
+		cleanup();
+		return;
+	}
 	bitmap.resize(_SwapchainExtent.width, _SwapchainExtent.height, CBitmap::RGBA);
 	uint8 *dst = (uint8 *)bitmap.getPixels(0).getPtr();
 	const uint8 *src = (const uint8 *)mapped;
@@ -3462,11 +3681,7 @@ void CDriverVulkan::getBuffer(CBitmap &bitmap)
 		dst[i * 4 + 2] = src[i * 4 + 0]; // R -> B
 		dst[i * 4 + 3] = src[i * 4 + 3];
 	}
-	vkUnmapMemory(_Device, memory);
-
-	vkFreeCommandBuffers(_Device, _CommandPool, 1, &cmd);
-	vkDestroyBuffer(_Device, buffer, NULL);
-	vkFreeMemory(_Device, memory, NULL);
+	cleanup();
 }
 
 } /* namespace NLVULKAN */

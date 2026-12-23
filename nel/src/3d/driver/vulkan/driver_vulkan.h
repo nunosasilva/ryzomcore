@@ -1105,6 +1105,9 @@ private:
 	bool					_ShuttingDown;
 	/// The swapchain could not be recreated (surface gone): stop presenting.
 	bool					_SwapchainLost;
+	/// Fatal device error (VK_ERROR_DEVICE_LOST, or a frame state that cannot
+	/// be recovered): isLost() reports it to the engine and no frame is drawn.
+	bool					_Lost;
 	/// The surface rejected the swapchain (an acquire or present returned
 	/// VK_ERROR_OUT_OF_DATE_KHR) or a mode change asked for a new one.
 	/// beginFrame() replaces it before acquiring the next image: the
@@ -1358,6 +1361,12 @@ private:
 	// --- Helpers ---
 	bool					initVulkan();
 	void					shutdownVulkan();
+	bool					checkVk(VkResult res, const char *what);
+	void					noteDeviceLost(VkResult res)
+	{
+		if (res == VK_ERROR_DEVICE_LOST)
+			_Lost = true;
+	}
 	bool					createSurface();
 	bool					pickPhysicalDevice();
 	bool					createLogicalDevice();

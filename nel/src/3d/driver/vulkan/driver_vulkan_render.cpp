@@ -1372,8 +1372,26 @@ void CVBDrvInfosVulkan::ensureCapacity(uint32 size)
 			_VertexBuffer[slot] = VK_NULL_HANDLE;
 			continue;
 		}
-		vkBindBufferMemory(device, _VertexBuffer[slot], _Memory[slot], 0);
-		vkMapMemory(device, _Memory[slot], 0, VK_WHOLE_SIZE, 0, &_Mapped[slot]);
+		if (vkBindBufferMemory(device, _VertexBuffer[slot], _Memory[slot], 0) != VK_SUCCESS)
+		{
+			nlwarning("Vulkan: vertex buffer memory bind failed (%u bytes)", size);
+			vkDestroyBuffer(device, _VertexBuffer[slot], NULL);
+			vkFreeMemory(device, _Memory[slot], NULL);
+			_VertexBuffer[slot] = VK_NULL_HANDLE;
+			_Memory[slot] = VK_NULL_HANDLE;
+			_Mapped[slot] = NULL;
+			continue;
+		}
+		if (vkMapMemory(device, _Memory[slot], 0, VK_WHOLE_SIZE, 0, &_Mapped[slot]) != VK_SUCCESS || _Mapped[slot] == NULL)
+		{
+			nlwarning("Vulkan: vertex buffer memory map failed (%u bytes)", size);
+			_Mapped[slot] = NULL;
+			vkDestroyBuffer(device, _VertexBuffer[slot], NULL);
+			vkFreeMemory(device, _Memory[slot], NULL);
+			_VertexBuffer[slot] = VK_NULL_HANDLE;
+			_Memory[slot] = VK_NULL_HANDLE;
+			continue;
+		}
 	}
 	_Slot = 0;
 	for (uint i = 0; i < MaxSlots; ++i)
@@ -1433,6 +1451,8 @@ uint8 *CVBDrvInfosVulkan::lock(uint begin, uint end, bool readOnly)
 		_DrawOffset = offset;
 		_DrawBufferFrame = driver->getSwapBufferCounter();
 		_DrawBufferGeneration = driver->vertexRingGeneration();
+		if (!driver->vertexRingMapped())
+			return NULL;
 		return (uint8 *)driver->vertexRingMapped() + offset + begin;
 	}
 
@@ -1586,10 +1606,12 @@ uint8 *CVBDrvInfosVulkan::lock(uint begin, uint end, bool readOnly)
 		_SlotFrame[_Slot] = now;
 	}
 	_Drawn = false;
-	_DrawBuffer = _VertexBuffer[_Slot];
+	_DrawBuffer = _SlotCount ? _VertexBuffer[_Slot] : VK_NULL_HANDLE;
 	_DrawOffset = 0;
 	_DrawBufferFrame = driver ? driver->getSwapBufferCounter() : ~0ull;
 	_DrawBufferGeneration = driver ? driver->vertexRingGeneration() : 0;
+	if (_Slot >= _SlotCount || !_Mapped[_Slot])
+		return NULL;
 	return (uint8 *)_Mapped[_Slot] + begin;
 }
 
