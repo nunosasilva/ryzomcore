@@ -286,6 +286,9 @@ struct CClientConfig
 	bool			DisableTextureShdr;
 	/// Enable/Disable MicroVeget.
 	bool			MicroVeget;
+	/// Double the microvegetation bands, 5 x 10m (50m) -> 5 x 20m (100m).
+	/// Read at startup; changing it requires a relog.
+	bool			MicroVegetExtra;
 	/// Density of microvegetation in %
 	float			MicroVegetDensity;
 	/// Enable/Disable High Def Entity Texture quality. By default its false

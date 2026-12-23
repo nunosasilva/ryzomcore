@@ -392,6 +392,7 @@
 			<instance template="tgcw_scrollbarfloat" id="lth" text="uiThreshold" posparent="ltn" posref="BL TL" x="0" y="-2" />
 			<instance template="tgcw_checkbox" id="lmv" text="uiMicroVeget" posparent="lth" posref="BL TL" x="-20" y="-12" />
 			<instance template="tgcw_scrollbarfloat" id="mvd" text="uiMicroVegetDensity" posparent="lmv" posref="BL TL" x="20" y="-2" />
+			<instance template="tgcw_checkbox" id="lmvx" text="Micro-vegetation Extra" tooltip="Doubles the five bands (50m -> 100m); requires a relog" posparent="mvd" posref="BL TL" x="-20" y="-2" />
 		</group>
 		<ctrl style="skin_scroll" id="sb_landscape" align="T" target="landscape" posparent="crop" posref="TL TR" x="-8" y="0" />
 
@@ -929,6 +930,7 @@
 			<param ui="landscape:lth:c" type="cfg" widget="sbfloat" realtime="true" ui_view="landscape:lth:c_res" ui_decimal="4" link="LandscapeThreshold" preset="UI:TEMP:PRESET_LAND" />
 			<param ui="landscape:lmv:c" type="cfg" widget="boolbut" realtime="true" link="MicroVeget" preset="UI:TEMP:PRESET_LAND" />
 			<param ui="landscape:mvd:c" type="cfg" widget="sbfloat_round" realtime="end_scroll" ui_view="landscape:mvd:c_res" ui_unit="uigcUnitPercent" link="MicroVegetDensity" preset="UI:TEMP:PRESET_LAND" />
+			<param ui="landscape:lmvx:c" type="cfg" widget="boolbut" realtime="false" link="MicroVegetExtra" preset="UI:TEMP:PRESET_LAND" />
 
 			<param ui="char:maxpoly:c" type="cfg" widget="sbint" realtime="true" ui_view="char:maxpoly:c_res" link="SkinNbMaxPoly" preset="UI:TEMP:PRESET_CHAR" />
 			<param ui="char:maxnotclod:c" type="cfg" widget="sbint" realtime="true" ui_view="char:maxnotclod:c_res" ui_unit="uigcUnitChar" link="NbMaxSkeletonNotCLod" preset="UI:TEMP:PRESET_CHAR" />

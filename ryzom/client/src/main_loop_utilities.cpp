@@ -193,6 +193,8 @@ void updateFromClientCfg()
 		{
 			if(ClientCfg.MicroVeget)
 			{
+				// Apply the current extra switch if microvegetation is re-enabled.
+				Landscape->setVegetableExtra(ClientCfg.MicroVegetExtra);
 				// if configured, enable the vegetable and load the texture.
 				Landscape->enableVegetable(true);
 				// Default setup. TODO later by gameDev.
