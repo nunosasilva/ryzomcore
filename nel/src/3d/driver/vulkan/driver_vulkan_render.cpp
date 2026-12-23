@@ -1338,7 +1338,8 @@ bool CDriverVulkan::ensureFinalFramebuffers()
 		fci.width = _SwapchainExtent.width;
 		fci.height = _SwapchainExtent.height;
 		fci.layers = 1;
-		if (vkCreateFramebuffer(_Device, &fci, NULL, &_FinalFramebuffers[i]) != VK_SUCCESS)
+		VkFramebuffer framebuffer = VK_NULL_HANDLE;
+		if (vkCreateFramebuffer(_Device, &fci, NULL, &framebuffer) != VK_SUCCESS)
 		{
 			for (uint j = 0; j < _FinalFramebuffers.size(); ++j)
 				if (_FinalFramebuffers[j]) vkDestroyFramebuffer(_Device, _FinalFramebuffers[j], NULL);
@@ -1347,6 +1348,7 @@ bool CDriverVulkan::ensureFinalFramebuffers()
 			nlwarning("Vulkan: final pass framebuffers unavailable; falling back to the plain swapchain pass.");
 			return false;
 		}
+		_FinalFramebuffers[i] = framebuffer;
 	}
 	return true;
 }

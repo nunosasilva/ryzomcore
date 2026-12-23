@@ -352,9 +352,9 @@ void CDriverVulkan::beginMainPass(VkCommandBuffer cmd, bool first)
 	// scene/final framebuffers as a safety net; a scene pass that is begun
 	// reaches the final pass unless the descriptor pool is exhausted, in which
 	// case the frame presents the previous content with a valid layout.
-	// _FinalFramebuffersBroken/_SceneTargetBroken
-	// latch permanent failures; the plain swapchain pass is used instead of
-	// rendering into a target whose image can never be presented.
+	// _FinalPassBroken/_FinalFramebuffersBroken/_SceneTargetBroken latch
+	// permanent failures; the plain swapchain pass is used instead of rendering
+	// into a target whose image can never be presented.
 	//
 	// The main-target choice is made at frame start (first == true) and kept for
 	// the whole frame: a frame that began on the scene target must resume there

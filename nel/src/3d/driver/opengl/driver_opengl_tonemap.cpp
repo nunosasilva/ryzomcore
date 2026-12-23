@@ -349,6 +349,19 @@ bool CDriverGL::applyToneMapPass()
 	const GLboolean stencilWasEnabled = glIsEnabled(GL_STENCIL_TEST);
 	const GLboolean colorSumWasEnabled = glIsEnabled(GL_COLOR_SUM_ARB);
 	const uint savedClipPlaneMask = _UserClipPlaneEnableMask;
+	// The pass writes vertex-program env registers 0..1 and fragment-program
+	// env registers 0..2. Save the previous values so a user program active
+	// before a mid-frame readback keeps its constants.
+	GLfloat savedVPEnv[2][4];
+	GLfloat savedPPEnv[3][4];
+	const bool savedEnvQuery = nglGetProgramEnvParameterfvARB != nullptr;
+	if (savedEnvQuery)
+	{
+		for (uint i = 0; i < 2; ++i)
+			nglGetProgramEnvParameterfvARB(GL_VERTEX_PROGRAM_ARB, i, savedVPEnv[i]);
+		for (uint i = 0; i < 3; ++i)
+			nglGetProgramEnvParameterfvARB(GL_FRAGMENT_PROGRAM_ARB, i, savedPPEnv[i]);
+	}
 
 	setupViewport(CViewport());
 	setupScissor(CScissor());
@@ -404,19 +417,37 @@ bool CDriverGL::applyToneMapPass()
 	setPolygonMode(savedPolygonMode);
 	if (stencilWasEnabled)
 		glEnable(GL_STENCIL_TEST);
-	if (colorSumWasEnabled)
-		glEnable(GL_COLOR_SUM_ARB);
 	for (uint i = 0; i < CDriverGLStates::MaxClipPlanes; ++i)
 	{
 		if (savedClipPlaneMask & (1u << i))
 			enableClipPlane(i, true);
 	}
 	restoreToneMapPrograms(vpWasEnabled, savedVP, ppWasEnabled, savedPP);
+	// Restore the raw color-sum state after restoreToneMapPrograms(), which
+	// can enable/disable it from the restored vertex program.
+	if (colorSumWasEnabled)
+		glEnable(GL_COLOR_SUM_ARB);
+	else
+		glDisable(GL_COLOR_SUM_ARB);
+	if (savedEnvQuery)
+	{
+		for (uint i = 0; i < 2; ++i)
+			nglProgramEnvParameter4fARB(GL_VERTEX_PROGRAM_ARB, i,
+				savedVPEnv[i][0], savedVPEnv[i][1], savedVPEnv[i][2], savedVPEnv[i][3]);
+		for (uint i = 0; i < 3; ++i)
+			nglProgramEnvParameter4fARB(GL_FRAGMENT_PROGRAM_ARB, i,
+				savedPPEnv[i][0], savedPPEnv[i][1], savedPPEnv[i][2], savedPPEnv[i][3]);
+	}
 
 	// Invalidate the driver caches that now describe our material, vertex
-	// buffer and texture, so the next draw rebinds its own objects.
+	// buffer and texture, so the next draw rebinds its own objects. Disable
+	// texture stage 0 as well: the pass's material left GL_TEXTURE_2D enabled
+	// with the copy texture, and an untextured material would inherit it when
+	// activateTexture(0, nullptr) early-outs on the null cache.
 	if (_CurrentMaterial == _ToneMapMaterial)
 		_CurrentMaterial = nullptr;
+	_DriverGLStates.activeTextureARB(0);
+	_DriverGLStates.setTextureMode(CDriverGLStates::TextureDisabled);
 	_CurrentTexture[0] = nullptr;
 	_CurrentTextureInfoGL[0] = nullptr;
 
@@ -448,6 +479,8 @@ void CDriverGL::releaseToneMapPass()
 		_CurrentMaterial = nullptr;
 	if (_CurrentTexture[0] == _ToneMapTexture)
 	{
+		_DriverGLStates.activeTextureARB(0);
+		_DriverGLStates.setTextureMode(CDriverGLStates::TextureDisabled);
 		_CurrentTexture[0] = nullptr;
 		_CurrentTextureInfoGL[0] = nullptr;
 	}

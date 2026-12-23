@@ -371,8 +371,7 @@ CDriverGL3::CDriverGL3()
 	_ToneMapTexture = nullptr;
 	_ToneMapVB = nullptr;
 	// _ToneMapUB/_ToneMapUBFormat are CSmartPtrs: nulling them releases the last
-	// reference and deletes the objects (the PP sources' references were dropped
-	// when the programs were deleted above). No explicit delete is needed.
+	// reference and deletes the objects. No explicit delete is needed.
 	_ToneMapUB = nullptr;
 	_ToneMapUBFormat = nullptr;
 	_ToneMapContrastOffset = -1;
@@ -1215,6 +1214,16 @@ bool CDriverGL3::swapBuffers()
 	if (!m_ProgramBuildSummaryLogged)
 		logProgramBuildSummary();
 
+	// Contrast / luminosity / gamma post-process pass (no-op when all values are zero
+	// or they were already applied this frame (e.g. a screenshot happened first).
+	// Run before the frame fence and before _SwapBufferCounter advances, so the
+	// pass's stream writes are covered by this frame's fence and frame accounting.
+	if (!_ToneMapAppliedThisFrame && monitorColorPropertiesActive())
+	{
+		if (applyToneMapPass())
+			_ToneMapAppliedThisFrame = true;
+	}
+
 	// Set fence
 	size_t syncI = _SwapBufferCounter % NL3D_GL3_FRAME_QUEUE_MAX;
 	if (_SwapBufferSync[syncI]) // Wait for oldest fence, if this is still in flight
@@ -1261,14 +1270,6 @@ bool CDriverGL3::swapBuffers()
 	if (!_WndActive)
 	{
 		updateLostBuffers();
-	}
-
-	// Contrast / luminosity / gamma post-process pass (no-op when all values are zero
-	// or they were already applied this frame (e.g. a screenshot happened first).
-	if (!_ToneMapAppliedThisFrame && monitorColorPropertiesActive())
-	{
-		if (applyToneMapPass())
-			_ToneMapAppliedThisFrame = true;
 	}
 
 #if defined(NL_OS_WINDOWS)
@@ -2223,27 +2224,65 @@ bool CDriverGL3::applyToneMapPass()
 	// Save and restore state around the pass.
 	CViewport savedViewport = _CurrViewport;
 	CScissor savedScissor = _CurrScissor;
-	NLMISC::CRefPtr<CVertexProgram> savedVP = m_UserVertexProgram;
-	NLMISC::CRefPtr<CPixelProgram> savedPP = m_UserPixelProgram;
+	const TPolygonMode savedPolygonMode = _PolygonMode;
+	// Program binding state: the pass draws with a linked user VP/PP pair, so
+	// restore both the driver's program pointers/flags and the GL program or
+	// PPO-stage binding that was active before it.
+	NLMISC::CRefPtr<CVertexProgram> savedUserVP = m_UserVertexProgram;
+	NLMISC::CRefPtr<CPixelProgram> savedUserPP = m_UserPixelProgram;
+	NLMISC::CRefPtr<CVertexProgram> savedDriverVP = m_DriverVertexProgram;
+	NLMISC::CRefPtr<CPixelProgram> savedDriverPP = m_DriverPixelProgram;
+	NLMISC::CRefPtr<CShaderProgram> savedShaderProgram = m_DriverShaderProgram;
+	const bool savedPPOBound = m_PPOBound;
+	const GLuint savedUsedProgram = _DriverGLStates.getCurrUsedProgram();
+	const GLuint savedPipeline = _DriverGLStates.getCurrBoundProgramPipeline();
+	const GLuint savedVPId = getProgramId(VertexProgram);
+	const GLuint savedPPId = getProgramId(PixelProgram);
+	const bool savedProgramSupportsPPL = m_ProgramSupportsPPL;
+	const bool savedVPSpecularOutput = m_VPSpecularOutput;
+	const bool savedVPNormalOutput = m_VPNormalOutput;
+	const bool savedVPWorldSpacePositionOutput = m_VPWorldSpacePositionOutput;
+	CUniformBuffer *savedNelvpActiveUB = m_NelvpActiveUB;
+	bool savedNoUniforms[NumTProgram];
+	bool savedNoBuiltinUniforms[NumTProgram];
+	bool savedOnlyUBOs[NumTProgram];
+	bool savedUsesLightTableUBO[NumTProgram];
+	bool savedUsesCameraUBO[NumTProgram];
+	bool savedUsesObjectUBO[NumTProgram];
+	bool savedUsesMaterialUBO[NumTProgram];
+	memcpy(savedNoUniforms, m_ProgramNoUniforms, sizeof(savedNoUniforms));
+	memcpy(savedNoBuiltinUniforms, m_ProgramNoBuiltinUniforms, sizeof(savedNoBuiltinUniforms));
+	memcpy(savedOnlyUBOs, m_ProgramOnlyUBOs, sizeof(savedOnlyUBOs));
+	memcpy(savedUsesLightTableUBO, m_ProgramUsesLightTableUBO, sizeof(savedUsesLightTableUBO));
+	memcpy(savedUsesCameraUBO, m_ProgramUsesCameraUBO, sizeof(savedUsesCameraUBO));
+	memcpy(savedUsesObjectUBO, m_ProgramUsesObjectUBO, sizeof(savedUsesObjectUBO));
+	memcpy(savedUsesMaterialUBO, m_ProgramUsesMaterialUBO, sizeof(savedUsesMaterialUBO));
 	NLMISC::CRefPtr<CUniformBuffer> savedUB = _BoundUserUB[UBBindingPixelProgram];
 	// Raw state the pass must be immune to (the game may leave any of it
-	// enabled): stencil test, clip distances and the color mask. Mirrors the
-	// GL2 pass in driver_opengl_tonemap.cpp. The states object keeps its own
-	// mirror in sync, so the next draw re-enables whatever it re-disables.
+	// enabled): stencil test, clip distances and the color mask. The states
+	// object keeps its own mirror in sync, so the next draw re-enables
+	// whatever it re-disables.
 	const GLboolean stencilWasEnabled = glIsEnabled(GL_STENCIL_TEST);
 	bool clipDistEnabled[MaxClipPlanes] = { false };
-	for (uint i = 0; i < MaxClipPlanes; ++i)
-		clipDistEnabled[i] = glIsEnabled(GL_CLIP_DISTANCE0 + i) == GL_TRUE;
+	if (!m_PPClipPlanes)
+	{
+		for (uint i = 0; i < MaxClipPlanes; ++i)
+			clipDistEnabled[i] = glIsEnabled(GL_CLIP_DISTANCE0 + i) == GL_TRUE;
+	}
 	GLboolean savedColorMask[4] = { GL_TRUE, GL_TRUE, GL_TRUE, GL_TRUE };
 	glGetBooleanv(GL_COLOR_WRITEMASK, savedColorMask);
 
 	setupViewport(CViewport());
 	setupScissor(CScissor());
+	setPolygonMode(Filled);
 	if (stencilWasEnabled)
 		_DriverGLStates.enableStencilTest(false);
-	for (uint i = 0; i < MaxClipPlanes; ++i)
-		if (clipDistEnabled[i])
-			_DriverGLStates.enableClipDistance(i, false);
+	if (!m_PPClipPlanes)
+	{
+		for (uint i = 0; i < MaxClipPlanes; ++i)
+			if (clipDistEnabled[i])
+				_DriverGLStates.enableClipDistance(i, false);
+	}
 	if (!savedColorMask[0] || !savedColorMask[1] || !savedColorMask[2] || !savedColorMask[3])
 		setColorMask(true, true, true, true);
 
@@ -2261,19 +2300,58 @@ bool CDriverGL3::applyToneMapPass()
 		ok = renderRawQuads(*_ToneMapMaterial, 0, 1);
 	}
 
-	// Restore state.
+	// Restore raw state.
 	bindUniformBuffer(UBBindingPixelProgram, savedUB);
 	if (stencilWasEnabled)
 		_DriverGLStates.enableStencilTest(true);
-	for (uint i = 0; i < MaxClipPlanes; ++i)
-		if (clipDistEnabled[i])
-			_DriverGLStates.enableClipDistance(i, true);
+	if (!m_PPClipPlanes)
+	{
+		for (uint i = 0; i < MaxClipPlanes; ++i)
+			if (clipDistEnabled[i])
+				_DriverGLStates.enableClipDistance(i, true);
+	}
 	if (!savedColorMask[0] || !savedColorMask[1] || !savedColorMask[2] || !savedColorMask[3])
 		setColorMask(savedColorMask[0] == GL_TRUE, savedColorMask[1] == GL_TRUE, savedColorMask[2] == GL_TRUE, savedColorMask[3] == GL_TRUE);
-	activeVertexProgram(savedVP);
-	activePixelProgram(savedPP);
 	setupViewport(savedViewport);
 	setupScissor(savedScissor);
+	setPolygonMode(savedPolygonMode);
+
+	// Restore the program state and GL binding (linked program or SSO pipeline
+	// stages — activeVertexProgram(nullptr) early-outs when the pass left
+	// m_DriverVertexProgram/PixelProgram null after a linked draw).
+	m_UserVertexProgram = savedUserVP;
+	m_UserPixelProgram = savedUserPP;
+	m_DriverVertexProgram = savedDriverVP;
+	m_DriverPixelProgram = savedDriverPP;
+	m_DriverShaderProgram = savedShaderProgram;
+	m_PPOBound = savedPPOBound;
+	m_ProgramSupportsPPL = savedProgramSupportsPPL;
+	m_VPSpecularOutput = savedVPSpecularOutput;
+	m_VPNormalOutput = savedVPNormalOutput;
+	m_VPWorldSpacePositionOutput = savedVPWorldSpacePositionOutput;
+	m_NelvpActiveUB = savedNelvpActiveUB;
+	memcpy(m_ProgramNoUniforms, savedNoUniforms, sizeof(savedNoUniforms));
+	memcpy(m_ProgramNoBuiltinUniforms, savedNoBuiltinUniforms, sizeof(savedNoBuiltinUniforms));
+	memcpy(m_ProgramOnlyUBOs, savedOnlyUBOs, sizeof(savedOnlyUBOs));
+	memcpy(m_ProgramUsesLightTableUBO, savedUsesLightTableUBO, sizeof(savedUsesLightTableUBO));
+	memcpy(m_ProgramUsesCameraUBO, savedUsesCameraUBO, sizeof(savedUsesCameraUBO));
+	memcpy(m_ProgramUsesObjectUBO, savedUsesObjectUBO, sizeof(savedUsesObjectUBO));
+	memcpy(m_ProgramUsesMaterialUBO, savedUsesMaterialUBO, sizeof(savedUsesMaterialUBO));
+	if (savedPPOBound)
+	{
+		_DriverGLStates.forceUseProgram(0);
+		_DriverGLStates.forceBindProgramPipeline(savedPipeline ? savedPipeline : ppoId);
+		nglUseProgramStages(ppoId, GL_VERTEX_SHADER_BIT, savedVPId);
+		nglUseProgramStages(ppoId, GL_FRAGMENT_SHADER_BIT, savedPPId);
+	}
+	else
+	{
+		if (_DriverGLStates.getCurrBoundProgramPipeline() != 0)
+			_DriverGLStates.forceBindProgramPipeline(0);
+		const GLuint restoreProgram = savedShaderProgram
+			? (savedVPId ? savedVPId : savedUsedProgram) : savedUsedProgram;
+		_DriverGLStates.forceUseProgram(restoreProgram);
+	}
 
 	// Forget the material/texture the pass bound so the next draw (or a
 	// screenshot readback mid-frame) rebinds its own objects.

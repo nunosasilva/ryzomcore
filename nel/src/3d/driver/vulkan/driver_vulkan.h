@@ -1850,8 +1850,9 @@ private:
 	VkDescriptorSetLayout		_FinalDescriptorSetLayout;
 	VkPipeline			_FinalPipeline;
 	VkSampler			_FinalSampler;
-	/// Set when the final pass cannot be created at all: present the scene
-	/// through the swapchain as if the ramp were disabled.
+	/// Set when the final pass cannot be created, or its descriptor set cannot
+	/// be allocated: present the scene through the swapchain as if the ramp
+	/// were disabled (cleared when the ramp goes all-zero).
 	bool				_FinalPassBroken;
 	/// Set when final-framebuffer creation fails in ensureFinalFramebuffers():
 	/// do not retry every frame. beginMainPass() then uses the plain swapchain
