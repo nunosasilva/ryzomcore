@@ -1,5 +1,9 @@
 # ryzom-core
 
+## 2026-12-23 — 🐛 the items with an old atys.ryzom.com/start url are fixed at login
+
+Character save version 30 (`CCharacterVersionAdapter::adaptToVersion30`): in the custom text of the items of every inventory of the character and of the player room, `http(s)://atys.ryzom.com/start/<app>.php` becomes `https://app.ryzom.com/<app>/index.php`, the query is kept. Guild chests and items on sale in the shops are not covered. [MEASURED] the url rewrite passes on sample texts in a standalone program, and `character_version_adapter.cpp` passes a syntax-only g++ check (libxml headers stubbed). EGS not built here, not tested in game. `docs/character-save-versions.md`.
+
 ## 2026-12-22 — 🐛 the SQL password is masked in the "Execute command" line too
 
 The fix of 2026-12-20 missed one line: the commands of an object (macro `NLMISC_COMMAND_HANDLER_TABLE_BEGIN` of `nel/include/nel/misc/command.h`, used by `moduleManager.createModule`) log "Execute command: ..." with the raw command. [MEASURED] on arma, start of 2026-12-21 22:13: 7 lines with the password in clear (`session_browser_server.log`, `shard_unifier_service.log`). The macro now logs `NLMISC::maskPasswords(rawCommandString)` (`command.h` includes `string_common.h`); the command still gets the real value. Test: `ut_misc_command` (`objectCommandNeverLogsAPassword`).
