@@ -1062,6 +1062,450 @@ static const char *s_TestVertexShader =
 	"    vColor = pc.color;\n"
 	"}\n";
 
+// ---------------------------------------------------------------------------
+// Contrast / luminosity / gamma post-process (monitor color properties)
+// ---------------------------------------------------------------------------
+
+/// Standard fullscreen triangle (same clip positions as drawTestTriangle()):
+/// two vertices at (-1,-1) and (3,-1), one at (-1,3).
+static const char *s_FinalVertexShader =
+	"#version 450\n"
+	"layout(location = 0) out vec2 vUv;\n"
+	"void main() {\n"
+	"    vec2 pos = vec2((gl_VertexIndex << 1) & 2, gl_VertexIndex & 2);\n"
+	"    vec2 clip = pos * 2.0 - 1.0;\n"
+	"    vUv = vec2(clip.x * 0.5 + 0.5, clip.y * 0.5 + 0.5);\n"
+	"    gl_Position = vec4(clip, 0.0, 1.0);\n"
+	"}\n";
+
+/// Per-channel ramp, identical to the Windows SetDeviceGammaRamp formula
+/// (contrast around 0.5 with pow(3, contrast), gamma exponent, luminosity
+/// offset, clamped to [0, 1]). The contrast scale and gamma exponent are
+/// precomputed on the CPU, so the shader needs one pow() per channel instead
+/// of two.
+static const char *s_FinalFragmentShader =
+	"#version 450\n"
+	"layout(location = 0) in vec2 vUv;\n"
+	"layout(location = 0) out vec4 outColor;\n"
+	"layout(binding = 0) uniform sampler2D uScene;\n"
+	"layout(push_constant) uniform PushConsts {\n"
+	"    vec3 contrastScale;\n"
+	"    vec3 luminosity;\n"
+	"    vec3 gammaExp;\n"
+	"} pc;\n"
+	"float ramp(float v, float contrastScale, float luminosity, float gammaExp) {\n"
+	"    v = max(0.0, (v - 0.5) * contrastScale + 0.5);\n"
+	"    v = pow(v, gammaExp);\n"
+	"    v = v + luminosity / 2.0;\n"
+	"    return clamp(v, 0.0, 1.0);\n"
+	"}\n"
+	"void main() {\n"
+	"    vec4 color = texture(uScene, vUv);\n"
+	"    vec3 value = color.rgb;\n"
+	"    value.r = ramp(value.r, pc.contrastScale.r, pc.luminosity.r, pc.gammaExp.r);\n"
+	"    value.g = ramp(value.g, pc.contrastScale.g, pc.luminosity.g, pc.gammaExp.g);\n"
+	"    value.b = ramp(value.b, pc.contrastScale.b, pc.luminosity.b, pc.gammaExp.b);\n"
+	"    outColor = vec4(value, color.a);\n"
+	"}\n";
+
+/// Push-constant layout shared with s_FinalFragmentShader. A vec3 in a push
+/// constant block occupies 16 bytes (12 + padding), so the three 3-float
+/// arrays step by 16 bytes (offsets 0/16/32); the padding is required for the
+/// std140/push-constant layout, not just decoration. contrastScale is
+/// pow(3, Contrast[c]), gammaExp is the gamma exponent, both computed in
+/// recordFinalPass() from the values set by setMonitorColorProperties().
+struct SMonColorPushConstants
+{
+	float contrastScale[3];
+	float pad0;
+	float luminosity[3];
+	float pad1;
+	float gammaExp[3];
+	float pad2;
+};
+
+/// Lazy creation of the final pass: descriptor set layout (one combined image
+/// sampler), pipeline layout (with the push constant range), sampler and
+/// pipeline. The render pass itself is created in createRenderPass() so the
+/// per-image framebuffers can always be built.
+bool CDriverVulkan::ensureFinalPass()
+{
+	if (_FinalPassBroken)
+		return false;
+	if (_FinalPipeline != VK_NULL_HANDLE)
+		return true;
+
+	VkDescriptorSetLayoutBinding binding;
+	memset(&binding, 0, sizeof(binding));
+	binding.binding = 0;
+	binding.descriptorType = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER;
+	binding.descriptorCount = 1;
+	binding.stageFlags = VK_SHADER_STAGE_FRAGMENT_BIT;
+	VkDescriptorSetLayoutCreateInfo dslci;
+	memset(&dslci, 0, sizeof(dslci));
+	dslci.sType = VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_CREATE_INFO;
+	dslci.bindingCount = 1;
+	dslci.pBindings = &binding;
+	if (vkCreateDescriptorSetLayout(_Device, &dslci, NULL, &_FinalDescriptorSetLayout) != VK_SUCCESS)
+	{
+		nlwarning("Vulkan: vkCreateDescriptorSetLayout(final) failed");
+		_FinalDescriptorSetLayout = VK_NULL_HANDLE;
+		_FinalPassBroken = true;
+		return false;
+	}
+
+	VkPushConstantRange pcRange;
+	pcRange.stageFlags = VK_SHADER_STAGE_FRAGMENT_BIT;
+	pcRange.offset = 0;
+	pcRange.size = sizeof(SMonColorPushConstants);
+	VkPipelineLayoutCreateInfo plci;
+	memset(&plci, 0, sizeof(plci));
+	plci.sType = VK_STRUCTURE_TYPE_PIPELINE_LAYOUT_CREATE_INFO;
+	plci.setLayoutCount = 1;
+	plci.pSetLayouts = &_FinalDescriptorSetLayout;
+	plci.pushConstantRangeCount = 1;
+	plci.pPushConstantRanges = &pcRange;
+	if (vkCreatePipelineLayout(_Device, &plci, NULL, &_FinalPipelineLayout) != VK_SUCCESS)
+	{
+		nlwarning("Vulkan: vkCreatePipelineLayout(final) failed");
+		if (_FinalDescriptorSetLayout) vkDestroyDescriptorSetLayout(_Device, _FinalDescriptorSetLayout, NULL);
+		_FinalDescriptorSetLayout = VK_NULL_HANDLE;
+		_FinalPipelineLayout = VK_NULL_HANDLE;
+		_FinalPassBroken = true;
+		return false;
+	}
+
+	// Clamp + nearest: samples the scene image 1:1 and must not wrap its edges.
+	VkSamplerCreateInfo sci;
+	memset(&sci, 0, sizeof(sci));
+	sci.sType = VK_STRUCTURE_TYPE_SAMPLER_CREATE_INFO;
+	sci.magFilter = VK_FILTER_NEAREST;
+	sci.minFilter = VK_FILTER_NEAREST;
+	sci.mipmapMode = VK_SAMPLER_MIPMAP_MODE_NEAREST;
+	sci.addressModeU = VK_SAMPLER_ADDRESS_MODE_CLAMP_TO_EDGE;
+	sci.addressModeV = VK_SAMPLER_ADDRESS_MODE_CLAMP_TO_EDGE;
+	sci.addressModeW = VK_SAMPLER_ADDRESS_MODE_CLAMP_TO_EDGE;
+	sci.maxAnisotropy = 1.0f;
+	sci.minLod = 0.0f;
+	sci.maxLod = 1.0f;
+	sci.compareEnable = VK_FALSE;
+	if (vkCreateSampler(_Device, &sci, NULL, &_FinalSampler) != VK_SUCCESS)
+	{
+		nlwarning("Vulkan: vkCreateSampler(final) failed");
+		if (_FinalPipelineLayout) vkDestroyPipelineLayout(_Device, _FinalPipelineLayout, NULL);
+		_FinalPipelineLayout = VK_NULL_HANDLE;
+		if (_FinalDescriptorSetLayout) vkDestroyDescriptorSetLayout(_Device, _FinalDescriptorSetLayout, NULL);
+		_FinalDescriptorSetLayout = VK_NULL_HANDLE;
+		_FinalSampler = VK_NULL_HANDLE;
+		_FinalPassBroken = true;
+		return false;
+	}
+
+	VkShaderModule vs = VK_NULL_HANDLE;
+	VkShaderModule fs = VK_NULL_HANDLE;
+	if (!compileShader(s_FinalVertexShader, &vs, true) || !compileShader(s_FinalFragmentShader, &fs, false))
+	{
+		if (vs) vkDestroyShaderModule(_Device, vs, NULL);
+		if (fs) vkDestroyShaderModule(_Device, fs, NULL);
+		if (_FinalSampler) vkDestroySampler(_Device, _FinalSampler, NULL);
+		_FinalSampler = VK_NULL_HANDLE;
+		if (_FinalPipelineLayout) vkDestroyPipelineLayout(_Device, _FinalPipelineLayout, NULL);
+		_FinalPipelineLayout = VK_NULL_HANDLE;
+		if (_FinalDescriptorSetLayout) vkDestroyDescriptorSetLayout(_Device, _FinalDescriptorSetLayout, NULL);
+		_FinalDescriptorSetLayout = VK_NULL_HANDLE;
+		_FinalPassBroken = true;
+		return false;
+	}
+
+	VkPipelineShaderStageCreateInfo stages[2];
+	memset(stages, 0, sizeof(stages));
+	stages[0].sType = VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO;
+	stages[0].stage = VK_SHADER_STAGE_VERTEX_BIT;
+	stages[0].module = vs;
+	stages[0].pName = "main";
+	stages[1].sType = VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO;
+	stages[1].stage = VK_SHADER_STAGE_FRAGMENT_BIT;
+	stages[1].module = fs;
+	stages[1].pName = "main";
+
+	VkPipelineVertexInputStateCreateInfo vertexInput;
+	memset(&vertexInput, 0, sizeof(vertexInput));
+	vertexInput.sType = VK_STRUCTURE_TYPE_PIPELINE_VERTEX_INPUT_STATE_CREATE_INFO;
+
+	VkPipelineInputAssemblyStateCreateInfo inputAssembly;
+	memset(&inputAssembly, 0, sizeof(inputAssembly));
+	inputAssembly.sType = VK_STRUCTURE_TYPE_PIPELINE_INPUT_ASSEMBLY_STATE_CREATE_INFO;
+	inputAssembly.topology = VK_PRIMITIVE_TOPOLOGY_TRIANGLE_LIST;
+
+	VkPipelineViewportStateCreateInfo viewportState;
+	memset(&viewportState, 0, sizeof(viewportState));
+	viewportState.sType = VK_STRUCTURE_TYPE_PIPELINE_VIEWPORT_STATE_CREATE_INFO;
+	viewportState.viewportCount = 1;
+	viewportState.scissorCount = 1;
+
+	VkPipelineRasterizationStateCreateInfo raster;
+	memset(&raster, 0, sizeof(raster));
+	raster.sType = VK_STRUCTURE_TYPE_PIPELINE_RASTERIZATION_STATE_CREATE_INFO;
+	raster.polygonMode = VK_POLYGON_MODE_FILL;
+	raster.lineWidth = 1.f;
+	raster.cullMode = VK_CULL_MODE_NONE;
+	raster.frontFace = VK_FRONT_FACE_CLOCKWISE;
+
+	VkPipelineMultisampleStateCreateInfo multisample;
+	memset(&multisample, 0, sizeof(multisample));
+	multisample.sType = VK_STRUCTURE_TYPE_PIPELINE_MULTISAMPLE_STATE_CREATE_INFO;
+	multisample.rasterizationSamples = VK_SAMPLE_COUNT_1_BIT;
+
+	VkPipelineDepthStencilStateCreateInfo depthStencil;
+	memset(&depthStencil, 0, sizeof(depthStencil));
+	depthStencil.sType = VK_STRUCTURE_TYPE_PIPELINE_DEPTH_STENCIL_STATE_CREATE_INFO;
+
+	VkPipelineColorBlendAttachmentState blendAttachment;
+	memset(&blendAttachment, 0, sizeof(blendAttachment));
+	blendAttachment.blendEnable = VK_FALSE;
+	blendAttachment.colorWriteMask = 0xF;
+
+	VkPipelineColorBlendStateCreateInfo colorBlend;
+	memset(&colorBlend, 0, sizeof(colorBlend));
+	colorBlend.sType = VK_STRUCTURE_TYPE_PIPELINE_COLOR_BLEND_STATE_CREATE_INFO;
+	colorBlend.attachmentCount = 1;
+	colorBlend.pAttachments = &blendAttachment;
+
+	VkDynamicState dynamicStates[2] = { VK_DYNAMIC_STATE_VIEWPORT, VK_DYNAMIC_STATE_SCISSOR };
+	VkPipelineDynamicStateCreateInfo dynamicState;
+	memset(&dynamicState, 0, sizeof(dynamicState));
+	dynamicState.sType = VK_STRUCTURE_TYPE_PIPELINE_DYNAMIC_STATE_CREATE_INFO;
+	dynamicState.dynamicStateCount = 2;
+	dynamicState.pDynamicStates = dynamicStates;
+
+	VkGraphicsPipelineCreateInfo pci;
+	memset(&pci, 0, sizeof(pci));
+	pci.sType = VK_STRUCTURE_TYPE_GRAPHICS_PIPELINE_CREATE_INFO;
+	pci.stageCount = 2;
+	pci.pStages = stages;
+	pci.pVertexInputState = &vertexInput;
+	pci.pInputAssemblyState = &inputAssembly;
+	pci.pViewportState = &viewportState;
+	pci.pRasterizationState = &raster;
+	pci.pMultisampleState = &multisample;
+	pci.pDepthStencilState = &depthStencil;
+	pci.pColorBlendState = &colorBlend;
+	pci.pDynamicState = &dynamicState;
+	pci.layout = _FinalPipelineLayout;
+	pci.renderPass = _FinalPassRenderPass;
+	const VkResult pci_result = vkCreateGraphicsPipelines(_Device, _VkPipelineCache, 1, &pci, NULL, &_FinalPipeline);
+	vkDestroyShaderModule(_Device, vs, NULL);
+	vkDestroyShaderModule(_Device, fs, NULL);
+	if (pci_result != VK_SUCCESS)
+	{
+		nlwarning("Vulkan: final pipeline creation failed (%d)", (int)pci_result);
+		if (_FinalSampler) vkDestroySampler(_Device, _FinalSampler, NULL);
+		_FinalSampler = VK_NULL_HANDLE;
+		if (_FinalPipelineLayout) vkDestroyPipelineLayout(_Device, _FinalPipelineLayout, NULL);
+		_FinalPipelineLayout = VK_NULL_HANDLE;
+		if (_FinalDescriptorSetLayout) vkDestroyDescriptorSetLayout(_Device, _FinalDescriptorSetLayout, NULL);
+		_FinalDescriptorSetLayout = VK_NULL_HANDLE;
+		_FinalPipeline = VK_NULL_HANDLE;
+		_FinalPassBroken = true;
+		return false;
+	}
+	return true;
+}
+
+/// Lazy creation of the final-pass framebuffers (one per swapchain image).
+/// Called from beginMainPass() before the scene is rendered, so a failure can
+/// fall back to the plain swapchain pass without discarding a frame. The
+/// failure is latched; destroySwapchain() clears it for a new swapchain and
+/// setMonitorColorProperties() clears it when the ramp is turned off.
+bool CDriverVulkan::ensureFinalFramebuffers()
+{
+	if (_FinalFramebuffersBroken)
+		return false;
+	if (!_FinalFramebuffers.empty())
+		return true;
+	if (_SwapchainViews.empty())
+		return false;
+
+	_FinalFramebuffers.assign(_SwapchainViews.size(), VK_NULL_HANDLE);
+	for (uint i = 0; i < _SwapchainViews.size(); ++i)
+	{
+		VkFramebufferCreateInfo fci;
+		memset(&fci, 0, sizeof(fci));
+		fci.sType = VK_STRUCTURE_TYPE_FRAMEBUFFER_CREATE_INFO;
+		fci.renderPass = _FinalPassRenderPass;
+		fci.attachmentCount = 1;
+		fci.pAttachments = &_SwapchainViews[i];
+		fci.width = _SwapchainExtent.width;
+		fci.height = _SwapchainExtent.height;
+		fci.layers = 1;
+		if (vkCreateFramebuffer(_Device, &fci, NULL, &_FinalFramebuffers[i]) != VK_SUCCESS)
+		{
+			for (uint j = 0; j < _FinalFramebuffers.size(); ++j)
+				if (_FinalFramebuffers[j]) vkDestroyFramebuffer(_Device, _FinalFramebuffers[j], NULL);
+			_FinalFramebuffers.clear();
+			_FinalFramebuffersBroken = true;
+			nlwarning("Vulkan: final pass framebuffers unavailable; falling back to the plain swapchain pass.");
+			return false;
+		}
+	}
+	return true;
+}
+
+/// End-of-frame present pass: samples the scene target and draws the ramped
+/// image into the swapchain image. Runs after vkCmdEndRenderPass() in
+/// swapBuffers() and before the screenshot copy, so the screenshot sees the
+/// post-processed frame. Returns true when the swapchain image was written;
+/// 'transitioned' is set when the first-use barrier was recorded, in which case
+/// the image is presentable even if the draw did not happen. On failure before
+/// that barrier the image is left untouched.
+bool CDriverVulkan::recordFinalPass(VkCommandBuffer cmd, bool &transitioned)
+{
+	transitioned = false;
+	// The main-target choice was made by beginMainPass() and is captured by
+	// _ScenePassBeganThisFrame; a live monitor-color change must not switch the
+	// target mid-frame.
+	if (!_FrameOpen || !_ScenePassBeganThisFrame)
+		return false;
+	_ScenePassBeganThisFrame = false;
+
+	// A swapchain image starts in UNDEFINED. _FinalPassRenderPass expects
+	// PRESENT_SRC_KHR (the layout a presented image is left in); on the first
+	// use of each image, transition it once before anything else. This is done
+	// ahead of the defensive checks below, so even an early return leaves the
+	// image in a presentable layout (stale/undefined content, never an invalid
+	// layout), and the caller marks it as presented after the submit.
+	if (_ImageIndex < _SwapchainImagePresented.size() && !_SwapchainImagePresented[_ImageIndex])
+	{
+		VkImageMemoryBarrier initialBarrier;
+		memset(&initialBarrier, 0, sizeof(initialBarrier));
+		initialBarrier.sType = VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER;
+		initialBarrier.oldLayout = VK_IMAGE_LAYOUT_UNDEFINED;
+		initialBarrier.newLayout = VK_IMAGE_LAYOUT_PRESENT_SRC_KHR;
+		initialBarrier.srcQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
+		initialBarrier.dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
+		initialBarrier.image = _SwapchainImages[_ImageIndex];
+		initialBarrier.subresourceRange.aspectMask = VK_IMAGE_ASPECT_COLOR_BIT;
+		initialBarrier.subresourceRange.levelCount = 1;
+		initialBarrier.subresourceRange.layerCount = 1;
+		initialBarrier.srcAccessMask = 0;
+		initialBarrier.dstAccessMask = 0;
+		vkCmdPipelineBarrier(cmd, VK_PIPELINE_STAGE_TOP_OF_PIPE_BIT,
+			VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT, 0, 0, NULL, 0, NULL, 1, &initialBarrier);
+		transitioned = true;
+	}
+
+	if (!ensureFinalPass())
+		return false;
+
+	// Layout invariant: the scene target is scene-only, so its colour image is
+	// neither rendered nor sampled by anything but the scene pass and this
+	// final pass. beginScenePass() transitions it to COLOR_ATTACHMENT_OPTIMAL;
+	// this pass sets it to SHADER_READ_ONLY_OPTIMAL (below), which the next
+	// frame's beginScenePass() transitions back. (Within a frame, a resume
+	// after an offscreen target happens before this pass.)
+	CSceneTargetVulkan &scene = _SceneTargets[_FrameIndex];
+	// ensureSceneTarget() is not repeated here: beginScenePass() already created
+	// the scene target. The framebuffer check stays as the safety net.
+	if (scene.Framebuffer == VK_NULL_HANDLE)
+		return false;
+
+	// The framebuffers were created by beginMainPass() -> ensureFinalFramebuffers()
+	// before the scene was rendered. This is only a safety net; reaching it means
+	// the pass was bypassed (a frame is then discarded rather than drawn wrong).
+	if (_FinalFramebuffers.empty() || _ImageIndex >= _FinalFramebuffers.size())
+		return false;
+
+	// The scene pass left the colour image in COLOR_ATTACHMENT_OPTIMAL.
+	VkImageMemoryBarrier barrier;
+	memset(&barrier, 0, sizeof(barrier));
+	barrier.sType = VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER;
+	barrier.oldLayout = scene.Texture.Layout;
+	barrier.newLayout = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
+	barrier.srcQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
+	barrier.dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
+	barrier.image = scene.Texture.Image;
+	barrier.subresourceRange.aspectMask = VK_IMAGE_ASPECT_COLOR_BIT;
+	barrier.subresourceRange.levelCount = 1;
+	barrier.subresourceRange.layerCount = 1;
+	barrier.srcAccessMask = VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT;
+	barrier.dstAccessMask = VK_ACCESS_SHADER_READ_BIT;
+	vkCmdPipelineBarrier(cmd, VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT,
+		VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT, 0, 0, NULL, 0, NULL, 1, &barrier);
+	scene.Texture.Layout = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
+
+	// Allocate and write the descriptor set before beginning the final pass: if
+	// the pool is exhausted, the scene keeps the previous frame (the image is in
+	// a valid present layout either way) instead of a DONT_CARE pass over it.
+	VkDescriptorSet set = allocDescriptorSet(_FinalDescriptorSetLayout);
+	if (set == VK_NULL_HANDLE)
+	{
+		nlwarning("Vulkan: final pass descriptor allocation failed; falling back to the plain swapchain pass");
+		_FinalPassBroken = true;
+		return false;
+	}
+	VkDescriptorImageInfo imageInfo;
+	imageInfo.sampler = _FinalSampler;
+	imageInfo.imageView = scene.Texture.View;
+	imageInfo.imageLayout = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
+	VkWriteDescriptorSet write;
+	memset(&write, 0, sizeof(write));
+	write.sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET;
+	write.dstSet = set;
+	write.dstBinding = 0;
+	write.descriptorCount = 1;
+	write.descriptorType = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER;
+	write.pImageInfo = &imageInfo;
+	vkUpdateDescriptorSets(_Device, 1, &write, 0, NULL);
+
+	VkExtent2D extent = _SwapchainExtent;
+	VkRenderPassBeginInfo rbi;
+	memset(&rbi, 0, sizeof(rbi));
+	rbi.sType = VK_STRUCTURE_TYPE_RENDER_PASS_BEGIN_INFO;
+	rbi.renderPass = _FinalPassRenderPass;
+	rbi.framebuffer = _FinalFramebuffers[_ImageIndex];
+	rbi.renderArea.offset.x = 0;
+	rbi.renderArea.offset.y = 0;
+	rbi.renderArea.extent = extent;
+	rbi.clearValueCount = 0;
+	rbi.pClearValues = NULL;
+	vkCmdBeginRenderPass(cmd, &rbi, VK_SUBPASS_CONTENTS_INLINE);
+
+	// Full-screen viewport/scissor: the engine's scissor (set for flare cell
+	// clears and the like) must not apply to the present.
+	VkViewport vkViewport;
+	vkViewport.x = 0.f;
+	vkViewport.y = 0.f;
+	vkViewport.width = (float)extent.width;
+	vkViewport.height = (float)extent.height;
+	vkViewport.minDepth = 0.f;
+	vkViewport.maxDepth = 1.f;
+	vkCmdSetViewport(cmd, 0, 1, &vkViewport);
+	VkRect2D scissor;
+	scissor.offset.x = 0;
+	scissor.offset.y = 0;
+	scissor.extent = extent;
+	vkCmdSetScissor(cmd, 0, 1, &scissor);
+
+	vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, _FinalPipeline);
+	vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, _FinalPipelineLayout, 0, 1, &set, 0, NULL);
+
+	SMonColorPushConstants push;
+	memset(&push, 0, sizeof(push));
+	for (uint i = 0; i < 3; ++i)
+	{
+		// One pow() per channel and frame on the CPU instead of two per pixel.
+		push.contrastScale[i] = (float)pow(3.0, (double)_MonitorColor.Contrast[i]);
+		push.luminosity[i] = _MonitorColor.Luminosity[i];
+		push.gammaExp[i] = _MonitorColor.Gamma[i] > 0.0f
+			? 1.0f - 3.0f * _MonitorColor.Gamma[i] / 4.0f
+			: 1.0f - _MonitorColor.Gamma[i];
+	}
+	vkCmdPushConstants(cmd, _FinalPipelineLayout, VK_SHADER_STAGE_FRAGMENT_BIT, 0, sizeof(push), &push);
+	vkCmdDraw(cmd, 3, 1, 0, 0);
+	vkCmdEndRenderPass(cmd);
+	return true;
+}
+
 void CDriverVulkan::drawTestTriangle(VkCommandBuffer cmd)
 {
 	if (_TestPipeline == VK_NULL_HANDLE)

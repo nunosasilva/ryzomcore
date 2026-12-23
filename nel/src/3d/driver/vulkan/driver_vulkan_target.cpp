@@ -181,6 +181,161 @@ void CDriverVulkan::applyViewportScissor(VkCommandBuffer cmd, VkExtent2D extent)
 	vkCmdSetScissor(cmd, 0, 1, &scissor);
 }
 
+/// Scene pass for the monitor-color post-process: the scene is rendered into
+/// the frame slot's RGBA8 scene target (the same format and offscreen render
+/// pass as every other offscreen target, with its own depth attachment so two
+/// frames in flight never share it), and the final present pass draws it into
+/// the swapchain with the contrast/luminosity/gamma ramp.
+bool CDriverVulkan::beginScenePass(VkCommandBuffer cmd, bool first)
+{
+	// Layout invariant: the scene target is scene-only — offscreen targets
+	// are separate images, so the colour image here is exclusively the scene's.
+	// This pass relies on that (it transitions the colour image to
+	// COLOR_ATTACHMENT_OPTIMAL for the offscreen render pass), and
+	// recordFinalPass() sets that same image to SHADER_READ_ONLY_OPTIMAL; the
+	// next frame's beginScenePass() (the barrier above) transitions it back.
+	CSceneTargetVulkan &scene = _SceneTargets[_FrameIndex];
+	ensureSceneTarget(scene);
+	if (scene.Framebuffer == VK_NULL_HANDLE)
+	{
+		// Free whatever the failed creation allocated (the colour image, a
+		// partial depth or view) before latching; otherwise the latch would keep
+		// the partial memory until the ramp goes all-zero or the swapchain is
+		// recreated. Nothing can reference it: the framebuffer is null and the
+		// previous frame that may have used this slot is fenced.
+		destroySceneTarget(scene);
+		// Latch: a persistent allocation failure must not retry (and log) every
+		// frame; the all-zero toggle and swapchain recreation reset it.
+		if (!_SceneTargetBroken)
+		{
+			_SceneTargetBroken = true;
+			nlwarning("Vulkan: scene target unavailable; falling back to the plain swapchain pass");
+		}
+		return false;
+	}
+	forgetDrawState();
+
+	// Transition the colour image out of whatever layout it was left in. A
+	// resume (the scene target was already in COLOR_ATTACHMENT_OPTIMAL when
+	// the frame was interrupted) needs no barrier.
+	if (scene.Texture.Layout != VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL)
+	{
+		VkImageMemoryBarrier barrier;
+		memset(&barrier, 0, sizeof(barrier));
+		barrier.sType = VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER;
+		barrier.oldLayout = scene.Texture.Layout;
+		barrier.newLayout = VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL;
+		barrier.srcQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
+		barrier.dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
+		barrier.image = scene.Texture.Image;
+		barrier.subresourceRange.aspectMask = VK_IMAGE_ASPECT_COLOR_BIT;
+		barrier.subresourceRange.levelCount = 1;
+		barrier.subresourceRange.layerCount = 1;
+		// The previous layout tells us how the image was accessed last: the
+		// write bit only applies to a layout that was actually written.
+		if (scene.Texture.Layout == VK_IMAGE_LAYOUT_UNDEFINED ||
+			scene.Texture.Layout == VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL)
+			barrier.srcAccessMask = scene.Texture.Layout == VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL
+				? VK_ACCESS_SHADER_READ_BIT : 0;
+		else
+			barrier.srcAccessMask = VK_ACCESS_MEMORY_WRITE_BIT;
+		barrier.dstAccessMask = VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT | VK_ACCESS_COLOR_ATTACHMENT_READ_BIT;
+		vkCmdPipelineBarrier(cmd,
+			scene.Texture.Layout == VK_IMAGE_LAYOUT_UNDEFINED ? VK_PIPELINE_STAGE_TOP_OF_PIPE_BIT : VK_PIPELINE_STAGE_ALL_COMMANDS_BIT,
+			VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT, 0, 0, NULL, 0, NULL, 1, &barrier);
+		scene.Texture.Layout = VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL;
+	}
+
+	// Depth image: transitioned once, when it is first used.
+	if (!scene.DepthInitialized)
+	{
+		VkImageMemoryBarrier depthBarrier;
+		memset(&depthBarrier, 0, sizeof(depthBarrier));
+		depthBarrier.sType = VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER;
+		depthBarrier.oldLayout = VK_IMAGE_LAYOUT_UNDEFINED;
+		depthBarrier.newLayout = VK_IMAGE_LAYOUT_DEPTH_STENCIL_ATTACHMENT_OPTIMAL;
+		depthBarrier.srcQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
+		depthBarrier.dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
+		depthBarrier.image = scene.DepthImage;
+		depthBarrier.subresourceRange.aspectMask = VK_IMAGE_ASPECT_DEPTH_BIT;
+		if (_DepthFormat == VK_FORMAT_D24_UNORM_S8_UINT || _DepthFormat == VK_FORMAT_D32_SFLOAT_S8_UINT)
+			depthBarrier.subresourceRange.aspectMask |= VK_IMAGE_ASPECT_STENCIL_BIT;
+		depthBarrier.subresourceRange.levelCount = 1;
+		depthBarrier.subresourceRange.layerCount = 1;
+		depthBarrier.dstAccessMask = VK_ACCESS_DEPTH_STENCIL_ATTACHMENT_WRITE_BIT | VK_ACCESS_DEPTH_STENCIL_ATTACHMENT_READ_BIT;
+		vkCmdPipelineBarrier(cmd, VK_PIPELINE_STAGE_TOP_OF_PIPE_BIT,
+			VK_PIPELINE_STAGE_EARLY_FRAGMENT_TESTS_BIT | VK_PIPELINE_STAGE_LATE_FRAGMENT_TESTS_BIT,
+			0, 0, NULL, 0, NULL, 1, &depthBarrier);
+		scene.DepthInitialized = true;
+	}
+
+	VkExtent2D extent;
+	extent.width = scene.Width;
+	extent.height = scene.Height;
+	VkRenderPassBeginInfo rbi;
+	memset(&rbi, 0, sizeof(rbi));
+	rbi.sType = VK_STRUCTURE_TYPE_RENDER_PASS_BEGIN_INFO;
+	rbi.renderPass = _OffscreenRenderPass;
+	rbi.framebuffer = scene.Framebuffer;
+	rbi.renderArea.offset.x = 0;
+	rbi.renderArea.offset.y = 0;
+	rbi.renderArea.extent = extent;
+	rbi.clearValueCount = 0;
+	rbi.pClearValues = NULL;
+	vkCmdBeginRenderPass(cmd, &rbi, VK_SUBPASS_CONTENTS_INLINE);
+	// The scene pass is open: recordFinalPass() must consume it this frame.
+	_ScenePassBeganThisFrame = true;
+
+	// Clear the frame once, at the start of the frame (the resume passes load
+	// instead): the colour keeps the same clear values as the swapchain pass.
+	if (first)
+	{
+		VkClearAttachment attachments[2];
+		memset(attachments, 0, sizeof(attachments));
+		attachments[0].aspectMask = VK_IMAGE_ASPECT_COLOR_BIT;
+		attachments[0].colorAttachment = 0;
+		if (_ForceClear)
+		{
+			attachments[0].clearValue.color.float32[0] = 1.f;
+			attachments[0].clearValue.color.float32[1] = 0.f;
+			attachments[0].clearValue.color.float32[2] = 1.f;
+			attachments[0].clearValue.color.float32[3] = 1.f;
+		}
+		else
+		{
+			attachments[0].clearValue.color.float32[0] = _ClearColor.R / 255.f;
+			attachments[0].clearValue.color.float32[1] = _ClearColor.G / 255.f;
+			attachments[0].clearValue.color.float32[2] = _ClearColor.B / 255.f;
+			attachments[0].clearValue.color.float32[3] = _ClearColor.A / 255.f;
+		}
+		attachments[1].aspectMask = VK_IMAGE_ASPECT_DEPTH_BIT;
+		if (_DepthFormat == VK_FORMAT_D24_UNORM_S8_UINT || _DepthFormat == VK_FORMAT_D32_SFLOAT_S8_UINT)
+			attachments[1].aspectMask |= VK_IMAGE_ASPECT_STENCIL_BIT;
+		attachments[1].colorAttachment = 0;
+		attachments[1].clearValue.depthStencil.depth = _ClearDepth;
+		attachments[1].clearValue.depthStencil.stencil = (uint32)_ClearStencil;
+		// vkCmdClearAttachments is affected by the scissor test, and this is the
+		// first command of a new frame: no scissor has been recorded in this
+		// command buffer yet. Give the clear an explicit full-screen scissor;
+		// applyViewportScissor() below then sets the engine's one.
+		VkRect2D clearScissor;
+		clearScissor.offset.x = 0;
+		clearScissor.offset.y = 0;
+		clearScissor.extent = extent;
+		vkCmdSetScissor(cmd, 0, 1, &clearScissor);
+		VkClearRect rect;
+		memset(&rect, 0, sizeof(rect));
+		rect.rect.offset.x = 0;
+		rect.rect.offset.y = 0;
+		rect.rect.extent = extent;
+		rect.layerCount = 1;
+		vkCmdClearAttachments(cmd, 2, attachments, 1, &rect);
+	}
+
+	applyViewportScissor(cmd, extent);
+	return true;
+}
+
 void CDriverVulkan::beginMainPass(VkCommandBuffer cmd, bool first)
 {
 	// Vulkan leaves command-buffer state undefined at the start of a render
@@ -189,6 +344,37 @@ void CDriverVulkan::beginMainPass(VkCommandBuffer cmd, bool first)
 	// the first draw after every switch re-binds its pipeline and blend
 	// constants instead of trusting the previous pass's hardware state. One
 	// extra bind per pass switch, not per draw.
+	// The scene renders into the scene target instead of the swapchain.
+	// The final pass and its per-image framebuffers are created here (not in
+	// recordFinalPass) so a failure is caught before any drawing happens: the
+	// scene then falls back to the plain swapchain pass for this frame (no
+	// ramp, no wasted scene render). recordFinalPass() still checks for the
+	// scene/final framebuffers as a safety net; a scene pass that is begun
+	// reaches the final pass unless the descriptor pool is exhausted, in which
+	// case the frame presents the previous content with a valid layout.
+	// _FinalFramebuffersBroken/_SceneTargetBroken
+	// latch permanent failures; the plain swapchain pass is used instead of
+	// rendering into a target whose image can never be presented.
+	//
+	// The main-target choice is made at frame start (first == true) and kept for
+	// the whole frame: a frame that began on the scene target must resume there
+	// after an offscreen target, and a frame that began on the swapchain (ramp
+	// off, or a creation failure) must never switch to the scene target on a
+	// resume, which would lose the earlier frame content.
+	const bool sceneTargetWanted = first
+		? (_MonitorColorActive && !_FinalFramebuffersBroken && !_SceneTargetBroken)
+		: _ScenePassBeganThisFrame;
+	if (sceneTargetWanted && ensureFinalPass() && ensureFinalFramebuffers()
+		&& beginScenePass(cmd, first))
+		return;
+	// Plain swapchain pass (no scene pass begun this frame): the final pass
+	// must not run at the end of the frame. On the resume path (first == false)
+	// this fallback loads the previous frame's swapchain image (_ResumeRenderPass
+	// LOAD) and presents it — the same stale content the tripping frame shows.
+	// It is not reached in practice: a resumed frame with a valid same-size
+	// scene target returns before this block. Only the first-frame fallback
+	// renders the frame into the swapchain.
+	_ScenePassBeganThisFrame = false;
 	forgetDrawState();
 
 	VkClearValue clears[2];
@@ -224,6 +410,125 @@ void CDriverVulkan::beginMainPass(VkCommandBuffer cmd, bool first)
 
 	applyViewportScissor(cmd, _SwapchainExtent);
 }
+
+// ---------------------------------------------------------------------------
+// Scene target (monitor-color post-process)
+// ---------------------------------------------------------------------------
+
+void CDriverVulkan::destroySceneTarget(CSceneTargetVulkan &scene)
+{
+	if (!_Device)
+		return;
+	if (scene.Framebuffer) vkDestroyFramebuffer(_Device, scene.Framebuffer, NULL);
+	if (scene.DepthView) vkDestroyImageView(_Device, scene.DepthView, NULL);
+	if (scene.DepthImage) vkDestroyImage(_Device, scene.DepthImage, NULL);
+	if (scene.DepthMemory) vkFreeMemory(_Device, scene.DepthMemory, NULL);
+	freeTextureObjects(scene.Texture);
+	scene = CSceneTargetVulkan();
+}
+
+void CDriverVulkan::destroySceneTargets()
+{
+	for (uint i = 0; i < 2; ++i)
+		destroySceneTarget(_SceneTargets[i]);
+}
+
+void CDriverVulkan::ensureSceneTarget(CSceneTargetVulkan &scene)
+{
+	const uint32 width = _SwapchainExtent.width;
+	const uint32 height = _SwapchainExtent.height;
+	if (scene.Framebuffer != VK_NULL_HANDLE && scene.Width == width && scene.Height == height)
+		return;
+	destroySceneTarget(scene);
+	if (width == 0 || height == 0)
+		return;
+
+	// Colour image: RGBA8, sampled by the final pass and rendered by the scene
+	// pass (same format and offscreen render pass as every other target).
+	// On failure the scene retains partial handles (colour image/memory/view);
+	// beginScenePass() calls destroySceneTarget() before latching, and the next
+	// frame's ensureSceneTarget() early-returns on recreation or re-creates
+	// from the cleared state — do not leave a half-created scene beyond one
+	// frame.
+	const VkImageUsageFlags usage = VK_IMAGE_USAGE_SAMPLED_BIT | VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT;
+	CTextureVulkan color;
+	if (!createTextureImage(width, height, 1, usage, NL_VK_TEXTURE_FORMAT, color, 1, false))
+		return;
+	scene.Texture = color;
+	scene.Width = width;
+	scene.Height = height;
+
+	// Private depth attachment: the scene of the two frame slots must not
+	// share a depth image (two frames can be in flight at the same time).
+	VkImageCreateInfo ici;
+	memset(&ici, 0, sizeof(ici));
+	ici.sType = VK_STRUCTURE_TYPE_IMAGE_CREATE_INFO;
+	ici.imageType = VK_IMAGE_TYPE_2D;
+	ici.extent.width = width;
+	ici.extent.height = height;
+	ici.extent.depth = 1;
+	ici.mipLevels = 1;
+	ici.arrayLayers = 1;
+	ici.format = _DepthFormat;
+	ici.tiling = VK_IMAGE_TILING_OPTIMAL;
+	ici.initialLayout = VK_IMAGE_LAYOUT_UNDEFINED;
+	ici.usage = VK_IMAGE_USAGE_DEPTH_STENCIL_ATTACHMENT_BIT;
+	ici.samples = VK_SAMPLE_COUNT_1_BIT;
+	ici.sharingMode = VK_SHARING_MODE_EXCLUSIVE;
+	VkImage depthImage = VK_NULL_HANDLE;
+	if (vkCreateImage(_Device, &ici, NULL, &depthImage) != VK_SUCCESS)
+		return;
+	scene.DepthImage = depthImage;
+
+	VkMemoryRequirements req;
+	vkGetImageMemoryRequirements(_Device, scene.DepthImage, &req);
+	VkMemoryAllocateInfo mai;
+	memset(&mai, 0, sizeof(mai));
+	mai.sType = VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO;
+	mai.allocationSize = req.size;
+	mai.memoryTypeIndex = findMemoryType(req.memoryTypeBits, VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT);
+	VkDeviceMemory depthMemory = VK_NULL_HANDLE;
+	if (vkAllocateMemory(_Device, &mai, NULL, &depthMemory) != VK_SUCCESS)
+		return;
+	scene.DepthMemory = depthMemory;
+	if (vkBindImageMemory(_Device, scene.DepthImage, scene.DepthMemory, 0) != VK_SUCCESS)
+		return;
+
+	VkImageViewCreateInfo vci;
+	memset(&vci, 0, sizeof(vci));
+	vci.sType = VK_STRUCTURE_TYPE_IMAGE_VIEW_CREATE_INFO;
+	vci.image = scene.DepthImage;
+	vci.viewType = VK_IMAGE_VIEW_TYPE_2D;
+	vci.format = _DepthFormat;
+	vci.subresourceRange.aspectMask = VK_IMAGE_ASPECT_DEPTH_BIT;
+	if (_DepthFormat == VK_FORMAT_D24_UNORM_S8_UINT || _DepthFormat == VK_FORMAT_D32_SFLOAT_S8_UINT)
+		vci.subresourceRange.aspectMask |= VK_IMAGE_ASPECT_STENCIL_BIT;
+	vci.subresourceRange.levelCount = 1;
+	vci.subresourceRange.layerCount = 1;
+	VkImageView depthView = VK_NULL_HANDLE;
+	if (vkCreateImageView(_Device, &vci, NULL, &depthView) != VK_SUCCESS)
+		return;
+	scene.DepthView = depthView;
+
+	VkImageView views[2] = { scene.Texture.View, scene.DepthView };
+	VkFramebufferCreateInfo fci;
+	memset(&fci, 0, sizeof(fci));
+	fci.sType = VK_STRUCTURE_TYPE_FRAMEBUFFER_CREATE_INFO;
+	fci.renderPass = _OffscreenRenderPass;
+	fci.attachmentCount = 2;
+	fci.pAttachments = views;
+	fci.width = width;
+	fci.height = height;
+	fci.layers = 1;
+	VkFramebuffer framebuffer = VK_NULL_HANDLE;
+	if (vkCreateFramebuffer(_Device, &fci, NULL, &framebuffer) != VK_SUCCESS)
+		return;
+	scene.Framebuffer = framebuffer;
+}
+
+// ---------------------------------------------------------------------------
+// Depth targets (shared by offscreen targets of the same size)
+// ---------------------------------------------------------------------------
 
 sint32 CDriverVulkan::getDepthTarget(uint32 width, uint32 height)
 {
