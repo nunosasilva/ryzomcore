@@ -1,5 +1,9 @@
 # ryzom-core
 
+## 2026-12-23 — 🐛 the logger service shows the right number of logs in memory
+
+`doHourlyProcess()` (`logger_service.cpp`) cleared the logs in memory but not their counter `_LogInfosSize`: the number displayed by the service ("There are N log entry in memory", "Processing N logs still in memory...") grew without end. The counter is now reset with the logs. Display only, no log was lost. `logger_service.cpp` passes a syntax-only g++ check. LGS not built here, not tested on a shard.
+
 ## 2026-12-23 — 🐛 the logger service keeps the logs in memory when its clients reconnect
 
 When a client registered and no other was connected (restart of the only connected service, network cut), `registerClient()` (`logger_service.cpp`) cleared the logs in memory without writing them. The next hourly process then deleted the `minutely_*` files that held them: every log received since the last `hourly_*` file was lost. The logs are now written in an `hourly_*` file with `doHourlyProcess()` before the definitions of the new client replace the old ones. Found and checked by reading the code; `logger_service.cpp` passes a syntax-only g++ check. LGS not built here, no test run, not tested on a shard. `docs/logger-binlogs.md`.
