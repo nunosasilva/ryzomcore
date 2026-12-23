@@ -925,7 +925,7 @@ bool fromHexa(const char *hexa, uint8 *data)
 
 bool fromHexa(const char *hexa, std::string &str)
 {
-	str.resize(strlen(hexa) * 2);
+	str.resize(strlen(hexa) / 2);
 
 	return fromHexa(hexa, (uint8*)str.c_str());
 }
