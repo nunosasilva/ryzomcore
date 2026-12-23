@@ -313,7 +313,6 @@ CClientConfig::CClientConfig()
 	Contrast			= 0.f;						// Default Monitor Contrast.
 	Luminosity			= 0.f;						// Default Monitor Luminosity.
 	Gamma				= 0.f;						// Default Monitor Gamma.
-	MonitorColorControls = false;					// Contrast, Luminosity and Gamma are not used.
 
 	InterfaceScale		= 1.0f;                     // Resize UI
 	InterfaceScale_min	= 0.8f;
@@ -898,9 +897,6 @@ void CClientConfig::setValues()
 	READ_FLOAT_FV(Luminosity)
 	// Gamma
 	READ_FLOAT_FV(Gamma)
-	// MonitorColorControls: an optional entry, no warning when it is missing
-	varPtr = ClientCfg.ConfigFile.getVarPtr("MonitorColorControls");
-	ClientCfg.MonitorColorControls = varPtr && varPtr->asInt() != 0;
 	// UI scaling
 	READ_BOOL_FV(InterfaceScaleAuto);
 	READ_FLOAT_FV(InterfaceScale);
@@ -1929,7 +1925,7 @@ void CClientConfig::setValues()
 		Scene->setForceWaterEnvMap(ClientCfg.ForceWaterEnvMap);
 	}
 
-	if (Driver && ClientCfg.MonitorColorControls && Driver->supportMonitorColorProperties())
+	if (Driver && Driver->supportMonitorColorProperties())
 	{
 		// Set the monitor color properties
 		CMonitorColorProperties monitorColor;

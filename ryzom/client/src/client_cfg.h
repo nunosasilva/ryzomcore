@@ -163,10 +163,6 @@ struct CClientConfig
 	float			Luminosity;
 	/// Monitor Gamma [-1 ~ 1], default 0
 	float			Gamma;
-	/// Contrast, Luminosity and Gamma change the gamma ramp of the whole display, which only some
-	/// drivers can do on Windows. Off by default: the client leaves the display alone and the
-	/// game configuration hides the three sliders. Set MonitorColorControls = 1 in client.cfg to use them.
-	bool			MonitorColorControls;
 
 	// UI scaling
 	float			InterfaceScale;

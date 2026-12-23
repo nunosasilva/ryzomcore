@@ -3502,10 +3502,10 @@ public:
 
 		updateVRDevicesComboUI(ClientCfg.VREnable);
 
-		// Contrast, luminosity and gamma are shown only when the driver can change the gamma ramp
-		// of the display and MonitorColorControls is set in client.cfg, they are hidden otherwise
+		// Contrast, luminosity and gamma are shown only when the driver supports
+		// monitor colour adjustment; they are hidden for unsupported drivers
 		{
-			bool monitorColors = ClientCfg.MonitorColorControls && Driver && Driver->supportMonitorColorProperties();
+			bool monitorColors = Driver && Driver->supportMonitorColorProperties();
 			CWidgetManager *pWM = CWidgetManager::getInstance();
 			const char *scrolls[] = { GAME_CONFIG_CONTRAST_SCROLL, GAME_CONFIG_LUMINOSITY_SCROLL, GAME_CONFIG_GAMMA_SCROLL };
 			CInterfaceElement *lastGroup = nullptr;
