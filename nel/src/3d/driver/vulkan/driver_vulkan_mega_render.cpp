@@ -169,7 +169,7 @@ void CDriverVulkan::fillMegaPipelineKey(CPipelineKey &key)
 	// key. The monitor-color scene target is rendered through _OffscreenRenderPass
 	// as well, so it must take the offscreen variant even though no engine render
 	// target is bound. _ScenePassBeganThisFrame is the frame's sticky main-target
-	// choice (set by beginMainPass), so a live value change cannot flip the key
+	// choice (set by beginScenePass), so a live value change cannot flip the key
 	// mid-pass. Every draw path finishes its key here, hence the assignment here.
 	key.Target = (_RenderTargetInfo || _ScenePassBeganThisFrame) ? 1 : 0;
 
