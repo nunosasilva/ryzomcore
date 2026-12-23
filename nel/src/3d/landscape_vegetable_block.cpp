@@ -62,6 +62,15 @@ float		CLVBSqrDistLUT::Array[NL3D_VEGETABLE_BLOCK_NUMDIST+1];
 
 
 // ***************************************************************************
+/* Stock bands, or the doubled bands when MicroVegetExtra is enabled. */
+static const float *getSqrDistLUT(const CVegetableManager *vegetManager)
+{
+	const CVegetableExtra	&extra= vegetManager->getExtra();
+	return extra.isEnabled() ? extra.getSqrDistLUT() : CLVBSqrDistLUT::Array;
+}
+
+
+// ***************************************************************************
 CLandscapeVegetableBlock::CLandscapeVegetableBlock()
 {
 	_VegetableClipBlock = nullptr;
@@ -149,14 +158,15 @@ void			CLandscapeVegetableBlock::release(CVegetableManager *vegeManager, CTessLi
 void			CLandscapeVegetableBlock::update(const CVector &viewCenter, CVegetableManager *vegeManager)
 {
 	float	sqrDist= (viewCenter-_Center).sqrnorm();
+	const float	*distLUT= getSqrDistLUT(vegeManager);
 
 	// compute new distance type. Incremental mode.
 	uint	newDistType= _CurDistType;
-	while(sqrDist<CLVBSqrDistLUT::Array[newDistType])
+	while(sqrDist<distLUT[newDistType])
 	{
 		newDistType--;
 	}
-	while(newDistType<NL3D_VEGETABLE_BLOCK_NUMDIST && sqrDist>CLVBSqrDistLUT::Array[newDistType+1])
+	while(newDistType<NL3D_VEGETABLE_BLOCK_NUMDIST && sqrDist>distLUT[newDistType+1])
 	{
 		newDistType++;
 	}

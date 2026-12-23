@@ -31,8 +31,10 @@
 #include "nel/3d/vegetable_blend_layer_model.h"
 #include "nel/3d/vegetable_light_ex.h"
 #include "nel/misc/hierarchical_timer.h"
+#include "nel/misc/time_nl.h"
 
 #include <algorithm>
+#include <cstdlib>
 
 
 using namespace std;
@@ -62,6 +64,23 @@ CVegetableManager::CVegetableManager(uint maxVertexVbHardUnlit, uint maxVertexVb
 	_ZSortScene(nullptr)
 {
 	uint	i;
+
+	// Optional hard/soft vegetation VB usage diagnostic.
+	_VegVBStatsEnabled= getenv("RYZOM_VEG_VB_STATS") != NULL;
+	_VegVBFrame= 0;
+	_VegVBPeakFrame= 0;
+	_VegVBPeakTime= 0;
+	_VegVBPeakUsage= 0;
+	_VegVBPeakHard= 0;
+	_VegVBPeakSoft= 0;
+	_VegVBOverHard= 0;
+	_VegVBSoftFrames= 0;
+	_VegVBZSortTriMax= 0;
+	if(_VegVBStatsEnabled)
+	{
+		_VegVBUsage.reserve(4096);
+		_VegVBSoftCap.reserve(4096);
+	}
 
 	// Init all the allocators
 	nlassert((uint)(CVegetableVBAllocator::VBTypeCount) == 2);
@@ -129,6 +148,8 @@ CVegetableManager::CVegetableManager(uint maxVertexVbHardUnlit, uint maxVertexVb
 // ***************************************************************************
 CVegetableManager::~CVegetableManager()
 {
+	logVegVBStats("exit");
+
 	// delete All VP
 	for(sint i=0; i <NL3D_VEGETABLE_NRDRPASS; i++)
 	{
@@ -1045,7 +1066,9 @@ void			CVegetableManager::reserveIgCompile(CVegetableInstanceGroup *ig, const CV
 		uint	numTris= vegetIgReserve._RdrPass[rdrPass].NTriangles;
 		uint	numLightedInstances= vegetIgReserve._RdrPass[rdrPass].NLightedInstances;
 		// reserve triangles indices and vertices for this rdrPass.
-		vegetRdrPass.TriangleIndices.setFormat(vegetRdrPass.HardMode ? CIndexBuffer::Indices16 : CIndexBuffer::Indices32);
+		// All vegetation index buffers are 32-bit now: the hard VB can exceed
+		// 65535 vertices and the soft path already used 32-bit indices.
+		vegetRdrPass.TriangleIndices.setFormat(CIndexBuffer::Indices32);
 		vegetRdrPass.TriangleIndices.setNumIndexes(numTris*3);
 		vegetRdrPass.TriangleLocalIndices.resize(numTris*3);
 		vegetRdrPass.Vertices.resize(numVertices);
@@ -1592,26 +1615,9 @@ void			CVegetableManager::addInstance(CVegetableInstanceGroup *ig,
 	vegetRdrPass.Vertices.copy(offVertex, offVertex+numNewVertices, &shape->InstanceVertices[0]);
 
 	// insert array of triangles in ig.
-	// for all indices, fill IG
+	// for all indices, fill IG (always 32-bit)
 	CIndexBufferReadWrite ibaWrite;
 	vegetRdrPass.TriangleIndices.lock (ibaWrite);
-	if (vegetRdrPass.TriangleIndices.getFormat() == CIndexBuffer::Indices16)
-	{
-		uint16 *ptr = (uint16 *) ibaWrite.getPtr();
-		for(i=0; i<(sint)numNewIndices; i++)
-		{
-			// get the index of the vertex in the shape
-			uint	vid= shape->TriangleIndices[i];
-			// re-direction, using InstanceVertices;
-			#ifdef NL_DEBUG
-				nlassert(shape->InstanceVertices[vid] <= 0xffff);
-			#endif
-			ptr[offTriIdx + i]= (uint16) shape->InstanceVertices[vid];
-			// local re-direction: adding vertexOffset.
-			vegetRdrPass.TriangleLocalIndices[offTriIdx + i]= offVertex + vid;
-		}
-	}
-	else
 	{
 		uint32 *ptr = (uint32 *) ibaWrite.getPtr();
 		for(i=0; i<(sint)numNewIndices; i++)
@@ -1718,21 +1724,10 @@ void			CVegetableManager::swapIgRdrPassHardMode(CVegetableInstanceGroup *ig, uin
 	// Do it only for current Triangles setuped!!! same reason as vertices
 	// For all setuped triangles indices
 	CIndexBufferReadWrite ibaWrite;
-	// For hard mode, uses faster 16 bit indices because the VB is not bigger than 65K
-	vegetRdrPass.TriangleIndices.setFormat(vegetRdrPass.HardMode ? CIndexBuffer::Indices32 : CIndexBuffer::Indices16); // NB : this is not an error here : vegetRdrPass.HardMode has not been inverted yet
+	// All vegetation index buffers are 32-bit; the destination allocator no
+	// longer changes the index width.
+	vegetRdrPass.TriangleIndices.setFormat(CIndexBuffer::Indices32);
 	vegetRdrPass.TriangleIndices.lock (ibaWrite);
-	if (ibaWrite.getFormat() == CIndexBuffer::Indices16)
-	{
-		uint16 *ptr = (uint16 *) ibaWrite.getPtr();
-		for(i=0;i<vegetRdrPass.NTriangles*3;i++)
-		{
-			// get the index in Vertices.
-			uint	localVid= vegetRdrPass.TriangleLocalIndices[i];
-			// get the index in new VBufffer (dstAllocator), and copy to TriangleIndices
-			ptr[i]= (uint16) vegetRdrPass.Vertices[localVid];
-		}
-	}
-	else
 	{
 		uint32 *ptr = (uint32 *) ibaWrite.getPtr();
 		for(i=0;i<vegetRdrPass.NTriangles*3;i++)
@@ -1754,6 +1749,114 @@ void		CVegetableManager::setGlobalDensity(float density)
 {
 	clamp(density, 0.f, 100.f);
 	_GlobalDensity= density;
+}
+
+// ***************************************************************************
+void		CVegetableManager::setExtraEnabled(bool enabled)
+{
+	_Extra.setEnabled(enabled);
+	// Keep one blend-layer margin past the 100m far edge. This distance also
+	// gates vegetation fog; stock keeps its 60m default.
+	_ZSortLayerDistMax= enabled ? 2.f * NL3D_VEGETABLE_DEFAULT_DIST_MAX : NL3D_VEGETABLE_DEFAULT_DIST_MAX;
+}
+
+// ***************************************************************************
+void		CVegetableManager::setMaxVertexInBufferHard(uint unlitCap)
+{
+	_VBHardAllocator[CVegetableVBAllocator::VBTypeUnlit].setMaxVertexInBufferHard(unlitCap);
+}
+
+// ***************************************************************************
+void		CVegetableManager::noteZSortTriangles(uint n)
+{
+	if(_VegVBStatsEnabled && n > _VegVBZSortTriMax)
+		_VegVBZSortTriMax= n;
+}
+
+// ***************************************************************************
+static uint32 vegVBPercentile(const std::vector<uint32> &sorted, float p)
+{
+	if(sorted.empty())
+		return 0;
+	const size_t	idx= (size_t)(p * (sorted.size() - 1));
+	return sorted[idx];
+}
+
+// ***************************************************************************
+void		CVegetableManager::sampleVegVBStats()
+{
+	if(!_VegVBStatsEnabled)
+		return;
+
+	// The hard budget is the unlit allocator; lit vegetation has its own
+	// 5000-vertex hard buffer and is not what the microvegetation overflows.
+	const CVegetableVBAllocator	&hard= _VBHardAllocator[CVegetableVBAllocator::VBTypeUnlit];
+	const CVegetableVBAllocator	&soft= _VBSoftAllocator[CVegetableVBAllocator::VBTypeUnlit];
+	const uint32	hardV= hard.getNumUserVerticesAllocated();
+	const uint32	softV= soft.getNumUserVerticesAllocated();
+	const uint32	totalV= hardV + softV;
+	// The soft snapshot copies the whole soft capacity, not only the used slots.
+	// setNumVertices() keeps capacity == getNumVertices() for this allocator.
+	const uint32	softCapV= soft.getSoftwareVertexBuffer().getNumVertices();
+	const uint32	budget= hard.getMaxVertexInBufferHard();
+
+	++_VegVBFrame;
+	_VegVBUsage.push_back(totalV);
+	_VegVBSoftCap.push_back(softCapV);
+
+	if(totalV > _VegVBPeakUsage)
+	{
+		_VegVBPeakUsage= totalV;
+		_VegVBPeakFrame= _VegVBFrame;
+		_VegVBPeakTime= CTime::getSecondsSince1970();
+	}
+	if(hardV > _VegVBPeakHard)
+		_VegVBPeakHard= hardV;
+	if(softV > _VegVBPeakSoft)
+		_VegVBPeakSoft= softV;
+	if(totalV > budget)
+		++_VegVBOverHard;
+	if(softV != 0)
+		++_VegVBSoftFrames;
+
+	// 600 frames is ~10 s at 60 fps; the cumulative distribution is logged.
+	if((_VegVBFrame % 600) == 0)
+		logVegVBStats("run");
+}
+
+// ***************************************************************************
+void		CVegetableManager::logVegVBStats(const char *why) const
+{
+	if(_VegVBUsage.empty())
+		return;
+
+	std::vector<uint32>	usage= _VegVBUsage;
+	std::vector<uint32>	softCap= _VegVBSoftCap;
+	std::sort(usage.begin(), usage.end());
+	std::sort(softCap.begin(), softCap.end());
+
+	const uint32	p50= vegVBPercentile(usage, 0.50f);
+	const uint32	p95= vegVBPercentile(usage, 0.95f);
+	const uint32	p99= vegVBPercentile(usage, 0.99f);
+	const uint32	maxUsage= usage.back();
+	const uint32	softP99= vegVBPercentile(softCap, 0.99f);
+	const uint32	budget= _VBHardAllocator[CVegetableVBAllocator::VBTypeUnlit].getMaxVertexInBufferHard();
+	const uint32	stride= _VBSoftAllocator[CVegetableVBAllocator::VBTypeUnlit].getSoftwareVertexBuffer().getVertexSize();
+	const uint32	excessP99= p99 > budget ? p99 - budget : 0;
+	const uint32	excessMax= maxUsage > budget ? maxUsage - budget : 0;
+	const double	toMiB= (double)stride / (1024.0 * 1024.0);
+	const double	frames= (double)_VegVBFrame;
+
+	nlinfo("VEGVB[%s]: frames %llu hard %u p50 %u p95 %u p99 %u max %u hardMax %u softMax %u "
+		"excess99 %u (%.2f MiB) excessMax %u (%.2f MiB) overHard %.1f%% "
+		"softFrames %.1f%% softCapP99 %u (stride %u, %.2f MiB) zTriMax %u peak %u f%llu @%u",
+		why, (unsigned long long)_VegVBFrame, budget, p50, p95, p99, maxUsage,
+		_VegVBPeakHard, _VegVBPeakSoft,
+		excessP99, excessP99 * toMiB, excessMax, excessMax * toMiB,
+		frames ? 100.0 * (double)_VegVBOverHard / frames : 0.0,
+		frames ? 100.0 * (double)_VegVBSoftFrames / frames : 0.0,
+		softP99, stride, softP99 * toMiB, _VegVBZSortTriMax,
+		_VegVBPeakUsage, (unsigned long long)_VegVBPeakFrame, _VegVBPeakTime);
 }
 
 
@@ -1949,6 +2052,8 @@ void			CVegetableManager::render(const CVector &viewCenter, const CVector &front
 	ITexture *textureDLM, IDriver *driver)
 {
 	H_AUTO( NL3D_Vegetable_Render );
+
+	sampleVegVBStats();
 
 	CVegetableClipBlock		*rootToRender = nullptr;
 
@@ -2178,14 +2283,7 @@ void			CVegetableManager::render(const CVector &viewCenter, const CVector &front
 								{
 									driver->activeIndexBuffer(vegetRdrPass.TriangleIndices);
 									#ifdef NL_DEBUG
-										if (vegetRdrPass.HardMode)
-										{
-											nlassert(vegetRdrPass.TriangleIndices.getFormat() == CIndexBuffer::Indices16);
-										}
-										else
-										{
-											nlassert(vegetRdrPass.TriangleIndices.getFormat() == CIndexBuffer::Indices32);
-										}
+										nlassert(vegetRdrPass.TriangleIndices.getFormat() == CIndexBuffer::Indices32);
 									#endif
 									driver->renderSimpleTriangles(0,
 										vegetRdrPass.NTriangles);

@@ -268,6 +268,13 @@ public:
 	 */
 	virtual	void		enableVegetable(bool enable) =0;
 
+	/** Opt-in doubled microvegetation distance: five 20m bands from 0 to 100m
+	 *	instead of the stock five 10m bands from 0 to 50m. Call before the
+	 *	first zone/vegetable block is created; existing blocks are not rebuilt.
+	 *	The default implementation ignores it, so other users are unaffected.
+	 */
+	virtual	void		setVegetableExtra(bool /*enable*/) {}
+
 	/** load a texture for the vegetable, lookup in CPath
 	 */
 	virtual	void		loadVegetableTexture(const std::string &textureFileName) =0;
