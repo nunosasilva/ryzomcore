@@ -1,5 +1,9 @@
 # ryzom-core
 
+## 2026-12-23 — 🐛 the logger service keeps the logs in memory when its clients reconnect
+
+When a client registered and no other was connected (restart of the only connected service, network cut), `registerClient()` (`logger_service.cpp`) cleared the logs in memory without writing them. The next hourly process then deleted the `minutely_*` files that held them: every log received since the last `hourly_*` file was lost. The logs are now written in an `hourly_*` file with `doHourlyProcess()` before the definitions of the new client replace the old ones. Found and checked by reading the code; `logger_service.cpp` passes a syntax-only g++ check. LGS not built here, no test run, not tested on a shard. `docs/logger-binlogs.md`.
+
 ## 2026-12-23 — 🐛 the logger service keeps all the minutely logs left by a crash
 
 At startup, `consolidatePreviousFiles()` (`logger_service.cpp`) loaded every `minutely_*.binlog` left by a crash or a kill in the same storage. `loadLogs()` replaces the content of the storage, so only the last file went in the rebuilt `hourly_*` file, and the others were deleted: up to an hour of logs lost. Each file is now loaded in its own storage, in the order of the dates of their names, and appended with the new `CLogStorage::mergeLogs()` (`log_storage.h`). [MEASURED] standalone program on `log_storage.h` with 4 files: the old way keeps 2 logs, the new one the 8, also after a save and a reload; two definitions with the same name and different params are both kept. `logger_service.cpp` passes a syntax-only g++ check. LGS not built here, not tested on a shard. `docs/logger-binlogs.md`.
