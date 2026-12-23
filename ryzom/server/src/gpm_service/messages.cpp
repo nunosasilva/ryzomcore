@@ -545,6 +545,12 @@ void cbEntityTeleportation( CMessage& msgin, const string &serviceName, NLNET::T
 		cell = 0;
 	}
 
+	// Nothing changes for the entity, this only reports it: link() finds no cell for a negative id that is not an
+	// indoor cell and takes the entity out of the cell it was in, so nobody sees it until it moves
+	// (a pet leaving a stable came with an unset cell)
+	if (!IsRingShard && cell < 0 && !CWorldPositionManager::isIndoorCell(cell))
+		nlwarning("cbEntityTeleportation(): cell=%d for %s is not an indoor cell, the entity is put in no cell", cell, id.toString().c_str());
+
 	uint8 move_to_new_cell = 0;
 	if (msgin.getPos() != (sint32)msgin.length())
 		msgin.serial(move_to_new_cell);

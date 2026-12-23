@@ -50,6 +50,20 @@ public:
 	ucstring			CustomName;
 	TDataSetRow			TargetMirrorRow; //For REPLACE_ENTITY mode: entity to despawn, spawn pet at its position/heading
 
+	// A field the sender leaves unset must not be what was on the stack: a negative Cell puts the pet in an indoor
+	// cell, where no client on the landscape sees it (a pet leaving a stable came out invisible at random)
+	CPetSpawnMsg()
+	    : AIInstanceId(std::numeric_limits<uint32>::max())
+	    , SpawnMode((uint16)NEAR_PLAYER)
+	    , PetIdx(0)
+	    , Coordinate_X(0)
+	    , Coordinate_Y(0)
+	    , Coordinate_H(0)
+	    , Cell(0)
+	    , Heading(0.0f)
+	{
+	}
+
 	virtual void description () NL_OVERRIDE
 	{
 		className ("CPetSpawnMsg");
