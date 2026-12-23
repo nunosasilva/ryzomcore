@@ -27,10 +27,13 @@
 
 #include "nel/misc/algo.h"
 #include "nel/misc/common.h"
+#include "nel/misc/hierarchical_timer.h"
 #include "nel/misc/path.h"
 #include "nel/misc/plane.h"
 
 #include "nel/3d/camera.h"
+#include "nel/3d/clip_trav.h"
+#include "nel/3d/cluster.h"
 #include "nel/3d/driver.h"
 #include "nel/3d/scene.h"
 #include "nel/3d/scissor.h"
@@ -40,7 +43,7 @@
 #include "nel/3d/viewport.h"
 
 #include <algorithm>
-#include <cstring>
+#include <limits>
 
 using namespace NLMISC;
 
@@ -66,9 +69,10 @@ static const float WATER_REFLECTION_MARGIN = 0.02f;
 static const uint WATER_REFLECTION_SNAP = 32;
 // Minimum height of the camera above the plane for a reflection
 static const float WATER_REFLECTION_MIN_CAM_HEIGHT = 0.05f;
-// (requested threshold: IDriver::getWaterReflectionMinPixels; 0 keeps all)
 // Hysteresis: a challenger plane must beat an incumbent by this factor
 static const float WATER_REFLECTION_HYSTERESIS = 1.25f;
+// The frame of no plan (frame ids count up from 0)
+static const uint64 WATER_REFLECTION_NO_PLAN = std::numeric_limits<uint64>::max();
 // Packed tiles are NOT padded apart, deliberately: each tile's outermost
 // pixels already are its wobble margin (WATER_REFLECTION_MARGIN is applied
 // to the AABB before the sub-frustum and tile are sized), so bump-perturbed
@@ -120,6 +124,12 @@ CWaterReflectionManager::CWaterReflectionManager()
 	, _HadReflections(false)
 	, _CurrentPassPlaneZ(0.f)
 	, _CurrentView(0)
+	, m_PlanFrameId(WATER_REFLECTION_NO_PLAN)
+	, m_PlanStale(false)
+	, m_NeedsSceneWaterEnvMap(false)
+	, m_FrameViews(0)
+	, m_LastFrameViews(0)
+	, m_NumRootPyramids(0)
 	, m_PassesFixedSize(true)
 	, m_TileSlots(0)
 	, m_TileAllocW(0)
@@ -149,6 +159,10 @@ void CWaterReflectionManager::release()
 	_CollectionArmed = false;
 	_HadReflections = false;
 	_CurrentView = 0;
+	m_PlanFrameId = WATER_REFLECTION_NO_PLAN;
+	m_NeedsSceneWaterEnvMap = false;
+	m_FrameViews = 0;
+	m_LastFrameViews = 0;
 	if (_ReflCamera)
 	{
 		if (_Scene)
@@ -162,6 +176,7 @@ void CWaterReflectionManager::setEnabled(bool enabled)
 {
 	if (enabled == _Enabled) return;
 	_Enabled = enabled;
+	m_PlanStale = true;
 	if (!enabled)
 	{
 		nlassert(!_InReflectionRender);
@@ -192,6 +207,7 @@ void CWaterReflectionManager::setReflectionShapes(const std::vector<std::string>
 			_ReflectionShapes.push_back(toLowerAscii(shapeNames[i]));
 	}
 	++_ReflectionShapesVersion;
+	m_PlanStale = true;
 }
 
 // ***************************************************************************
@@ -224,10 +240,17 @@ void CWaterReflectionManager::reportVisibleSurface(float planeZ, float screenAre
 	const CVector2f &screenMin, const CVector2f &screenMax, bool shapeAllows)
 {
 	if (!wantsSurfaceReports()) return; // stats only from the main render, when the app renders reflections
+	mergeSurface(_Collected, planeZ, screenArea, screenMin, screenMax, shapeAllows);
+}
+
+// ***************************************************************************
+void CWaterReflectionManager::mergeSurface(std::vector<CPlaneStats> &planes, float planeZ, float screenArea,
+	const CVector2f &screenMin, const CVector2f &screenMax, bool shapeAllows)
+{
 	if (screenArea <= 0.f) return;
 
 	sint32 key = planeKey(planeZ);
-	CPlaneStats *collected = findPlane(_Collected, key);
+	CPlaneStats *collected = findPlane(planes, key);
 	if (!collected)
 	{
 		CPlaneStats st;
@@ -237,7 +260,7 @@ void CWaterReflectionManager::reportVisibleSurface(float planeZ, float screenAre
 		st.Min = screenMin;
 		st.Max = screenMax;
 		st.Allowed = shapeAllows;
-		_Collected.push_back(st);
+		planes.push_back(st);
 	}
 	else
 	{
@@ -312,10 +335,7 @@ uint CWaterReflectionManager::beginPasses()
 	// applications that never render reflections must not accumulate stats
 	_CollectionArmed = true;
 
-	// Take the merged stats from the last main render. The two lists change
-	// places, and both keep their memory.
-	m_FrameStats.clear();
-	m_FrameStats.swap(_Collected);
+	planFrame();
 
 	for (uint i = 0; i < _Views.size(); ++i)
 	{
@@ -327,45 +347,231 @@ uint CWaterReflectionManager::beginPasses()
 		for (uint s = 0; s < _Views[i].Slots.size(); ++s)
 			_Views[i].Slots[s].Touched = false;
 	}
+
+	return (uint)_Passes.size();
+}
+
+// ***************************************************************************
+void CWaterReflectionManager::planFrame()
+{
+	nlassert(_Scene);
+	nlassert(!_InReflectionRender);
+	const uint64 frameId = _Scene->getFrameId();
+	if (m_PlanFrameId == frameId && !m_PlanStale)
+		return;
+
+	// A new frame takes the merged stats of the last main render (the two
+	// lists change places, and both keep their memory). A plan made again
+	// in the same frame after a setter keeps them: _Collected is empty by
+	// now.
+	if (m_PlanFrameId != frameId)
+	{
+		m_FrameStats.clear();
+		m_FrameStats.swap(_Collected);
+		m_LastFrameViews = std::max(1u, m_FrameViews);
+		m_FrameViews = 0;
+	}
+	m_PlanFrameId = frameId;
+	m_PlanStale = false;
+
+	testCameraView();
+	selectPasses();
+
+	// Water in view that draws the scene water envmap in this frame: the
+	// envmap is rendered for it before the frame is drawn, not in the frame
+	// after it was first drawn without it
+	m_NeedsSceneWaterEnvMap = false;
+	IDriver *drv = _Scene->getDriver();
+	CCamera *cam = _Scene->getCam();
+	for (uint i = 0; i < m_SeenWater.size() && !m_NeedsSceneWaterEnvMap; ++i)
+	{
+		const CWaterModel *water = m_SeenWater[i];
+		// a pass of its plane only exists for the water when the water
+		// takes it in the main render (reports armed)
+		bool hasPass = false;
+		if (_CollectionArmed)
+		{
+			const sint32 key = planeKey(water->getWorldMatrix().getPos().z);
+			for (uint p = 0; p < _Passes.size() && !hasPass; ++p)
+				hasPass = _Passes[p].Key == key;
+		}
+		m_NeedsSceneWaterEnvMap = water->wantsSceneWaterEnvMap(cam->getFrustum().Perspective,
+		    cam->getMatrix().getPos().z, hasPass, drv->supportWaterShader());
+	}
+	m_SeenWater.clear();
+}
+
+// ***************************************************************************
+void CWaterReflectionManager::testCameraView()
+{
+	H_AUTO( NL3D_WaterReflection_CameraView );
+	m_PlanStats.clear();
+	m_SeenWater.clear();
+	CCamera *cam = _Scene->getCam();
+	if (!cam || !_Scene->getDriver())
+		return;
+	// nothing would read what the camera sees: no reflection pass can be
+	// admitted and no scene water envmap is there to render
+	if ((!_Enabled || _MaxReflections == 0) && !_Scene->getWaterEnvMap())
+		return;
+	// The camera's local matrix is its world matrix for a camera at the root
+	// of the hierarchy (see beginPass)
+	if (cam->hrcGetParent() != _Scene->getRoot())
+		return;
+	CVector camPos = cam->getMatrix().getPos();
+	cam->buildCameraPyramid(m_CameraPyramid, false);
+	// The water of the RootCluster is drawn once the clip traversal reaches
+	// it: from a camera in a cluster, through the portals in view, as far
+	// as each path narrows the pyramid (the quad grid clips against it)
+	CClipTrav &clipTrav = _Scene->getClipTrav();
+	bool searched = false;
+	bool inRoot = true;
+	m_NumRootPyramids = 0;
+	CMatrix viewMat = cam->getMatrix();
+	viewMat.invert();
+	const CFrustum &frustum = cam->getFrustum();
+	CWaterModel **models = m_WaterModels.begin();
+	for (uint i = 0; i < m_WaterModels.size(); ++i)
+	{
+		CWaterModel *water = models[i];
+		// water linked into a cluster other than the root is reached only
+		// through that cluster: the passes come from the main render's reports.
+		// Water clipped from the scene root itself is clipped whatever cluster
+		// the camera is in.
+		bool inCluster = false;
+		bool clipRoot = false;
+		for (uint p = 0; p < water->clipGetNumParents() && !inCluster; ++p)
+		{
+			CTransform *parent = water->clipGetParent(p);
+			inCluster = parent->isCluster() && parent != clipTrav.RootCluster;
+			clipRoot = clipRoot || parent == _Scene->getRoot();
+		}
+		if (inCluster)
+			continue;
+		// No DistMax test: the quad grid cuts by the distance of a node box
+		// that grows with its models, which the box of the water cannot
+		// match; seeing too much costs a pass, seeing too little the legacy look
+		if (!water->isInView(m_CameraPyramid, m_CameraPoly))
+			continue;
+		if (!clipRoot && !searched)
+		{
+			// once some water is in the frustum: where the camera is
+			clipTrav.findCameraClusters(m_CameraClusters, cam->getClusterSystem(), camPos);
+			inRoot = m_CameraClusters.size() == 1 && m_CameraClusters[0] == clipTrav.RootCluster;
+			if (!inRoot)
+				walkCameraClusters(camPos);
+			m_CameraClusters.clear();
+			searched = true;
+		}
+		if (!inRoot && !clipRoot)
+		{
+			uint p = 0;
+			while (p < m_NumRootPyramids && !water->isInView(m_RootPyramids[p], m_OpeningPoly))
+				++p;
+			if (p == m_NumRootPyramids)
+				continue;
+		}
+		m_SeenWater.push_back(water);
+		if (water->wantsReflection(frustum.Perspective, camPos.z))
+		{
+			float area;
+			CVector2f screenMin, screenMax;
+			water->computeScreenSurface(m_CameraPoly, viewMat, frustum, area, screenMin, screenMax);
+			mergeSurface(m_PlanStats, water->getWorldMatrix().getPos().z, area, screenMin, screenMax, true);
+		}
+	}
+}
+
+// ***************************************************************************
+void CWaterReflectionManager::walkCameraClusters(CVector &camPos)
+{
+	H_AUTO( NL3D_WaterReflection_CameraClusters );
+	uint c;
+	for (c = 0; c < m_CameraClusters.size(); ++c)
+		m_CameraClusters[c]->setCameraIn(true);
+	for (c = 0; c < m_CameraClusters.size(); ++c)
+	{
+		m_WalkPyramid = m_CameraPyramid;
+		m_CameraClusters[c]->recursTraverseClip(nullptr, m_WalkPyramid, camPos, &m_RootPyramids, &m_NumRootPyramids);
+	}
+	for (c = 0; c < m_CameraClusters.size(); ++c)
+		m_CameraClusters[c]->setCameraIn(false);
+}
+
+// ***************************************************************************
+void CWaterReflectionManager::selectPasses()
+{
 	_Passes.clear();
 	m_PassesFixedSize = _FixedSize;
 
-	if (!_Enabled || _MaxReflections == 0 || m_FrameStats.empty())
+	// The planes the camera sees now come first, with their area now; the
+	// planes only the last main render reported follow, with the area
+	// reported: water one eye of a stereo view sees beyond the camera's
+	// frustum, and surfaces the application reports itself. A plane seen
+	// before but not now is no rival for a plane seen now.
+	const uint numSeenPlanes = (uint)m_PlanStats.size();
+	for (uint i = 0; i < m_FrameStats.size(); ++i)
 	{
-		_PrevAdmitted.clear();
-		return 0;
+		const CPlaneStats &reported = m_FrameStats[i];
+		CPlaneStats *seen = findPlane(m_PlanStats, reported.Key);
+		if (!seen)
+		{
+			m_PlanStats.push_back(reported);
+		}
+		else if (m_LastFrameViews > 1)
+		{
+			// The reported boxes are in the frustum of each view, the camera's
+			// in the frustum of all the views: the whole view covers both
+			seen->Min.set(0.f, 0.f);
+			seen->Max.set(1.f, 1.f);
+		}
+		else
+		{
+			seen->Min.x = std::min(seen->Min.x, reported.Min.x);
+			seen->Min.y = std::min(seen->Min.y, reported.Min.y);
+			seen->Max.x = std::max(seen->Max.x, reported.Max.x);
+			seen->Max.y = std::max(seen->Max.y, reported.Max.y);
+		}
 	}
 
+	IDriver *drv = _Scene->getDriver();
 	CCamera *mainCam = _Scene->getCam();
-	if (!mainCam || !gateDrv)
+	if (!drv || !drv->supportVertexProgramClipPlanes() || !_Enabled || _MaxReflections == 0 || !mainCam)
 	{
 		_PrevAdmitted.clear();
-		return 0;
+		return;
 	}
 	float camZ = mainCam->getMatrix().getPos().z; // local matrix: see beginPass
 
 	uint32 passWinW, passWinH;
-	getPassWindowSize(gateDrv, passWinW, passWinH);
+	getPassWindowSize(drv, passWinW, passWinH);
 	const CViewport viewport = _Scene->getViewport();
 	const float windowPixels = (float)passWinW * (float)passWinH;
 	const float viewportPixels = windowPixels * viewport.getWidth() * viewport.getHeight();
+
 	// Build candidate list: allowed planes with the camera above them.
 	// Hysteresis: planes admitted last frame get a sticky area bonus so a
 	// challenger must clearly out-rank them before stealing a slot.
 	m_Candidates.clear(); // (-effective area, key) for ascending sort
-	for (uint i = 0; i < m_FrameStats.size(); ++i)
+	uint numSeenCandidates = 0;
+	for (uint i = 0; i < m_PlanStats.size(); ++i)
 	{
-		const CPlaneStats &st = m_FrameStats[i];
+		if (i == numSeenPlanes)
+			numSeenCandidates = (uint)m_Candidates.size();
+		const CPlaneStats &st = m_PlanStats[i];
 		if (!(st.Allowed || _ForceReflections)) continue;
 		if (camZ <= st.PlaneZ + WATER_REFLECTION_MIN_CAM_HEIGHT) continue; // underwater / grazing: envmap fallback
-		const float minPixels = gateDrv->getWaterReflectionMinPixels();
+		const float minPixels = drv->getWaterReflectionMinPixels();
 		if (!_ForceReflections && minPixels > 0.f && st.Area * viewportPixels < minPixels) continue; // driver's negligible-on-screen threshold (0 on GL/D3D)
 		float effArea = st.Area;
 		if (std::find(_PrevAdmitted.begin(), _PrevAdmitted.end(), st.Key) != _PrevAdmitted.end())
 			effArea *= WATER_REFLECTION_HYSTERESIS;
 		m_Candidates.push_back(std::make_pair(-effArea, st.Key));
 	}
-	std::sort(m_Candidates.begin(), m_Candidates.end());
+	if (numSeenPlanes == m_PlanStats.size())
+		numSeenCandidates = (uint)m_Candidates.size();
+	std::sort(m_Candidates.begin(), m_Candidates.begin() + numSeenCandidates);
+	std::sort(m_Candidates.begin() + numSeenCandidates, m_Candidates.end());
 
 	uint numAdmitted = (uint)m_Candidates.size();
 	if (_MaxReflections >= 0)
@@ -373,7 +579,7 @@ uint CWaterReflectionManager::beginPasses()
 
 	_PrevAdmitted.clear();
 	if (!numAdmitted)
-		return 0;
+		return;
 
 	// Stash the selected passes until render time
 	_Passes.resize(numAdmitted);
@@ -381,7 +587,7 @@ uint CWaterReflectionManager::beginPasses()
 	{
 		const sint32 key = m_Candidates[i].second;
 		_Passes[i].Key = key;
-		_Passes[i].Stats = *findPlane(m_FrameStats, key);
+		_Passes[i].Stats = *findPlane(m_PlanStats, key);
 		_PrevAdmitted.push_back(key);
 	}
 
@@ -391,8 +597,6 @@ uint CWaterReflectionManager::beginPasses()
 	// reflection pass.
 	if (m_PassesFixedSize)
 		planTiles(viewport, passWinW, passWinH);
-
-	return (uint)_Passes.size();
 }
 
 // ***************************************************************************
@@ -843,6 +1047,8 @@ void CWaterReflectionManager::endPasses()
 {
 	nlassert(!_InReflectionRender); // missing endPass()?
 	_Passes.clear();
+	// the passes of the next call are planned anew
+	m_PlanFrameId = WATER_REFLECTION_NO_PLAN;
 }
 
 } /* namespace NL3D */

@@ -251,7 +251,9 @@ public:
 	  * the reflection luminance) over the artist envmap too, ignoring its
 	  * alpha channel. Reflection-capable surfaces do this automatically
 	  * while falling back from a realtime planar reflection, for visual
-	  * continuity; this flag extends it to always-envmap surfaces. */
+	  * continuity, except while the envmap fallback is on and a scene water
+	  * envmap is not up to date; this flag extends it to
+	  * always-envmap surfaces and those frames. */
 	void				enableEnvMapCalcReflectivity(bool enable) { _EnvMapCalcReflectivity = enable; }
 	bool				isEnvMapCalcReflectivityEnabled() const { return _EnvMapCalcReflectivity; }
 	//@}

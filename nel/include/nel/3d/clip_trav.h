@@ -128,6 +128,10 @@ public:
 	/** Retrieve a list of clusters for which the position is inside. At least return the RootCluster one
 	*/
 	bool fullSearch (std::vector<CCluster*>& result, const CVector& pos);
+	/** The clusters a camera of this cluster system at this position is in, as the traversal finds them:
+	  * at least the RootCluster.
+	  */
+	void findCameraClusters (std::vector<CCluster*>& result, CInstanceGroup *clusterSystem, const CVector& pos);
 
 	/// Set cluster tracking on/off (ie storage of the visible cluster during clip traversal)
 	void setClusterVisibilityTracking(bool track);
@@ -180,6 +184,9 @@ private:
 	uint32						_CurrentNumVisibleModels;
 
 	CQuadGridClipManager		*_QuadGridClipManager;
+
+	// The clusters of a cluster system that contain a position (not for the automatic cluster system)
+	void findClusters (std::vector<CCluster*>& result, CInstanceGroup *clusterSystem, const CVector& pos);
 
 	// For skeleton CLod Load balancing
 	struct	CSkeletonKey

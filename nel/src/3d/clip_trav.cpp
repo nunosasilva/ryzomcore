@@ -66,6 +66,33 @@ CClipTrav::~CClipTrav()
 }
 
 // ***************************************************************************
+void CClipTrav::findClusters (vector<CCluster*>& vCluster, CInstanceGroup *clusterSystem, const CVector& pos)
+{
+	Accel.select (pos, pos);
+	CQuadGrid<CCluster*>::CIterator itAcc = Accel.begin();
+	while (itAcc != Accel.end())
+	{
+		CCluster *pCluster = *itAcc;
+		if (pCluster->Group == clusterSystem)
+		if (pCluster->isIn (pos))
+			vCluster.push_back (pCluster);
+		++itAcc;
+	}
+}
+
+// ***************************************************************************
+void CClipTrav::findCameraClusters (vector<CCluster*>& vCluster, CInstanceGroup *clusterSystem, const CVector& pos)
+{
+	vCluster.clear();
+	if (clusterSystem == (CInstanceGroup*)-1)
+		fullSearch (vCluster, pos);
+	else
+		findClusters (vCluster, clusterSystem, pos);
+	if (vCluster.empty())
+		vCluster.push_back (RootCluster);
+}
+
+// ***************************************************************************
 bool CClipTrav::fullSearch (vector<CCluster*>& vCluster, const CVector& pos)
 {
 	CQuadGrid<CCluster*>::CIterator itAcc;
@@ -284,36 +311,9 @@ void CClipTrav::traverse()
 	// In which cluster is the camera ?
 	const CVector &clusterPos = _UseClusterVisibilityPosOverride ? _ClusterVisibilityPosOverride : CamPos;
 	CQuadGrid<CCluster*>::CIterator itAcc;
-	if (Camera->getClusterSystem() == (CInstanceGroup*)-1)
-	{
-		fullSearch(vCluster, clusterPos);
-		for (i = 0; i < vCluster.size(); ++i)
-			sceneRoot->clipAddChild(vCluster[i]);
-	}
-	else
-	{
-		bool bInWorld = true;
-		Accel.select (clusterPos, clusterPos);
-		itAcc = Accel.begin();
-		while (itAcc != Accel.end())
-		{
-			CCluster *pCluster = *itAcc;
-			if (pCluster->Group == Camera->getClusterSystem())
-			if (pCluster->isIn (clusterPos))
-			{
-				sceneRoot->clipAddChild(pCluster);
-				vCluster.push_back (pCluster);
-				bInWorld = false;
-			}
-			++itAcc;
-		}
-
-		if (bInWorld)
-		{
-			sceneRoot->clipAddChild(RootCluster);
-			vCluster.push_back (RootCluster);
-		}
-	}
+	findCameraClusters (vCluster, Camera->getClusterSystem(), clusterPos);
+	for (i = 0; i < vCluster.size(); ++i)
+		sceneRoot->clipAddChild(vCluster[i]);
 
 	/// Flag all cluster to know if they are in camera or not.
 	for(i=0;i<vCluster.size();i++)

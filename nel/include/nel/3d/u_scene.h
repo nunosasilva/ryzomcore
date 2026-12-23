@@ -702,7 +702,8 @@ public:
 	// Get currently used water envmap for that scene.
 	virtual UWaterEnvMap *getWaterEnvMap() const = 0;
 	/** Update water envmaps. Water textures that need to be updated includes UWaterEnvMap textures & Day/Night textures (as defined in the water material).
-	  * Should be called at the beginning of the frame before anything is rendered.
+	  * Should be called at the beginning of the frame before anything is rendered, after the camera is set up
+	  * for the frame and after animate(): water that comes into view finds the envmap rendered in its first frame.
 	  */
 	virtual void		  updateWaterEnvMaps(TGlobalAnimationTime time) = 0;
 	/// Force all water surfaces in the scene to use the scene water envmap
@@ -716,7 +717,10 @@ public:
 	/** Maximum number of water planes rendered with realtime planar reflection
 	  * per frame, largest on-screen planes prioritized.
 	  * -1 = unlimited, 0 = no reflection passes (default -1); reflection-capable
-	  * surfaces then keep the calculated reflectivity over their envmap, see
+	  * surfaces then keep the calculated reflectivity over their envmap, or with
+	  * the envmap fallback on over the scene water envmap; while that one is not
+	  * up to date they draw the legacy look, unless
+	  * CWaterShape::enableEnvMapCalcReflectivity() is set. See
 	  * setRealtimeWaterReflectionsEnabled() for the legacy look. */
 	virtual void		  setMaxRealtimeWaterReflections(sint maxCount) = 0;
 	virtual sint		  getMaxRealtimeWaterReflections() const = 0;
@@ -755,8 +759,9 @@ public:
 	  * Call once per frame before the scene render (in the scene
 	  * reflections pass of the render loop), with the scene camera set up
 	  * for the frame. In fixed allocation mode the passes get their tiles
-	  * in the reflection textures at this call, sized for the scene
-	  * viewport as it is then, and a plane whose tile finds no room is not
+	  * in the reflection textures at the call that plans the frame (this one,
+	  * or updateWaterEnvMaps() before it), sized for the scene viewport as it
+	  * is then, and a plane whose tile finds no room is not
 	  * among the passes. For each pass, call beginWaterReflectionPass(), render
 	  * the scene content through your own render logic (the reflected
 	  * camera is set as the scene camera; use keepTrav-style flags as for

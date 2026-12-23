@@ -145,8 +145,13 @@ public:
 	bool			isCameraIn() const {return _CameraIn;}
 	// @}
 
-	// clusters to clusters calls
-	void	recursTraverseClip(CTransform *caller);
+	/** clusters to clusters calls, looking through the portals with this pyramid from this camera position.
+	  * Without rootPyramids, the clip traversal: pyramid is ClipTrav.WorldPyramid itself, which the models clip
+	  * against. With rootPyramids, nothing is clipped: the pyramid each path carries into the RootCluster is
+	  * copied into the next slot of rootPyramids (slots keep their memory), counted by numRootPyramids.
+	  */
+	void	recursTraverseClip(CTransform *caller, std::vector<NLMISC::CPlane> &pyramid, CVector &camPos,
+		std::vector<std::vector<NLMISC::CPlane> > *rootPyramids, uint *numRootPyramids);
 
 	// Cluster Graph parsing with a ray (for CScene::findCameraClusterSystemFromRay())
 	void	cameraRayClip(const CVector &start, const CVector &end, std::vector<CCluster*> &clusterVisited);
