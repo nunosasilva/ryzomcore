@@ -7,6 +7,7 @@
 - [character-save-versions.md](character-save-versions.md): the version number of a character save and the fixes applied once when the EGS loads an older one (`CCharacterVersionAdapter`).
 - [chat.md](chat.md): chat sharing of items, actions, positions and macros, quotes, mentions, emoji and the chat window, from client request to IOS delivery.
 - [client-pacs-primitives.md](client-pacs-primitives.md): lifecycle of the client PACS move container and of every `UMovePrimitive` handle held by client objects.
+- [logger-binlogs.md](logger-binlogs.md): what the `.binlog` files of the logger service hold (events, contexts), what is not logged, and their retention.
 - [macos-build.md](macos-build.md): macOS client build scripts and the two-Mac `lipo` assembly pipeline (fv/steam).
 - [crash-debug-logs.md](crash-debug-logs.md): the `nlcrashdbg` macro for temporary crash investigation logs, tagged with the crash group id so the crash report tool can pick them up in `client.log`.
 - [needcheck-flag.md](needcheck-flag.md): `CPath::requestFileCheck`, the empty `needcheck.flag` file in the logs folder that tells the launcher to rescan the files when a required file is missing, and where it is called.

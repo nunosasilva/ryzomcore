@@ -1,5 +1,9 @@
 # ryzom-core
 
+## 2026-12-23 — 📝 what the game binlogs hold
+
+New `docs/logger-binlogs.md`: the events really written by the logger service, what is not logged (dappers, XP gains, stack size changes, outpost results, ...), and the retention: the `hourly_*.binlog` files are never deleted by the service. The query example of the logger service README used `Item_Destroy`, which is not an event: now `Item_Delete`. Read from the code, no real file analysed.
+
 ## 2026-12-23 — 🐛 the items with an old atys.ryzom.com/start url are fixed at login
 
 Character save version 30 (`CCharacterVersionAdapter::adaptToVersion30`): in the custom text of the items of every inventory of the character and of the player room, `http(s)://atys.ryzom.com/start/<app>.php` becomes `https://app.ryzom.com/<app>/index.php`, the query is kept. Guild chests and items on sale in the shops are not covered. [MEASURED] the url rewrite passes on sample texts in a standalone program, and `character_version_adapter.cpp` passes a syntax-only g++ check (libxml headers stubbed). EGS not built here, not tested in game. `docs/character-save-versions.md`.
