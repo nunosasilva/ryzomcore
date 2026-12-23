@@ -24,6 +24,7 @@
 #ifndef CL_GROUP_COMPAS_HELP_H
 #define CL_GROUP_COMPAS_HELP_H
 
+#include <string>
 #include <vector>
 
 #include "nel/misc/types_nl.h"
@@ -154,17 +155,21 @@ private:
 	// it follows the screen width, keeping the authored layout as the minimum.
 	struct SBaseLayoutElement
 	{
-		CInterfaceElement	*Element;
+		std::string			Id;
 		sint32				X, Y, W, H;
 		sint32				FontSize;			// -1 if not a text view
 		sint32				LineMaxW;			// -1 if not a text view
 		bool				EnableBitmapScale;	// view drawn at its texture size
+		bool				ContainerOwned;		// re-laid out by CGroupContainer
 	};
 
 	void captureBaseLayout(CInterfaceGroup *group);
 	void captureBaseLayoutElement(CInterfaceElement *element);
+	bool isContainerOwnedElement(CInterfaceElement *element) const;
+	void applyScaledElement(const SBaseLayoutElement &base, CInterfaceElement *element, float scale);
 	void updateLayoutScale();
 	void applyLayoutScale();
+	void fixContainerScaledLayout();
 	void clampWindowToScreen(sint32 screenW, sint32 screenH);
 
 	std::vector<SBaseLayoutElement>	_BaseLayoutElements;
@@ -174,6 +179,9 @@ private:
 	sint32							_LayoutScreenHeight;
 	float							_LayoutScale;
 	bool							_BaseLayoutCaptured;
+	sint32							_LastWindowX;
+	sint32							_LastWindowY;
+	bool							_LastWindowValid;
 };
 
 /**
