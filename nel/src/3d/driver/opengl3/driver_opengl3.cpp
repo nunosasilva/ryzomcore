@@ -31,6 +31,11 @@
 #include "nel/3d/vertex_buffer.h"
 #include "nel/3d/light.h"
 #include "nel/3d/index_buffer.h"
+#include "nel/3d/texture_blank.h"
+#include "nel/3d/uniform_buffer_format.h"
+#include "nel/3d/uniform_buffer.h"
+#include "nel/3d/vertex_program.h"
+#include "nel/3d/pixel_program.h"
 #include "nel/misc/rect.h"
 #include "nel/misc/hierarchical_timer.h"
 #include "nel/misc/dynloadlib.h"
@@ -350,6 +355,35 @@ CDriverGL3::CDriverGL3()
 	_PixelUploadPBO = 0;
 	_StreamMode = false;
 	_VertexStorageFailureWarned = false;
+
+	// Contrast/luminosity/gamma post-process pass
+	for (int i = 0; i < 3; ++i)
+	{
+		_Contrast[i] = 0.0f;
+		_Luminosity[i] = 0.0f;
+		_Gamma[i] = 0.0f;
+		_ContrastScale[i] = 1.0f; // pow(3, 0)
+		_GammaExp[i] = 1.0f;      // 1 - gamma
+	}
+	_ToneMapVP = nullptr;
+	_ToneMapPP = nullptr;
+	_ToneMapMaterial = nullptr;
+	_ToneMapTexture = nullptr;
+	_ToneMapVB = nullptr;
+	// _ToneMapUB/_ToneMapUBFormat are CSmartPtrs: nulling them releases the last
+	// reference and deletes the objects (the PP sources' references were dropped
+	// when the programs were deleted above). No explicit delete is needed.
+	_ToneMapUB = nullptr;
+	_ToneMapUBFormat = nullptr;
+	_ToneMapContrastOffset = -1;
+	_ToneMapLuminosityOffset = -1;
+	_ToneMapGammaOffset = -1;
+	_ToneMapAppliedThisFrame = false;
+	_ToneMapValuesSent = false;
+	memset(_ToneMapLastContrast, 0, sizeof(_ToneMapLastContrast));
+	memset(_ToneMapLastLuminosity, 0, sizeof(_ToneMapLastLuminosity));
+	memset(_ToneMapLastGamma, 0, sizeof(_ToneMapLastGamma));
+	_ToneMapBroken = false;
 
 	_LightMapDynamicLightEnabled = false;
 	_LightMapDynamicLightDirty= false;
@@ -1229,6 +1263,14 @@ bool CDriverGL3::swapBuffers()
 		updateLostBuffers();
 	}
 
+	// Contrast / luminosity / gamma post-process pass (no-op when all values are zero
+	// or they were already applied this frame (e.g. a screenshot happened first).
+	if (!_ToneMapAppliedThisFrame && monitorColorPropertiesActive())
+	{
+		if (applyToneMapPass())
+			_ToneMapAppliedThisFrame = true;
+	}
+
 #if defined(NL_OS_WINDOWS)
 
 	// In the picture mode of a minimized window the frame that ends was drawn into the frame buffer object
@@ -1375,6 +1417,8 @@ bool CDriverGL3::swapBuffers()
 #if NL3D_GL3_STREAM_STATS
 	displayStreamStats();
 #endif
+
+	_ToneMapAppliedThisFrame = false;
 
 	return true;
 }
@@ -1604,6 +1648,9 @@ bool CDriverGL3::release()
 		_PixelUploadPBO = 0;
 	}
 
+	// Release tone map pass objects (GL context still current).
+	releaseToneMapPass();
+
 	// Call IDriver::release() before, to destroy textures, shaders and VBs...
 	IDriver::release();
 
@@ -1816,6 +1863,13 @@ void CDriverGL3::getBufferPart (CBitmap &bitmap, NLMISC::CRect &rect)
 
 	if (clipRect(rect))
 	{
+		// Contrast / luminosity / gamma post-process must be applied before the
+		// readback (no-op if already applied this frame, e.g. by swapBuffers).
+		if (!_ToneMapAppliedThisFrame && monitorColorPropertiesActive())
+		{
+			if (applyToneMapPass())
+				_ToneMapAppliedThisFrame = true;
+		}
 		bitmap.resize(rect.Width, rect.Height, CBitmap::RGBA);
 		glReadPixels (rect.X, rect.Y, rect.Width, rect.Height, GL_RGBA, GL_UNSIGNED_BYTE, bitmap.getPixels ().getPtr());
 	}
@@ -1884,6 +1938,419 @@ bool CDriverGL3::fillBuffer (CBitmap &bitmap)
 }
 
 // ***************************************************************************
+// Contrast / luminosity / gamma post-process.
+//
+// A fullscreen quad samples the current backbuffer and applies the same
+// ramp used by the legacy Win32 driver (contrast -> gamma -> luminosity),
+// replicating the formula in the original driver_opengl_window.cpp
+// (nel/src/3d/driver/opengl/driver_opengl_window.cpp). The pass is gated on
+// the stored monitor color properties being non-zero; when they are all zero
+// this module is never entered.
+namespace {
+
+// The ramp is applied per channel (Win32-style RGB triple), replicating the
+// formula of the legacy opengl driver ramp code
+// (nel/src/3d/driver/opengl/driver_opengl_window.cpp). The GLSL300 and GLSL330
+// fragment shaders differ only in version/preamble, so the shared ramp body
+// (contrast -> gamma -> luminosity) is defined once and concatenated into both.
+constexpr char kToneMapRampBody[] =
+	"  // The UBO carries the per-channel pow(3, contrast) scale and the gamma\n"
+	"  // exponent, precomputed on the CPU: one pow() per channel, not two.\n"
+	"  // The generated uniform block has no instance name (see\n"
+	"  // generateUniformBufferGLSL), so its members are referenced directly.\n"
+	"  vec4 c = texture(sampler0, fragUv0);\n"
+	"  vec3 v = c.rgb;\n"
+	"  v.r = max(0.0, (v.r - 0.5) * ContrastScale.r + 0.5);\n"
+	"  v.g = max(0.0, (v.g - 0.5) * ContrastScale.g + 0.5);\n"
+	"  v.b = max(0.0, (v.b - 0.5) * ContrastScale.b + 0.5);\n"
+	"  v.r = pow(v.r, GammaExp.r);\n"
+	"  v.g = pow(v.g, GammaExp.g);\n"
+	"  v.b = pow(v.b, GammaExp.b);\n"
+	"  v.r = v.r + Luminosity.r / 2.0;\n"
+	"  v.g = v.g + Luminosity.g / 2.0;\n"
+	"  v.b = v.b + Luminosity.b / 2.0;\n"
+	"  fragColor = vec4(clamp(v, 0.0, 1.0), c.a);\n";
+
+const char *kToneMapVPSourceGLSL300 =
+	"#version 300 es\n"
+	"precision highp float;\n"
+	"layout(location = 0) in vec3 inpos;\n"
+	"layout(location = 8) in vec2 inuv;\n"
+	"out vec2 fragUv0;\n"
+	"void main()\n"
+	"{\n"
+	"  gl_Position = vec4(inpos, 1.0);\n"
+	"  fragUv0 = inuv;\n"
+	"}\n";
+
+const char *kToneMapVPSourceGLSL330 =
+	"#version 330\n"
+	"#extension GL_ARB_separate_shader_objects : enable\n"
+	"out gl_PerVertex { vec4 gl_Position; };\n"
+	"layout(location = 0) in vec3 inpos;\n"
+	"layout(location = 8) in vec2 inuv;\n"
+	"layout(location = 8) out vec2 fragUv0;\n"
+	"void main()\n"
+	"{\n"
+	"  gl_Position = vec4(inpos, 1.0);\n"
+	"  fragUv0 = inuv;\n"
+	"}\n";
+
+const std::string kToneMapPPSourceGLSL300 =
+	"#version 300 es\n"
+	"precision highp float;\n"
+	"in vec2 fragUv0;\n"
+	"out vec4 fragColor;\n"
+	"uniform sampler2D sampler0;\n"
+	"void main()\n"
+	"{\n"
+	+ std::string(kToneMapRampBody)
+	+ "}\n";
+
+const std::string kToneMapPPSourceGLSL330 =
+	"#version 330\n"
+	"#extension GL_ARB_separate_shader_objects : enable\n"
+	"layout(location = 8) smooth in vec2 fragUv0;\n"
+	"layout(location = 0) out vec4 fragColor;\n"
+	"uniform sampler2D sampler0;\n"
+	"// ContrastScale, Luminosity, GammaExp from NlContrastGamma (UBO)\n"
+	"void main()\n"
+	"{\n"
+	+ std::string(kToneMapRampBody)
+	+ "}\n";
+
+// Quad vertex positions in clip space (-1..1), texcoords in [0,1].
+const float kToneMapPositions[4][3] = {
+	{ -1.0f, -1.0f, 0.0f },
+	{  1.0f, -1.0f, 0.0f },
+	{  1.0f,  1.0f, 0.0f },
+	{ -1.0f,  1.0f, 0.0f }
+};
+const float kToneMapTexCoords[4][2] = {
+	{ 0.0f, 0.0f },
+	{ 1.0f, 0.0f },
+	{ 1.0f, 1.0f },
+	{ 0.0f, 1.0f }
+};
+
+} // anonymous namespace
+
+bool CDriverGL3::monitorColorPropertiesActive() const
+{
+	for (int i = 0; i < 3; ++i)
+	{
+		if (_Contrast[i] != 0.0f || _Luminosity[i] != 0.0f || _Gamma[i] != 0.0f)
+			return true;
+	}
+	return false;
+}
+
+bool CDriverGL3::ensureToneMapPass()
+{
+	if (_ToneMapVP != nullptr) return true;
+
+	// UBO format (3 x vec4) — GLSL block name "NlContrastGamma" is emitted
+	// from the UBO format by the engine. The members hold the CPU-precomputed
+	// per-channel terms (pow(3, contrast), luminosity, gamma exponent).
+	CUniformBufferFormat *fmt = new CUniformBufferFormat();
+	fmt->Name = "NlContrastGamma";
+	_ToneMapContrastOffset = fmt->push("ContrastScale", CUniformBufferFormat::FloatVec4);
+	_ToneMapLuminosityOffset = fmt->push("Luminosity", CUniformBufferFormat::FloatVec4);
+	_ToneMapGammaOffset = fmt->push("GammaExp", CUniformBufferFormat::FloatVec4);
+	_ToneMapUBFormat = fmt;
+	_ToneMapUB = new CUniformBuffer();
+	_ToneMapUB->Format = *fmt;
+
+	// Program sources: linked path (glsl300es) + SSO fallback (glsl330).
+	_ToneMapVP = new CVertexProgram();
+	{
+		IProgram::CSource *src = new IProgram::CSource();
+		src->Profile = IProgram::glsl300esv;
+		src->DisplayName = "ToneMapVP/glsl300esv/UBO";
+		src->Features.OnlyUBOs = true;
+		src->Features.VPVertexFormat = CVertexBuffer::PositionFlag | CVertexBuffer::TexCoord0Flag;
+		src->setSourcePtr(kToneMapVPSourceGLSL300);
+		_ToneMapVP->addSource(src);
+	}
+	{
+		IProgram::CSource *src = new IProgram::CSource();
+		src->Profile = IProgram::glsl330v;
+		src->DisplayName = "ToneMapVP/glsl330v";
+		src->Features.OnlyUBOs = true;
+		src->Features.VPVertexFormat = CVertexBuffer::PositionFlag | CVertexBuffer::TexCoord0Flag;
+		src->setSourcePtr(kToneMapVPSourceGLSL330);
+		_ToneMapVP->addSource(src);
+	}
+
+	_ToneMapPP = new CPixelProgram();
+	{
+		IProgram::CSource *src = new IProgram::CSource();
+		src->Profile = IProgram::glsl300esf;
+		src->DisplayName = "ToneMapPP/glsl300esf/UBO";
+		src->Features.OnlyUBOs = true;
+		src->Features.NoBuiltinUniforms = true;
+		src->UniformBufferFormats[UBBindingPixelProgram] = _ToneMapUBFormat;
+		src->setSourcePtr(kToneMapPPSourceGLSL300.c_str());
+		_ToneMapPP->addSource(src);
+	}
+	{
+		IProgram::CSource *src = new IProgram::CSource();
+		src->Profile = IProgram::glsl330f;
+		src->DisplayName = "ToneMapPP/glsl330f";
+		src->Features.OnlyUBOs = true;
+		src->Features.NoBuiltinUniforms = true;
+		src->UniformBufferFormats[UBBindingPixelProgram] = _ToneMapUBFormat;
+		src->setSourcePtr(kToneMapPPSourceGLSL330.c_str());
+		_ToneMapPP->addSource(src);
+	}
+
+	// Compile the programs before use (the standard compile path also validates
+	// the sources and records the per-program driver data used by the activators).
+	if (!compileVertexProgram(_ToneMapVP))
+	{
+		nlwarning("GL3: ToneMap VP failed to compile");
+		releaseToneMapPass();
+		_ToneMapBroken = true;
+		return false;
+	}
+	if (!compilePixelProgram(_ToneMapPP))
+	{
+		nlwarning("GL3: ToneMap PP failed to compile");
+		releaseToneMapPass();
+		_ToneMapBroken = true;
+		return false;
+	}
+
+	// Copy texture (recreated per size change; releasable, no mipmaps).
+	_ToneMapTexture = new CTextureBlank();
+	_ToneMapTexture->setReleasable(false);
+	_ToneMapTexture->setFilterMode(ITexture::Nearest, ITexture::NearestMipMapOff);
+	_ToneMapTexture->setWrapS(ITexture::Clamp);
+	_ToneMapTexture->setWrapT(ITexture::Clamp);
+	_ToneMapTexture->setUploadFormat(ITexture::RGBA8888);
+
+	// The fullscreen quad.
+	_ToneMapVB = new CVertexBuffer();
+	_ToneMapVB->setVertexFormat(CVertexBuffer::PositionFlag | CVertexBuffer::TexCoord0Flag);
+	_ToneMapVB->setNumVertices(4);
+	_ToneMapVB->setBufferUsage(CVertexBuffer::Immutable, true);
+	{
+		CVertexBufferReadWrite vba;
+		_ToneMapVB->lock(vba);
+		vba.setVertexCoord(0, kToneMapPositions[0][0], kToneMapPositions[0][1], kToneMapPositions[0][2]);
+		vba.setVertexCoord(1, kToneMapPositions[1][0], kToneMapPositions[1][1], kToneMapPositions[1][2]);
+		vba.setVertexCoord(2, kToneMapPositions[2][0], kToneMapPositions[2][1], kToneMapPositions[2][2]);
+		vba.setVertexCoord(3, kToneMapPositions[3][0], kToneMapPositions[3][1], kToneMapPositions[3][2]);
+		vba.setTexCoord(0, 0, kToneMapTexCoords[0][0], kToneMapTexCoords[0][1]);
+		vba.setTexCoord(1, 0, kToneMapTexCoords[1][0], kToneMapTexCoords[1][1]);
+		vba.setTexCoord(2, 0, kToneMapTexCoords[2][0], kToneMapTexCoords[2][1]);
+		vba.setTexCoord(3, 0, kToneMapTexCoords[3][0], kToneMapTexCoords[3][1]);
+	}
+
+	_ToneMapMaterial = new CMaterial();
+	_ToneMapMaterial->initUnlit();
+	_ToneMapMaterial->setDoubleSided(true);
+	_ToneMapMaterial->setBlend(false);
+	_ToneMapMaterial->setAlphaTest(false);
+	_ToneMapMaterial->setZWrite(false);
+	_ToneMapMaterial->setZFunc(CMaterial::always);
+	_ToneMapMaterial->setColor(CRGBA::White);
+	_ToneMapMaterial->setTexture(0, _ToneMapTexture);
+
+	// Anything missing (texture/VB/material creation, upload failure) must
+	// not leave half-built state behind — a retry starts clean. Latch the
+	// broken state: a permanent failure must not recompile shaders every frame.
+	if (!_ToneMapTexture || !_ToneMapVB || !_ToneMapMaterial || !_ToneMapVP || !_ToneMapPP || !_ToneMapUB || !_ToneMapUBFormat)
+	{
+		releaseToneMapPass();
+		_ToneMapBroken = true;
+		return false;
+	}
+
+	return true;
+}
+
+bool CDriverGL3::applyToneMapPass()
+{
+	H_AUTO_OGL(CDriverGL3_applyToneMapPass)
+	if (_ToneMapBroken)
+		return false;
+	if (!ensureToneMapPass())
+		return false;
+
+	// Only apply on the default backbuffer — if the game is currently rendering
+	// to a texture target, there is no valid backbuffer content to post-process.
+	if (_RenderTargetFBO || _TextureTarget)
+		return false;
+
+	uint32 width = 0, height = 0;
+	getWindowSize(width, height);
+	if (width == 0 || height == 0)
+		return false;
+
+	// Resize the copy texture if the window size changed. resetTo0=true: the
+	// texture is fully uploaded by setupTexture() in copyFrameBufferToTexture()
+	// before glCopyTexSubImage2D() overwrites it, so the zero fill keeps that
+	// upload deterministic (a full-size memset on a resize, not per frame).
+	if (_ToneMapTexture->getWidth() != width || _ToneMapTexture->getHeight() != height)
+	{
+		_ToneMapTexture->resize(width, height, CBitmap::RGBA, true);
+		_ToneMapTexture->touch();
+	}
+
+	// Note: copyFrameBufferToTexture sets _CurrentTexture[0] = nullptr afterwards.
+	copyFrameBufferToTexture(_ToneMapTexture, 0, 0, 0, 0, 0, width, height);
+
+	// Update the UBO — but only when the values actually changed: the lock /
+	// set / unlock cycle is skipped entirely when the pass was already sent
+	// these exact floats (verified against the cached copy of the last send).
+	if (!_ToneMapValuesSent
+		|| _ToneMapLastContrast[0] != _Contrast[0] || _ToneMapLastContrast[1] != _Contrast[1] || _ToneMapLastContrast[2] != _Contrast[2]
+		|| _ToneMapLastLuminosity[0] != _Luminosity[0] || _ToneMapLastLuminosity[1] != _Luminosity[1] || _ToneMapLastLuminosity[2] != _Luminosity[2]
+		|| _ToneMapLastGamma[0] != _Gamma[0] || _ToneMapLastGamma[1] != _Gamma[1] || _ToneMapLastGamma[2] != _Gamma[2])
+	{
+		_ToneMapUB->lock();
+		_ToneMapUB->set(_ToneMapContrastOffset, _ContrastScale[0], _ContrastScale[1], _ContrastScale[2], 0.0f);
+		_ToneMapUB->set(_ToneMapLuminosityOffset, _Luminosity[0], _Luminosity[1], _Luminosity[2], 0.0f);
+		_ToneMapUB->set(_ToneMapGammaOffset, _GammaExp[0], _GammaExp[1], _GammaExp[2], 0.0f);
+		_ToneMapUB->unlock();
+		_ToneMapLastContrast[0] = _Contrast[0]; _ToneMapLastContrast[1] = _Contrast[1]; _ToneMapLastContrast[2] = _Contrast[2];
+		_ToneMapLastLuminosity[0] = _Luminosity[0]; _ToneMapLastLuminosity[1] = _Luminosity[1]; _ToneMapLastLuminosity[2] = _Luminosity[2];
+		_ToneMapLastGamma[0] = _Gamma[0]; _ToneMapLastGamma[1] = _Gamma[1]; _ToneMapLastGamma[2] = _Gamma[2];
+		_ToneMapValuesSent = true;
+	}
+
+	// Save and restore state around the pass.
+	CViewport savedViewport = _CurrViewport;
+	CScissor savedScissor = _CurrScissor;
+	NLMISC::CRefPtr<CVertexProgram> savedVP = m_UserVertexProgram;
+	NLMISC::CRefPtr<CPixelProgram> savedPP = m_UserPixelProgram;
+	NLMISC::CRefPtr<CUniformBuffer> savedUB = _BoundUserUB[UBBindingPixelProgram];
+	// Raw state the pass must be immune to (the game may leave any of it
+	// enabled): stencil test, clip distances and the color mask. Mirrors the
+	// GL2 pass in driver_opengl_tonemap.cpp. The states object keeps its own
+	// mirror in sync, so the next draw re-enables whatever it re-disables.
+	const GLboolean stencilWasEnabled = glIsEnabled(GL_STENCIL_TEST);
+	bool clipDistEnabled[MaxClipPlanes] = { false };
+	for (uint i = 0; i < MaxClipPlanes; ++i)
+		clipDistEnabled[i] = glIsEnabled(GL_CLIP_DISTANCE0 + i) == GL_TRUE;
+	GLboolean savedColorMask[4] = { GL_TRUE, GL_TRUE, GL_TRUE, GL_TRUE };
+	glGetBooleanv(GL_COLOR_WRITEMASK, savedColorMask);
+
+	setupViewport(CViewport());
+	setupScissor(CScissor());
+	if (stencilWasEnabled)
+		_DriverGLStates.enableStencilTest(false);
+	for (uint i = 0; i < MaxClipPlanes; ++i)
+		if (clipDistEnabled[i])
+			_DriverGLStates.enableClipDistance(i, false);
+	if (!savedColorMask[0] || !savedColorMask[1] || !savedColorMask[2] || !savedColorMask[3])
+		setColorMask(true, true, true, true);
+
+	bool ok = false;
+	// Draw with the default viewport/scissor over the full screen.
+	if (activeVertexProgram(_ToneMapVP) && activePixelProgram(_ToneMapPP)
+		&& bindUniformBuffer(UBBindingPixelProgram, _ToneMapUB)
+		&& activeVertexBuffer(*_ToneMapVB)
+		&& _CurrentVertexBufferGL != nullptr && !_CurrentVertexBufferGL->isInvalid())
+	{
+		// Upload the UBO now. renderRawQuads() -> setupMaterial() would flush it
+		// as well (via setupBuiltinPrograms), but doing it here keeps the upload
+		// next to the bind and independent of the material path.
+		flushUserUBOs();
+		ok = renderRawQuads(*_ToneMapMaterial, 0, 1);
+	}
+
+	// Restore state.
+	bindUniformBuffer(UBBindingPixelProgram, savedUB);
+	if (stencilWasEnabled)
+		_DriverGLStates.enableStencilTest(true);
+	for (uint i = 0; i < MaxClipPlanes; ++i)
+		if (clipDistEnabled[i])
+			_DriverGLStates.enableClipDistance(i, true);
+	if (!savedColorMask[0] || !savedColorMask[1] || !savedColorMask[2] || !savedColorMask[3])
+		setColorMask(savedColorMask[0] == GL_TRUE, savedColorMask[1] == GL_TRUE, savedColorMask[2] == GL_TRUE, savedColorMask[3] == GL_TRUE);
+	activeVertexProgram(savedVP);
+	activePixelProgram(savedPP);
+	setupViewport(savedViewport);
+	setupScissor(savedScissor);
+
+	// Forget the material/texture the pass bound so the next draw (or a
+	// screenshot readback mid-frame) rebinds its own objects.
+	_CurrentMaterial = nullptr;
+	_CurrentTexture[0] = nullptr;
+	_CurrentTextureInfoGL[0] = nullptr;
+
+	if (!ok)
+	{
+		// Same policy as a creation failure: do not retry every frame. The
+		// all-zero toggle in setMonitorColorProperties() clears the latch.
+		nlwarning("GL3: tone map pass failed; disabling it until the ramp is set to all-zero");
+		_ToneMapBroken = true;
+	}
+	return ok;
+}
+
+void CDriverGL3::releaseToneMapPass()
+{
+	_ToneMapAppliedThisFrame = false;
+
+	// release() can call this while the driver caches still point at the
+	// objects deleted below; forget them so a later draw rebinds (and a stale
+	// pointer never outlives the material/VB/texture).
+	_CurrentMaterial = nullptr;
+	_CurrentVertexBufferGL = nullptr;
+	_CurrentTexture[0] = nullptr;
+	_CurrentTextureInfoGL[0] = nullptr;
+
+	if (_ToneMapMaterial)
+	{
+		_ToneMapMaterial->setTexture(0, nullptr);
+		delete _ToneMapMaterial;
+		_ToneMapMaterial = nullptr;
+	}
+	if (_ToneMapVB)
+	{
+		delete _ToneMapVB;
+		_ToneMapVB = nullptr;
+	}
+	if (_ToneMapTexture)
+	{
+		delete _ToneMapTexture;
+		_ToneMapTexture = nullptr;
+	}
+	if (_ToneMapPP)
+	{
+		delete _ToneMapPP;
+		_ToneMapPP = nullptr;
+	}
+	if (_ToneMapVP)
+	{
+		delete _ToneMapVP;
+		_ToneMapVP = nullptr;
+	}
+	// Break the UBO <-> DrvInfos cycle before the member is nulled: the
+	// IUBDrvInfos holds a ref back to the UBO, so nulling the member alone
+	// would leak both (plus the GL buffer ID). Deleting the programs above
+	// already released the format refs held by their sources.
+	if (_ToneMapUB && _BoundUserUB[UBBindingPixelProgram] == _ToneMapUB)
+		bindUniformBuffer(UBBindingPixelProgram, nullptr);
+	if (_ToneMapUB)
+	{
+		if (_ToneMapUB->DrvInfos)
+			_ToneMapUB->DrvInfos->UniformBufferPtr = nullptr;
+		_ToneMapUB = nullptr;
+	}
+	_ToneMapUBFormat = nullptr;
+
+	_ToneMapContrastOffset = -1;
+	_ToneMapLuminosityOffset = -1;
+	_ToneMapGammaOffset = -1;
+
+	_ToneMapValuesSent = false;
+	_ToneMapBroken = false;
+}
+
 void CDriverGL3::copyFrameBufferToTexture(ITexture *tex,
 										 uint32 level,
 										 uint32 offsetx,
