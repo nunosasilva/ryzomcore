@@ -104,6 +104,10 @@ public:
 	/// Authored layout size before screen scaling (0 until captured).
 	sint32 getBaseLayoutWidth() const { return _BaseLayoutWidth; }
 	sint32 getBaseLayoutHeight() const { return _BaseLayoutHeight; }
+	/// Layout size at the current screen for a given authored base size.
+	void getScaledSizeForBase(sint32 baseW, sint32 baseH, sint32 &scaledW, sint32 &scaledH) const;
+	/// Apply a saved authored-layout rectangle at the current screen size.
+	void setPositionFromBaseRect(sint32 baseX, sint32 baseY, sint32 baseW, sint32 baseH);
 
 
 	virtual bool wantSerialConfig() const NL_OVERRIDE;
@@ -183,6 +187,7 @@ private:
 	sint32							_LayoutScreenHeight;
 	float							_LayoutScale;
 	bool							_BaseLayoutCaptured;
+	bool							_PositionAlreadyScaled;
 };
 
 /**

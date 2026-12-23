@@ -206,6 +206,55 @@ static sint32 absDelta(sint32 v)
 	return v < 0 ? -v : v;
 }
 
+/// Place a rectangle of size dstW/dstH with the same screen anchor as the
+/// source rectangle srcX/srcY/srcW/srcH on the current screen (same anchor
+/// selection as CWidgetManager::getNewWindowCoordToNewScreenSize).
+static void mapRectToAnchor(sint32 screenW, sint32 screenH,
+	sint32 srcX, sint32 srcY, sint32 srcW, sint32 srcH,
+	sint32 dstW, sint32 dstH, sint32 &dstX, sint32 &dstY)
+{
+	const sint32 posXToLeft = srcX;
+	const sint32 posXToMiddle = srcX + srcW / 2 - screenW / 2;
+	const sint32 posXToRight = screenW - (srcX + srcW);
+	sint32 bestXVal = posXToLeft;
+	sint32 bestX = 0;
+	if (absDelta(posXToMiddle) < bestXVal)
+	{
+		bestXVal = absDelta(posXToMiddle);
+		bestX = 1;
+	}
+	if (posXToRight < bestXVal)
+	{
+		bestXVal = posXToRight;
+		bestX = 2;
+	}
+	if (bestX == 1)
+		dstX = screenW / 2 + posXToMiddle - dstW / 2;
+	else if (bestX == 2)
+		dstX = screenW - posXToRight - dstW;
+	else
+		dstX = srcX;
+
+	const sint32 posYToBottom = srcY - srcH;
+	const sint32 posYToMiddle = srcY - srcH / 2 - screenH / 2;
+	const sint32 posYToTop = screenH - srcY;
+	sint32 bestYVal = posYToBottom;
+	sint32 bestY = 0;
+	if (absDelta(posYToMiddle) * 6 < bestYVal)
+	{
+		bestYVal = absDelta(posYToMiddle) * 6;
+		bestY = 1;
+	}
+	if (posYToTop < bestYVal)
+		bestY = 2;
+	if (bestY == 1)
+		dstY = screenH / 2 + posYToMiddle + dstH / 2;
+	else if (bestY == 2)
+		dstY = screenH - posYToTop;
+	else
+		dstY = posYToBottom + dstH;
+}
+
 /// Save the compass desktop rectangle against its authored size. Its visible
 /// size scales with the screen, so desktop-position mapping and setTo() must
 /// use the same base rectangle at every resolution; keep the same screen
@@ -224,49 +273,11 @@ static void saveCompassBaseRect(CGroupContainer *pGC, sint32 &X, sint32 &Y, sint
 	CViewRenderer::getInstance()->getScreenSize(screenW, screenH);
 	if (screenW > 0 && screenH > 0)
 	{
-		const sint32 actualW = W;
-		const sint32 actualH = H;
-		const sint32 sw = (sint32)screenW;
-		const sint32 sh = (sint32)screenH;
-
-		const sint32 posXToLeft = X;
-		const sint32 posXToMiddle = X + actualW / 2 - sw / 2;
-		const sint32 posXToRight = sw - (X + actualW);
-		sint32 bestXVal = posXToLeft;
-		sint32 bestX = 0;
-		if (absDelta(posXToMiddle) < bestXVal)
-		{
-			bestXVal = absDelta(posXToMiddle);
-			bestX = 1;
-		}
-		if (posXToRight < bestXVal)
-		{
-			bestXVal = posXToRight;
-			bestX = 2;
-		}
-		if (bestX == 1)
-			X = sw / 2 + posXToMiddle - baseW / 2;
-		else if (bestX == 2)
-			X = sw - posXToRight - baseW;
-
-		const sint32 posYToBottom = Y - actualH;
-		const sint32 posYToMiddle = Y - actualH / 2 - sh / 2;
-		const sint32 posYToTop = sh - Y;
-		sint32 bestYVal = posYToBottom;
-		sint32 bestY = 0;
-		if (absDelta(posYToMiddle) * 6 < bestYVal)
-		{
-			bestYVal = absDelta(posYToMiddle) * 6;
-			bestY = 1;
-		}
-		if (posYToTop < bestYVal)
-			bestY = 2;
-		if (bestY == 1)
-			Y = sh / 2 + posYToMiddle + baseH / 2;
-		else if (bestY == 2)
-			Y = sh - posYToTop;
-		else
-			Y = posYToBottom + baseH;
+		sint32 baseX = X, baseY = Y;
+		mapRectToAnchor((sint32)screenW, (sint32)screenH,
+			X, Y, W, H, baseW, baseH, baseX, baseY);
+		X = baseX;
+		Y = baseY;
 	}
 	W = baseW;
 	H = baseH;
@@ -367,8 +378,15 @@ void CInterfaceConfig::SCont::setTo (CGroupContainer *pGC)
 		pGC->forceRolloverAlpha();
 		pGC->setOpen(Opened);
 
-		pGC->setXAndInvalidateCoords(X);
-		pGC->setYAndInvalidateCoords(Y);
+		if (CGroupCompas *compas = dynamic_cast<CGroupCompas*>(pGC))
+		{
+			compas->setPositionFromBaseRect(X, Y, W, H);
+		}
+		else
+		{
+			pGC->setXAndInvalidateCoords(X);
+			pGC->setYAndInvalidateCoords(Y);
+		}
 		// Set the W and H only if resizer is enabled (else always take from scripts)
 		if(pGC->getEnabledResizer())
 		{

@@ -156,6 +156,7 @@ CGroupCompas::CGroupCompas(const TCtorParam &param)
 	_LayoutScreenHeight = 0;
 	_LayoutScale = 0.f;
 	_BaseLayoutCaptured = false;
+	_PositionAlreadyScaled = false;
 
 	CCDBNodeLeaf *pRC = CDBManager::getInstance()->getDbProp("UI:SAVE:RADAR:USE_CAMERA");
 	if (pRC)
@@ -437,6 +438,65 @@ void CGroupCompas::fixContainerScaledLayout()
 }
 
 // ***************************************************************************
+void CGroupCompas::getScaledSizeForBase(sint32 baseW, sint32 baseH, sint32 &scaledW, sint32 &scaledH) const
+{
+	float scale = 1.f;
+	uint32 screenW = 0, screenH = 0;
+	CViewRenderer::getInstance()->getScreenSize(screenW, screenH);
+	if (baseW > 0 && screenW > 0 && screenH > 0)
+	{
+		float ratio = ClientCfg.RadarWidthRatio;
+		if (ratio < 0.f) ratio = 0.f;
+		if (ratio > 1.f) ratio = 1.f;
+		float targetWidth = (float)baseW;
+		const float ratioWidth = (float)screenW * ratio;
+		if (ratioWidth > targetWidth)
+			targetWidth = ratioWidth;
+		scale = targetWidth / (float)baseW;
+		if (scale < 1.f)
+			scale = 1.f;
+	}
+	scaledW = scaledLayoutValue(baseW, scale);
+	scaledH = scaledLayoutValue(baseH, scale);
+}
+
+// ***************************************************************************
+void CGroupCompas::setPositionFromBaseRect(sint32 baseX, sint32 baseY, sint32 baseW, sint32 baseH)
+{
+	sint32 actualW = baseW, actualH = baseH;
+	getScaledSizeForBase(baseW, baseH, actualW, actualH);
+	uint32 screenW = 0, screenH = 0;
+	CViewRenderer::getInstance()->getScreenSize(screenW, screenH);
+	sint32 x = baseX, y = baseY;
+	if (screenW > 0 && screenH > 0)
+	{
+		const sint32 sw = (sint32)screenW, sh = (sint32)screenH;
+		const sint32 posXToLeft = baseX;
+		const sint32 posXToMiddle = baseX + baseW / 2 - sw / 2;
+		const sint32 posXToRight = sw - (baseX + baseW);
+		sint32 bestXVal = posXToLeft, bestX = 0;
+		if (abs(posXToMiddle) < bestXVal) { bestXVal = abs(posXToMiddle); bestX = 1; }
+		if (posXToRight < bestXVal) { bestXVal = posXToRight; bestX = 2; }
+		if (bestX == 1) x = sw / 2 + posXToMiddle - actualW / 2;
+		else if (bestX == 2) x = sw - posXToRight - actualW;
+		else x = baseX;
+
+		const sint32 posYToBottom = baseY - baseH;
+		const sint32 posYToMiddle = baseY - baseH / 2 - sh / 2;
+		const sint32 posYToTop = sh - baseY;
+		sint32 bestYVal = posYToBottom, bestY = 0;
+		if (abs(posYToMiddle) * 6 < bestYVal) { bestYVal = abs(posYToMiddle) * 6; bestY = 1; }
+		if (posYToTop < bestYVal) bestY = 2;
+		if (bestY == 1) y = sh / 2 + posYToMiddle + actualH / 2;
+		else if (bestY == 2) y = sh - posYToTop;
+		else y = posYToBottom + actualH;
+	}
+	setXAndInvalidateCoords(x);
+	setYAndInvalidateCoords(y);
+	_PositionAlreadyScaled = (_LayoutScale <= 0.f);
+}
+
+// ***************************************************************************
 void CGroupCompas::updateLayoutScale()
 {
 	uint32 screenW, screenH;
@@ -450,14 +510,10 @@ void CGroupCompas::updateLayoutScale()
 		return;
 	}
 
-	// Preserve a right-edge gap (the default compass sits 4 px from the right)
-	// when the window grows or the screen changes; CWidgetManager positions
-	// windows with the previous width before this scaling pass, so the current
-	// X plus the old width still gives the gap on the current screen.
 	const sint32 oldW = _LayoutScale > 0.f ? scaledLayoutValue(_BaseLayoutWidth, _LayoutScale) : _BaseLayoutWidth;
+	const sint32 oldH = _LayoutScale > 0.f ? scaledLayoutValue(_BaseLayoutHeight, _LayoutScale) : _BaseLayoutHeight;
 	const sint32 currentX = getX();
-	const sint32 oldRightGap = (sint32)screenW - (currentX + oldW);
-	const bool preserveRightGap = oldRightGap >= 0 && oldRightGap < currentX;
+	const sint32 currentY = getY();
 	_LayoutScreenWidth = (sint32)screenW;
 	_LayoutScreenHeight = (sint32)screenH;
 
@@ -479,12 +535,37 @@ void CGroupCompas::updateLayoutScale()
 
 	_LayoutScale = scale;
 	applyLayoutScale();
-	if (preserveRightGap)
+	if (!_PositionAlreadyScaled)
 	{
-		const sint32 newX = (sint32)screenW - oldRightGap - getW(false);
+		// Keep the same screen anchor when the visible layout size changes.
+		const sint32 sw = (sint32)screenW, sh = (sint32)screenH;
+		const sint32 newW = getW(false), newH = getH(false);
+		const sint32 posXToLeft = currentX;
+		const sint32 posXToMiddle = currentX + oldW / 2 - sw / 2;
+		const sint32 posXToRight = sw - (currentX + oldW);
+		sint32 bestXVal = posXToLeft, bestX = 0;
+		if (abs(posXToMiddle) < bestXVal) { bestXVal = abs(posXToMiddle); bestX = 1; }
+		if (posXToRight < bestXVal) { bestXVal = posXToRight; bestX = 2; }
+		sint32 newX = currentX;
+		if (bestX == 1) newX = sw / 2 + posXToMiddle - newW / 2;
+		else if (bestX == 2) newX = sw - posXToRight - newW;
 		if (newX != getX())
 			setX(newX);
+
+		const sint32 posYToBottom = currentY - oldH;
+		const sint32 posYToMiddle = currentY - oldH / 2 - sh / 2;
+		const sint32 posYToTop = sh - currentY;
+		sint32 bestYVal = posYToBottom, bestY = 0;
+		if (abs(posYToMiddle) * 6 < bestYVal) { bestYVal = abs(posYToMiddle) * 6; bestY = 1; }
+		if (posYToTop < bestYVal) bestY = 2;
+		sint32 newY = currentY;
+		if (bestY == 1) newY = sh / 2 + posYToMiddle + newH / 2;
+		else if (bestY == 2) newY = sh - posYToTop;
+		else newY = posYToBottom + newH;
+		if (newY != getY())
+			setY(newY);
 	}
+	_PositionAlreadyScaled = false;
 
 	nlinfo("COMPASS layout: screen %ux%u, base %dx%d, width %d, scale %.3f",
 		screenW, screenH, _BaseLayoutWidth, _BaseLayoutHeight, getW(false), scale);
@@ -800,6 +881,7 @@ bool CGroupCompas::parse (xmlNodePtr cur, CInterfaceGroup *parentGroup)
 	_LayoutScreenHeight = 0;
 	_LayoutScale = 0.f;
 	_BaseLayoutCaptured = false;
+	_PositionAlreadyScaled = false;
 
 	// Look for the arrow shape
 	_ArrowShape = nullptr;
