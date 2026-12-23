@@ -601,6 +601,14 @@ void			CLandscape::setDriver(IDriver *drv)
 		const uint32 unlitHardCap= driverMaxVertices < (uint32)NL3D_LANDSCAPE_VEGETABLE_MAX_AGP_VERTEX_UNLIT
 			? driverMaxVertices : (uint32)NL3D_LANDSCAPE_VEGETABLE_MAX_AGP_VERTEX_UNLIT;
 		_VegetableManager->setMaxVertexInBufferHard(unlitHardCap);
+		// setVegetableExtra() runs before the first render sets the driver;
+		// enforce the 16-bit hard-index guard now that the driver is known.
+		if(_VegetableManager->getExtra().isEnabled() && driverMaxVertices <= 65535)
+		{
+			nlwarning("VEGETABLE: MicroVegetExtra disabled: the driver's hard vertex buffer limit (%u) does not hold 32-bit vegetation indices",
+				driverMaxVertices);
+			_VegetableManager->setExtraEnabled(false);
+		}
 
 		// Enable unsynchronized write mode if VP and triple-buffered frame pipeline are available.
 		bool unsyncMode = _VertexShaderOk && _Driver->isTripleBufferPipelined();
