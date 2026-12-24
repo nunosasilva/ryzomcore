@@ -1723,6 +1723,7 @@ void		CPatch::fillFar0DLMUvOnlyVertexListVB(CTessList<CTessFarVertex>  &vertList
 			// Set Uv DLM only (NB: same code for VertexProgram or not, only TexCoordOff1 may change).
 			CHECK_VBA_RANGE(CLandscapeGlobals::CurrentFar0VBInfo.Accessor, CurVBPtr + CLandscapeGlobals::CurrentFar0VBInfo.TexCoordOff1, sizeof(CUV))
 			*(CUV*)(CurVBPtr + CLandscapeGlobals::CurrentFar0VBInfo.TexCoordOff1)= uvDLM;
+			CLandscapeGlobals::CurrentFar0VBAllocator->getVertexBuffer().invalidateRange(pVert->Index0, pVert->Index0 + 1);
 		}
 	}
 	// else, reset all Uvs
@@ -1743,6 +1744,7 @@ void		CPatch::fillFar0DLMUvOnlyVertexListVB(CTessList<CTessFarVertex>  &vertList
 			// Set Uv DLM only (NB: same code for VertexProgram or not, only TexCoordOff1 may change).
 			CHECK_VBA_RANGE(CLandscapeGlobals::CurrentFar0VBInfo.Accessor, CurVBPtr + CLandscapeGlobals::CurrentFar0VBInfo.TexCoordOff1, sizeof(CUV))
 			*(CUV*)(CurVBPtr + CLandscapeGlobals::CurrentFar0VBInfo.TexCoordOff1)= uvDLM;
+			CLandscapeGlobals::CurrentFar0VBAllocator->getVertexBuffer().invalidateRange(pVert->Index0, pVert->Index0 + 1);
 		}
 	}
 }
@@ -1780,6 +1782,7 @@ void		CPatch::fillFar1DLMUvOnlyVertexListVB(CTessList<CTessFarVertex>  &vertList
 			// Set Uv DLM only (NB: same code for VertexProgram or not, only TexCoordOff1 may change).
 			CHECK_VBA_RANGE(CLandscapeGlobals::CurrentFar1VBInfo.Accessor, CurVBPtr + CLandscapeGlobals::CurrentFar1VBInfo.TexCoordOff1, sizeof(CUV))
 			*(CUV*)(CurVBPtr + CLandscapeGlobals::CurrentFar1VBInfo.TexCoordOff1)= uvDLM;
+			CLandscapeGlobals::CurrentFar1VBAllocator->getVertexBuffer().invalidateRange(pVert->Index1, pVert->Index1 + 1);
 		}
 	}
 	// else, reset all Uvs
@@ -1800,6 +1803,7 @@ void		CPatch::fillFar1DLMUvOnlyVertexListVB(CTessList<CTessFarVertex>  &vertList
 			// Set Uv DLM only (NB: same code for VertexProgram or not, only TexCoordOff1 may change).
 			CHECK_VBA_RANGE(CLandscapeGlobals::CurrentFar1VBInfo.Accessor, CurVBPtr + CLandscapeGlobals::CurrentFar1VBInfo.TexCoordOff1, sizeof(CUV))
 			*(CUV*)(CurVBPtr + CLandscapeGlobals::CurrentFar1VBInfo.TexCoordOff1)= uvDLM;
+			CLandscapeGlobals::CurrentFar1VBAllocator->getVertexBuffer().invalidateRange(pVert->Index1, pVert->Index1 + 1);
 		}
 	}
 }

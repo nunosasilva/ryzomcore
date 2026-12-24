@@ -19,6 +19,7 @@
 
 #include "nel/misc/types_nl.h"
 #include "nel/misc/vector.h"
+#include <vector>
 #include "nel/misc/object_vector.h"
 #include "nel/3d/tess_list.h"
 #include "nel/3d/index_buffer.h"
@@ -62,6 +63,11 @@ public:
 	 *	Warning! Use OptFastFloor()! So call must be enclosed with a OptFastFloorBegin()/OptFastFloorEnd().
 	 */
 	void			updateSortBlock(CVegetableManager &vegetManager);
+	/// Build the sorted index list for one quadrant on demand. updateSortBlock()
+	/// only gathers the raw z-sort indices; sorting all 8 quadrants eagerly on
+	/// every band crossing was wasted work, the renderer asks for the quadrant
+	/// the camera actually uses.
+	void			ensureSortedQuadrant(uint quadrant);
 
 
 // ***************
@@ -103,6 +109,11 @@ private:
 	uint					_NTriangles;
 	/// number of indeices= numTriangles*3.
 	uint					_NIndices;
+	/// Raw z-sort triangle indices in instance-group order (built once per
+	/// updateSortBlock); each quadrant sorts a permutation of these.
+	std::vector<uint32>		_ZSortIndices;
+	/// Which quadrant caches in _SortedTriangleArray are current.
+	bool					_QuadrantSorted[NL3D_VEGETABLE_NUM_QUADRANT];
 
 	// @}
 

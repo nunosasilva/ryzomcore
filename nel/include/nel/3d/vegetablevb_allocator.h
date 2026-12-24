@@ -173,6 +173,9 @@ private:
 	uint8								*_AGPBufferPtr;
 	/// Maximum vertices in BufferHard allowed for this VBAllocator
 	uint								_MaxVertexInBufferHard;
+	/// Number of leading vertices already copied from the software buffer into
+	/// the current hard buffer (growth only copies the newly appended range).
+	uint								_HardFilledVertices;
 
 
 	/// delete only the Vertexbuffer hard.

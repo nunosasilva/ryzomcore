@@ -44,8 +44,11 @@ CVegetableSortBlock::CVegetableSortBlock()
 	ZSortHardMode= true;
 	_NTriangles= 0;
 	_NIndices= 0;
+	_QuadrantId= 0;
 	_Dirty= false;
 	_UnderWater= false;
+	for(uint i=0; i<NL3D_VEGETABLE_NUM_QUADRANT; i++)
+		_QuadrantSorted[i]= false;
 	NL_SET_IB_NAME(_SortedTriangleArray, "CVegetableSortBlock");
 }
 
@@ -98,120 +101,90 @@ void			CVegetableSortBlock::updateSortBlock(CVegetableManager &vegetManager)
 	}
 	// compute number of indices
 	_NIndices= _NTriangles*3;
-
+	for(uint i= 0; i < NL3D_VEGETABLE_NUM_QUADRANT; ++i)
+		_QuadrantSorted[i]= false;
 
 	// if no triangles, clear and go
 	if(_NTriangles == 0)
 	{
 		// reset the array of indices.
 		_SortedTriangleArray.deleteAllIndexes();
+		_ZSortIndices.clear();
 		// bye
 		return;
 	}
-	else
+
+	// Gather the raw indices once; the quadrant lists are sorted lazily when a
+	// layer draws this block, so a band crossing no longer sorts 8 arrays for a
+	// block the camera only views from one direction.
+	_ZSortIndices.resize(_NIndices);
+	uint32	*triIdxPtr= &_ZSortIndices[0];
+	ptrIg= _InstanceGroupList.begin();
+	while(ptrIg)
 	{
-		// else, re-allocate the array. All vegetation sorted arrays are 32-bit.
-		_SortedTriangleArray.setFormat(CIndexBuffer::Indices32);
-		_SortedTriangleArray.setNumIndexes(_NIndices * NL3D_VEGETABLE_NUM_QUADRANT);
+		CVegetableInstanceGroup::CVegetableRdrPass	&vegetRdrPass= ptrIg->_RdrPass[NL3D_VEGETABLE_RDRPASS_UNLIT_2SIDED_ZSORT];
+		nlassert(vegetRdrPass.HardMode == ZSortHardMode);
+		CIndexBufferRead ibaRead;
+		vegetRdrPass.TriangleIndices.lock (ibaRead);
+		nlassert(ibaRead.getFormat() == CIndexBuffer::Indices32);
+		const uint32		*triSrcPtr= (const uint32 *) ibaRead.getPtr();
+		// add only zsort rdrPass triangles.
+		for(uint i=0; i<vegetRdrPass.NTriangles*3; i++)
+			*(triIdxPtr++)= *(triSrcPtr++);
+		// next Ig in the SortBlock
+		ptrIg= (CVegetableInstanceGroup*)(ptrIg->Next);
 	}
 
-	// resize an array for sorting.
-	static	std::vector<CSortTri>	triSort;
-	static	std::vector<uint32>		triIndices32;
-	// don't use resize because fill with default values. size() is the capacity here.
-	if(triSort.size()<_NTriangles)
-	{
-		triSort.resize(_NTriangles);
-	}
-
-	if (triIndices32.size() < _NIndices) triIndices32.resize(_NIndices);
+	// else, re-allocate the array. All vegetation sorted arrays are 32-bit.
+	_SortedTriangleArray.setFormat(CIndexBuffer::Indices32);
+	_SortedTriangleArray.setNumIndexes(_NIndices * NL3D_VEGETABLE_NUM_QUADRANT);
+	for(uint quadrant=0; quadrant<NL3D_VEGETABLE_NUM_QUADRANT; quadrant++)
+		_SortedTriangleIndices[quadrant]= quadrant * _NIndices;
 
 	// Diagnostic: track the largest ZSort block for RYZOM_VEG_VB_STATS.
 	vegetManager.noteZSortTriangles(_NTriangles);
-
-	// fill indices with all ig info.
-	//-------------
-	{
-		uint32		*triIdxPtr= &triIndices32[0];
-		// for all igs in the sortBlock.
-		ptrIg= _InstanceGroupList.begin();
-		while(ptrIg)
-		{
-			CVegetableInstanceGroup::CVegetableRdrPass	&vegetRdrPass= ptrIg->_RdrPass[NL3D_VEGETABLE_RDRPASS_UNLIT_2SIDED_ZSORT];
-			nlassert(vegetRdrPass.HardMode == ZSortHardMode);
-			CIndexBufferRead ibaRead;
-			vegetRdrPass.TriangleIndices.lock (ibaRead);
-			nlassert(ibaRead.getFormat() == CIndexBuffer::Indices32);
-			const uint32		*triSrcPtr= (const uint32 *) ibaRead.getPtr();
-			// add only zsort rdrPass triangles.
-			for(uint i=0; i<vegetRdrPass.NTriangles; i++)
-			{
-				// fill the triangle indices.
-				*(triIdxPtr++)= *(triSrcPtr++);
-				*(triIdxPtr++)= *(triSrcPtr++);
-				*(triIdxPtr++)= *(triSrcPtr++);
-			}
-			// next Ig in the SortBlock
-			ptrIg= (CVegetableInstanceGroup*)(ptrIg->Next);
-		}
-	}
-
-	// Sort for all quadrants
-	//-------------
-	for(uint quadrant=0; quadrant<NL3D_VEGETABLE_NUM_QUADRANT; quadrant++)
-	{
-		// ReFill SortTris with Start Data
-		//-------------
-		CSortTri	*triPtr= &triSort[0];
-		uint		triId= 0;
-		// for all igs in the sortBlock.
-		ptrIg= _InstanceGroupList.begin();
-		while(ptrIg)
-		{
-			CVegetableInstanceGroup::CVegetableRdrPass	&vegetRdrPass= ptrIg->_RdrPass[NL3D_VEGETABLE_RDRPASS_UNLIT_2SIDED_ZSORT];
-
-			// add only zsort rdrPass triangles.
-			for(uint i=0; i<vegetRdrPass.NTriangles; i++, triPtr++, triId++)
-			{
-				// QSort.
-				triPtr->Dist = ptrIg->_TriangleQuadrantOrders[quadrant][i];
-
-				// copy tri info
-				triPtr->TriIndex= triId;
-			}
-
-			// next Ig in the SortBlock
-			ptrIg= (CVegetableInstanceGroup*)(ptrIg->Next);
-		}
-
-		// sort the array according to distance
-		//-------------
-		// QSort.
-		sort(triSort.begin(), triSort.begin()+_NTriangles);
-
-
-		// Fill result.
-		//-------------
-		// init quadrant ptr.
-		_SortedTriangleIndices[quadrant]= quadrant * _NIndices;
-
-		// fill the indices.
-		CIndexBufferReadWrite ibaReadWrite;
-		_SortedTriangleArray.lock (ibaReadWrite);
-		{
-			nlassert(ibaReadWrite.getFormat() == CIndexBuffer::Indices32);
-			uint32	*pIdx= (uint32 *) ibaReadWrite.getPtr() + _SortedTriangleIndices[quadrant];
-			for(uint i=0; i<_NTriangles; i++)
-			{
-				uint32	idTriIdx= triSort[i].TriIndex * 3;
-				*(pIdx++)= triIndices32[idTriIdx+0];
-				*(pIdx++)= triIndices32[idTriIdx+1];
-				*(pIdx++)= triIndices32[idTriIdx+2];
-			}
-		}
-	}
 }
 
+void			CVegetableSortBlock::ensureSortedQuadrant(uint quadrant)
+{
+	nlassert(quadrant < NL3D_VEGETABLE_NUM_QUADRANT);
+	if(_NTriangles == 0 || _QuadrantSorted[quadrant])
+		return;
+	H_AUTO( NL3D_Vegetable_Update_SortBlock );
+
+	// Fill sort keys for this quadrant from the instance groups in the same
+	// order _ZSortIndices was gathered; TriIndex is the triangle ordinal.
+	static	std::vector<CSortTri>	triSort;
+	if(triSort.size() < _NTriangles)
+		triSort.resize(_NTriangles);
+	CSortTri	*triPtr= &triSort[0];
+	uint		triId= 0;
+	CVegetableInstanceGroup		*ptrIg= _InstanceGroupList.begin();
+	while(ptrIg)
+	{
+		CVegetableInstanceGroup::CVegetableRdrPass	&vegetRdrPass= ptrIg->_RdrPass[NL3D_VEGETABLE_RDRPASS_UNLIT_2SIDED_ZSORT];
+		for(uint i=0; i<vegetRdrPass.NTriangles; i++, triPtr++, triId++)
+		{
+			triPtr->Dist= ptrIg->_TriangleQuadrantOrders[quadrant][i];
+			triPtr->TriIndex= triId;
+		}
+		ptrIg= (CVegetableInstanceGroup*)(ptrIg->Next);
+	}
+	sort(triSort.begin(), triSort.begin()+_NTriangles);
+
+	CIndexBufferReadWrite ibaReadWrite;
+	_SortedTriangleArray.lock (ibaReadWrite);
+	nlassert(ibaReadWrite.getFormat() == CIndexBuffer::Indices32);
+	uint32	*pIdx= (uint32 *)ibaReadWrite.getPtr() + _SortedTriangleIndices[quadrant];
+	for(uint i=0; i<_NTriangles; i++)
+	{
+		const uint32	idTriIdx= triSort[i].TriIndex * 3;
+		*pIdx++= _ZSortIndices[idTriIdx+0];
+		*pIdx++= _ZSortIndices[idTriIdx+1];
+		*pIdx++= _ZSortIndices[idTriIdx+2];
+	}
+	_QuadrantSorted[quadrant]= true;
+}
 
 
 

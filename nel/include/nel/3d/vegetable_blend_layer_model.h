@@ -18,6 +18,7 @@
 #define NL_VEGETABLE_BLEND_LAYER_MODEL_H
 
 #include "nel/misc/types_nl.h"
+#include "nel/3d/index_buffer.h"
 #include "nel/3d/transform.h"
 
 
@@ -93,6 +94,9 @@ private:
 	/// render method
 	void			render(IDriver *driver);
 
+	/// Indices of every sort block of this layer, in draw order, merged so the
+	/// layer is one indexed draw instead of one per 2m tile sort block.
+	CIndexBuffer	_BatchIndices;
 };
 
 

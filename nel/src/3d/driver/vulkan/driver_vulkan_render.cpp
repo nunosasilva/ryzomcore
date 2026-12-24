@@ -1691,12 +1691,13 @@ CVBDrvInfosVulkan::CVBDrvInfosVulkan(CDriverVulkan *drv, ItVBDrvInfoPtrList it, 
 	case CVertexBuffer::PartialWrite:
 	case CVertexBuffer::UnsynchronizedWrite:
 		// The engine rewrites parts of it while frames in flight may still read
-		// the same memory (landscape tiles/fars, vegetation). Give it a host
-		// shadow and upload the dirty ranges in command-stream order, like GL3.
-		// NLVK_NO_PARTIAL_UPLOAD=1 keeps the old write-through for A/B.
+		// the same memory (landscape tiles/fars, vegetation). Keep a CPU shadow
+		// and two persistent mapped GPU slots: each frame copies only the dirty
+		// pages into its slot, and the other slot keeps what an in-flight frame
+		// reads. NLVK_NO_PARTIAL_UPLOAD=1 keeps the old write-through for A/B.
 		_Dynamic = false;
-		_SlotCount = 1;
 		_PartialWrite = drv && drv->partialUploadEnabled();
+		_SlotCount = _PartialWrite ? MaxSlots : 1;
 		break;
 	default:
 		_Dynamic = false;
@@ -1730,16 +1731,13 @@ void CVBDrvInfosVulkan::ensureCapacity(uint32 size)
 	if (_Dynamic)
 		return;
 
-	// A PartialWrite buffer keeps its content in a host shadow only: every frame
-	// the shadow is copied into a fresh vertex-ring slice (one per frame) and the
-	// draws bind that slice, exactly like a CpuReadWrite copy. There is no
-	// persistent GPU copy to write into. resize() preserves the prefix, so growth
-	// keeps what the engine already wrote.
+	// A PartialWrite buffer keeps its content in a host shadow, plus two
+	// persistent mapped buffers (one per frame slot) that receive only the dirty
+	// pages. resize() preserves the shadow prefix; new slots are allocated below
+	// and all pages are marked dirty so their contents are filled from the shadow
+	// before the first draw.
 	if (_PartialWrite)
-	{
 		_Shadow.resize(size, 0);
-		return;
-	}
 	// CpuReadWrite: the engine's write target is a cached host shadow. The ring
 	// slice is copied straight from it; the persistent buffer is only the
 	// fallback for a frame without a slice, so it is synced lazily (see
@@ -1773,8 +1771,6 @@ void CVBDrvInfosVulkan::ensureCapacity(uint32 size)
 		bci.sType = VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO;
 		bci.size = size;
 		bci.usage = VK_BUFFER_USAGE_VERTEX_BUFFER_BIT;
-		if (_PartialWrite)
-			bci.usage |= VK_BUFFER_USAGE_TRANSFER_DST_BIT;	// flushPartialWrites()
 		bci.sharingMode = VK_SHARING_MODE_EXCLUSIVE;
 		if (vkCreateBuffer(device, &bci, NULL, &_VertexBuffer[slot]) != VK_SUCCESS)
 		{
@@ -1844,8 +1840,88 @@ void CVBDrvInfosVulkan::ensureCapacity(uint32 size)
 		_SlotFrame[i] = ~0ull;
 	_LockFrame = ~0ull;
 	_Drawn = false;
-	_DrawBuffer = _VertexBuffer[_Slot];
+	_DrawBuffer = _PartialWrite ? VK_NULL_HANDLE : _VertexBuffer[_Slot];
 	_DrawOffset = 0;
+	if (_PartialWrite)
+		partialMarkAllDirty();
+}
+
+void CVBDrvInfosVulkan::partialMarkDirty(uint32 begin, uint32 end)
+{
+	const uint32 shadowSize = (uint32)_Shadow.size();
+	if (shadowSize == 0 || end <= begin || begin >= shadowSize)
+		return;
+	if (end > shadowSize)
+		end = shadowSize;
+	const uint32 firstPage = begin / PartialDirtyPage;
+	const uint32 endPage = (end + PartialDirtyPage - 1) / PartialDirtyPage;
+	const uint32 words = (shadowSize + PartialDirtyPage * 64 - 1) / (PartialDirtyPage * 64);
+	for (uint slot = 0; slot < _SlotCount && slot < MaxSlots; ++slot)
+	{
+		std::vector<uint64> &bits = _PartialDirty[slot];
+		if (bits.size() != words)
+			bits.resize(words, ~(uint64)0);
+		for (uint32 p = firstPage; p < endPage; ++p)
+			bits[p >> 6] |= (uint64)1 << (p & 63);
+	}
+}
+
+void CVBDrvInfosVulkan::partialMarkAllDirty()
+{
+	const uint32 shadowSize = (uint32)_Shadow.size();
+	const uint32 words = (shadowSize + PartialDirtyPage * 64 - 1) / (PartialDirtyPage * 64);
+	for (uint slot = 0; slot < _SlotCount && slot < MaxSlots; ++slot)
+		_PartialDirty[slot].assign(words, ~(uint64)0);
+}
+
+bool CVBDrvInfosVulkan::partialHasDirty(uint32 slot) const
+{
+	if (slot >= _SlotCount || slot >= MaxSlots)
+		return false;
+	const std::vector<uint64> &bits = _PartialDirty[slot];
+	for (size_t w = 0; w < bits.size(); ++w)
+		if (bits[w] != 0)
+			return true;
+	return false;
+}
+
+uint32 CVBDrvInfosVulkan::partialApplyDirty(uint32 slot)
+{
+	if (slot >= _SlotCount || slot >= MaxSlots || _Mapped[slot] == NULL)
+		return 0;
+	std::vector<uint64> &bits = _PartialDirty[slot];
+	const uint32 shadowSize = (uint32)_Shadow.size();
+	uint32 copied = 0;
+	for (size_t w = 0; w < bits.size(); ++w)
+	{
+		uint64 val = bits[w];
+		if (val == 0)
+			continue;
+		bits[w] = 0;
+		uint bit = 0;
+		while (bit < 64)
+		{
+			while (bit < 64 && (val & ((uint64)1 << bit)) == 0)
+				++bit;
+			if (bit >= 64)
+				break;
+			const uint32 runStart = bit;
+			++bit;
+			while (bit < 64 && (val & ((uint64)1 << bit)) != 0)
+				++bit;
+			const uint32 runEnd = bit;
+			const uint64 byteStart = (uint64)((uint32)w * 64 + runStart) * PartialDirtyPage;
+			if (byteStart >= shadowSize)
+				continue;
+			uint64 byteEnd = (uint64)((uint32)w * 64 + runEnd) * PartialDirtyPage;
+			if (byteEnd > shadowSize)
+				byteEnd = shadowSize;
+			const uint32 len = (uint32)(byteEnd - byteStart);
+			memcpy((uint8 *)_Mapped[slot] + byteStart, &_Shadow[0] + byteStart, len);
+			copied += len;
+		}
+	}
+	return copied;
 }
 
 uint8 *CVBDrvInfosVulkan::lock(uint begin, uint end, bool readOnly)
@@ -2079,6 +2155,12 @@ void CVBDrvInfosVulkan::unlock(uint begin, uint end)
 
 	if (!_PartialWrite || _Shadow.empty())
 		return;	// host coherent memory: nothing to do
+	// PartialWrite writers report every rewritten vertex through
+	// CVertexBuffer::invalidateRange(). Lock/unlock is held over whole refine
+	// passes (including frames that change nothing), so marking the whole locked
+	// range dirty here would upload the entire buffer every frame.
+	if (VertexBufferPtr != NULL && VertexBufferPtr->getDirtyTracking())
+		return;
 	// The engine calls unlock(0,0) for "the whole buffer", so the range recorded
 	// by lock() is what we have.
 	markDirty(_LockBegin, _LockEnd);
@@ -2129,12 +2211,12 @@ bool CDriverVulkan::activeVertexBuffer(CVertexBuffer &vb)
 /// GL3's flush(): the engine wrote into the host shadow, and the draws that
 /// follow must read those bytes while draws already recorded keep the old ones.
 ///
-/// Vulkan has no glBufferSubData, and a vkCmdCopyBuffer here would be recorded
-/// inside the render pass (validation: VUID-vkCmdCopyBuffer-renderpass), so the
-/// shadow is copied into a fresh slice of the per-frame vertex ring and the
-/// following draws bind that slice - the same mechanism as the CpuReadWrite
-/// snapshot, one slice per frame. The ring's halves keep the previous frame's
-/// slice intact while it is still in flight.
+/// Vulkan copies only the dirty pages of the shadow into the persistent mapped
+/// slot for this frame (_FrameIndex; the other slot keeps what the previous
+/// frame still reads). If the vertex buffer has already been drawn from this
+/// frame, or the current slot cannot be used, the complete shadow goes into a
+/// fresh slice of the per-frame vertex ring instead, so draws recorded earlier
+/// keep the vertices they were recorded with.
 bool CDriverVulkan::flushPartialWrites(CVertexBuffer &vb, CVBDrvInfosVulkan &info)
 {
 	if (!info._PartialWrite || info._Shadow.empty())
@@ -2142,15 +2224,25 @@ bool CDriverVulkan::flushPartialWrites(CVertexBuffer &vb, CVBDrvInfosVulkan &inf
 
 	const uint64 now = getSwapBufferCounter();
 	const uint32 ringGeneration = _VertexRingGeneration;
-	// A copy is needed for the first activation of the frame, and again after any
-	// new write: the engine writes vertices for a patch and then draws it, so a
-	// stale slice would show the previous content of that patch. A slice from
-	// before a ring growth is also stale even though the swap counter matches.
-	const bool firstThisFrame = (info._DrawBufferFrame != now ||
-		info._DrawBufferGeneration != ringGeneration);
-	const bool dirty = !vb.getDirtyRanges().empty() || info.hasDirty();
-	if (!firstThisFrame && !dirty)
-		return true;
+
+	// Collect the ranges the engine rewrote since the last flush and mark their
+	// pages pending in both persistent slots. The current slot applies its
+	// pending pages below; the other slot keeps them until its next frame.
+	bool anyDirty = false;
+	const std::vector<CVertexBuffer::CDirtyRange> &ranges = vb.getDirtyRanges();
+	for (size_t i = 0; i < ranges.size(); ++i)
+	{
+		info.partialMarkDirty(ranges[i].Begin, ranges[i].End);
+		anyDirty = true;
+	}
+	if (!ranges.empty())
+		vb.clearDirtyRanges();
+	if (info.hasDirty())
+	{
+		info.partialMarkDirty(info._DirtyBegin, info._DirtyEnd);
+		info.clearDirty();
+		anyDirty = true;
+	}
 
 	// Only the vertices the engine fills; a draw cannot reference more.
 	uint32 bytes = (uint32)info._Shadow.size();
@@ -2163,13 +2255,9 @@ bool CDriverVulkan::flushPartialWrites(CVertexBuffer &vb, CVBDrvInfosVulkan &inf
 	if (bytes == 0)
 		return true;
 
-	// A PartialWrite shadow starts zeroed, and the engine may draw a buffer
-	// whose used range is larger than the part it has ever written (the rest
-	// is capacity, or a caller asked for more vertices than it filled). A zero
-	// landscape vertex is not degenerate: its VP maps it to the mirrored
-	// landscape centre, so it draws a huge spike; a zero vegetation vertex
-	// gives 0 * inf = NaN. Replace the never-written tail with copies of the
-	// last written vertex: an invisible duplicate instead of garbage.
+	// A zero vegetation vertex gives 0 * inf = NaN, and a zero landscape vertex
+	// maps to the mirrored centre. Replace the never-written tail with copies of
+	// the last written vertex: an invisible duplicate instead of garbage.
 	const uint32 vertexSize = vb.getVertexSize();
 	const uint32 highWater = std::min(info._WrittenHighWater, bytes);
 	const uint32 fullWrittenEnd = vertexSize ? (highWater / vertexSize) * vertexSize : highWater;
@@ -2187,6 +2275,8 @@ bool CDriverVulkan::flushPartialWrites(CVertexBuffer &vb, CVBDrvInfosVulkan &inf
 			}
 			info._TailFilled = bytes;
 			_StatsPartialTailBytes += bytes - fillFrom;
+			info.partialMarkDirty(fillFrom, bytes);
+			anyDirty = true;
 		}
 		static uint32 warnedTail = 0;
 		if (warnedTail < 5)
@@ -2197,29 +2287,95 @@ bool CDriverVulkan::flushPartialWrites(CVertexBuffer &vb, CVBDrvInfosVulkan &inf
 		}
 	}
 
+	const uint32 slot = (_FrameIndex < CVBDrvInfosVulkan::MaxSlots) ? _FrameIndex : 0;
+	// Outside an open frame the fence of this slot has not been waited yet;
+	// use a ring slice for this activation and let the first frame bind the
+	// persistent slot once its fence is known complete.
+	const bool usePersistent = _FrameOpen && slot < info._SlotCount && info._VertexBuffer[slot] != VK_NULL_HANDLE && info._Mapped[slot] != NULL;
+	const bool persistentBound = usePersistent && info._DrawBuffer == info._VertexBuffer[slot];
+	const bool firstThisFrame = info._DrawBufferFrame != now ||
+		(!persistentBound && info._DrawBufferGeneration != ringGeneration);
+	// Any draw of this VB recorded in this frame may read the persistent slot
+	// if it was bound then: never mutate a slot after that, even if _DrawBuffer
+	// was reset since (ring growth/drop). A new version goes to the ring and
+	// the pending pages stay marked for the slot's next frame.
+	const bool drawnThisFrame = (info._DrawFrame == now);
+
+	bool needFullRingCopy = false;
+	if (firstThisFrame)
+	{
+		if (usePersistent && !drawnThisFrame)
+		{
+			const uint32 copied = info.partialApplyDirty(slot);
+			if (copied != 0)
+			{
+				if (_StatsEnabled)
+				{
+					++_StatsPartialFlushes;
+					_StatsPartialBytes += copied;
+				}
+			}
+			info._DrawBuffer = info._VertexBuffer[slot];
+			info._DrawOffset = 0;
+			info._DrawBufferFrame = now;
+			info._DrawBufferGeneration = ringGeneration;
+			info._Drawn = false;
+			return true;
+		}
+		needFullRingCopy = true;
+	}
+	else if (drawnThisFrame)
+	{
+		// Recorded draws read the current buffer: a write after them needs a fresh
+		// copy so those draws keep the vertices they were recorded with. The
+		// persistent slots are updated on future frames from the pending pages.
+		if (anyDirty)
+			needFullRingCopy = true;
+	}
+	else if (persistentBound)
+	{
+		if (info.partialHasDirty(slot))
+		{
+			const uint32 copied = info.partialApplyDirty(slot);
+			if (copied != 0 && _StatsEnabled)
+			{
+				++_StatsPartialFlushes;
+				_StatsPartialBytes += copied;
+			}
+		}
+		info._DrawBufferFrame = now;
+		info._DrawBufferGeneration = ringGeneration;
+		info._Drawn = false;
+		return true;
+	}
+	else if (anyDirty)
+	{
+		needFullRingCopy = true;
+	}
+
+	if (!needFullRingCopy)
+		return true;
+
 	const uint32 ringOffset = allocVertexRing(bytes, vb.getName().c_str());
 	void *ring = vertexRingMapped();
 	if (ringOffset == 0xFFFFFFFFu || !ring)
 	{
 		// No staging room: drop this frame's copy rather than draw stale
 		// vertices. Counted, so a 0 MiB/frame window is visible in NLVK_STATS.
-		// Forget the previous slice too: otherwise a later failed flush in the
-		// same frame would leave _DrawBufferFrame == now and the draw paths
-		// would still bind the old slice.
 		++_StatsPartialDrops;
 		info._DrawBuffer = VK_NULL_HANDLE;
 		info._DrawOffset = 0;
 		info._DrawBufferFrame = ~0ull;
 		info._DrawBufferGeneration = 0;
+		info._Drawn = false;
 		return true;
 	}
 	memcpy((uint8 *)ring + ringOffset, &info._Shadow[0], bytes);
-	info._DrawBuffer = vertexRingBuffer();	// the ring may have grown
+	info._DrawBuffer = vertexRingBuffer();
 	info._DrawOffset = ringOffset;
 	info._DrawBufferFrame = now;
 	info._DrawBufferGeneration = _VertexRingGeneration;
-	info.clearDirty();
-	vb.clearDirtyRanges();
+	info._Drawn = false;
 	if (_StatsEnabled)
 	{
 		++_StatsPartialFlushes;

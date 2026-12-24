@@ -40,11 +40,10 @@ namespace NL3D
 	Once a reallocation of a VB occurs, how many vertices we add to the re-allocation, to avoid
 	as possible reallocations.
 */
-#define	NL3D_VEGETABLE_VERTEX_ALLOCATE_SECURITY		1024
+#define	NL3D_VEGETABLE_VERTEX_ALLOCATE_SECURITY		16384
 /// Hard-VB high-water growth step. The hard buffer is allocated only up to
-/// the used range (rounded to this step), not the full 512k cap: on Vulkan
-/// PartialWrite buffers upload their full capacity each frame, so a full-cap
-/// allocation would cost ~30.7 MiB/frame even at stock density.
+/// the used range (rounded to this step), not the full 512k cap, to bound the
+/// shadow/mapped slot memory and reallocations at stock density.
 #define	NL3D_VEGETABLE_HARD_ALLOC_STEP				16384
 /*
 	The start size of the array.
@@ -60,6 +59,7 @@ CVegetableVBAllocator::CVegetableVBAllocator()
 {
 	_Type= VBTypeUnlit;
 	_MaxVertexInBufferHard= 0;
+	_HardFilledVertices= 0;
 
 	// Init free list
 	_VertexFreeMemory.reserve(NL3D_VEGETABLE_VERTEX_FREE_MEMORY_RESERVE);
@@ -137,6 +137,7 @@ void			CVegetableVBAllocator::clear()
 	// clear list.
 	_VertexFreeMemory.clear();
 	_NumVerticesAllocated= 0;
+	_HardFilledVertices= 0;
 
 	// must unlock for vbhard and vbsoft
 	unlockBuffer();
@@ -221,6 +222,7 @@ void			CVegetableVBAllocator::setMaxVertexInBufferHard(uint maxVertices)
 		unlockBuffer();
 	if(_VBHard.getNumVertices() != 0)
 		_VBHard.deleteAllVertices();
+	_HardFilledVertices= 0;
 	_MaxVertexInBufferHard= maxVertices;
 }
 
@@ -376,7 +378,7 @@ void				CVegetableVBAllocator::deleteVertexBufferHard()
 		// delete it from driver.
 		_VBHard.deleteAllVertices ();
 	}
-
+	_HardFilledVertices= 0;
 }
 
 // ***************************************************************************
@@ -393,13 +395,12 @@ void				CVegetableVBAllocator::allocateVertexBufferAndFillVBHard(uint32 numVerti
 	_VBSoft.setNumVertices(numVertices);
 
 	// try to allocate a vbufferhard if possible.
+	bool hardRecreated= false;
 	if( _VBHardOk )
 	{
 		/* Grow the hard buffer to a high-water mark, not straight to the
-		   512k cap: Vulkan PartialWrite buffers upload their full capacity
-		   every frame (flushPartialWrites), so a full-cap VB would cost
-		   ~30.7 MiB/frame even at stock density. The step trades a few
-		   reallocations at load for a bounded per-frame upload.
+		   512k cap: the step trades a few reallocations at load for a
+		   bounded persistent slot/shadow allocation.
 		*/
 		uint32	hardTarget= 0;
 		if(numVertices > 0)
@@ -411,6 +412,7 @@ void				CVegetableVBAllocator::allocateVertexBufferAndFillVBHard(uint32 numVerti
 		}
 		if(_VBHard.getNumVertices() != hardTarget)
 		{
+			hardRecreated= true;
 			// delete possible old _VBHard.
 			if(_VBHard.getNumVertices()!=0)
 			{
@@ -451,23 +453,35 @@ void				CVegetableVBAllocator::allocateVertexBufferAndFillVBHard(uint32 numVerti
 		}
 	}
 
-	// if still OK, must refill the VBHard. Slow, but rare
+	// if still OK, fill the newly appended range of the VBHard.
 	if(_VBHardOk)
 	{
-		// else, fill this AGP VBuffer Hard.
 		// lock before the AGP buffer
 		lockBuffer();
 
-		// copy all the used vertices to AGP (the hard high-water may be larger).
 		const uint32	hardVertices= _VBHard.getNumVertices();
 		const uint32	copyVertices= numVertices < hardVertices ? numVertices : hardVertices;
-		memcpy(_AGPBufferPtr, _RAMBufferPtr, _VBSoft.getVertexSize() * copyVertices);
-		_VBHard.invalidateRange(0, copyVertices);
+		uint32	firstCopy= hardRecreated ? 0 : _HardFilledVertices;
+		if(firstCopy > copyVertices)
+			firstCopy= copyVertices;
+		if(hardRecreated)
+			_HardFilledVertices= 0;
+		if(copyVertices > firstCopy)
+		{
+			const uint32	vertexSize= _VBSoft.getVertexSize();
+			memcpy(_AGPBufferPtr + firstCopy * vertexSize,
+				_RAMBufferPtr + firstCopy * vertexSize,
+				vertexSize * (copyVertices - firstCopy));
+			_VBHard.invalidateRange(firstCopy, copyVertices);
+			_HardFilledVertices= copyVertices;
+		}
 
 		// If was not locked before, unlock this VB
 		if(!wasLocked)
 			unlockBuffer();
 	}
+	else
+		_HardFilledVertices= 0;
 
 	//nlinfo("VEGET: Alloc %d verts. %s", numVertices, _VBHardOk?"VBHard":"VBSoft");
 }

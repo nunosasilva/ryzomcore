@@ -276,18 +276,19 @@ public:
 	}
 	/// Point the draw back at the persistent buffer (F9: the slot that was
 	/// actually written, not always slot 0).
-	/// A PartialWrite/UnsynchronizedWrite buffer has no persistent copy: its
-	/// pixels live in the host shadow and are uploaded to the vertex ring by
-	/// flushPartialWrites(). Its _VertexBuffer is allocated but never written
-	/// (device memory is undefined), so it must never be bound; returning null
-	/// makes beginVertexDraw() skip the draw when this frame's upload was
-	/// dropped (ring exhausted) instead of drawing uninitialized vertices.
+	/// A PartialWrite/UnsynchronizedWrite buffer has two persistent mapped slot
+	/// buffers updated by flushPartialWrites(), plus the per-frame vertex ring
+	/// as fallback for writes after a draw or when a slot is unavailable. At a
+	/// frame boundary the pointer is cleared; flushPartialWrites() sets the
+	/// buffer for the frame, and a failed fallback upload leaves it null so
+	/// beginVertexDraw() skips the draw instead of reading stale vertices.
 	void		resetDrawBuffer()
 	{
 		_DrawBuffer = _PartialWrite ? VK_NULL_HANDLE : _VertexBuffer[_Slot];
 		_DrawOffset = 0;
 		_DrawBufferFrame = ~0ull;
 		_DrawBufferGeneration = 0;
+		_Drawn = false;
 	}
 	void		resetCoW()
 	{
@@ -297,15 +298,25 @@ public:
 		_CoWOffset = 0;
 		_CoWDrawn = false;
 	}
+	/// True when _DrawBuffer is one of the persistent PartialWrite slot buffers
+	/// rather than a per-frame vertex-ring slice.
+	bool		isPersistentDrawBuffer() const
+	{
+		for (uint i = 0; i < MaxSlots; ++i)
+			if (_VertexBuffer[i] != VK_NULL_HANDLE && _DrawBuffer == _VertexBuffer[i])
+				return true;
+		return false;
+	}
 	/// Frame boundary: forget last frame's copy and a draw pointer that is not
 	/// from this frame. Called by the draw paths, which are the only place a
 	/// stale copy can surface. A ring growth during the frame also invalidates
-	/// every slice allocated before it.
+	/// every ring slice allocated before it, but not a persistent slot buffer.
 	void		beginFrameState(uint64 now, uint32 ringGeneration)
 	{
 		if (_CoWFrame != now || _CoWGeneration != ringGeneration)
 			resetCoW();
-		if (_DrawBufferFrame != now || _DrawBufferGeneration != ringGeneration)
+		if (_DrawBufferFrame != now ||
+			(_DrawBufferGeneration != ringGeneration && !(_PartialWrite && isPersistentDrawBuffer())))
 			resetDrawBuffer();
 	}
 	/// A draw used the current copy in this frame: the next write needs a new
@@ -331,11 +342,22 @@ public:
 	/// PartialWrite / UnsynchronizedWrite: the engine writes parts of the buffer
 	/// every frame (landscape tiles and fars, vegetation) and GL3 gives it a host
 	/// shadow whose dirty ranges are uploaded in command-stream order. Same here:
-	/// lock() hands out the shadow, unlock() marks it dirty and
-	/// flushPartialWrites() copies the dirty bytes into the frame's command
-	/// buffer before the draws that follow.
+	/// lock() hands out the shadow; the engine reports the vertices it rewrote
+	/// with CVertexBuffer::invalidateRange(), and flushPartialWrites() copies only
+	/// dirty pages into the persistent slot for this frame (two slots alternate so
+	/// a frame still on the GPU is never overwritten).
 	bool		_PartialWrite;
 	std::vector<uint8>	_Shadow;
+	/// Dirty-page bitset per persistent slot (64-byte pages of _Shadow). Every
+	/// change is marked in all slots; a slot clears its bits when its mapped
+	/// buffer has copied those pages, so a slot only copies changes since its
+	/// last use instead of the whole buffer every frame.
+	enum { PartialDirtyPage = 64 };
+	std::vector<uint64>	_PartialDirty[MaxSlots];
+	void		partialMarkDirty(uint32 begin, uint32 end);
+	void		partialMarkAllDirty();
+	bool		partialHasDirty(uint32 slot) const;
+	uint32		partialApplyDirty(uint32 slot);
 	uint32		_DirtyBegin;
 	uint32		_DirtyEnd;
 	uint32		_LockBegin;

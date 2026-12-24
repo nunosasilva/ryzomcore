@@ -46,6 +46,7 @@ void	CVegetableBlendLayerModel::registerBasic()
 CVegetableBlendLayerModel::CVegetableBlendLayerModel()
 {
 	VegetableManager = nullptr;
+	NL_SET_IB_NAME(_BatchIndices, "CVegetableBlendLayerBatch");
 
 	// The model must always be renderer in transparency pass only.
 	setTransparency(true);
@@ -107,29 +108,93 @@ void	CVegetableBlendLayerModel::render(IDriver *driver)
 	driver->profileRenderedPrimitives(ppIn, ppOut);
 	uint	precNTriRdr= ppOut.NTriangles;
 
-	// render from back to front the list setuped in CVegetableManager::render()
-	for(uint i=0; i<SortBlocks.size();i++)
+	// render from back to front the list setuped in CVegetableManager::render().
+	// Every sort block of one layer normally shares the hard-mode vertex buffer:
+	// merge their selected-quadrant indices in list order and issue one draw for
+	// the layer. A layer mixing hard and soft sort blocks keeps the per-block
+	// path so blend order across the two vertex buffers is unchanged.
+	bool	sameHardMode= true;
+	bool	firstHardMode= true;
+	bool	hardMode= true;
+	uint32	totalTriangles= 0;
+	for(uint i=0; i<SortBlocks.size(); i++)
 	{
 		CVegetableSortBlock	*ptrSortBlock= SortBlocks[i];
-
-		// change of VertexBuffer (soft / hard) if needed.
-		if(ptrSortBlock->ZSortHardMode != precVBHardMode)
+		if(ptrSortBlock->_NTriangles == 0)
+			continue;
+		ptrSortBlock->ensureSortedQuadrant(ptrSortBlock->_QuadrantId);
+		if(firstHardMode)
 		{
-			// setup new VB for hardMode.
-			CVegetableVBAllocator	*vbAllocator= &VegetableManager->getVBAllocatorForRdrPassAndVBHardMode(rdrPass, ptrSortBlock->ZSortHardMode);
-			vbAllocator->activate();
-			// prec.
-			precVBHardMode= ptrSortBlock->ZSortHardMode;
+			hardMode= ptrSortBlock->ZSortHardMode;
+			firstHardMode= false;
+		}
+		else if(ptrSortBlock->ZSortHardMode != hardMode)
+		{
+			sameHardMode= false;
+		}
+		totalTriangles+= ptrSortBlock->_NTriangles;
+	}
+
+	if(sameHardMode && totalTriangles != 0)
+	{
+		if(hardMode != precVBHardMode)
+		{
+			CVegetableVBAllocator	*layerAllocator= &VegetableManager->getVBAllocatorForRdrPassAndVBHardMode(rdrPass, hardMode);
+			layerAllocator->activate();
+			precVBHardMode= hardMode;
 		}
 
-		// render him. we are sure that size > 0, because tested before.
-		driver->activeIndexBuffer(ptrSortBlock->_SortedTriangleArray);
-		#ifdef NL_DEBUG
-			nlassert(ptrSortBlock->_SortedTriangleArray.getFormat() == CIndexBuffer::Indices32);
-		#endif
-		driver->renderSimpleTriangles(
-			ptrSortBlock->_SortedTriangleIndices[ptrSortBlock->_QuadrantId],
-			ptrSortBlock->_NTriangles);
+		const uint32	totalIndices= totalTriangles * 3;
+		_BatchIndices.setFormat(CIndexBuffer::Indices32);
+		_BatchIndices.setNumIndexes(totalIndices);
+		{
+			CIndexBufferReadWrite	ibaWrite;
+			_BatchIndices.lock(ibaWrite);
+			uint32	*dst= (uint32 *)ibaWrite.getPtr();
+			for(uint i=0; i<SortBlocks.size(); i++)
+			{
+				CVegetableSortBlock	*ptrSortBlock= SortBlocks[i];
+				const uint32	numIndices= ptrSortBlock->_NTriangles * 3;
+				if(numIndices == 0)
+					continue;
+				ptrSortBlock->ensureSortedQuadrant(ptrSortBlock->_QuadrantId);
+				CIndexBufferRead	ibaRead;
+				ptrSortBlock->_SortedTriangleArray.lock(ibaRead);
+				const uint32	*src= (const uint32 *)ibaRead.getPtr() + ptrSortBlock->_SortedTriangleIndices[ptrSortBlock->_QuadrantId];
+				memcpy(dst, src, numIndices * sizeof(uint32));
+				dst+= numIndices;
+			}
+		}
+		driver->activeIndexBuffer(_BatchIndices);
+		driver->renderSimpleTriangles(0, totalTriangles);
+	}
+	else if(totalTriangles != 0)
+	{
+		// Mixed hard/soft layer: keep the original per-sort-block order.
+		for(uint i=0; i<SortBlocks.size();i++)
+		{
+			CVegetableSortBlock	*ptrSortBlock= SortBlocks[i];
+
+			// change of VertexBuffer (soft / hard) if needed.
+			if(ptrSortBlock->ZSortHardMode != precVBHardMode)
+			{
+				// setup new VB for hardMode.
+				CVegetableVBAllocator	*vbAllocator= &VegetableManager->getVBAllocatorForRdrPassAndVBHardMode(rdrPass, ptrSortBlock->ZSortHardMode);
+				vbAllocator->activate();
+				// prec.
+				precVBHardMode= ptrSortBlock->ZSortHardMode;
+			}
+
+			// render him. we are sure that size > 0, because tested before.
+			ptrSortBlock->ensureSortedQuadrant(ptrSortBlock->_QuadrantId);
+			driver->activeIndexBuffer(ptrSortBlock->_SortedTriangleArray);
+			#ifdef NL_DEBUG
+				nlassert(ptrSortBlock->_SortedTriangleArray.getFormat() == CIndexBuffer::Indices32);
+			#endif
+			driver->renderSimpleTriangles(
+				ptrSortBlock->_SortedTriangleIndices[ptrSortBlock->_QuadrantId],
+				ptrSortBlock->_NTriangles);
+		}
 	}
 
 	// add number of triangles rendered with vegetable manager.
