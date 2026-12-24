@@ -693,6 +693,9 @@ namespace NLGUI
 				// Current W
 				sint width = std::min(getMaxWReal(), getWReal());
 
+				// The text that wraps and whose last line goes on with the elements of the current line
+				const CViewText *wrappedText = nullptr;
+
 				// For each elements, place them
 				uint firstElementOnLine = 0;
 				const uint elmCount = (uint)_Elements.size();
@@ -749,8 +752,9 @@ namespace NLGUI
 							}
 							else
 							{
-								// If this element is too big for the line, place it next time
-								if ((i!=firstElementOnLine) && ((_Elements[i].Element->getX() + _Elements[i].Element->getW()) > width))
+								// If this element is too big for the line, place it next time. The line may only hold the end of the text that wraps.
+								const bool lineStarted = i!=firstElementOnLine || (wrappedText && wrappedText->getLastLineW() > 0);
+								if (lineStarted && ((_Elements[i].Element->getX() + _Elements[i].Element->getW()) > width))
 								{
 									lastLineElement--;
 									changeLine = true;
@@ -775,6 +779,7 @@ namespace NLGUI
 						uint multiLineHeight = 0;
 						uint legHeight = 0;
 						uint lastLineWidth = _Indent;
+						const CViewText *nextWrappedText = nullptr;
 
 						for (j=firstElementOnLine; j<lastLineElement; j++)
 						{
@@ -799,6 +804,7 @@ namespace NLGUI
 									{
 										multiLineHeight = (numLine-2) * viewTextOnLine->getFontHeight() + (numLine-1) * viewTextOnLine->getMultiLineSpace();
 										lastLineWidth = _Indent + viewTextOnLine->getLastLineW ();
+										nextWrappedText = viewTextOnLine;
 									}
 								}
 							}
@@ -816,6 +822,15 @@ namespace NLGUI
 							if (lineHeight < newHeight)
 								lineHeight = newHeight;
 						}
+
+						// Same base line as the text that wraps. An element higher than its lines would go over the one above.
+						if (wrappedText && lineHeight <= wrappedText->getFontHeight() + wrappedText->getMultiLineSpace())
+						{
+							const uint wrappedLeg = wrappedText->getFontLegHeight();
+							y += (sint32)lineHeight - (sint32)(wrappedText->getFontHeight() - wrappedLeg);
+							legHeight = std::max(legHeight, wrappedLeg);
+						}
+						wrappedText = nextWrappedText;
 
 						// Repos element on the line
 						for (j=firstElementOnLine; j<lastLineElement; j++)

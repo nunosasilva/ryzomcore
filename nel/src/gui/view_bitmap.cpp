@@ -126,6 +126,16 @@ namespace NLGUI
 			return toString( _InheritGCAlpha );
 		}
 		else
+		if( name == "keep_ratio" )
+		{
+			return toString( _KeepRatio );
+		}
+		else
+		if( name == "placeholder" )
+		{
+			return _Placeholder;
+		}
+		else
 			return CViewBase::getProperty( name );
 	}
 
@@ -246,6 +256,20 @@ namespace NLGUI
 			return;
 		}
 		else
+		if( name == "keep_ratio" )
+		{
+			bool b;
+			if( fromString( value, b ) )
+				_KeepRatio = b;
+			return;
+		}
+		else
+		if( name == "placeholder" )
+		{
+			_Placeholder = value;
+			return;
+		}
+		else
 			CViewBase::setProperty( name, value );
 	}
 
@@ -268,6 +292,8 @@ namespace NLGUI
 		xmlSetProp( node, BAD_CAST "flip", BAD_CAST toString( _Flip ).c_str() );
 		xmlSetProp( node, BAD_CAST "tile", BAD_CAST toString( _Tile ).c_str() );
 		xmlSetProp( node, BAD_CAST "inherit_gc_alpha", BAD_CAST toString( _InheritGCAlpha ).c_str() );
+		xmlSetProp( node, BAD_CAST "keep_ratio", BAD_CAST toString( _KeepRatio ).c_str() );
+		xmlSetProp( node, BAD_CAST "placeholder", BAD_CAST _Placeholder.c_str() );
 
 		std::string align;
 		if( ( _Align & 1 ) != 0 )
@@ -322,6 +348,10 @@ namespace NLGUI
 		prop = (char*) xmlGetProp( cur, (xmlChar*)"txtheight" );
 		_TxtHeight = -1;
 		if (prop) fromString((const char*)prop, _TxtHeight);
+
+		prop = (char*) xmlGetProp( cur, (xmlChar*)"placeholder" );
+		if (prop)
+			_Placeholder = (const char*)prop;
 
 		prop = (char*) xmlGetProp( cur, (xmlChar*)"texture" );
 		if (prop)
@@ -387,6 +417,9 @@ namespace NLGUI
 			_InheritGCAlpha = convertBool(prop);
 		}
 
+		prop = (char*) xmlGetProp( cur, (xmlChar*)"keep_ratio" );
+		_KeepRatio = prop && convertBool(prop);
+
 		return true;
 	}
 
@@ -424,8 +457,20 @@ namespace NLGUI
 
 		if (_Scale && !_Tile)
 		{
-			rVR.drawRotFlipBitmap (_RenderLayer, _XReal, _YReal,
-									_WReal, _HReal,
+			sint32 w = _WReal, h = _HReal;
+			if (_KeepRatio)
+			{
+				sint32 txw, txh;
+				rVR.getTextureSizeFromId (_TextureId, txw, txh);
+				if (txw > 0 && txh > 0)
+				{
+					const float ratio = std::min((float)_WReal / txw, (float)_HReal / txh);
+					w = std::max(1, (int)(txw * ratio + 0.5f));
+					h = std::max(1, (int)(txh * ratio + 0.5f));
+				}
+			}
+			rVR.drawRotFlipBitmap (_RenderLayer, _XReal + (_WReal - w) / 2, _YReal + (_HReal - h) / 2,
+									w, h,
 									(uint8)_Rot, _Flip,
 									_TextureId,
 									col );
@@ -478,9 +523,9 @@ namespace NLGUI
 			if (groupHtml) {
 				string localname = groupHtml->localImageName(TxName);
 				if (!CFile::fileExists(localname))
-					localname = "web_del.tga";
+					localname = groupHtml->placeholderFile(_Placeholder);
 				_TextureId.setTexture (localname.c_str(), _TxtOffsetX, _TxtOffsetY, _TxtWidth, _TxtHeight, false);
-				_HtmlDownload = groupHtml->addImageDownload(TxName, dynamic_cast<CViewBase*>(this));
+				_HtmlDownload = groupHtml->addImageDownload(TxName, dynamic_cast<CViewBase*>(this), CStyleParams(), CGroupHTML::NormalImage, _Placeholder);
 			}
 		}
 		else
@@ -580,6 +625,8 @@ namespace NLGUI
 		nlSerialBitBool(f, _Flip);
 		nlSerialBitBool(f, _Tile);
 		nlSerialBitBool(f, _InheritGCAlpha);
+		nlSerialBitBool(f, _KeepRatio);
+		f.serial(_Placeholder);
 		f.serial(_TxtOffsetX);
 		f.serial(_TxtOffsetY);
 		f.serial(_TxtWidth);

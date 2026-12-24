@@ -33,6 +33,7 @@
 #include "people_interraction.h"
 #include "nel/gui/group_editbox.h"
 #include "nel/gui/group_html.h"
+#include "nel/gui/lua_manager.h"
 #include "inventory_manager.h"
 
 // Client Game
@@ -367,6 +368,24 @@ string urlencode(const string &param)
 }
 
 // ***************************************************************************
+/** Open the window of the profile of a player, or close it when it already shows this player (profile.lua).
+ *  Each character of the name that is not a letter or a digit is written by its code: a name never becomes Lua code.
+ */
+static void openPlayerProfile(const std::string &name)
+{
+	std::string luaName;
+	for (std::string::size_type i = 0; i < name.size(); ++i)
+	{
+		const uint8 c = (uint8)name[i];
+		if ((c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9'))
+			luaName += (char)c;
+		else
+			luaName += toString("\\%03u", (uint)c);
+	}
+	CLuaManager::getInstance().executeLuaScript("Profile:open('" + luaName + "')", true);
+}
+
+// ***************************************************************************
 // show_hide
 // Arg : a container name
 // Toggle - Show a container if hidden and hide it if shown
@@ -378,6 +397,13 @@ class CAHUIShowHide : public IActionHandler
 		string webapp, window = Params;
 		vector<string> res;
 		explode(Params, string("|"), res);
+		// the profile of a player has its own window; "web" asks for the web page, where the game masters give the rewards
+		if (res[0] == "profile" && getParam(Params, "ptype") == toString((int)CEntityCL::Player) && getParam(Params, "web").empty())
+		{
+			openPlayerProfile(CEntityCL::removeTitleAndShardFromName(getParam(Params, "pname")));
+			return;
+		}
+
 		if(res[0]=="webig" || res[0]=="mailbox" || res[0]=="guild_forum" || res[0]=="profile")
 		{
 			window = "webig";

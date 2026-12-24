@@ -1,5 +1,26 @@
 # ryzom-core
 
+## 2026-12-24 — ✨ the profile of a player is a native window, made of boxes and of the answers of the API
+
+The tab "Info" of the identity window and the profile opened from the friend list or the target window are no web page any more: `profile.xml` and `profile.lua` read and save through ryzom-openapi (`GET /api/v1/profile`, `GET /ryzom/v1/profile/note`, `POST /app/v1/profile`). A profile already read is shown at once, and one small call checks its version at each opening. Before the first answer the page is drawn with signs that nobody can read in place of the texts. The title follows the game (`UI:VARIABLES:PLAYER_TITLE`). The rewards of the game masters stay on the web page, opened by a button. `docs/ui/profile-window.md`.
+
+What it is made of can be used by any window:
+
+- **Boxes** `vbox`, `hbox`, `grid` (`nel/src/gui/group_box.cpp`, `box_layout.cpp`, `box_widget.cpp`, `box_frame.cpp`): the children are placed by the box, no position is written; frames, scroll bar, separator, percents. Styles of a page in `widgets.xml` (`header`, `note`, `line_label`...). `docs/ui/boxes.md`.
+- **`<api>`**, and the attributes `api` and `links` of any element (`api_parser.cpp`, `api_binding.lua`, `ui_links.lua`, `ryzom_api.lua`): the XML names the address and the fields, without a script. `docs/ui/api.md`.
+- **Texts of the players**: `bbcode.lua` writes HTML from its own list of tags only; `trusted="false"` on a `html` group refuses Lua, action handlers, interface templates and the identity of the player, `link_target` opens its links in another group. Languages `[fr]` `[en]`... of a biography, English when the one of the client is missing.
+- **Emojis** outside the chat: element `emoji_text`, pictures in the bbCode, `emoji_button` opens the picker for any edit box (`emoji_picker_open` with `field`). Lua: `getEmoji`, `emojisToNames`, `getTitleName`.
+- **Pictures**: `keep_ratio` and `placeholder` of a `bitmap`.
+
+Fixed on the way:
+
+- A text typed in an edit box that starts with `ui` was shown as a translation key.
+- A web picture that cannot be downloaded always gave the red cross: its `placeholder` stays (red cross by default).
+- In a `html` page, a blank before the address of a link (` ah:...`) hid an action handler from the check of the trusted pages.
+- In a paragraph, what follows a text of several lines is on the same base line, and goes to the next line when there is no room left.
+
+[MEASURED] Lua tests (`ryzom/client/tests/lua/`): 78, 20409, 31, 93 and 36 checks. The layout is the same as the one of `pynel/interface` on 24000 windows made at random. The client was built four times (dev, Linux) and tested by User on the live server on 2026-12-24: own profile, 16 profiles of other players, saving, title, emojis, API cut, nine traps in a biography (none ran), pictures at a dead address; no Lua error. Once the game is loaded, a reading takes 113 to 167 ms, 13 bytes when nothing has changed; a save about 420 ms. The unit test `ut_gui_box_layout` was run with a reduced copy of gtest, not in the real `nel_unit_test`. Windows and macOS not built. The new textures `box_header_border` and `box_header_back` (ryzom-data) need a new atlas.
+
 ## 2026-12-23 — 🐛 the logger service shows the right number of logs in memory
 
 `doHourlyProcess()` (`logger_service.cpp`) cleared the logs in memory but not their counter `_LogInfosSize`: the number displayed by the service ("There are N log entry in memory", "Processing N logs still in memory...") grew without end. The counter is now reset with the logs. Display only, no log was lost. `logger_service.cpp` passes a syntax-only g++ check. LGS not built here, not tested on a shard.

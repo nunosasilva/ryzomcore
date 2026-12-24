@@ -182,10 +182,13 @@ namespace NLGUI
 		void endParagraph();
 
 		// add image download (used by view_bitmap.cpp to load web images)
+		// placeholder: shown until the image is there, and when it cannot be: a texture, or the url of another image
 		ICurlDownloadCB *addImageDownload(const std::string &url, CViewBase *img, const CStyleParams &style = CStyleParams(), const TImageType type = NormalImage, const std::string &placeholder = "web_del.tga");
 		ICurlDownloadCB *addTextureDownload(const std::string &url, sint32 &texId, CViewBase *view);
 		void removeImageDownload(ICurlDownloadCB *handle, CViewBase *img);
 		std::string localImageName(const std::string &url);
+		/// The texture of a placeholder: a web one is used only once it is in the cache
+		std::string placeholderFile(const std::string &placeholder);
 		/// A file of the download cache (images, textures, stylesheets): it is not trusted, see SWebOptions::imageMaxSize
 		static bool isCacheFile(const std::string &path);
 
@@ -462,6 +465,12 @@ namespace NLGUI
 		// the <base href> of the page: the relative urls of the page resolve against it, but it is not the url of the
 		// page (_URL), which the refresh loads
 		std::string		m_BaseUrl;
+
+		// XML attribute "trusted", true by default. When false, no page of this group is ever trusted, whatever its url
+		// is and even when Lua renders it: for the text of a player. There is no Lua property for it.
+		bool			m_TrustAllowed;
+		// XML attribute "link_target": id of the CGroupHTML that opens the links of the page, this group when empty
+		std::string		m_LinkTarget;
 
 		// Title prefix
 		std::string		_TitlePrefix;
@@ -888,6 +897,9 @@ namespace NLGUI
 		void	doBrowse(const char *url, bool fromUntrustedPage, bool force = false);
 		// _TrustedDomain of a load whose url is trusted (trustedUrl): not when a page that is not trusted started it
 		bool	isTrustedLoad(bool trustedUrl, const std::string &url);
+
+		// Parameters of the action handler "browse" for a link of the page
+		std::string	getBrowseParams(const std::string &url) const;
 		void	doBrowseAnchor(const std::string &anchor);
 		void	updateUndoRedoButtons();
 		void	updateRefreshButton();
@@ -965,26 +977,27 @@ namespace NLGUI
 		public:
 			struct SImageInfo
 			{
-				SImageInfo(CViewBase *img, const CStyleParams &style, TImageType type)
-				: Image(img), Style(style), Type(type)
+				SImageInfo(CViewBase *img, const CStyleParams &style, TImageType type, const std::string &placeholder)
+				: Image(img), Style(style), Type(type), Placeholder(placeholder)
 				{}
 
 				/// a weak reference: the view can be deleted (the page is rendered again) while the download is pending
 				NLMISC::CRefPtr<CViewBase> Image;
 				CStyleParams Style;
 				TImageType Type;
+				std::string Placeholder;
 			};
 
-			ImageDownloadCB(const std::string &url, const std::string &dest, CViewBase *img, const CStyleParams &style, TImageType type, CGroupHTML *parent)
+			ImageDownloadCB(const std::string &url, const std::string &dest, CViewBase *img, const CStyleParams &style, TImageType type, const std::string &placeholder, CGroupHTML *parent)
 			: CDataDownload(url, dest, options.imageMaxBytes), Parent(parent)
 			{
-				addImage(img, style, type);
+				addImage(img, style, type, placeholder);
 			}
 
 			virtual void finish() NL_OVERRIDE;
 			virtual void abortDownload() NL_OVERRIDE;
 
-			void addImage(CViewBase *img, const CStyleParams &style, TImageType type);
+			void addImage(CViewBase *img, const CStyleParams &style, TImageType type, const std::string &placeholder);
 			void removeImage(CViewBase *img);
 
 		private:

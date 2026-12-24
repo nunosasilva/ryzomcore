@@ -66,7 +66,7 @@ The IOS routes translations with a prefix it writes itself, `:xx:` or `>:xx:`, `
 
 - Messages with links, quotes or group mentions leave the input when they are sent and come back if the server refuses them.
 - Jump buttons to the newest message and to the first unread one (`button_newest`, `button_unread` of `CGroupScrollText`), with a line above the first message that arrived in an inactive tab.
-- Emoji with a picker beside each chat input; the emoji data and its tooling are described in `ryzom/tools/emoji/README.md`.
+- Emoji with a picker beside each chat input, and beside the text fields of the windows that ask for it (`emoji_button`, [ui/api.md](ui/api.md#emojis)); the emoji data and its tooling are described in `ryzom/tools/emoji/README.md`.
 
 ## Zulip bridge
 

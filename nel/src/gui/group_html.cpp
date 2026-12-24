@@ -304,9 +304,9 @@ namespace NLGUI
 		Parent->cssDownloadFinished(url, dest);
 	}
 
-	void CGroupHTML::ImageDownloadCB::addImage(CViewBase *img, const CStyleParams &style, TImageType type)
+	void CGroupHTML::ImageDownloadCB::addImage(CViewBase *img, const CStyleParams &style, TImageType type, const std::string &placeholder)
 	{
-		Images.push_back(SImageInfo(img, style, type));
+		Images.push_back(SImageInfo(img, style, type, placeholder));
 	}
 
 	void CGroupHTML::ImageDownloadCB::removeImage(CViewBase *img)
@@ -445,11 +445,7 @@ namespace NLGUI
 			}
 		}
 
-		if (!CFile::fileExists(dest) || CFile::getFileSize(dest) == 0)
-		{
-			// placeholder if cached image failed
-			dest = "web_del.tga";
-		}
+		const bool failed = !CFile::fileExists(dest) || CFile::getFileSize(dest) == 0;
 
 		// even if image was cached, incase there was 'http://' image set to CViewBitmap
 		for(std::vector<SImageInfo>::iterator it = vec.begin(); it != vec.end(); ++it)
@@ -458,7 +454,7 @@ namespace NLGUI
 			// the view was deleted while the download was in flight
 			if (!img.Image)
 				continue;
-			Parent->setImage(img.Image, dest, img.Type);
+			Parent->setImage(img.Image, failed ? Parent->placeholderFile(img.Placeholder) : dest, img.Type);
 			Parent->setImageSize(img.Image, img.Style);
 		}
 	}
@@ -794,6 +790,14 @@ namespace NLGUI
 		return dest;
 	}
 
+	string CGroupHTML::placeholderFile(const string &placeholder)
+	{
+		if (!startsWithCaseInsensitiveAscii(placeholder, "http://") && !startsWithCaseInsensitiveAscii(placeholder, "https://"))
+			return placeholder;
+		const string file = localImageName(placeholder);
+		return CFile::fileExists(file) && CFile::getFileSize(file) > 0 ? file : "web_del.tga";
+	}
+
 	bool CGroupHTML::isCacheFile(const std::string &path)
 	{
 		return startsWith(path, s_CacheDirectory);
@@ -1045,9 +1049,11 @@ namespace NLGUI
 			return nullptr;
 		}
 
-		// load the image from local files/bnp
+		// load the image from local files/bnp. The emoji are no files but tiles of a texture of the interface; the other
+		// tiles are not looked for, a page may have its own image of the same name
 		std::string image = CFile::getPath(url) + CFile::getFilenameWithoutExtension(url) + ".tga";
-		if (lookupLocalFile(finalUrl, image.c_str(), false))
+		const bool emoji = startsWith(image, "emoji_") && CViewRenderer::getInstance()->getTextureIdFromName(image) >= 0;
+		if (emoji || lookupLocalFile(finalUrl, image.c_str(), false))
 		{
 			// The name found, unless the page's is a texture the renderer has (an interface icon): the renderer would
 			// look a path whose file name it reads differently up as given
@@ -1072,7 +1078,7 @@ namespace NLGUI
 			std::string temp = dest;
 			if (!CFile::fileExists(temp) || CFile::getFileSize(temp) == 0)
 			{
-				temp = placeholder;
+				temp = placeholderFile(placeholder);
 			}
 			setImage(img, temp, type);
 			setImageSize(img, style);
@@ -1087,7 +1093,7 @@ namespace NLGUI
 				ImageDownloadCB *cb = dynamic_cast<ImageDownloadCB*>(*it);
 				if (cb)
 				{
-					cb->addImage(img, style, type);
+					cb->addImage(img, style, type, placeholder);
 					// return pointer to shared ImageDownloadCB
 					return cb;
 				}
@@ -1098,7 +1104,7 @@ namespace NLGUI
 			}
 		}
 
-		Curls.push_back(new ImageDownloadCB(finalUrl, dest, img, style, type, this));
+		Curls.push_back(new ImageDownloadCB(finalUrl, dest, img, style, type, placeholder, this));
 		// as we return pointer to callback, skip starting downloads just now
 		//pumpCurlQueue();
 		return Curls.back();
@@ -1802,6 +1808,7 @@ namespace NLGUI
 		m_BrowseFromUntrustedPage = false;
 		m_PostFromUntrustedPage = false;
 		m_AskedUrlFromUntrustedPage = false;
+		m_TrustAllowed = true;
 		_ParsingLua = false;
 		_LuaHrefHack = false;
 		_IgnoreText = false;
@@ -2052,6 +2059,16 @@ namespace NLGUI
 			return _BrowserCssFile;
 		}
 		else
+		if( name == "trusted" )
+		{
+			return toString( m_TrustAllowed );
+		}
+		else
+		if( name == "link_target" )
+		{
+			return m_LinkTarget;
+		}
+		else
 			return CGroupScrollText::getProperty( name );
 	}
 
@@ -2287,6 +2304,20 @@ namespace NLGUI
 			}
 		}
 		else
+		if( name == "trusted" )
+		{
+			bool b;
+			if( fromString( value, b ) )
+				m_TrustAllowed = b;
+			return;
+		}
+		else
+		if( name == "link_target" )
+		{
+			m_LinkTarget = value;
+			return;
+		}
+		else
 			CGroupScrollText::setProperty( name, value );
 	}
 
@@ -2332,6 +2363,8 @@ namespace NLGUI
 		xmlSetProp( node, BAD_CAST "browse_refresh", BAD_CAST _BrowseRefreshButton.c_str() );
 		xmlSetProp( node, BAD_CAST "timeout", BAD_CAST toString( _TimeoutValue ).c_str() );
 		xmlSetProp( node, BAD_CAST "browser_css_file", BAD_CAST _BrowserCssFile.c_str() );
+		xmlSetProp( node, BAD_CAST "trusted", BAD_CAST toString( m_TrustAllowed ).c_str() );
+		xmlSetProp( node, BAD_CAST "link_target", BAD_CAST m_LinkTarget.c_str() );
 
 		return node;
 	}
@@ -2454,6 +2487,13 @@ namespace NLGUI
 		{
 			setProperty("browser_css_file", (const char *)ptr);
 		}
+
+		ptr = xmlGetProp (cur, (xmlChar*)"trusted");
+		if (ptr)
+			m_TrustAllowed = convertBool(ptr);
+		ptr = xmlGetProp (cur, (xmlChar*)"link_target");
+		if (ptr)
+			m_LinkTarget = (const char*)ptr;
 
 		return true;
 	}
@@ -2583,6 +2623,9 @@ namespace NLGUI
 	// ***************************************************************************
 	bool CGroupHTML::isTrustedLoad(bool trustedUrl, const std::string &url)
 	{
+		if (!m_TrustAllowed)
+			return false;
+
 		if (trustedUrl && m_LoadFromUntrustedPage)
 		{
 			nlwarning("(%s) WEB: '%s' is in a trusted domain, but a page that is not trusted opens it: it is not trusted", _Id.c_str(), url.c_str());
@@ -2848,13 +2891,19 @@ namespace NLGUI
 	}
 
 	// ***************************************************************************
+	std::string CGroupHTML::getBrowseParams(const std::string &url) const
+	{
+		return "name=" + (m_LinkTarget.empty() ? getId() : m_LinkTarget) + "|url=" + url;
+	}
+
+	// ***************************************************************************
 	void CGroupHTML::newTextButton(const std::string &text, const std::string &tpl)
 	{
 		_CurrentViewLink = nullptr;
 		_CurrentViewImage = nullptr;
 
 		// Action handler parameters : "name=group_html_id|form=id_of_the_form|submit_button=button_name"
-		string param = "name=" + this->_Id + "|url=" + getLink();
+		string param = getBrowseParams(getLink());
 		string name;
 		if (!_AnchorName.empty())
 			name = _AnchorName.back();
@@ -2909,7 +2958,7 @@ namespace NLGUI
 			{
 				newLink->setHTMLView (this);
 				newLink->setActionOnLeftClick("browse");
-				newLink->setParamsOnLeftClick("name=" + getId() + "|url=" + newLink->Link);
+				newLink->setParamsOnLeftClick(getBrowseParams(newLink->Link));
 			}
 		}
 		newLink->setText(text);
@@ -4880,12 +4929,12 @@ namespace NLGUI
 		CLuaIHM::checkArgType(ls, funcName, 1, LUA_TSTRING);
 		std::string html = ls.toString(1);
 
-		// Always trust domain if rendered from lua. The html takes the place of a page still loading, which is stopped:
-		// its answer would come with this trust (the ryzomId cookie taken, its text/lua run), and a form post asked on
-		// the page replaced is dropped.
+		// Always trust domain if rendered from lua, unless the group is never trusted. The html takes the place of a page
+		// still loading, which is stopped: its answer would come with this trust (the ryzomId cookie taken, its text/lua
+		// run), and a form post asked on the page replaced is dropped.
 		releaseDownloads();
 		_PostNextTime = false;
-		_TrustedDomain = true;
+		_TrustedDomain = m_TrustAllowed;
 		renderHtmlString(html);
 
 		return 0;
@@ -4971,7 +5020,7 @@ namespace NLGUI
 		string url = getLink();
 		if (!url.empty())
 		{
-			string params = "name=" + getId() + "|url=" + getLink ();
+			string params = getBrowseParams(url);
 			addButton(CCtrlButton::PushButton, "", ls.toString(1), ls.toString(1),
 								"", "browse", params.c_str(), "", style);
 		}
@@ -5714,8 +5763,16 @@ namespace NLGUI
 			_LinkTitle.back() = elm.getAttribute("title");
 		if (elm.hasNonEmptyAttribute("href"))
 		{
+			// The blanks around the address are not a part of it. The action handler that opens the link does not see
+			// them either (getParam): " ah:" would be an action handler there, but not in the test below.
 			string suri = elm.getAttribute("href");
-			if(suri.find("ah:") == 0)
+			suri.erase(0, suri.find_first_not_of(" \t\r\n"));
+			suri.erase(suri.find_last_not_of(" \t\r\n") + 1);
+			if (suri.empty())
+			{
+				// no address
+			}
+			else if(suri.find("ah:") == 0)
 			{
 				// an action handler runs with the client's rights, the script one included: trusted pages only
 				if (_TrustedDomain)
@@ -6224,7 +6281,7 @@ namespace NLGUI
 		string url = getLink();
 		if (getA() && !url.empty() && getParent() && getParent()->getParent())
 		{
-			string params = "name=" + getId() + "|url=" + url;
+			string params = getBrowseParams(url);
 			addButton(CCtrlButton::PushButton, id, src, src, overSrc, "browse", params.c_str(), tooltip, _Style.Current);
 		}
 		else

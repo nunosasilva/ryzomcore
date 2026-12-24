@@ -1739,7 +1739,7 @@ namespace NLGUI
 				}
 			}
 			if ((_TextTags.empty() && !_HadTextTags) || _EntryType == Password)
-				_ViewText->setText (usTmp);
+				_ViewText->setTextLocalized(usTmp, false); // what the player types is never a key to translate
 			else
 				_ViewText->setSingleLineTextFormatTaged(usTmp);
 		}
