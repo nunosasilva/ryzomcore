@@ -1470,7 +1470,10 @@ static void writeCrashSignalReport(int sig, siginfo_t *info)
 	backtrace_symbols_fd(frames, frameCount, out);
 	crashWrite(out, "-------------------------------\n");
 
-	// the end of the log file: a file displayer flushes every line it writes
+	// the end of the log file: flush the buffered lines first so the report
+	// keeps the context emitted just before the crash
+	if (fd != nullptr)
+		fd->flush();
 	if (s_CrashLogFile[0] != '\0')
 	{
 		int logFile = open(s_CrashLogFile, O_RDONLY);
