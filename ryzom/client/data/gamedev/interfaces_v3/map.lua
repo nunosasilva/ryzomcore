@@ -202,16 +202,19 @@ function game:addSpawnShapesByZone(zone, continent, name, displayIcon, setup, fi
 		game.spawnShapesByZone[continent] = {}
 	end
 
+	local stamps
 	if game.spawnShapesByZone[continent][name] then
-		-- table.insert skips a nil, the entries after it would move up
-		id1 = game.spawnShapesByZone[continent][name][9] or -1
-		id2 = game.spawnShapesByZone[continent][name][10] or -1
+		id1 = game.spawnShapesByZone[continent][name][9]
+		id2 = game.spawnShapesByZone[continent][name][10]
+		stamps = game.spawnShapesByZone[continent][name].stamps
 	end
 
-	table.insert(setup, id1) -- 3
-	table.insert(setup, id2)
-	table.insert(setup, finish)
-	table.insert(setup, openShape)
+	-- by index: a finished box keeps nil in [10] (finishLessonBox), which an insert would skip
+	setup[9] = id1
+	setup[10] = id2
+	setup[11] = finish
+	setup[12] = openShape
+	setup.stamps = stamps
 	game.spawnShapesByZone[continent][name] = setup
 	game.spawnShapesByZone[continent][name][8] = Json.decode(setup[8])
 
@@ -230,24 +233,38 @@ function game:addSpawnShapesByZone(zone, continent, name, displayIcon, setup, fi
 	end
 end
 
+-- A box's shape k (9 the box, 10 its effect) and the stamp of the instance spawned for it: the shape goes only while
+-- the id holds that instance, as in SceneEditor:deleteShape
+function game:setBoxShape(box, k, id)
+	box[k] = id
+	box.stamps = box.stamps or {}
+	-- nil and -1: nothing was spawned
+	box.stamps[k] = id and id >= 0 and getShapeStamp(id) or nil
+end
+
+function game:spawnBoxShape(box, k, file, z)
+	local setup = box[8]
+	game:setBoxShape(box, k, SceneEditor:doSpawnShape(file, setup, box[2], box[3], z, box[5], box[6], box[7], "user", 1, false, setup["action"], setup["url"], false, false, setup["textures"], "", false))
+end
+
+function game:deleteBoxShape(box, k)
+	if box.stamps and box.stamps[k] and box.stamps[k] == getShapeStamp(box[k]) then
+		deleteShape(box[k])
+	end
+end
+
 function game:doSpawnShapesByZone(continent)
 	if game.spawnShapesByZone[continent] then
 		for name, shape in pairs(game.spawnShapesByZone[continent]) do
 
-			if shape[9] ~= nil and shape[9] >= 0 then
-				deleteShape(shape[9])
-			end
+			game:deleteBoxShape(shape, 9)
+			game:deleteBoxShape(shape, 10)
 
-			if shape[10] ~= nil and shape[10] >= 0 then
-				deleteShape(shape[10])
-			end
-
-			local setup = shape[8]
-			game.spawnShapesByZone[continent][name][9] = SceneEditor:doSpawnShape(shape[1]..".shape", setup, shape[2], shape[3], shape[4], shape[5], shape[6], shape[7], "user", 1, false, setup["action"], setup["url"], false, false, setup["textures"], "", false)
+			game:spawnBoxShape(shape, 9, shape[1]..".shape", shape[4])
 			if shape[11] == 0 then
-				game.spawnShapesByZone[continent][name][10] = SceneEditor:doSpawnShape("ge_mission_evenement.ps", setup, shape[2], shape[3], shape[4]+0.35, shape[5], shape[6], shape[7], "user", 1, false, setup["action"], setup["url"], false, false, setup["textures"], "", false)
+				game:spawnBoxShape(shape, 10, "ge_mission_evenement.ps", shape[4]+0.35)
 			else
-				game.spawnShapesByZone[continent][name][10] = nil
+				game:setBoxShape(shape, 10, nil)
 			end
 		end
 	end

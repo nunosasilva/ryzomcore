@@ -42,6 +42,7 @@
 #include "../input.h"
 //
 #include "../r2/editor.h"
+#include "../world_builder.h"
 
 #ifdef DEBUG_NEW
 #define new DEBUG_NEW
@@ -123,6 +124,9 @@ void CUserControls::init()
 	_LeftClickEnd		= 0;
 	_RightClickStart	= 0;
 	_RightClickEnd		= 0;
+	_RightClickX		= 0;
+	_RightClickY		= 0;
+	_RightButtonUsed	= false;
 	_TimeBeforeMouseSlide	= 50;
 	_TimeLongClick			= 200;
 
@@ -817,8 +821,9 @@ void CUserControls::commonMove()
 				cursY = (float)y/(float)h;
 
 
-				// Short Right Click -> Check Action
-				if ((T1-_RightClickStart) <= _TimeLongClick)
+				// Short Right Click -> Check Action; the world builder opens its own menu over a selected object, without
+				// the action of the shape
+				if ((T1-_RightClickStart) <= _TimeLongClick && (R2::isEditionCurrent() || !WorldBuilder.openContextMenu()))
 				{
 					
 					sint32 instance_idx;
@@ -852,8 +857,8 @@ void CUserControls::commonMove()
 				// Cursor mode.
 				SetMouseCursor ();
 
-				// Short Left Click -> Check Action
-				if((T1-_LeftClickStart) <= _TimeLongClick)
+				// Short Left Click -> Check Action, unless the world builder took the click
+				if((T1-_LeftClickStart) <= _TimeLongClick && !WorldBuilder.ownsClick())
 				{
 					execActionCursorPos(false, dblClickLeft);
 				}

@@ -37,6 +37,8 @@
 
 //
 #include "../../r2/editor.h"
+#include "../../r2/tool.h"
+#include "../../world_builder.h"
 
 ///////////
 // Using //
@@ -114,6 +116,8 @@ void CUserControls::aiMode()
 	if(EventsListener.isMouseButtonPushed(rightButton))
 	{
 		_RightClickStart = T1;
+		_RightButtonUsed = false;
+		R2::CTool::getMousePos(_RightClickX, _RightClickY);
 	}
 	if( EventsListener.isMouseButtonReleased (rightButton) )
 	{
@@ -124,16 +128,20 @@ void CUserControls::aiMode()
 		_RightClickEnd = T1;
 	}
 
-	if (EventsListener.isMouseButtonReleased (rightButton))
+	// a world builder camera drag has the mouse until the middle button is released
+	bool builderMouse = WorldBuilder.ownsMouse();
+	if (!builderMouse && EventsListener.isMouseButtonReleased (rightButton))
 	{
-		// Short Right Click -> Check Action
-		if((T1-_RightClickStart) <= _TimeLongClick)
+		// Short Right Click -> Check Action; not when the press turned the view, flew or set the fly speed
+		if((T1-_RightClickStart) <= _TimeLongClick && !_RightButtonUsed && !WorldBuilder.rightButtonUsed())
 		{
-			if(ClientCfg.SelectWithRClick)
+			// the world builder opens its own menu over a selected object, without the action of the shape
+			bool builderMenu = !R2::isEditionCurrent() && WorldBuilder.openContextMenu();
+			if(ClientCfg.SelectWithRClick && !builderMenu)
 				execActionCursorPos(true,dblClickRight);
 
 			// Launch Context Menu
-			if (!R2::isEditionCurrent()) // context menu managed in a different fashion for R2ED
+			if (!R2::isEditionCurrent() && !builderMenu) // context menu managed in a different fashion for R2ED
 			{
 				IM->launchContextMenuInGame("ui:interface:game_context_menu");
 			}
@@ -146,9 +154,16 @@ void CUserControls::aiMode()
 		// Give back the mouse handling to the interface.
 		CWidgetManager::getInstance()->enableMouseHandling(true);
 	}
-	else if (EventsListener.isMouseButtonDown (rightButton))
+	else if (!builderMouse && EventsListener.isMouseButtonDown (rightButton))
 	{
-		if((T1-_RightClickStart) > _TimeLongClick)
+		// the world builder looks as soon as the pointer moves, without waiting for a long click
+		if (!_RightButtonUsed && WorldBuilder.isActive())
+		{
+			sint32 x, y;
+			R2::CTool::getMousePos(x, y);
+			_RightButtonUsed = abs(x - _RightClickX) > CWorldBuilder::ClickPixels || abs(y - _RightClickY) > CWorldBuilder::ClickPixels;
+		}
+		if((T1-_RightClickStart) > _TimeLongClick || _RightButtonUsed)
 		{
 			CWidgetManager::getInstance()->enableMouseHandling(false);
 			EventsListener.enableMouseSmoothing(true);
@@ -197,20 +212,23 @@ void CUserControls::aiMode()
 		SetMouseCursor ();
 
 		// Is the left click activated.
-		if (EventsListener.isMouseButtonReleased (leftButton))
+		if (EventsListener.isMouseButtonReleased (leftButton) && !WorldBuilder.ownsClick())
 			execActionCursorPos(true,dblClickLeft);
 	}
 
 
+	// the world builder moves the camera sideways on the turn keys, the view turns with the right button
+	bool turnKeysStrafe = WorldBuilder.isActive();
+
 	// Turn the camera to the left.
-	if(Actions.valide("turn_left"))
+	if(!turnKeysStrafe && Actions.valide("turn_left"))
 	{
 		CMatrix camMatrix = MainCam.getMatrix();
 		camMatrix.rotateZ(DT*ClientCfg.RotKeySpeedMax);
 		View.view(camMatrix.getJ());
 	}
 	// Turn the camera to the right.
-	if(Actions.valide("turn_right"))
+	if(!turnKeysStrafe && Actions.valide("turn_right"))
 	{
 		CMatrix camMatrix = MainCam.getMatrix();
 		camMatrix.rotateZ(-DT*ClientCfg.RotKeySpeedMax);
@@ -244,34 +262,49 @@ void CUserControls::aiMode()
 		View.view(camMatrix.getJ());
 	}
 
+	// the world builder sets the fly speed with the wheel
+	float flyAccel = ClientCfg.FlyAccel * WorldBuilder.flySpeedFactor();
+	float flySpeed = ClientCfg.Fly * WorldBuilder.flySpeedFactor();
+
 	// Move up
 	float accel = 0;
 	if (Actions.valide("camera_up"))
-		accel += ClientCfg.FlyAccel;
+		accel += flyAccel;
 	// Move down
 	if (Actions.valide("camera_down"))
-		accel -= ClientCfg.FlyAccel;
-	updateVelocity (DT, accel, ClientCfg.FlyAccel, ClientCfg.Fly, _FlyVerticalVelocity);
+		accel -= flyAccel;
+	// the world builder flies up and down with E and Q
+	accel += flyAccel * WorldBuilder.flyRise();
+	updateVelocity (DT, accel, flyAccel, flySpeed, _FlyVerticalVelocity);
+	bool steering = accel != 0.f;
 
 	// Action "Foraward" is valide -> Autowalk false, forward true.
 	accel = 0;
 	if(Actions.valide("forward"))
-		accel += ClientCfg.FlyAccel;
+		accel += flyAccel;
 	// Action "backward" is valide -> Autowalk false, backward true.
 	if(Actions.valide("backward"))
-		accel -= ClientCfg.FlyAccel;
-	updateVelocity (DT, accel, ClientCfg.FlyAccel, ClientCfg.Fly, _FlyFrontVelocity);
+		accel -= flyAccel;
+	updateVelocity (DT, accel, flyAccel, flySpeed, _FlyFrontVelocity);
+	steering |= accel != 0.f;
 
 	// Action "strafe_left" is valide -> strafeLeft true.
 	accel = 0;
-	if(Actions.valide("strafe_left"))
-		accel -= ClientCfg.FlyAccel;
+	if(Actions.valide("strafe_left") || (turnKeysStrafe && Actions.valide("turn_left")))
+		accel -= flyAccel;
 	// Action "strafe_right" is valide -> strafeRight true.
-	if(Actions.valide("strafe_right"))
-		accel += ClientCfg.FlyAccel;
-	updateVelocity (DT, accel, ClientCfg.FlyAccel, ClientCfg.Fly, _FlyLateralVelocity);
+	if(Actions.valide("strafe_right") || (turnKeysStrafe && Actions.valide("turn_right")))
+		accel += flyAccel;
+	updateVelocity (DT, accel, flyAccel, flySpeed, _FlyLateralVelocity);
+	steering |= accel != 0.f;
 
 	// Set the view.
 	const CMatrix &camMatrix = MainCam.getMatrix();
+	CVector stepFrom = View.viewPos();
 	View.viewPos(View.viewPos() + camMatrix.getI()*(_FlyLateralVelocity*DT) + camMatrix.getJ()*(_FlyFrontVelocity*DT) + camMatrix.getK()*(_FlyVerticalVelocity*DT));
+
+	// flying with the right button held is no right click; the world builder's drag, zoom and focus come after
+	if (steering && WorldBuilder.isActive() && EventsListener.isMouseButtonDown(rightButton))
+		_RightButtonUsed = true;
+	WorldBuilder.updateCamera(steering, stepFrom);
 }// aiMode //

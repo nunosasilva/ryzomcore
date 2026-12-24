@@ -155,6 +155,7 @@ namespace NLGUI
 									_CursorAtPreviousLineEnd(false),
 									_LooseFocusOnEnter(true),
 									_ResetFocusOnHide(false),
+									_SelectAllOnClick(false),
 									_BackupFatherContainerPos(false),
 									_WantReturn(false),
 									_ClearOnEscape(false),
@@ -697,6 +698,9 @@ namespace NLGUI
 
 		prop = (char*) xmlGetProp( cur, (xmlChar*)"reset_focus_on_hide" );
 		if (prop) _ResetFocusOnHide = convertBool(prop);
+
+		prop = (char*) xmlGetProp( cur, (xmlChar*)"select_all_on_click" );
+		if (prop) _SelectAllOnClick = convertBool(prop);
 
 		prop = (char*) xmlGetProp( cur, (xmlChar*)"prompt" );
 		if (prop) _Prompt = CUtfStringView((const char*)prop).toUtf32();
@@ -1643,6 +1647,7 @@ namespace NLGUI
 					return CViewBase::handleEvent( event );
 				}
 
+				const bool hadKeyboard = CWidgetManager::getInstance()->getCaptureKeyboard() == this;
 				_SelectingText = true;
 				stopParentBlink();
 				CWidgetManager::getInstance()->setCaptureKeyboard (this);
@@ -1657,6 +1662,12 @@ namespace NLGUI
 				_CursorPos = std::max(_CursorPos, sint32(0));
 				_SelectCursorPos = _CursorPos;
 				_CurrSelection = nullptr;
+				if (_SelectAllOnClick && !hadKeyboard)
+				{
+					setSelectionAll();
+					// the next move of the pointer would take it back
+					_SelectingText = false;
+				}
 
 				return true;
 			}
@@ -2305,6 +2316,9 @@ namespace NLGUI
 	// ***************************************************************************
 	void CGroupEditBox::onKeyboardCaptureLost()
 	{
+		// the selection is drawn without the keyboard too
+		if (_SelectAllOnClick && _CurrSelection == this)
+			_CurrSelection = nullptr;
 		if (!_AHOnFocusLost.empty())
 			CAHManager::getInstance()->runActionHandler(_AHOnFocusLost, this, _AHOnFocusLostParams);
 

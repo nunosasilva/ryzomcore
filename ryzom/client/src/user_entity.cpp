@@ -70,6 +70,7 @@
 #include "interface_v3/skill_manager.h"
 #include "far_tp.h"
 #include "npc_icon.h"
+#include "world_builder.h"
 // game share
 #include "game_share/slot_types.h"
 #include "game_share/player_visual_properties.h"
@@ -1998,6 +1999,7 @@ void CUserEntity::tp(const CVectorD &dest)
 	mode(MBEHAV::NORMAL);
 	// Set animation with idle.
 	setAnim(CAnimationStateSheet::Idle);
+	WorldBuilder.teleported();
 }// tp //
 
 //-----------------------------------------------

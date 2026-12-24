@@ -33,7 +33,7 @@
 #include "nel/gui/css_background_renderer.h"
 
 // The bnp download of trusted web pages (<object type="application/ryzom-data">, installed in user/) is unmaintained
-// and no longer supported, and no web app uses it. The Lua addSearchPathUser stays (the Scene Editor uses it).
+// and no longer supported, and no web app uses it. The Lua addSearchPathUser stays (the World Builder uses it).
 // Set it to 1 here, or define it for nel and the client alike, to build it: it changes the layout of CGroupHTML.
 #ifndef RYZOM_WEB_BNP_DOWNLOAD
 #define RYZOM_WEB_BNP_DOWNLOAD 0
@@ -161,8 +161,8 @@ namespace NLGUI
 		// Refresh
 		void refresh();
 
-		// submit form
-		void submitForm(uint button, sint32 x, sint32 y);
+		// submit form; a script's submit made after a render it queued is for the page that render shows
+		void submitForm(uint button, sint32 x, sint32 y, bool scripted);
 
 		// Browse error
 		void browseError (const char *msg);
@@ -421,6 +421,8 @@ namespace NLGUI
 		bool			_RenderNextTime;
 		// true if renderer is waiting for css files to finish downloading (link rel=stylesheet)
 		bool			_WaitingForStylesheet;
+		// renders started (renderHtmlString); a script's queued submit belongs to one of them (_PostFormRender)
+		uint			_RenderCount;
 		// list of css file urls that are queued up for download
 		std::vector<CHtmlParser::StyleLink> _StylesheetQueue;
 		// <style> and downloaded <link rel=stylesheet> elements
@@ -481,13 +483,21 @@ namespace NLGUI
 		// Need to browse next update coords..
 		bool			_BrowseNextTime;
 		bool			_PostNextTime;
-		uint			_PostFormId;
+		// the button, action attribute and fields of the submit were taken; not for a script's submit while a render
+		// was queued or a stylesheet awaited, which has only the button's index (_PostFormSubmitIndex) until the page
+		// of render _PostFormRender is built
+		bool			_PostFieldsTaken;
+		// the render whose page a queued submit waits for
+		uint			_PostFormRender;
+		std::string		_PostFormUrl;
+		SFormFields		_PostFormFields;
 		std::string		_PostFormAction;
 		std::string		_PostFormSubmitType;
 		std::string		_PostFormSubmitButton;
 		std::string		_PostFormSubmitValue;
 		sint32			_PostFormSubmitX;
 		sint32			_PostFormSubmitY;
+		uint			_PostFormSubmitIndex;
 
 		// Browsing..
 		bool			_Browsing;
@@ -921,6 +931,10 @@ namespace NLGUI
 
 		// initialize formfields list from form elements on page
 		void buildHTTPPostParams (SFormFields &formfields);
+		// the entries of form and the submit button
+		void addFormFields(const CForm &form, SFormFields &formfields);
+		// the submit of a button of the page shown; false without that button or its form
+		bool takeSubmit(uint button);
 
 	private:
 		friend class CHtmlParser;

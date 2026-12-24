@@ -93,6 +93,7 @@
 #include "demo.h"
 #include "color_slot_manager.h"
 #include "interface_v3/input_handler_manager.h"
+#include "world_builder.h"
 #include "ingame_database_manager.h"
 #include "sky_render.h"
 #include "prim_file.h"
@@ -1578,6 +1579,8 @@ bool mainLoop()
 						ContinentMngr.loadZoneLua(zoneAdded);
 					if (!zoneRemoved.empty())
 						EntitiesMngr.removeInstancesInIgZone(getZoneIdFromName(zoneRemoved));
+					if (!zoneAdded.empty() || !zoneRemoved.empty())
+						WorldBuilder.landscapeZonesChanged();
 				}
 			}
 		}
@@ -1698,6 +1701,8 @@ bool mainLoop()
 		{
 			R2::getEditor().updateBeforeRender();
 		}
+
+		WorldBuilder.update();
 
 		if (!ClientCfg.Light)
 		{
@@ -1975,6 +1980,8 @@ bool mainLoop()
 					{
 						displayPACSPrimitive();
 					}
+
+					WorldBuilder.display();
 
 					// display Sound box
 					if (SoundBox)

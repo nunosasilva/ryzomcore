@@ -21,6 +21,10 @@ Fixed on the way:
 
 [MEASURED] Lua tests (`ryzom/client/tests/lua/`): 78, 20409, 31, 93 and 36 checks. The layout is the same as the one of `pynel/interface` on 24000 windows made at random. The client was built four times (dev, Linux) and tested by User on the live server on 2026-12-24: own profile, 16 profiles of other players, saving, title, emojis, API cut, nine traps in a biography (none ran), pictures at a dead address; no Lua error. Once the game is loaded, a reading takes 113 to 167 ms, 13 bytes when nothing has changed; a save about 420 ms. The unit test `ut_gui_box_layout` was run with a reduced copy of gtest, not in the real `nel_unit_test`. Windows and macOS not built. The new textures `box_header_border` and `box_header_back` (ryzom-data) need a new atlas.
 
+## 2026-12-24 — 🐛 the title of an NPC is back in the target infos sent to the web apps
+
+The field 12 of `target_infos` (`CCharacter::getTargetInfos()`) was always empty for an NPC: since the merge `6d26fbf6ff` (2026-10-25) of core4, `CAIAliasTranslator::buildBotTree()` cut the name at the `$` before it stored it in the alias-to-name table, and the title is what follows that `$`. The table keeps the full name again, as in `ryzom/rtz`, with the spelling of the primitive. `setNameForNPCAliases()`, `removeNPCAlias()` and `sendAliasToIOS()` now cut the title themselves, so the alias removal and the names sent to the IOS do not change. `ai_alias_translator.cpp` and `creature.cpp` pass a syntax-only g++ check. EGS not built here, not tested on a shard. `docs/target-infos.md`.
+
 ## 2026-12-23 — 🐛 the logger service shows the right number of logs in memory
 
 `doHourlyProcess()` (`logger_service.cpp`) cleared the logs in memory but not their counter `_LogInfosSize`: the number displayed by the service ("There are N log entry in memory", "Processing N logs still in memory...") grew without end. The counter is now reset with the logs. Display only, no log was lost. `logger_service.cpp` passes a syntax-only g++ check. LGS not built here, not tested on a shard.

@@ -374,6 +374,8 @@ void CVisualCollisionManager::getMeshs(const NLMISC::CAABBox &aabbox, std::vecto
 			infos.ID = (*it)->ID;
 			infos.WorldBBox = &((*it)->WorldBBox);
 			infos.WorldMatrix = &((*it)->WorldMatrix);
+			infos.AvoidCollisionWhenPlayerInside = (*it)->AvoidCollisionWhenPlayerInside;
+			infos.AvoidCollisionWhenPlayerOutside = (*it)->AvoidCollisionWhenPlayerOutside;
 			dest.push_back(infos);
 		}
 		++ it;

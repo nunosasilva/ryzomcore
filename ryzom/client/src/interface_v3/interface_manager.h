@@ -340,6 +340,8 @@ public:
 	void	setMode(uint8 newMode);
 	uint8	getMode() const { return _CurrentMode; }
 	void	resetMode(uint8 newMode);
+	// Keep the current virtual desktop as it is now, as a change of desktop does
+	void	storeMode();
 	// Update image of a single group container in a virtual desktop.
 	// This is faster than switching to a new desktop using 'setMode' to update the changes
 	// \param mode Index of the virtual desktop

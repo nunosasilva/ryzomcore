@@ -71,6 +71,7 @@
 #include "../far_tp.h"
 #include "nel/gui/interface_link.h"
 #include "../npc_icon.h"
+#include "../world_builder.h"
 #include "user_agent.h"
 
 // Game Share
@@ -2781,7 +2782,7 @@ class CAHRemoveShapes : public IActionHandler
 {
 	virtual void execute (CCtrlBase * /* pCaller */, const string &Params) NL_OVERRIDE
 	{
-		EntitiesMngr.removeInstances();
+		WorldBuilder.removeShapes(getParam(Params, "ask") == "1");
 	}
 };
 REGISTER_ACTION_HANDLER (CAHRemoveShapes, "remove_shapes");
@@ -2952,6 +2953,9 @@ public:
 
 	virtual void execute (CCtrlBase * /* pCaller */, const string &Params) NL_OVERRIDE
 	{
+		// setMode refuses while building, and the reset would only empty the target desktop
+		if (WorldBuilder.isActive())
+			return;
 		CInterfaceManager *pIM = CInterfaceManager::getInstance();
 		uint8 newMode;
 		fromString(Params, newMode);

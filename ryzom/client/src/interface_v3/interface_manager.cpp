@@ -145,6 +145,7 @@ using namespace NLGUI;
 #include "../global.h"
 #include "user_agent.h"
 #include "../item_group_manager.h"
+#include "../world_builder.h"
 
 #include "group_html_webig.h"
 
@@ -1474,6 +1475,9 @@ void CInterfaceManager::loadInterfaceConfig()
 // ------------------------------------------------------------------------------------------------
 void CInterfaceManager::uninitInGame0 ()
 {
+	// The world builder gives back the windows it put away, so they are saved as the player had them
+	WorldBuilder.close();
+
 	// Autosave of the keys
 	if (_KeysLoaded)
 	{
@@ -1857,6 +1861,10 @@ void CInterfaceManager::loadTextures (const string &textFileName, const string &
 // ------------------------------------------------------------------------------------------------
 bool CInterfaceManager::loadConfig (const string &filename)
 {
+	// the world builder would show the windows it put away again on close (/loadIntCfg)
+	if (WorldBuilder.refusesInterfaceReset())
+		return false;
+
 	// reset the interface
 	vector<string> v;
 	if (ClientCfg.R2EDEnabled)
@@ -2870,6 +2878,11 @@ void	CInterfaceManager::setMode(uint8 newMode)
 	if (newMode == _CurrentMode)
 		return;
 
+	// the builder has the game windows put away: the desktop would be saved without them; it kept the desktop of before
+	// (storeMode)
+	if (WorldBuilder.isActive())
+		return;
+
 	std::vector< CWidgetManager::SMasterGroup > &_MasterGroups = CWidgetManager::getInstance()->getAllMasterGroup();
 
 	// Check if we can change vdesk !
@@ -2932,6 +2945,12 @@ void	CInterfaceManager::resetMode(uint8 newMode)
 	if (newMode >= _Modes.size())
 		return;
 	NLMISC::contReset(_Modes[newMode]);
+}
+
+// ***************************************************************************
+void	CInterfaceManager::storeMode()
+{
+	_Modes[_CurrentMode].fromCurrentDesktop();
 }
 
 
