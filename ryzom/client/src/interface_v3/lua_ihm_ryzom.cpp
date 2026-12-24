@@ -105,6 +105,7 @@
 #include "../zone_util.h"
 #include "../motion/user_controls.h"
 #include "../events_listener.h"
+#include "../input.h"
 #include "group_html_cs.h"
 #include "group_map.h"
 #include "bonus_malus.h"
@@ -1540,9 +1541,6 @@ int CLuaIHMRyzom::getMouseRightDown(CLuaState &ls)
 	return 3;
 }
 
-// whether the left button is held, also on an interface control, where it went down, and whether another one is, whose
-// press ends the state of the left one (HandleSystemCursorCapture); getMouseDown says only whether it went down in this
-// frame outside the interface
 int CLuaIHMRyzom::getPointerDown(CLuaState &ls)
 {
 	CLuaIHM::checkArgCount(ls, "getPointerDown", 0);
@@ -1551,6 +1549,9 @@ int CLuaIHMRyzom::getPointerDown(CLuaState &ls)
 	CTool::getMouseDown(down, x, y);
 	CTool::getMouseMiddleDown(middle, otherX, otherY);
 	CTool::getMouseRightDown(right, otherX, otherY);
+	uint held = GetMouseButtonsState();
+	if (held != noButton && !(held & leftButton))
+		down = false;
 	ls.push(down);
 	ls.push(x);
 	ls.push(y);
