@@ -514,7 +514,10 @@ void CShapeBank::load (const string &shapeNameNotLwr)
 		}
 		else
 		{
-			nlwarning ("CShapeBank::load() : Can't open file %s", shapeName.c_str());
+			// CPath already remembers the miss; only print the warning once
+			// instead of once per instance of the entity.
+			if (_MissingShapes.insert (shapeName).second)
+				nlwarning ("CShapeBank::load() : Can't open file %s", shapeName.c_str());
 		}
 
 		if (mesh.getShapePointer() != nullptr)
@@ -683,6 +686,8 @@ void CShapeBank::add (const string &shapeNameNotLwr, IShape* pShp)
 		ShapeMap[shapeName] = spShape;
 		// the program gives the shape of this name: a file of the name refused before is read again when asked for
 		m_RefusedShapes.erase(shapeName);
+		// The shape is available now: a previous failed load must not hide it.
+		_MissingShapes.erase(shapeName);
 
 		// create the shape info
 		CShapeInfo siTemp;
@@ -764,6 +769,7 @@ void CShapeBank::reset()
 	addShapeCache( "default" );
 	// the shape files refused before are read again when asked for
 	m_RefusedShapes.clear();
+	_MissingShapes.clear();
 }
 
 // ***************************************************************************
