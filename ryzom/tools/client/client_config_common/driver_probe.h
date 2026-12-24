@@ -205,8 +205,12 @@ public:
 	/// that is not probed.
 	const CDriverProbeResult &getSoundResult(TSoundDriver driver) const;
 	/// The result that has the video modes the display page offers for a driver: its own, and for Auto, or without
-	/// a driver (Driver3DOther), the one of the driver the client takes for Auto
+	/// a driver (Driver3DOther), the one of the driver the game has with Auto, or when it does not start, of
+	/// CHardware::getAutoDriver3D
 	const CDriverProbeResult &getVideoModeResult(TDriver3D driver, const CHardware &hardware) const;
+	/// The driver the game has with Auto: OpenGL when OpenGL3 is not installed or refuses its display; Driver3DAuto when
+	/// the game does not start with Auto
+	TDriver3D getGameAutoDriver3D(const CHardware &hardware) const;
 	/// The graphics card the game renders on, as the probes tell it (buildGameVideoDevice): the one of the driver
 	/// the client takes for Auto first, then those of the other drivers that are installed
 	void getGameVideoDevice(const CHardware &hardware, CGameVideoDevice &device) const;

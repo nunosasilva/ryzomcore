@@ -714,6 +714,44 @@ TEST(DriverProbe, GraphicsCardOfTheGame)
 	EXPECT_EQ(device.PrimaryAdapter, "");
 }
 
+TEST(DriverProbe, DriverBehindAuto)
+{
+	CDriverProbes probes;
+	CHardware hardware;
+	EXPECT_EQ(probes.getGameAutoDriver3D(hardware), Driver3DAuto);
+
+	hardware.detect();
+#ifdef NL_OS_MAC
+	GTEST_SKIP() << "the client does not take OpenGL3 for Auto on macOS";
+#endif
+	if (sizeof(void *) != 8 || !hardware.isDriver3DInstalled(Driver3DOpenGL3) || !hardware.isDriver3DInstalled(Driver3DOpenGL))
+		GTEST_SKIP() << "this build does not have OpenGL3 for Auto and OpenGL behind it";
+	ASSERT_EQ(CHardware::getClientAutoDriver3D(), Driver3DOpenGL3);
+	EXPECT_EQ(probes.getGameAutoDriver3D(hardware), Driver3DOpenGL3);
+
+	// the display of OpenGL3 is refused: the client takes OpenGL, and the video modes are those of OpenGL
+	std::vector<std::string> arguments;
+	arguments.push_back("--stub=refused");
+	probes.startOne(Driver3DOpenGL3, CLIENT_CONFIG_TEST_PROBE_STUB, arguments, 60000);
+	probes.wait();
+	EXPECT_EQ(probes.getGameAutoDriver3D(hardware), Driver3DOpenGL);
+	EXPECT_EQ(&probes.getVideoModeResult(Driver3DAuto, hardware), &probes.getResult(Driver3DOpenGL));
+
+	// that of OpenGL too: the game does not start
+	probes.startOne(Driver3DOpenGL, CLIENT_CONFIG_TEST_PROBE_STUB, arguments, 60000);
+	probes.wait();
+	EXPECT_EQ(probes.getGameAutoDriver3D(hardware), Driver3DAuto);
+
+	// OpenGL3 hangs: the client does not get to OpenGL
+	CDriverProbes hanging;
+	arguments[0] = "--stub=modes_hang";
+	hanging.startOne(Driver3DOpenGL3, CLIENT_CONFIG_TEST_PROBE_STUB, arguments, 500);
+	EXPECT_EQ(hanging.getGameAutoDriver3D(hardware), Driver3DOpenGL3);
+	hanging.wait();
+	EXPECT_EQ(hanging.getGameAutoDriver3D(hardware), Driver3DAuto);
+	EXPECT_EQ(&hanging.getVideoModeResult(Driver3DAuto, hardware), &hanging.getResult(Driver3DOpenGL3));
+}
+
 TEST(DriverProbe, LibraryOfASoundDriver)
 {
 	EXPECT_EQ(getSoundProbeName(SoundDriverXAudio2), "sound:XAudio2");

@@ -372,10 +372,13 @@ void CClientConfigDialog::onProbeTimer()
 	CLIENT_CONFIG::CDriverProbes &probes = CSystem::GetInstance().Probes;
 	if (probes.update())
 	{
-		// the video modes of the driver that is selected
+		// the driver behind Auto, and the video modes of the driver that is selected
 		CDisplaySettingsWidget *display = qobject_cast<CDisplaySettingsWidget *>(CategoryStackedWidget->widget(CLIENT_CONFIG::PageDisplay));
 		if (display != nullptr)
+		{
+			display->updateDriverTexts();
 			display->updateVideoModes();
+		}
 
 		// the sound drivers whose library does not load
 		CWidgetBase *sound = qobject_cast<CWidgetBase *>(CategoryStackedWidget->widget(CLIENT_CONFIG::PageSound));
