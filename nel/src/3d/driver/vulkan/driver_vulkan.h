@@ -1097,6 +1097,8 @@ public:
 	/// variant is needed (GL3 without GLES behaves the same way per pass).
 	virtual bool needVertexProgramClipVariant() const override { return false; }
 	virtual bool supportLargeUBOArrays() const override { return true; }
+	/// The Vulkan target copy is a direct vkCmdCopyImage from the bound offscreen target.
+	virtual bool supportsDirectTargetCopy() const override { return true; }
 	virtual bool isTripleBufferPipelined() const override { return false; }
 	/// Last frame that can still be executing, as the engine's deferred-free
 	/// queues expect it (landscape and vegetable vertex buffers free a vertex

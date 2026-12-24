@@ -1112,7 +1112,9 @@ public:
 	  *
 	  * Works only if a texture is used as render target.
 	  *
-	  * This method invalidates the vertex buffer, the view and model matrices, the viewport and the frustum.
+	  * The quad-copy implementations invalidate the vertex buffer, the view and
+	  * model matrices, the viewport and the frustum. The Vulkan direct copy
+	  * restores the viewport and leaves those matrices alone.
 	  *
 	  * \param tex					the texture to render into.
 	  * \param offsetx				x position within the destination texture.
@@ -1871,6 +1873,16 @@ public:
 	/// Minimum projected water plane area in pixels for a realtime reflection pass.
 	/// Zero (the default, upstream GL/D3D behaviour) keeps every admitted plane.
 	virtual float getWaterReflectionMinPixels() const { return 0.f; }
+	/** True if copyTargetToTexture() copies the currently bound texture target
+	  * directly, without a setRenderTarget() round trip per copy.
+	  *
+	  * Contract: the source is the offscreen target that is bound at call time,
+	  * the copy is exact (same format and orientation as a render-target read),
+	  * and a false return means the driver cannot do it and the caller must use
+	  * its own copy path. Kept at the end of the vtable so a separately built
+	  * driver DLL keeps the existing slots; the default is false (GL, D3D).
+	  */
+	virtual bool supportsDirectTargetCopy() const { return false; }
 	// @}
 
 private:
