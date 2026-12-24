@@ -62,6 +62,9 @@ public:
 		const NLMISC::CMatrix *WorldMatrix;
 		const NLMISC::CAABBox *WorldBBox;
 		uint ID;
+		// see addMeshInstanceCollision for those special flags
+		bool AvoidCollisionWhenPlayerInside;
+		bool AvoidCollisionWhenPlayerOutside;
 	};
 
 	/** setup the landscape used for this collision manager. ptr is kept, and manager must be cleared
@@ -99,6 +102,7 @@ public:
 	 *	It is used at getCameraCollision(), and receiveShadowMap() time
 	 */
 	virtual void					setPlayerInside(bool state) =0;
+	virtual bool					isPlayerInside() const =0;
 
 
 	/** Get Typical Camera 3rd person collision.

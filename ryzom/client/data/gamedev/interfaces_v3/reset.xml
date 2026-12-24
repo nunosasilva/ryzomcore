@@ -281,6 +281,7 @@
 	<action handler="reset_variables" params="entry=UI:SAVE:SHOW_CLOCK_12H" />
 	<action handler="reset_variables" params="entry=UI:SAVE:SHOW_RETICLE" />
 	<action handler="reset_variables" params="entry=UI:SAVE:RADAR:USE_CAMERA" />
+	<action handler="reset_variables" params="entry=UI:SAVE:WORLD_BUILDER:WINDOW_STYLE" />
 
 	<action handler="set" params="dblink=UI:SAVE:PLAYER:DISP_SAP|value=1" />
 	<action handler="set" params="dblink=UI:SAVE:PLAYER:DISP_STA|value=1" />

@@ -1808,6 +1808,11 @@ namespace NLGUI
 		_IgnoreChildElements = false;
 		_BrowseNextTime = false;
 		_PostNextTime = false;
+		_PostFieldsTaken = false;
+		_PostFormSubmitIndex = 0;
+		_PostFormRender = 0;
+		_PostFormSubmitX = 0;
+		_PostFormSubmitY = 0;
 		_Browsing = false;
 		_CurrentViewLink = nullptr;
 		_CurrentViewImage = nullptr;
@@ -1823,6 +1828,7 @@ namespace NLGUI
 		_LastRefreshTime = 0.0;
 		_RenderNextTime = false;
 		_WaitingForStylesheet = false;
+		_RenderCount = 0;
 		_AutoIdSeq = 0;
 		_FormOpen = false;
 
@@ -3381,8 +3387,10 @@ namespace NLGUI
 		m_BaseUrl.clear();
 		_AutoIdSeq = 0;
 		m_TableRowBackgroundColor.clear();
-		// a form post asked on the page cleared does not outlive it (an image button is not frozen while a page loads)
-		_PostNextTime = false;
+		// a form post asked on the page cleared does not outlive it (an image button is not frozen while a page loads);
+		// a script's submit made for the page rendered now takes its button once that page is built (submitForm)
+		if (_PostFieldsTaken || _PostFormRender != _RenderCount)
+			_PostNextTime = false;
 
 		paragraphChange ();
 
@@ -3579,10 +3587,31 @@ namespace NLGUI
 
 	// ***************************************************************************
 
-	void CGroupHTML::submitForm(uint button, sint32 x, sint32 y)
+	void CGroupHTML::submitForm(uint button, sint32 x, sint32 y, bool scripted)
+	{
+		// an image button's position goes into the fields takeSubmit copies
+		_PostFormSubmitX = x;
+		_PostFormSubmitY = y;
+		// the page of a render queued from Lua, or of one waiting for its stylesheets, has not built its forms yet, and
+		// a page's own <lua> runs while its page is built, before the fields after it, whether it names a caller or
+		// not: the button is taken once the page is built (handle)
+		if (_Browsing || (scripted && (_RenderNextTime || _WaitingForStylesheet)))
+		{
+			_PostNextTime = true;
+			_PostFieldsTaken = false;
+			_PostFormSubmitIndex = button;
+			_PostFormRender = _RenderNextTime ? _RenderCount + 1 : _RenderCount;
+			return;
+		}
+		takeSubmit(button);
+	}
+
+	// ***************************************************************************
+
+	bool CGroupHTML::takeSubmit(uint button)
 	{
 		if (button >= _FormSubmit.size())
-			return;
+			return false;
 
 		for(uint formId = 0; formId < _Forms.size(); formId++)
 		{
@@ -3593,19 +3622,21 @@ namespace NLGUI
 				// the form is one of the page shown: the post has the trust that page was rendered with (a load in
 				// flight keeps its own until the post starts)
 				m_PostFromUntrustedPage = !m_PageTrusted;
-				_PostFormId = formId;
+				_PostFieldsTaken = true;
+				_PostFormUrl = _Forms[formId].Action;
 				_PostFormAction = _FormSubmit[button].formAction;
 				_PostFormSubmitType = _FormSubmit[button].type;
 				_PostFormSubmitButton = _FormSubmit[button].name;
 				_PostFormSubmitValue = _FormSubmit[button].value;
-				_PostFormSubmitX = x;
-				_PostFormSubmitY = y;
+				_PostFormFields.clear();
+				addFormFields(_Forms[formId], _PostFormFields);
 
-				return;
+				return true;
 			}
 		}
 
 		nlwarning("Unable to find form '%s' to submit (button '%s')", _FormSubmit[button].form.c_str(), _FormSubmit[button].name.c_str());
+		return false;
 	}
 
 	// ***************************************************************************
@@ -3716,10 +3747,12 @@ namespace NLGUI
 		else
 		if (_BrowseNextTime || _PostNextTime)
 		{
-			// A post whose form is no longer on the page is dropped: it is not sent to the url of the page instead
-			if (_PostNextTime && _PostFormId >= _Forms.size())
+			// a submit made before its page's forms were built takes its button now, unless another page was rendered
+			// meanwhile
+			if (_PostNextTime && !_PostFieldsTaken
+				&& (_PostFormRender != _RenderCount || !takeSubmit(_PostFormSubmitIndex)))
 			{
-				nlwarning("(%s) WEB: the form %u of the post asked is no longer on the page, the post is dropped", _Id.c_str(), _PostFormId);
+				nlwarning("(%s) page or button %u of a queued submit is gone, not posted", _Id.c_str(), _PostFormSubmitIndex);
 				_PostNextTime = false;
 				if (!_BrowseNextTime)
 					return;
@@ -3728,9 +3761,8 @@ namespace NLGUI
 			if (_PostNextTime)
 			{
 				// The url of a post is the action of its form or of its button. The post has the trust of the page whose
-				// form it is (submitForm), and the whole count of redirects.
-				const CForm &form = _Forms[_PostFormId];
-				_URL = _PostFormAction.empty() ? form.Action : _PostFormAction;
+				// form it is (takeSubmit), and the whole count of redirects.
+				_URL = _PostFormAction.empty() ? _PostFormUrl : _PostFormAction;
 				m_LoadFromUntrustedPage = m_PostFromUntrustedPage;
 				_RedirectsRemaining = DEFAULT_RYZOM_REDIRECT_LIMIT;
 			}
@@ -3804,18 +3836,20 @@ namespace NLGUI
 	// ***************************************************************************
 	void CGroupHTML::buildHTTPPostParams (SFormFields &formfields)
 	{
+		// the fields taken at the submit, or for one made before its page's forms were built, by handle(); the post
+		// takes them, so a large form is not kept after it. handle() has made the action of the form (or of the
+		// button: we only do POST) the url, with its trust
+		formfields.Values.swap(_PostFormFields.Values);
+
+		// Add custom params from child classes
+		addHTTPPostParams(formfields, _TrustedDomain);
+	}
+
+	// ***************************************************************************
+	void CGroupHTML::addFormFields(const CForm &form, SFormFields &formfields)
+	{
 		// Add text area text
 		uint i;
-
-		// handle() drops a post whose form is gone, and has made the action of the form (or of the button: we only do
-		// POST) the url, with its trust
-		if (_PostFormId >= _Forms.size())
-		{
-			nlwarning("(%s) invalid form index %d, _Forms %d", _Id.c_str(), _PostFormId, _Forms.size());
-			return;
-		}
-		// Ref the form
-		CForm &form = _Forms[_PostFormId];
 
 		for (i=0; i<form.Entries.size(); i++)
 		{
@@ -3832,7 +3866,9 @@ namespace NLGUI
 					CGroupEditBox *editBox = dynamic_cast<CGroupEditBox*>(group);
 					if (editBox)
 					{
-						entryData = editBox->getViewText()->getText();
+						// the text the box holds: its view shows it only once the box was laid out
+						// (CGroupEditBox::setup, setupDisplayText), which a page's own Lua submit comes before
+						entryData = editBox->getInputString();
 						addEntry = true;
 					}
 				}
@@ -3905,9 +3941,6 @@ namespace NLGUI
 		}
 		else
 			formfields.add(_PostFormSubmitButton, _PostFormSubmitValue);
-
-		// Add custom params from child classes
-		addHTTPPostParams(formfields, _TrustedDomain);
 	}
 
 	// ***************************************************************************
@@ -4343,7 +4376,9 @@ namespace NLGUI
 			setContainerTitle(_TitleString);
 
 			_LuaScript = "\nlocal __CURRENT_WINDOW__=\""+this->_Id+"\" \n"+content;
-			CLuaManager::getInstance().executeLuaScript(_LuaScript, true);
+			// not a small script: a page's script differs with every answer, and the small script cache
+			// keeps each one until the Lua state is reset
+			CLuaManager::getInstance().executeLuaScript(_LuaScript, false);
 			_LuaScript.clear();
 
 			// disable refresh button
@@ -4432,6 +4467,14 @@ namespace NLGUI
 	{
 		bool success;
 
+		// a page that replaces the queued one a script's submit waits for, before that one was built, ends the submit
+		// (one waiting for the page being built is dropped by its render count in handle)
+		if (_PostNextTime && !_PostFieldsTaken && _RenderNextTime)
+		{
+			nlwarning("(%s) page of a queued submit of button %u replaced, not posted", _Id.c_str(), _PostFormSubmitIndex);
+			_PostNextTime = false;
+		}
+
 		// if we are already rendering, then queue up the next page
 		if (_Browsing)
 		{
@@ -4441,6 +4484,7 @@ namespace NLGUI
 			return true;
 		}
 
+		++_RenderCount;
 		//
 		_DocumentUrl = _URL;
 		_DocumentHtml = html;
@@ -6503,9 +6547,9 @@ namespace NLGUI
 		if (_ParsingLua && _TrustedDomain)
 		{
 			_ParsingLua = false;
-			// execute the embeded lua script
+			// execute the embeded lua script, not as a small script (see the text/lua page above)
 			_LuaScript = "\nlocal __CURRENT_WINDOW__=\""+this->_Id+"\" \n"+_LuaScript;
-			CLuaManager::getInstance().executeLuaScript(_LuaScript, true);
+			CLuaManager::getInstance().executeLuaScript(_LuaScript, false);
 		}
 	}
 

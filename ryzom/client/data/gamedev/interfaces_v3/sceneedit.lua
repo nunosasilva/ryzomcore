@@ -1,494 +1,693 @@
---- Parse interface of ark_scene_editor_edit_menu ---
-local script = [[<interface_config>
-<root id="interface" x="0" y="0" w="800" h="600" active="true"/>
-<group type="menu" id="ark_scene_editor_edit_menu" extends="base_menu" mouse_pos="true">
-</group>
-</interface_config>]]
-parseInterfaceFromString(script)
+-- A reload of the interface scripts keeps the scene loaded before it: a field starts here only when it is not there
+-- yet. Also LastEditedGroup, HaveUpdate, PendingSave (the merge save sent and not
+-- answered yet: {save_id, group, group_id, scene, rows, deleted, posted, states (the shapePose of each shape posted, at
+-- the click), known_id (the highest db_id of the group's rows Ark had sent by the click), sent, answered, left (its
+-- window ended), out (posted, and its post neither refused nor ended unanswered)}), openId (the opening Ark's replies
+-- belong to, set by Ark's start and cleared by its _Exit), editToken (the opening's token, which Ark sets after init
+-- and every post sends in its body, so it is in no address), PanelPost (the form the scene panel posted last,
+-- until its page ends), GroupIdsReply (Ark's id of the answer whose list GroupIds holds), ResetReply (Ark's id of the
+-- answer of its last reset), ReplyEpoch (isOlderReply), DropBlocked (the group a dropped save left read-only until
+-- Ark's edit load of it, WorldBuilder:dropSave), ReceiptGroup (the group of a save receipt being taken in,
+-- WorldBuilder:onSaveMerge), windowScene (the scene Ark opened the window for, isWindowScene), ReloadAsked (a reload is
+-- out, until Ark's page ends), SkippedSpawnUrl (the address to ask Ark again for the spawn that waits for unsaved work to
+-- end), SkippedSpawnId (Ark's id of the newest spawn seen), SpawnRetry (that spawn, kept while its answer may be asked
+-- for once more; all three WorldBuilder:runSkippedSpawn) and replyRefused and replyAccepted (noteReply), which start as
+-- nil.
+SceneEditor = SceneEditor or {}
+SceneEditor.Shapes = SceneEditor.Shapes or {}
+SceneEditor.Groups = SceneEditor.Groups or {}
+SceneEditor.LoadedShapes = SceneEditor.LoadedShapes or {}
+-- Ark's row of each group of the scene, as its last list named them (WorldBuilder:onGroupIds); a table also when
+-- empty, as Ark's Remove reply takes nil for an older client
+SceneEditor.GroupIds = SceneEditor.GroupIds or {}
+-- raised by every change of Groups and Shapes; the world builder reads them again only then (changed)
+SceneEditor.Version = SceneEditor.Version or 0
+-- the last key below -1 a shape that did not load was kept under (addFromDb)
+SceneEditor.FailedKey = SceneEditor.FailedKey or -1
+-- the groups Ark sends of scenes other than sceneId (a Powo join), by scene and name: {show, slots}, each slot the
+-- {id, stamp} of its db_id's shape. The world builder reads only Groups, so these are never listed, edited or saved.
+SceneEditor.SceneGroups = SceneEditor.SceneGroups or {}
+-- Ark's id of the last answer that loaded a group's rows, by scene and name (keepRows)
+SceneEditor.RowReplies = SceneEditor.RowReplies or {}
+-- the epoch of Ark's session whose answers this client takes, and those of the sessions before it, whose answers are
+-- all older (isOlderReply); a reset keeps them, as late answers of a lost session can still come
+SceneEditor.RetiredEpochs = SceneEditor.RetiredEpochs or {}
 
+-- the scene panel of the world builder window; the form posts from it, so it is a webig_html group
+SceneEditor.HtmlId = "ui:interface:world_builder:content:ark"
+-- the page of Ark's show_group requests (WorldBuilder:showGroupAgain)
+SceneEditor.RefreshId = "ui:interface:world_builder:content:ark_refresh"
 
-if SceneEditor == nil then
-	SceneEditor = {
-		Shapes = {},
-		Groups = {},
-		LastEditedGroup = nil,
-		HaveUpdate = nil
-
-	};
+-- Ark opened the window for the scene shown now; Ark passes the scene ids as strings, its rev lines as numbers
+function SceneEditor:isWindowScene()
+	return self.windowScene ~= nil and tonumber(self.windowScene) == tonumber(self.sceneId)
 end
 
-function SceneEditor:init(scene_id, form_url, translations, icons_url)
+-- Ark's start of the scene editor for the scene of the last init (actionOpenEdition): the world builder window
+-- opens for it, also for players, and the scene panel shows Ark's groups
+function SceneEditor:openWindow()
+	self.windowScene = self.sceneId
+	runAH(nil, "world_builder", "open")
+	self:get_html("")
+end
+
+function SceneEditor:changed()
+	self.Version = self.Version + 1
+end
+
+-- another interface's remove_shapes frees ids, which the next shape takes: a slot of another scene's group deletes its
+-- instance only while the id still holds the shape the slot created
+local function deleteSceneShape(slot)
+	if slot.stamp == getShapeStamp(slot.id) then
+		deleteShape(slot.id)
+	end
+end
+
+-- the save ends unanswered: Ark may have stored it (CWorldBuilder::saveDropped)
+function SceneEditor:pendingSaveDropped()
+	if self.PendingSave and WorldBuilder:ownsSave(self.PendingSave) then
+		worldBuilderSaveDropped(self.PendingSave.save_id)
+	end
+end
+
+-- Ark's act editor and its _Exit, and Leave scene
+function SceneEditor:closeWindow()
+	-- Powo's quit clears PendingSave itself right after this call, so the save's end is told here
+	self:pendingSaveDropped()
+	-- the player's version of a conflict is not kept past the window it was saved from
+	worldBuilderDropConflicts(tostring(self.sceneId))
+	self.windowScene = nil
+	runAH(nil, "world_builder", "close")
+end
+
+-- Ark's scene start, as its own page; also a visitor's start, which opens no window. Ark also passes the translations
+-- and icons url of its old page, which this client does not draw.
+function SceneEditor:init(scene_id, form_url)
+	self.windowScene = nil
 	self.sceneId = scene_id
 	self.baseUrl = form_url
-	self.iconsUrl = icons_url
-	self.T = translations
+	-- a reset of the last opening says nothing about the answers of this one, which openId orders
+	self.ResetReply = nil
 end
 
-function SceneEditor:reset(no_get_html)
+-- Whether Ark's answer a was read before answer b. Ark's ids sort by time within one session of Ark, whose epoch
+-- comes before an "x" ("<epoch>x<counter>", the epoch being the seconds of the session's first id); a session lost on
+-- Ark starts another epoch, whose ids may sort below the old ones. An answer
+-- without the client's nonce (a visitor's or Powo's spawn, the old editor) brings in its epoch only while it is
+-- unretired and sorts above the current one: a late answer of an older session is older. Limits, logged: a server
+-- clock ahead in the older session and behind in the newer lets a late answer of the older win, and a newer session
+-- sorting below the current one is refused until a builder send takes its epoch (takeEpoch). b nil is the oldest.
+function SceneEditor:isOlderReply(a, b)
+	if a == nil then
+		return false
+	end
+	local epoch = a:match("^(%x+)x")
+	if self.RetiredEpochs[epoch] then
+		return true
+	end
+	self:startEpoch(a, b)
+	if self.ReplyEpoch ~= epoch then
+		if tonumber(epoch, 16) <= tonumber(self.ReplyEpoch, 16) then
+			debugInfo("World builder: an answer of Ark's session "..epoch.." without the client's nonce is refused while "..self.ReplyEpoch.." is taken")
+			return true
+		end
+		debugInfo("World builder: Ark's session "..epoch.." taken without the client's nonce")
+		-- the requests already out keep their order: their pages bring in no other session (takeEpoch)
+		self:switchEpoch(epoch, WorldBuilder.arkSends + 1)
+	end
+	if b == nil then
+		return false
+	end
+	-- an id of a retired session is older than a
+	if b:match("^(%x+)x") ~= epoch then
+		return false
+	end
+	return a < b
+end
+
+-- ids held from before ReplyEpoch was kept (a reload of the scripts) are of the epoch taken until then, also when the
+-- compare has none of them; with none held, the first answer's
+function SceneEditor:startEpoch(a, b)
+	if self.ReplyEpoch ~= nil then
+		return
+	end
+	local held = self.openId or self.GroupIdsReply or self.ResetReply or b
+	for _, replies in pairs(self.RowReplies) do
+		local _, reply = next(replies)
+		held = held or reply
+	end
+	held = held or a
+	self.ReplyEpoch = held:match("^(%x+)x")
+	self.EpochSend = WorldBuilder.arkSends
+end
+
+-- The current session of Ark becomes epoch; send: the first send of the client whose answers may bring in another
+-- (takeEpoch)
+function SceneEditor:switchEpoch(epoch, send)
+	self.RetiredEpochs[self.ReplyEpoch] = true
+	self.ReplyEpoch = epoch
+	self.EpochSend = send
+end
+
+-- Ark's wrapper of a page answering the client's send nonce (WorldBuilder:newNonce) whose reply ids are of epoch:
+-- false, changing nothing, for a retired epoch and for a new one brought by a send made before the send
+-- that brought in the current epoch, the client's own send order deciding, never Ark's clock; Ark takes false as a
+-- page sent again. A window whose nonce predates the current epoch brings in nothing until its next send renews it.
+function SceneEditor:takeEpoch(epoch, nonce)
+	if self.RetiredEpochs[epoch] then
+		return false
+	end
+	self:startEpoch(epoch.."x", nil)
+	if self.ReplyEpoch == epoch then
+		return true
+	end
+	local send = WorldBuilder.arkNonceSend[nonce]
+	if send == nil or (self.EpochSend and send < self.EpochSend) then
+		return false
+	end
+	self:switchEpoch(epoch, send)
+	return true
+end
+
+-- Whether Ark's answer reply was read before this opening (the open scene's only: the rows of another scene's groups
+-- do not belong to it) or before Ark's last reset, which emptied every scene
+function SceneEditor:isLateReply(reply, other_scene)
+	return self:isOlderReply(reply, self.ResetReply) or (not other_scene and self:isOlderReply(reply, self.openId))
+end
+
+-- reply: Ark's id of the answer whose reset this is (a Reload's, a spawn's, a scene's deletion); one read before an
+-- answer already taken would remove newer shapes and lists, so it changes nothing and returns false, and Ark ends the
+-- answer there. Ark's opening and _Exit pass none, being ordered by openSeen and openId.
+function SceneEditor:reset(no_get_html, reply)
+	if reply then
+		if self:isLateReply(reply) or self:isOlderReply(reply, self.GroupIdsReply) then
+			self:noteReply(reply, false)
+			return false
+		end
+		for _, replies in pairs(self.RowReplies) do
+			for _, row_reply in pairs(replies) do
+				if self:isOlderReply(reply, row_reply) then
+					self:noteReply(reply, false)
+					return false
+				end
+			end
+		end
+		self:noteReply(reply, true)
+		self.ResetReply = reply
+	end
+	if self.PendingSave then
+		displaySystemInfo(i18n.get("uiWbSaveUnconfirmedLeft"), "SYS")
+	elseif self.HaveUpdate then
+		displaySystemInfo(i18n.get("uiWbChangesLost"), "SYS")
+	end
+	-- the scene's own shapes only: remove_shapes would also take those of other interfaces, and spawnShape's stay
+	-- with their IG zone anyway
+	for shape_id, shape in pairs(self.Shapes) do
+		self:deleteShape(shape_id, shape.group)
+	end
+	for _, groups in pairs(self.SceneGroups) do
+		for _, group in pairs(groups) do
+			for _, slot in pairs(group.slots) do
+				deleteSceneShape(slot)
+			end
+		end
+	end
+	self:changed()
 	self.Shapes = {}
 	self.Groups = {}
+	self.SceneGroups = {}
+	self.RowReplies = {}
+	self.LoadedShapes = {}
+	self.GroupIds = {}
+	self.GroupIdsReply = nil
 	self.LastEditedGroup = nil
 	self.HaveUpdate = nil
-	runAH(nil, "remove_shapes", "")
+	self:pendingSaveDropped()
+	self.PendingSave = nil
+	self.DropBlocked = nil
+	self.ReceiptGroup = nil
+	WorldBuilder.editGroupGone = nil
+	WorldBuilder.saveReceived = nil
+	WorldBuilder.editLoaded = nil
+	-- Ark's opening and _Exit (1) start another session. A reset of the same scene keeps the merge's row check and,
+	-- inside a scene Reload's page, the fingerprints its edit load checks the edits against (WorldBuilder:onArkPage);
+	-- other resets (spawns, a scene's deletion) bring no edit pass that would use them.
+	if no_get_html == 1 then
+		WorldBuilder.savedRevs = {}
+		WorldBuilder.mergeRow = nil
+		worldBuilderSceneOpened()
+	elseif WorldBuilder.sceneReloading then
+		WorldBuilder.sceneReloadReset = true
+	else
+		WorldBuilder.savedRevs = {}
+	end
+	WorldBuilder.refreshGroups = {}
+	WorldBuilder.showAsked = {}
+	WorldBuilder.hideAsked = {}
+	WorldBuilder:clearArkText()
 	if no_get_html == true then
 		self:get_html("Reseted")
 	end
 end
 
-function SceneEditor:show_menu()
-	if rightClick then
-		if self.hideMenu == nil then
-		SceneEditor:launch_menu()
-		else
-			self.hideMenu = nil
-		end
-	end
+-- Ark's scene of a group or row, "bot" for the bot's (oBot); nil (this client's own calls) is sceneId's
+function SceneEditor:isOtherScene(scene)
+	return scene ~= nil and tonumber(self.sceneId) ~= scene
 end
 
-function SceneEditor:setTopWindowShapeList()
-	setOnDraw(getUI("ui:interface:game_context_menu"), "")
-	setOnDraw(getUI("ui:interface:ark_scene_editor_edit_menu"), "")
-	getUI("ui:interface:game_context_menu").active=false
-	getUI("ui:interface:ark_scene_editor_edit_menu").active=false
-	setTopWindow(getUI("ui:interface:arkpowo_preview_shape"))
-end
-
--- after a shape was added from the list: when the mouse button is up again, the shape follows the mouse
-function SceneEditor:moveTimerUpdate(shape, new_shape_id)
-	if nltime.getLocalTime() >= self.move_timer then
-		local d, mx, my = getMouseDown()
-		if d == false then
-			self.repeatAdd = shape
-			setOnDraw(getUI("ui:interface:arkpowo_preview_shape"), "")
-			setOnDraw(getUI("ui:interface:ark_scene_editor"), "SceneEditor:move("..new_shape_id..", 'xysnap')")
-		end
-	end
-end
-
-
-function SceneEditor:launch_menu(id)
-	-- SelectedInstanceId can be set by client application
-	if id ~= nil then
-		SelectedInstanceId = id
-	end
-	local menu = getUI("ui:interface:ark_scene_editor_edit_menu")
-	menu:setMinW(185)
-	menu:updateCoords()
-	menu = menu:getRootMenu()
-	menu:reset()
-	menu:addLine(getUCtf8("-- SHAPE EDITION --"), "", "", "shape_header")
-	menu:addLine(getUCtf8("Move"), "", "", "shape_move")
-	menu:addSubMenu(1)
-	local subMenu = menu:getSubMenu(1)
-	subMenu:addIconLine(getUCtf8("Axe X"), "lua", "setOnDraw(getUI(\'ui:interface:ark_scene_editor\'), \'SceneEditor:move_x()\')", "shape_move_x", "ark_move_x.tga")
-	subMenu:addIconLine(getUCtf8("Axe Y"), "lua", "setOnDraw(getUI(\'ui:interface:ark_scene_editor\'), \'SceneEditor:move_y()\')", "shape_move_y", "ark_move_y.tga")
-	subMenu:addIconLine(getUCtf8("Axe Z"), "lua", "x, ARK_SHAPE_LATEST_Y = getMousePos(); setOnDraw(getUI(\'ui:interface:ark_scene_editor\'), \'SceneEditor:move_z()\')", "shape_move_z", "ark_move_z.tga")
-	subMenu:addIconLine(getUCtf8("Axes X & Y"), "lua", "setOnDraw(getUI(\'ui:interface:ark_scene_editor\'), \'SceneEditor:move_xy()\')", "shape_move_xy", "ark_move_xy.tga")
-	subMenu:addIconLine(getUCtf8("Axes X & Y Snap to ground      "), "lua", "setOnDraw(getUI(\'ui:interface:ark_scene_editor\'), \'SceneEditor:move_xysnap()\')", "shape_move_xy_snap", "ark_move_xysnap.tga")
-	subMenu:addSeparator()
-	subMenu:addIconLine(getUCtf8("Move to player      "), "lua", "SceneEditor:move_player()", "shape_move_player", "ark_move_player.tga")
-
-	menu:addLine(getUCtf8("Rotate"), "", "", "shape_rotate")
-	menu:addSubMenu(2)
-	subMenu = menu:getSubMenu(2)
-	subMenu:addIconLine(getUCtf8("Axe X"), "lua", "ARK_SHAPE_LATEST_X, ARK_SHAPE_LATEST_Y = getMousePos(); setOnDraw(getUI(\'ui:interface:ark_scene_editor\'), \'SceneEditor:rotate(SelectedInstanceId, \"x\")\')", "shape_rotate_x", "ark_rotate_x.tga")
-	subMenu:addIconLine(getUCtf8("Axe Y"), "lua", "ARK_SHAPE_LATEST_X, ARK_SHAPE_LATEST_Y = getMousePos(); setOnDraw(getUI(\'ui:interface:ark_scene_editor\'), \'SceneEditor:rotate(SelectedInstanceId, \"y\")\')", "shape_rotate_y", "ark_rotate_y.tga")
-	subMenu:addIconLine(getUCtf8("Axe Z      "), "lua", "ARK_SHAPE_LATEST_X, ARK_SHAPE_LATEST_Y = getMousePos(); setOnDraw(getUI(\'ui:interface:ark_scene_editor\'), \'SceneEditor:rotate(SelectedInstanceId, \"z\")\')", "shape_rotate_z", "ark_rotate_z.tga")
-
-	menu:addLine(getUCtf8("Scale"), "", "", "shape_scale")
-	menu:addSubMenu(3)
-	subMenu = menu:getSubMenu(3)
-	subMenu:addIconLine(getUCtf8("Axe X"), "lua", "ARK_SHAPE_LATEST_X, ARK_SHAPE_LATEST_Y = getMousePos(); setOnDraw(getUI(\'ui:interface:ark_scene_editor\'), \'SceneEditor:scale(SelectedInstanceId, \"x\")\')", "shape_scale_x", "ark_scale_x.tga")
-	subMenu:addIconLine(getUCtf8("Axe Y"), "lua", "ARK_SHAPE_LATEST_X, ARK_SHAPE_LATEST_Y = getMousePos(); setOnDraw(getUI(\'ui:interface:ark_scene_editor\'), \'SceneEditor:scale(SelectedInstanceId, \"y\")\')", "shape_scale_y", "ark_scale_y.tga")
-	subMenu:addIconLine(getUCtf8("Axe Z"), "lua", "ARK_SHAPE_LATEST_X, ARK_SHAPE_LATEST_Y = getMousePos(); setOnDraw(getUI(\'ui:interface:ark_scene_editor\'), \'SceneEditor:scale(SelectedInstanceId, \"z\")\')", "shape_scale_z", "ark_scale_z.tga")
-	subMenu:addIconLine(getUCtf8("Axes X & Y & Z      "), "lua", "ARK_SHAPE_LATEST_X, ARK_SHAPE_LATEST_Y = getMousePos(); setOnDraw(getUI(\'ui:interface:ark_scene_editor\'), \'SceneEditor:scale(SelectedInstanceId, \"xyz\")\')", "shape_scale_xyz", "ark_scale_xyz.tga")
-
-	menu:addLine(getUCtf8("-- COLLISION EDITION --"), "", "", "col_header")
-	menu:addLine(getUCtf8("Move"), "", "", "col_move")
-	menu:addSubMenu(5)
-	subMenu = menu:getSubMenu(5)
-	subMenu:addIconLine(getUCtf8("Axe X"), "lua", "setOnDraw(getUI(\'ui:interface:ark_scene_editor\'), \'SceneEditor:col_move_x()\')", "col_move_x", "ark_move_x.tga")
-	subMenu:addIconLine(getUCtf8("Axe Y"), "lua", "setOnDraw(getUI(\'ui:interface:ark_scene_editor\'), \'SceneEditor:col_move_y()\')", "col_move_y", "ark_move_y.tga")
-	subMenu:addIconLine(getUCtf8("Axe Z"), "lua", "ARK_SHAPE_LATEST_X, ARK_SHAPE_LATEST_Y = getMousePos(); setOnDraw(getUI(\'ui:interface:ark_scene_editor\'), \'SceneEditor:col_move_z()\')", "col_move_z", "ark_move_xy.tga")
-	subMenu:addIconLine(getUCtf8("Axe X & Y      "), "lua", "setOnDraw(getUI(\'ui:interface:ark_scene_editor\'), \'SceneEditor:col_move_xy()\')", "col_move_xy", "ark_move_xy.tga")
-	subMenu:addSeparator()
-	subMenu:addIconLine(getUCtf8("Move to Shape      "), "lua", "SceneEditor:col_move_to_shape()", "col_move_to_shape", "ark_move_player.tga")
-
-	menu:addIconLine(getUCtf8("Rotate"), "lua", "ARK_SHAPE_LATEST_X, ARK_SHAPE_LATEST_Y = getMousePos(); setOnDraw(getUI(\'ui:interface:ark_scene_editor\'), \'SceneEditor:col_rotate(SelectedInstanceId, \"x\")\')", "col_rotate_x", "ark_rotate_x.tga")
-
-	menu:addLine(getUCtf8("Scale"), "", "", "col_scale")
-	menu:addSubMenu(7)
-	subMenu = menu:getSubMenu(7)
-	subMenu:addIconLine(getUCtf8("Axe X"), "lua", "ARK_SHAPE_LATEST_X, ARK_SHAPE_LATEST_Y = getMousePos(); setOnDraw(getUI(\'ui:interface:ark_scene_editor\'), \'SceneEditor:col_scale(SelectedInstanceId, \"x\")\')", "col_scale_x", "ark_scale_x.tga")
-	subMenu:addIconLine(getUCtf8("Axe Y"), "lua", "ARK_SHAPE_LATEST_X, ARK_SHAPE_LATEST_Y = getMousePos(); setOnDraw(getUI(\'ui:interface:ark_scene_editor\'), \'SceneEditor:col_scale(SelectedInstanceId, \"y\")\')", "col_scale_y", "ark_scale_y.tga")
-	subMenu:addIconLine(getUCtf8("Axe Z"), "lua", "ARK_SHAPE_LATEST_X, ARK_SHAPE_LATEST_Y = getMousePos(); setOnDraw(getUI(\'ui:interface:ark_scene_editor\'), \'SceneEditor:col_scale(SelectedInstanceId, \"z\")\')", "col_scale_z", "ark_scale_z.tga")
-	subMenu:addIconLine(getUCtf8("Axe X & Y      "), "lua", "ARK_SHAPE_LATEST_X, ARK_SHAPE_LATEST_Y = getMousePos(); setOnDraw(getUI(\'ui:interface:ark_scene_editor\'), \'SceneEditor:col_scale(SelectedInstanceId, \"xy\")\')", "col_scale_xy", "ark_scale_xyz.tga")
-
-	launchContextMenuInGame("ui:interface:ark_scene_editor_edit_menu")
-end
-
-function arcc_tools_check_rclick()
-	root = getUI("ui:interface")
-	local rx, ry = getMousePos()
-	i_id = getShapeIdAt(rx, ry)
-	if i_id >= 0 then
-		setOnDraw(getUI("ui:interface:ark_scene_editor"), "")
-	end
-end
-
--- true for a number that a shape can take: not nan, not inf and inside the world
-function SceneEditor:is_valid_number(v)
-	return type(v) == "number" and v == v and v > -1000000 and v < 1000000
-end
-
--- Ground under the mouse, or nil when the mouse points at no ground (sky, border of the map, outside of the window).
--- A client before this fix gives random numbers or 0, 0, 0 then.
-function SceneEditor:get_ground_at_mouse()
-	local x, y, z = getGroundAtMouse()
-	if not (self:is_valid_number(x) and self:is_valid_number(y) and self:is_valid_number(z)) then
-		return nil
-	end
-	if x == 0 and y == 0 and z == 0 then
-		return nil
-	end
-	return x, y, z
-end
-
-function SceneEditor:move(id, axe)
-	-- right click: stop placing and remove the shape
-	local d, mx, my = getMouseRightDown()
-	if d then
-		self.repeatAdd = nil
-		SceneEditor:removeShape(id)
-	else
-		d, mx, my = getMouseDown()
-	end
-
-	if d then
-		setOnDraw(getUI("ui:interface:ark_scene_editor"), "")
-		SceneEditor:set_modified(id)
-		self:get_html("Moved")
-	else
-		local x,y,z = self:get_ground_at_mouse()
-		-- no ground under the mouse: the shape stays where it is in this frame
-		local ground = x ~= nil
-		if axe == "x" and ground then moveShape(id, tostring(x), "+0", "+0") end
-		if axe == "y" and ground then moveShape(id, "+0", tostring(y), "+0") end
-		if axe == "z" then
-			mx, my = getMousePos()
-			moveShape(id, "+0", "+0", "+"..tostring((my-ARK_SHAPE_LATEST_Y)/100))
-			ARK_SHAPE_LATEST_Y = my
-		end
-		if axe == "xysnap" and ground then moveShape(id, tostring(x), tostring(y), tostring(z)) end
-		if axe == "xy" and ground then moveShape(id, tostring(x), tostring(y), "+0") end
-		if axe == "player" then
-			x, y, z = getPlayerPos()
-			moveShape(id, tostring(x), tostring(y), tostring(z))
-			SceneEditor:set_modified(id)
-			self:get_html("Moved to player")
-		end
-
-	end
-end
-
-function SceneEditor:rotate(id, axe)
-	local d, mx, my = getMouseDown()
-	if d then
-		setOnDraw(getUI("ui:interface:ark_scene_editor"), "")
-		SceneEditor:set_modified(id)
-		self:get_html("Rotate")
-	else
-		mx, my = getMousePos()
-		if axe == "x" then rotateShape(id, "+"..tostring((my-ARK_SHAPE_LATEST_Y)/100), "+0", "+0") end
-		if axe == "y" then rotateShape(id, "+0", "+"..tostring((my-ARK_SHAPE_LATEST_Y)/100), "+0") end
-		if axe == "z" then rotateShape(id, "+0", "+0", "+"..tostring((mx-ARK_SHAPE_LATEST_X)/100)) end
-		ARK_SHAPE_LATEST_X = mx
-		ARK_SHAPE_LATEST_Y = my
-	end
-end
-
-function SceneEditor:scale(id, axe)
-	local d, mx, my = getMouseDown()
-	if d then
-		setOnDraw(getUI("ui:interface:ark_scene_editor"), "")
-		SceneEditor:set_modified(id)
-		self:get_html("Rotate")
-	else
-		mx, my = getMousePos()
-		local setup = {}
-		if axe == "xyz" then
-			setup["scale x"]="+"..tostring((mx-ARK_SHAPE_LATEST_X)/100)
-			setup["scale y"]="+"..tostring((mx-ARK_SHAPE_LATEST_X)/100)
-			setup["scale z"]="+"..tostring((mx-ARK_SHAPE_LATEST_X)/100)
-		end
-		if axe == "x" then setup["scale x"]="+"..tostring((mx-ARK_SHAPE_LATEST_X)/100) end
-		if axe == "y" then setup["scale y"]="+"..tostring((mx-ARK_SHAPE_LATEST_X)/100) end
-		if axe == "z" then setup["scale z"]="+"..tostring((my-ARK_SHAPE_LATEST_Y)/100) end
-		setupShape(id, setup)
-		ARK_SHAPE_LATEST_X = mx
-		ARK_SHAPE_LATEST_Y = my
-	end
-end
-
-
-function SceneEditor:move_x()
-	self:move(SelectedInstanceId, "x")
-end
-
-function SceneEditor:move_y()
-	self:move(SelectedInstanceId, "y")
-end
-
-function SceneEditor:move_xy()
-	self:move(SelectedInstanceId, "xy")
-end
-
-function SceneEditor:move_xysnap()
-	self:move(SelectedInstanceId, "xysnap")
-end
-
-function SceneEditor:move_z()
-	self:move(SelectedInstanceId, "z")
-end
-
-function SceneEditor:move_player()
-	self:move(SelectedInstanceId, "player")
-end
-
-
-function SceneEditor:col_move(id, axe)
-	local d, mx, my = getMouseDown()
-
-	if d then
-		setOnDraw(getUI("ui:interface:ark_scene_editor"), "")
-		self:set_modified(id)
-		self:get_html("Updated")
-	else
-		local x,y,z = self:get_ground_at_mouse()
-		-- no ground under the mouse: the collision stays where it is in this frame
-		local ground = x ~= nil
-		local setup = {}
-		if axe == "x" and ground then setup["col pos x"]=tostring(x) end
-		if axe == "y" and ground then setup["col pos y"]=tostring(y) end
-		if axe == "z" then
-			mx, my = getMousePos()
-			setup["col pos z"]="+"..tostring((my-ARK_SHAPE_LATEST_Y)/100)
-			ARK_SHAPE_LATEST_X = mx
-			ARK_SHAPE_LATEST_Y = my
-		end
-		if axe == "xy" and ground then setup["col pos x"]=tostring(x); setup["col pos y"]=tostring(y)  end
-		if axe == "shape" then
-			x, y, z = getShapePos(id)
-			setup["col pos x"]=tostring(x)
-			setup["col pos y"]=tostring(y)
-			self:set_modified(id)
-			setupShape(id, setup)
-			self:get_html("Updated")
-		else
-			setupShape(id, setup)
-		end
-	end
-end
-
-function SceneEditor:col_rotate(id, axe)
-	local d, mx, my = getMouseDown()
-	if d then
-		setOnDraw(getUI("ui:interface:ark_scene_editor"), "")
-		SceneEditor:set_modified(id)
-		self:get_html("Rotate")
-	else
-		mx, my = getMousePos()
-		local setup = {}
-		setup["col orientation"]="+"..tostring((mx-ARK_SHAPE_LATEST_X)/100)
-		setupShape(id, setup)
-		ARK_SHAPE_LATEST_X = mx
-		ARK_SHAPE_LATEST_Y = my
-	end
-end
-
-
-
-function SceneEditor:col_scale(id, axe)
-	local d, mx, my = getMouseDown()
-	if d then
-		setOnDraw(getUI("ui:interface:ark_scene_editor"), "")
-		SceneEditor:set_modified(id)
-		self:get_html("Rotate")
-	else
-		mx, my = getMousePos()
-		local setup = {}
-		if axe == "x" or axe == "xy" then setup["col size x"]="+"..tostring((mx-ARK_SHAPE_LATEST_X)/100) end
-		if axe == "y" or axe == "xy" then setup["col size y"]="+"..tostring((mx-ARK_SHAPE_LATEST_X)/100) end
-		if axe == "z" then setup["col size z"]="+"..tostring((my-ARK_SHAPE_LATEST_Y)/100) end
-		setupShape(id, setup)
-		ARK_SHAPE_LATEST_X = mx
-		ARK_SHAPE_LATEST_Y = my
-	end
-end
-
-
-function SceneEditor:set_modified(id)
-	if self.Shapes[id] then
-	self.Groups[self.Shapes[id].group].props.modified=true
-	self.Shapes[id].modified = "modified"
-	end
-	self.HaveUpdate = true
-	if self.repeatAdd ~= nil then
-		local d, mx, my = getMouseRightDown()
-		if d == false then
-			self.hideMenu = true
-			self:add(self.repeatAdd)
-			self.repeatAdd = nil
-		end
-	else
-		getUI("ui:interface:arkpowo_preview_shape:content:scene3d").active=1
-		local framewin = getUI("ui:interface:arkpowo_preview_shape")
-		framewin.opened=true
-		if self.hideMenu then
-			setOnDraw(getUI("ui:interface:game_context_menu"), "SceneEditor:setTopWindowShapeList()")
-			setOnDraw(getUI("ui:interface:ark_scene_editor_edit_menu"), "SceneEditor:setTopWindowShapeList()")
-		end
-	end
-end
-
-
-function SceneEditor:col_move_x()
-	self:col_move(SelectedInstanceId, "x")
-end
-
-function SceneEditor:col_move_y()
-	self:col_move(SelectedInstanceId, "y")
-end
-function SceneEditor:col_move_z()
-	self:col_move(SelectedInstanceId, "z")
-end
-
-
-function SceneEditor:col_move_xy()
-	self:col_move(SelectedInstanceId, "xy")
-end
-
-
-function SceneEditor:col_move_to_shape()
-	self:col_move(SelectedInstanceId, "shape")
-end
-
-
-function SceneEditor:setup_shape(shape_id, setup)
-	final_setup = self.Shapes[new_shape.id].setup
-	if final_setup == nil then
-		final_setup = {}
-	end
-	for k,v in pairs(setup) do
-		final_setup[k] = v
-	end
-	self.Shapes[new_shape.id].setup = final_setup
-	setupShape(shape_id, setup)
-end
-
-function SceneEditor:add(shape)
-	if self.LastEditedGroup == nil then
-		self:get_html('<font color="#aa00000">'..self.T["no_selected_group"]..'</font>', '000000')
-	end
-	local new_shape = {}
-	new_shape.file = shape
-	new_shape.group = self.LastEditedGroup
-	self.Groups[new_shape.group].props.modified=true
-	new_shape.db_id = self.Groups[new_shape.group].props.count + 1
-	new_shape.modified = "added"
-	new_shape_id = addShape(shape, 0, 0, 0, "user", 1, true, "", "SceneEditor:show_menu()", false, false, "", "", false)
-	table.insert(self.Groups[new_shape.group], new_shape_id)
-	self.Groups[new_shape.group].props.count = self.Groups[new_shape.group].props.count + 1
-	self.Shapes[new_shape_id] = new_shape
-	self:get_html("Added")
-
-	self.move_timer = nltime.getLocalTime() + 60
-	getUI("ui:interface:arkpowo_preview_shape:content:scene3d").active=false
-	local framewin = getUI("ui:interface:arkpowo_preview_shape")
-	framewin.opened=false
-	setOnDraw(framewin, "SceneEditor:moveTimerUpdate( \'"..shape.."\', "..tostring(new_shape_id)..")")
-end
-
-
-function SceneEditor:removeShape(shape_id)
-	deleteShape(shape_id)
-	local group = self.Shapes[shape_id].group
-	for k,g_shape_id in pairs(self.Groups[group]) do
-		if  shape_id == g_shape_id then
-			self.Groups[group][k] = nil
-		end
-	end
-	self:set_modified(shape_id)
-	self.Shapes[shape_id] = nil
-	self:get_html("Removed")
-end
-
-function SceneEditor:addGroup(name, count, show, edit)
+-- scene: the group's scene; another scene's group is kept with the show it was first sent with, and never in edit
+function SceneEditor:addGroup(name, count, show, edit, scene)
 	if name == nil then
 		return
+	end
+	if self:isOtherScene(scene) then
+		self.SceneGroups[scene] = self.SceneGroups[scene] or {}
+		if self.SceneGroups[scene][name] == nil then
+			self.SceneGroups[scene][name] = {show = show, slots = {}}
+		end
+		return
+	end
+	self:changed()
+	-- a Show asked is answered; a spawn's answer that leaves the group hidden is not one (keepRows)
+	if show then
+		WorldBuilder.showAsked[name] = nil
 	end
 	if self.Groups[name] == nil then
 		self.Groups[name] = {}
 		self.Groups[name].props = {}
+		-- a table's address may be taken again once it is freed; the world builder tells a reload by this number
+		self.Groups[name].props.load = self.Version
 		self.Groups[name].props.count = count
+		-- the rows Ark has, for the list while the group is hidden; count goes on to the largest db_id
+		self.Groups[name].props.stored = count
 		self.Groups[name].props.show = show
 		self.Groups[name].props.edit = edit
 		self.Groups[name].props.modified = false
+		self.Groups[name].props.slots = {}
 	else
 		self.Groups[name].props.show = show
 		self.Groups[name].props.edit = edit
+		-- Ark's Show of a group an unload left stale, with no rows to send: it lost nothing with the place, and a new
+		-- load number lets the world builder drop the stale table (a Hide's table is not shown)
+		if scene and show and count == 0 and isWorldBuilderGroupStale(name) then
+			self.Groups[name].props.load = self.Version
+		end
 	end
 end
 
+-- A reply that arrives after Leave scene or another scene's start puts nothing in edit. A pending save of the
+-- group ends here, with Reload, Cancel or the reload after a save: the group is Ark's state again.
 function SceneEditor:editGroup(group)
-	if self.LastEditedGroup then
-		self:removeGroup(self.LastEditedGroup, true)
-		self:addGroup(self.LastEditedGroup, 0, true, false)
+	if self.sceneId and not self:isWindowScene() then
+		return
+	end
+	-- the group left stays shown; its shapes in edit carry no action or url, so it loads again. A Hide of it asked
+	-- after this reply leaves it hidden, also when its own reply never comes. One Ark's list no longer names goes.
+	local left = self.LastEditedGroup
+	if left and left ~= group then
+		if self.GroupIdsReply and self.GroupIds[left] == nil then
+			self:removeGroup(left, true)
+		elseif WorldBuilder:hideWaits(left) then
+			WorldBuilder:leaveGroupEdit(left)
+		else
+			WorldBuilder:showGroupAgain(left)
+		end
 	end
 	self:removeGroup(group, true);
 	self:addGroup(group, 0, true, true)
+	-- the rev line after the rows is this load's: after a save it tells which edits lapsed (WorldBuilder:onGroupRevs)
+	self.Groups[group].props.revLoad = true
 	self.LastEditedGroup = group
+	-- what a refused or unreloaded save left on the group in edit ends with its edit
+	WorldBuilder.editGroupGone = nil
+	WorldBuilder.saveReceived = nil
+	if self.PendingSave and self.PendingSave.group == group then
+		self:pendingSaveDropped()
+		self.PendingSave = nil
+	end
+	-- a Cancel or Reload's page that ends without this load drops its restore (WorldBuilder:onArkPage)
+	WorldBuilder.editLoaded = group
+	-- the group saves again from Ark's rows (WorldBuilder:dropSave)
+	if self.DropBlocked == group then
+		self.DropBlocked = nil
+	end
 end
 
-function SceneEditor:addFromDb(group, db_id, json_shape, edit)
-	local shape = Json.decode(json_shape)
+-- The place of each db_id in its group, so a group sent again finds its shapes without a search per row
+function SceneEditor:groupSlots(group)
+	return self.Groups[group].props.slots
+end
+
+function SceneEditor:findShape(group, db_id)
+	local k = self:groupSlots(group)[db_id]
+	local shape_id = k and self.Groups[group][k]
+	if shape_id and self.Shapes[shape_id] and self.Shapes[shape_id].db_id == db_id then
+		return k, shape_id
+	end
+end
+
+function SceneEditor:addToGroup(group, db_id, shape_id)
+	local shapes = self.Groups[group]
+	local k = #shapes + 1
+	shapes[k] = shape_id
+	self:groupSlots(group)[db_id] = k
+end
+
+-- the largest finite float: addShape and rotateShape take a number as a float, so a larger one becomes infinite
+local FloatMax = 3.402823466e38
+
+local function isCoordinate(n)
+	return type(n) == "number" and math.abs(n) <= FloatMax
+end
+
+-- a stored pos or rot as Ark writes it (cleanVector): three numbers, no more. addShape refuses text and would end Ark's
+-- reply; a fourth would be dropped by the next save of the shape.
+local function isVector(v)
+	return type(v) == "table" and Json.length(v) == 3 and isCoordinate(v[1]) and isCoordinate(v[2]) and isCoordinate(v[3])
+end
+
+-- a stored row as Ark wrote it, or nil for text that is no JSON object, as Ark reads it: the decode raises on such
+-- text, with the place in it (decode_error, json.lua), which would end Ark's reply with the rows after it. Any other
+-- error is none of the row's.
+local function decodeRow(text)
+	local ok, row = pcall(Json.decodeWhole, text)
+	if not ok and not row:find("at line %d+ col %d+$") then
+		error(row, 0)
+	end
+	if ok and type(row) == "table" then
+		return row
+	end
+end
+
+-- the row a shape loads from, empty for a damaged one, which then loads none (addRowShape)
+local function shapeRow(group, db_id, text)
+	local row = decodeRow(text)
+	if row == nil then
+		debugInfo("World builder: the stored row of shape #"..db_id.." in group "..group.." is damaged")
+	end
+	return row or {}
+end
+
+-- named values only: shapeRecord and setupShape take each key as a name
+local function isSetup(setup)
+	if type(setup) ~= "table" then
+		return false
+	end
+	for key in pairs(setup) do
+		if type(key) ~= "string" then
+			return false
+		end
+	end
+	return true
+end
+
+-- the setup values addShape takes as text
+local SetupTexts = {"textures", "context", "url"}
+
+-- A shape at a stored position; addShape puts one at x = y = 0 where the player stands, so that one is moved back.
+function SceneEditor:addStoredShape(file, pos, context, url, textures)
+	local id = addShape(file, pos[1], pos[2], pos[3], "user", 1, true, context, url, false, false, textures, "", false)
+	if id ~= nil and id >= 0 and pos[1] == 0 and pos[2] == 0 then
+		moveShape(id, "0", "0", tostring(pos[3]))
+	end
+	return id
+end
+
+-- The shape of a stored row: nil without a scene, -1 for a row it cannot load from, which is kept as a shape that did
+-- not load, so the rest of the group loads with its rev line and a save leaves the row as stored. A text value of
+-- another type leaves the row's record, so a copy of it (duplicate, undo, the link fields) does not meet it either.
+-- actions: the row's context and url go to the shape (not in edit)
+local function addRowShape(row, actions)
+	if type(row.file) ~= "string" or not isVector(row.pos) or not isVector(row.rot) or not isSetup(row.setup) then
+		return -1
+	end
+	for _, key in ipairs(SetupTexts) do
+		if type(row.setup[key]) ~= "string" then
+			row.setup[key] = nil
+		end
+	end
+	local context, url = "", ""
+	if actions then
+		context, url = row.setup.context or "", row.setup.url or ""
+	end
+	local id = SceneEditor:addStoredShape(row.file, row.pos, context, url, row.setup.textures or "")
+	if id ~= nil and id >= 0 then
+		rotateShape(id, tostring(row.rot[1]), tostring(row.rot[2]), tostring(row.rot[3]))
+		setupShape(id, row.setup)
+		-- which has the link too
+		if not actions then
+			setupShape(id, {context = "", url = ""})
+		end
+	end
+	return id
+end
+
+-- fp: Ark's fingerprint of the stored row, sent with the rows of a group loaded into edit; scene: the row's scene
+function SceneEditor:addFromDb(group, db_id, json_shape, edit, fp, scene)
+	if self:isOtherScene(scene) then
+		self:addSceneRow(scene, group, db_id, json_shape)
+		return
+	end
+	-- a row of a group that was never added has no table to go in, and its instance would be left behind
+	if self.Groups[group] == nil then
+		return
+	end
+	-- Add group and a scene spawn send every group again; the group in edit keeps the player's changes
+	if not edit and self.Groups[group].props.edit then
+		return
+	end
+	if edit and self.sceneId and not self:isWindowScene() then
+		self:rowSkipped(group, db_id, fp)
+		return
+	end
+	local shape = shapeRow(group, db_id, json_shape)
 	shape.db_id = db_id
 
 	shape.group = group
 	shape.modified = ""
+	-- the rows of Ark's scene (keepRows)
+	shape.scene = scene
 
-	if shape.setup["textures"] ~= nil then
-		textures = shape.setup["textures"]
-	else
-		textures = ""
+	local shape_id = addRowShape(shape, not edit)
+	-- nil without a scene: nothing changes, and a group sent again keeps the row's old shape
+	if shape_id == nil then
+		if edit then
+			self:rowSkipped(group, db_id, fp)
+		end
+		return
+	end
+	self:changed()
+	-- a group sent again replaces its shapes instead of adding them twice
+	local k, old_id = self:findShape(group, db_id)
+	if k then
+		self.Groups[group][k] = nil
+		self:deleteShape(old_id, group)
 	end
 
-	if shape.setup["context"] ~= nil then
-		context = shape.setup["context"]
+	-- addShape gives -1 for a shape that did not load: it keeps a key of its own, so a group sent again finds every
+	-- row (findShape)
+	if shape_id < 0 then
+		self.FailedKey = self.FailedKey - 1
+		shape_id = self.FailedKey
 	else
-		context = ""
+		shape.stamp = getShapeStamp(shape_id)
 	end
 
-	if shape.setup["url"] ~= nil then
-		url = shape.setup["url"]
-	else
-		url = ""
-	end
-
+	-- the stored row of a shape in edit and its pose once set up, kept until its group is loaded again: a delete and
+	-- its undo put a record of the live values into Shapes
 	if edit then
-		shape_id = addShape(shape.file, shape.pos[1], shape.pos[2], shape.pos[3], "user", 1, true, "", "SceneEditor:show_menu()", false, false, textures, "", false)
-	else
-		shape_id = addShape(shape.file, shape.pos[1], shape.pos[2], shape.pos[3], "user", 1, true, context, url, false, false, textures, "", false)
+		if self.LoadedShapes[group] == nil then
+			self.LoadedShapes[group] = {}
+		end
+		local loaded = {record = decodeRow(json_shape) or {}, fp = fp}
+		-- a shape that did not load has no pose: it is never posted as changed or deleted
+		if shape_id >= 0 then
+			loaded.pose = self:shapePose(shape_id)
+		end
+		self.LoadedShapes[group][db_id] = loaded
 	end
 
-	rotateShape(shape_id, tostring(shape.rot[1]), tostring(shape.rot[2]), tostring(shape.rot[3]))
-	setupShape(shape_id, shape.setup)
+	if shape_id >= 0 then
+		self:keepLostShape(shape_id)
+		-- Ark's Show of a group an unload left stale loads its rows again (oBot passes no scene): its new load number
+		-- lets the world builder drop the stale table and resolve the group's links again
+		if scene and isWorldBuilderGroupStale(group) then
+			self.Groups[group].props.load = self.Version
+		end
+	end
 	self.Shapes[shape_id] = shape
-	table.insert(self.Groups[group], shape_id)
+	self:addToGroup(group, db_id, shape_id)
 	if db_id > self.Groups[group].props.count then
 		self.Groups[group].props.count = db_id
 	end
 end
+
+-- A row of a load into edit that has no shape: Ark still stores it, so its edits, conflict and links stay
+-- (WorldBuilder:onGroupRevs, the builder's missing shapes), and a new shape must not take the row's number. Its
+-- fingerprint, true without one, tells a later load whether the row's conflict still stands.
+function SceneEditor:rowSkipped(group, db_id, fp)
+	local props = self.Groups[group].props
+	props.skipped = props.skipped or {}
+	props.skipped[db_id] = fp or true
+	if db_id > props.count then
+		props.count = db_id
+	end
+end
+
+-- A row of another scene's group: nothing while that group is hidden or was never sent. It replaces the shape of its
+-- slot; a row that does not load leaves none.
+function SceneEditor:addSceneRow(scene, group, db_id, json_shape)
+	local groups = self.SceneGroups[scene]
+	local entry = groups and groups[group]
+	if entry == nil or not entry.show then
+		return
+	end
+	local shape_id = addRowShape(shapeRow(group, db_id, json_shape), true)
+	if shape_id == nil then
+		return
+	end
+	if entry.slots[db_id] then
+		deleteSceneShape(entry.slots[db_id])
+		entry.slots[db_id] = nil
+	end
+	if shape_id < 0 then
+		return
+	end
+	-- the id of a shape of sceneId's groups that another interface removed: its row is lost there, and no record of
+	-- sceneId's takes the id's place in Shapes
+	if self.Shapes[shape_id] then
+		self:keepLostShape(shape_id)
+		self.Shapes[shape_id] = nil
+		self:changed()
+	end
+	entry.slots[db_id] = {id = shape_id, stamp = getShapeStamp(shape_id)}
+end
+
+-- oBot's shapes, which it adds with the scene "bot" (addGroup, addFromDb): Ark's groups of the same names stay. oBot
+-- removes them right after its addGroup, before its first row: the groups stay, or addFromDb would drop the rows
+function SceneEditor:removeBotShapes()
+	for _, group in pairs(self.SceneGroups["bot"] or {}) do
+		for _, slot in pairs(group.slots) do
+			deleteSceneShape(slot)
+		end
+		group.slots = {}
+	end
+end
+
+-- Each gate of Ark's replies notes whether it took the reply or refused it: Ark's wrapper of a page clears both before
+-- its scene part and reports a page whose replies were all refused as stale, as nothing of it applied
+function SceneEditor:noteReply(reply, taken)
+	if reply == nil then
+		return
+	elseif taken then
+		self.replyAccepted = true
+	else
+		self.replyRefused = true
+	end
+end
+
+-- Ark's call before the rows of a group it loads outside edit: the rows Ark no longer has go, as a row sent again
+-- replaces only its own shape. reply: Ark's id of the answer, which sorts by time; it is kept by scene and name, also
+-- across a hide and show that replace the group's table, and an older one arriving late returns false: Ark then leaves
+-- out its rows. The group in edit is the player's, and oBot's shapes in a group of the same name are not Ark's rows.
+function SceneEditor:keepRows(group, rows, scene, reply)
+	local replies = self.RowReplies[scene] or {}
+	self.RowReplies[scene] = replies
+	local open = not self:isOtherScene(scene)
+	local shapes = open and self.Groups[group]
+	if self:isOlderReply(reply, replies[group]) then
+		-- a Show overtaken by a spawn's answer, which left the group hidden, is asked again
+		if shapes and not shapes.props.show and WorldBuilder.showAsked[group] then
+			WorldBuilder:markRefresh(group)
+		end
+		-- Ark gives a Hide's hide only with its answer's rows: one overtaken is asked again (onArkPage)
+		if open and WorldBuilder.hideAsked[group] == "hide_group" then
+			WorldBuilder.hideAsked[group] = "overtaken"
+		end
+		self:noteReply(reply, false)
+		return false
+	end
+	-- a group of this scene that a newer list no longer names was deleted after this answer was read: its rows and
+	-- registration would bring it back. An answer read before this opening has the rows of then, one read before Ark's
+	-- last reset those of every scene.
+	local beforeList = self:isOlderReply(reply, self.GroupIdsReply)
+	if (open and beforeList and self.GroupIds[group] == nil) or self:isLateReply(reply, not open) then
+		self:noteReply(reply, false)
+		return false
+	end
+	-- a shown group's rows read before the list held, as by a spawn that came late, may be older than the rows it has:
+	-- they are asked again. Not while its Hide is asked: Ark's answer to it hides the group inside this call.
+	if shapes and shapes.props.show and not shapes.props.edit and not WorldBuilder.hideAsked[group] and beforeList then
+		WorldBuilder:markRefresh(group)
+		self:noteReply(reply, false)
+		return false
+	end
+	self:noteReply(reply, true)
+	-- fresh rows came before the Show asked again; a group hidden for that Show takes none, as Ark leaves a hidden
+	-- group hidden
+	if shapes and shapes.props.show and not beforeList then
+		WorldBuilder.refreshGroups[group] = nil
+	end
+	replies[group] = reply
+	if shapes then
+		shapes.props.stored = rows and #rows
+	end
+	-- damaged content (Ark's order-only call) drops no row
+	if rows == nil then
+		return true
+	end
+	local kept = {}
+	for _, db_id in ipairs(rows) do
+		kept[db_id] = true
+	end
+	if self:isOtherScene(scene) then
+		-- a group Ark registers inside the call comes after it; a hidden one takes no rows (addSceneRow)
+		local entry = self.SceneGroups[scene] and self.SceneGroups[scene][group]
+		if entry == nil then
+			return true
+		elseif not entry.show then
+			return false
+		end
+		for db_id, slot in pairs(entry.slots) do
+			if not kept[db_id] then
+				deleteSceneShape(slot)
+				entry.slots[db_id] = nil
+			end
+		end
+		return true
+	end
+	if shapes == nil or shapes.props.edit then
+		return true
+	end
+	local dropped = false
+	for k, shape_id in pairs(shapes) do
+		local shape = type(k) == "number" and self.Shapes[shape_id]
+		if shape and shape.scene and not kept[shape.db_id] then
+			shapes[k] = nil
+			self:deleteShape(shape_id, group)
+			dropped = true
+		end
+	end
+	-- addToGroup and findShape read the slots: also that of a row whose shape another interface took (keepLostShape)
+	for db_id, k in pairs(shapes.props.slots) do
+		local shape = shapes[k] and self.Shapes[shapes[k]]
+		if not kept[db_id] and not (shape and shape.scene == nil) then
+			shapes.props.slots[db_id] = nil
+			dropped = true
+		end
+	end
+	if dropped then
+		self:changed()
+	end
+	return true
+end
+
+local ScaleKeys = {"scale x", "scale y", "scale z"}
+local ColPosKeys = {"col pos x", "col pos y", "col pos z"}
+local ColSizeKeys = {"col size x", "col size y", "col size z"}
+-- the old editor's steps, which setupShape applies on top of pos and rot
+local MoveKeys = {"move x", "move y", "move z"}
+local RotKeys = {"rot x", "rot y", "rot z"}
 
 function SceneEditor:spawnShape(shape, x, y, z, rotx, roty, rotz, setup)
 	if type(setup) == "string" then
@@ -500,8 +699,9 @@ end
 function SceneEditor:doSpawnShape(shape, setup, x, y, z, rotx, roty, rotz, angle, scale, collisions, action, url, highlight, transparency, textures, skeleton, igzone)
 
 	local id = addShape(shape, x, y, z, angle, scale, collisions, misc:nilToEmpty(action), misc:nilToEmpty(url), highlight, transparency, misc:nilToEmpty(textures), misc:nilToEmpty(skeleton), igzone)
-	if id == nil then
-		return nil
+	-- nil without a scene or a player (a far teleport), -1 for a shape that did not load: no instance to set up
+	if id == nil or id < 0 then
+		return id
 	end
 	rotateShape(id, tostring(rotx), tostring(roty), tostring(rotz))
 	setupShape(id, setup)
@@ -512,25 +712,61 @@ function SceneEditor:removeGroup(group, no_get_html)
 	if self.Groups[group] == nil then
 		return
 	end
+	self:changed()
 
 	for k,shape_id in pairs(self.Groups[group]) do
 		if k ~= "props" then
-			self.Shapes[shape_id] = nil
-			deleteShape(shape_id)
+			self:deleteShape(shape_id, group)
 		end
 	end
 
 	self.Groups[group] = nil
+	self.LoadedShapes[group] = nil
 	if self.LastEditedGroup == group then
 		self.LastEditedGroup = nil
-		local ui = getUI("ui:interface:ark_list_of_shapes")
-		if ui then
-			ui.active=false
+		-- the changes went with the group, as after a Cancel on a group deleted meanwhile
+		self.HaveUpdate = nil
+		if WorldBuilder.editGroupGone == group then
+			WorldBuilder.editGroupGone = nil
+			WorldBuilder.saveReceived = nil
 		end
 	end
-	if no_get_html == nil then
-		self:get_html("Group Removed")
+	-- the rows a dropped save left blocked went with the group
+	if self.DropBlocked == group then
+		self.DropBlocked = nil
 	end
+	if no_get_html == nil then
+		self:get_html("")
+	end
+end
+
+-- Another interface's remove_shapes frees the slots of the scene's shapes, and its next shape takes the id: the
+-- instance goes only while the slot holds the shape this group created (getShapeStamp)
+function SceneEditor:deleteShape(shape_id, group)
+	local shape = self.Shapes[shape_id]
+	if shape == nil or shape.group ~= group then
+		return
+	end
+	self.Shapes[shape_id] = nil
+	if shape.stamp == getShapeStamp(shape_id) then
+		deleteShape(shape_id)
+	end
+end
+
+-- addShape gave the runtime id of a shape whose instance another interface removed (remove_shapes): its row stays
+-- in its group as lost, missing for the world builder, until the group loads again
+function SceneEditor:keepLostShape(shape_id)
+	local lost = self.Shapes[shape_id]
+	if lost == nil then
+		return
+	end
+	local group = self.Groups[lost.group]
+	local k = self:groupSlots(lost.group)[lost.db_id]
+	if k and group[k] == shape_id then
+		group[k] = nil
+	end
+	group.props.lost = group.props.lost or {}
+	table.insert(group.props.lost, lost.db_id)
 end
 
 function SceneEditor:enc64(data)
@@ -556,12 +792,11 @@ function SceneEditor:get_vector(x, y, z)
 	return vector
 end
 
-function SceneEditor:get_random_color()
-	local r = math.random(44, 66);
-	local g = math.random(44, 66);
-	local b = math.random(44, 66);
-	return '#'..tostring(r)..tostring(g)..tostring(b)
-
+-- position, rotation and scale of the instance, with what setupShape and the shape file gave it, and its collision
+-- (position relative to the shape, size, orientation)
+function SceneEditor:shapePose(id)
+	return {pos = self:get_vector(getShapePos(id)), rot = self:get_vector(getShapeRot(id)), scale = self:get_vector(getShapeScale(id)),
+		colPos = self:get_vector(getShapeColPos(id)), colSize = self:get_vector(getShapeColScale(id)), colOrient = {getShapeColOrient(id)}}
 end
 
 function pairsByKeys(t, f)
@@ -580,196 +815,329 @@ function pairsByKeys(t, f)
 	return iter
 end
 
-function SceneEditor:show_shape_list()
-	addSearchPathUser()
-	-- clients with getPathContent(path, recurse) also list the subfolders of user/,
-	-- older clients reject the second argument and only list user/ itself
-	local ok, files = pcall(getPathContent, "user", true)
-	if not ok then
-		files = getPathContent("user")
-		end
-	table.sort(files)
-	local user_shape_files = "&user_shape_files="
-	local user_ps_files = "&user_ps_files="
-	local seen = {}
-	for k, v in pairs(files) do
-		local shortFilename = nlfile.getFilename(v)
-		local ext = string.lower(nlfile.getExtension(v))
-		-- the same file name in two subfolders: the client loads only one, list it once
-		if not seen[string.lower(shortFilename)] then
-			seen[string.lower(shortFilename)] = true
-			if ext == "shape" then
-				user_shape_files = user_shape_files .. string.sub(shortFilename, 0, string.len(shortFilename)-6) .. "|"
-			end
-			if ext == "ps" then
-				user_ps_files = user_ps_files .. string.sub(shortFilename, 0, string.len(shortFilename)-3) .. "|"
-			end
-		end
+-- Ark passes group names as they are stored (mSceneEditor.php groupLua); old ones may hold markup or & and #
+local function htmlText(text)
+	return (tostring(text):gsub("&", "&amp;"):gsub("<", "&lt;"):gsub(">", "&gt;"):gsub('"', "&quot;"):gsub("'", "&#39;"))
+end
+
+-- two Euler triples of one orientation read back differ by float noise; a typed 0.0005 degree turn (8.7e-6 rad) is
+-- a turn
+local RotMatch = 0.000001
+-- a collision box turned with its shape and back comes back with float noise too, in metres
+local ColPosMatch = 0.00001
+
+-- the rotation matrix of Euler angles in NeL's ZXY order (CMatrix::rotate: Rz Rx Ry), so that two triples of the
+-- same rotation compare equal, also at +-pi
+local function rotationMatrix(rot)
+	local cx, sx = math.cos(rot[1]), math.sin(rot[1])
+	local cy, sy = math.cos(rot[2]), math.sin(rot[2])
+	local cz, sz = math.cos(rot[3]), math.sin(rot[3])
+	return {cz*cy - sz*sx*sy, -sz*cx, cz*sy + sz*sx*cy,
+		sz*cy + cz*sx*sy, cz*cx, sz*sy - cz*sx*cy,
+		-cx*sy, sx, cx*cy}
+end
+
+-- Two rotations a turn of t apart differ in their matrices by the norm 2 sqrt(2) sin(t / 2)
+local function sameOrientation(a, b)
+	local ma, mb = rotationMatrix(a), rotationMatrix(b)
+	local sum = 0
+	for i = 1, 9 do
+		sum = sum + (ma[i] - mb[i]) ^ 2
 	end
-	-- the window itself (arkpowo_preview_shape) is created by the page of the scene editor
-	getUI("ui:interface:arkpowo_preview_shape").active=true
-	getUI("ui:interface:arkpowo_preview_shape:content:htmlA"):browse((self.htmlAUrl or (self.baseUrl.."_ListShapes"))..user_shape_files..user_ps_files)
+	return sum <= 8 * math.sin(RotMatch / 2) ^ 2
 end
 
-function SceneEditor:getShapesByGroups()
-	local groups = {}
-	for shape_id, shape in pairs(self.Shapes) do
-		if shape.group == nil then
-			shape.group = ""
-		end
+-- json writes numbers to 3 decimals (encode_number): every number posted goes as text, which Ark reads back as the
+-- same number (mSceneEditor cleanNumber)
+function SceneEditor:numberText(value)
+	return string.format("%.17g", value)
+end
 
-		if groups[shape.group] == nil then
-			groups[shape.group] = {}
-		end
-		table.insert(groups[shape.group], shape_id)
+-- the values of a new row, its numbers as text (numberText)
+local function exactValues(values)
+	local exact = {}
+	for k, v in pairs(values) do
+		exact[k] = type(v) == "number" and SceneEditor:numberText(v) or v
 	end
-	return groups
+	return exact
 end
 
-
-function SceneEditor:get_html_section(message, color)
-	return '<table width="100%" cellspacing="0" cellpadding="0"><tr bgcolor="'..color..'"><td align="center" valign="middle"><font color="#FFFFFF" size="12">'..message..'</font></td></tr></table>'
-end
-
-function SceneEditor:onOverShapeButton(shape_id)
-	if SceneEditor.lastColorizedCheck then
-		setupShape(SceneEditor.lastColorizedCheck, {colorize="0"})
-	end
-	SceneEditor.lastColorizedCheck = shape_id
-	setupShape(shape_id, {colorize="255 0 0 255"})
-end
-
-function SceneEditor:setupShapeButton(shape_id)
-	local button = getUI("ui:interface:ark_scene_editor:browser:content:html"):find("shape_"..shape_id):find("b")
-	button.onover = "lua"
-	button.params_over = "SceneEditor:onOverShapeButton("..shape_id..")"
-end
-
-
-function SceneEditor:get_html(message, message_bg)
-	debug("get_html :"..message)
-	local new_group = '&nbsp;&nbsp;<a class="ryzom-ui-button" href="'..self.baseUrl..'_AddGroup&amp;add_new_group=1&amp;scene_id='..self.sceneId..'"><img src="'..self.iconsUrl..'/32/chart_organisation_add.png" alt="'..self.T["add_new_group"]..'" /></a>'
-	local show_hide_cols = '&nbsp;&nbsp;<a class="ryzom-ui-button" href="ah:ark_pacs_borders"><img src="'..self.iconsUrl..'/32/show_hide_cols.png" alt="'..self.T["show_hide_cols"]..'" /></a>'
-	local reset_scene = '</td><td align="center" bgcolor="#502020" width="40px"><a class="ryzom-ui-button" href="'..self.baseUrl..'_SaveShapes&amp;reset_scene=1&amp;scene_id='..self.sceneId..'"><img src="'..self.iconsUrl..'/32/bin.png" alt="'..self.T["reset_scene"]..'" /></a>'
-
-	local html = '<header><title>'..self.T["sceno_editor"]..'</title></header>'..self:get_html_section(message..'</td><td bgcolor="#202020" align="center" height="40px" width="140px" valign="middle">'..new_group..show_hide_cols..reset_scene, (message_bg or SceneEditor:get_random_color()))
-
-	html = html .. '<form action="'..self.baseUrl..'_SaveShapes" method="POST"><input type="hidden" name="group" value="'..(self.LastEditedGroup or "")..'" /><input type="hidden" name="scene_id" value="'..self.sceneId..'" />\
-	<table width="100%" cellspacing="0" cellpadding="0">'
-
-	local groups = self:getShapesByGroups()
-
-	for group, shapes in pairsByKeys(self.Groups) do
-		debug("Group : "..group)
-		local groupname = group
-		html = html .. '<tr bgcolor="#444444"><td height="20px"><table width="100%"><tr><td>&nbsp;'..groupname..' ('..(self.Groups[group].props.count or '0')..') </td><td align="right"><input type="hidden" name="shape[]", value="#"/>'
-
-
-		if self.Groups[group].props.show then
-			debug("Group : show")
-			if self.Groups[group].props.edit then
-				html = html .. '<a href="ah:lua:SceneEditor:show_shape_list()"><img src="'..self.iconsUrl..'/16/box_add.png" alt="'..self.T["add_shape"]..'"/></a></td><td align="right">'
-				if self.HaveUpdate then
-					html = html .. '<a class="ryzom-ui-button" href="'..self.baseUrl..'_SaveShapes&amp;hide_group='..group..'&amp;edit_group='..group..'">'..self.T["cancel"]..'</a>'
-				else
-					html = html .. '<a class="ryzom-ui-button" href="'..self.baseUrl..'_SaveShapes&amp;hide_group='..group..'">'..self.T["hide"]..'</a>'
+-- The rows of a merge save (Ark's mergeShapes): changed loaded shapes on the row they were loaded from, with only
+-- what changed written over it and the rest of pos and rot as stored; new shapes with a temporary id; removed loaded
+-- shapes. An untouched shape reads back the float32 pose it was given at its load, so any difference is an edit, also
+-- one below json's three decimals. Untouched shapes are not posted, nor shapes that did not load. Returns the changed
+-- and new rows as {id, values}, which saveMerge packs, the deleted[] values and the db_ids of the loaded rows posted;
+-- nothing when a shape is not the instance it was created on, unless partly is set: the rest comes without that shape,
+-- and the fourth value is true.
+function SceneEditor:mergeRows(group, partly)
+	local loaded = self.LoadedShapes[group] or {}
+	local rows, deleted, present, posted = {}, {}, {}, {}
+	local stray = false
+	for k, id in pairs(self.Groups[group]) do
+		local shape = self.Shapes[id]
+		if k ~= "props" and id >= 0 and shape then
+			present[shape.db_id] = true
+			local entry = loaded[shape.db_id]
+			-- a row added without SceneEditor:changed() is one the world builder's read has not checked
+			if shape.stamp ~= getShapeStamp(id) then
+				if not partly then
+					return
 				end
-			else
-				html = html .. '<a class="ryzom-ui-button" href="'..self.baseUrl..'_SaveShapes&amp;hide_group='..group..'">'..self.T["hide"]..'</a>'
-			end
-		else
-			html = html .. '<a class="ryzom-ui-button" href="'..self.baseUrl..'_SaveShapes&amp;show_group='..group..'">'..self.T["show"]..'</a>'
-		end
-
-		local shapes_html = ""
-		local shapes_html_dict = {}
-		-- a shape with a value that is not a finite number (old bug of the move with the mouse): it cannot be saved
-		local invalid_shapes = 0
-		local show = self.Groups[group].props.show
-		if self.Groups[group].props.edit then
-			shapes_id = groups[group]
-			if shapes_id then
-				for k,shape_id in pairs(shapes_id) do
-					shape = {}
-					if self.Shapes[shape_id] then
-						shape["db_id"] = self.Shapes[shape_id].db_id
-						shape["file"] = self.Shapes[shape_id].file
-						shape["pos"] = self:get_vector(getShapePos(shape_id))
-						scale_x, scale_y, scale_z = getShapeScale(shape_id)
-						shape["rot"] = self:get_vector(getShapeRot(shape_id))
-						colpos_x, colpos_y, colpos_z = getShapeColPos(shape_id)
-						colscale_x, colscale_y, colscale_z = getShapeColScale(shape_id)
-						colorient = getShapeColOrient(shape_id)
-						shape["setup"] = {}
-						shape["setup"]["scale x"] = scale_x
-						shape["setup"]["scale y"] = scale_y
-						shape["setup"]["scale z"] = scale_z
-						shape["setup"]["col pos x"] = shape["pos"][1]+colpos_x
-						shape["setup"]["col pos y"] = shape["pos"][2]+colpos_y
-						shape["setup"]["col size x"] = colscale_x
-						shape["setup"]["col size y"] = colscale_y
-						shape["setup"]["col size z"] = colscale_z
-						shape["setup"]["col orientation"] = colorient
-						local color = "202020"
-						if k % 2 == 0 then
-							color = "101010"
-						end
-						if self.Shapes[shape_id].modified == "modified" then
-							color = "aa5555"
-						else
-							if self.Shapes[shape_id].modified == "added" then
-								color = "55aa55"
-							end
-						end
-						local encoded, json_shape = pcall(Json.encode, shape)
-						local hidden_input = ""
-						local invalid_note = ""
-						if encoded then
-							hidden_input = "<input type='hidden' name='shape[]', value='"..SceneEditor:enc64((shape.db_id or '')..":"..json_shape).."' />"
-						else
-							invalid_shapes = invalid_shapes + 1
-							color = "cc0000"
-							invalid_note = " <font color='#ffff00'>invalid position: move it to the player or remove it</font>"
-						end
-						table.insert(shapes_html_dict, {id=shape.db_id, html="<tr bgcolor='#"..color.."'>\
-						<td height='20px'>&nbsp;\
-							"..hidden_input.."\
-							"..'#'..(shape.db_id or '0').." <a class='ryzom-ui-button' name='shape_"..tostring(shape_id).."' href='ah:lua:SceneEditor:launch_menu("..tostring(shape_id)..")'>\
-							"..shape.file.."</a>"..invalid_note.."\
-							<lua>SceneEditor:setupShapeButton('"..tostring(shape_id).."')</lua>\
-						</td>\
-						<td width='30px'><a href='ah:lua:SceneEditor:editShapeProperties("..tostring(shape_id)..")'><img src='"..self.iconsUrl.."/16/layout_edit.png' /></a></td>\
-						<td width='3px'><a href='ah:lua:SceneEditor:removeShape("..tostring(shape_id)..")'><img src='"..self.iconsUrl.."/16/cross.png' /></a></td>\
-						</tr>"})
+				stray = true
+			elseif entry == nil then
+				local record = WorldBuilder:shapeRecord(id)
+				local row = {file = record.file, pos = exactValues(record.pos), rot = exactValues(record.rot), setup = exactValues(record.setup),
+					tmp = "new:"..math.floor(shape.db_id)}
+				table.insert(rows, {id = "", values = row})
+			elseif entry.pose then
+				local now = self:shapePose(id)
+				local was = entry.pose
+				-- Ark reads only file, pos, rot, setup and base of a posted row: the file as loaded, the rest written
+				-- anew. Other fields of the stored row may hold what Json.encode cannot write (a null in an array).
+				local row = {file = entry.record.file, pos = {}, rot = {}}
+				local changed = false
+				-- Ark keeps only its own setup keys (init_shape_setup), so the old editor's steps go with a save: an
+				-- axis the shape stands on with one is posted where the shape is shown
+				local stepped = {}
+				-- only the axes that changed, as for the collision position below
+				local moved = {}
+				for i = 1, 3 do
+					moved[i] = now.pos[i] ~= was.pos[i]
+					stepped[i] = entry.record.setup[MoveKeys[i]] ~= nil
+					row.pos[i] = self:numberText((moved[i] or stepped[i]) and now.pos[i] or entry.record.pos[i])
+					changed = changed or moved[i]
+				end
+				-- another triple of the same orientation (+-pi, the other Euler branch) is no turn
+				local turned = false
+				local turnStepped = false
+				for i = 1, 3 do
+					turned = turned or now.rot[i] ~= was.rot[i]
+					turnStepped = turnStepped or entry.record.setup[RotKeys[i]] ~= nil
+				end
+				turned = turned and not sameOrientation(now.rot, was.rot)
+				changed = changed or turned
+				-- a turn about one axis gives the others back with float noise (the quaternion round trip): they keep
+				-- their stored text. After a step the triple read back is an orientation of its own: all three are posted.
+				for i = 1, 3 do
+					row.rot[i] = self:numberText((turnStepped or (turned and math.abs(now.rot[i] - was.rot[i]) > RotMatch)) and now.rot[i] or entry.record.rot[i])
+				end
+				-- Ark keeps each setup key the post leaves out, so an untouched one stays as stored, also a mirrored
+				-- scale
+				row.setup = {}
+				for i, key in ipairs(ScaleKeys) do
+					if now.scale[i] ~= was.scale[i] then
+						row.setup[key] = self:numberText(now.scale[i])
+						changed = true
 					end
 				end
-
-				table.sort(shapes_html_dict, function (a, b) return a.id < b.id end)
-				for k,shape in ipairs(shapes_html_dict) do
-					shapes_html = shape.html .. shapes_html
+				-- The stored collision position is absolute (setupInstance), so it moves with the shape: the pos as
+				-- posted plus the offset. Only the axes that changed are written. An offset left as it was comes from
+				-- the stored row, as the one read back is off it by up to a float32 step; a row without the key (Ark
+				-- lets col pos z out) or with a text value, a changed offset and an axis with a step (stepped) take the one
+				-- read back, as shown. An off box (at x = 0, Ark's SceneEditorDisableCol) is written as 0 itself;
+				-- switching it on or off counts on its own, a step alone does not.
+				local off = now.pos[1] + now.colPos[1] == 0
+				local switched = off ~= (was.pos[1] + was.colPos[1] == 0)
+				for i, key in ipairs(ColPosKeys) do
+					local shifted = math.abs(now.colPos[i] - was.colPos[i]) > ColPosMatch
+					if moved[i] or stepped[i] or shifted or (i == 1 and switched) then
+						local storedCol = entry.record.setup[key]
+						local offset = now.colPos[i]
+						if not shifted and not stepped[i] and type(storedCol) == "number" then
+							offset = storedCol - entry.record.pos[i]
+						end
+						row.setup[key] = (i == 1 and off) and 0 or self:numberText(tonumber(row.pos[i]) + offset)
+						changed = changed or shifted or (i == 1 and switched)
+					end
+				end
+				for i, key in ipairs(ColSizeKeys) do
+					if now.colSize[i] ~= was.colSize[i] then
+						row.setup[key] = self:numberText(now.colSize[i])
+						changed = true
+					end
+				end
+				if not sameOrientation({0, 0, now.colOrient[1]}, {0, 0, was.colOrient[1]}) then
+					row.setup["col orientation"] = self:numberText(now.colOrient[1])
+					changed = true
+				end
+				if changed then
+					row.base = entry.fp or ""
+					table.insert(rows, {id = math.floor(shape.db_id), values = row})
+					posted[shape.db_id] = true
 				end
 			end
-		else
-			if self.HaveUpdate == nil then
-				html = html .. '&nbsp;&nbsp;<a class="ryzom-ui-button" href="'..self.baseUrl..'_SaveShapes&amp;edit_group='..group..'">'..self.T["edit"]..'</a>'
-				html = html .. '</td><td align="right"><a class="ryzom-ui-button" href="'..self.baseUrl..'_SaveShapes&amp;reset_scene=1&amp;del_group='..group..'">'..self.T["remove"]..'</a>'
-			end
 		end
-
-		-- no save while a shape of the group cannot be written: it would be missing in what is sent
-		if self.Groups[group].props.modified and invalid_shapes == 0 then
-			html = html .. '&nbsp;&nbsp;<input type="submit" value="'..self.T["save"]..'" />'
+	end
+	for db_id, entry in pairs(loaded) do
+		if entry.pose and not present[db_id] then
+			table.insert(deleted, math.floor(db_id)..":"..(entry.fp or ""))
+			posted[db_id] = true
 		end
-		html = html .. '</td></tr></table></td><td></td></tr>'..shapes_html
-
 	end
+	return rows, deleted, posted, stray
+end
 
-	html = html .. '</table></form>'
-	ui = getUI("ui:interface:ark_scene_editor:browser:content:html", false)
-	if ui then
-		ui:renderHtml(html)
+-- the highest db_id among the keys of the tables, 0 without one
+function SceneEditor:highestId(tables)
+	local highest = 0
+	for _, rows in ipairs(tables) do
+		for db_id in pairs(rows) do
+			highest = math.max(highest, db_id)
+		end
 	end
+	return highest
+end
+
+-- unique per save, also across client restarts: Ark answers a known save_id with its stored reply
+function SceneEditor:newSaveId()
+	return string.format("%d_%d_%d", nltime.getSecondsSince1970(), nltime.getLocalTime() % 1000000, math.random(1, 1000000000))
+end
+
+-- The group in edit can take a save: none pending, and Ark named the group's row with its load, so it refuses the save
+-- on a group added again under its name. While a Remove waits for Ark's question, its form could take the save's
+-- submit (CGroupHTML::submitForm); while a Cancel or Edit loads, its reply would end the save before Ark's answer
+-- (canEditWorldBuilder); while a receipt is taken in (ReceiptGroup), the save it answers has ended already.
+function SceneEditor:canSaveGroup()
+	local group = self.LastEditedGroup
+	return not (self.PendingSave or self.ReceiptGroup or group == nil or self.Groups[group] == nil or self.Groups[group].props.groupId == nil or WorldBuilder.editGroupGone == group
+		or isWorldBuilderGroupStale(group) or hasWorldBuilderMergeBlockers() or WorldBuilder:removeWaits() or not canEditWorldBuilder())
+end
+
+-- The rows of the group in edit when it can be saved: something changed and every shape posted is the one edited
+function SceneEditor:saveRows()
+	if not self:canSaveGroup() then
+		return
+	end
+	local rows, deleted, posted = self:mergeRows(self.LastEditedGroup)
+	if rows and #rows + #deleted > 0 then
+		return rows, deleted, posted
+	end
+end
+
+-- The Save link: the rows are taken now and kept with their save_id until a reply names it, so a repeat after a lost
+-- reply posts the same save. The form needs its submit to post (CGroupHTML::submitForm).
+function SceneEditor:saveMerge()
+	WorldBuilder:applyTyping()
+	readWorldBuilderScene()
+	local rows, deleted, posted = self:saveRows()
+	if rows == nil then
+		return
+	end
+	-- the player's version of each shape posted, for the conflicts of Ark's reply, which may come once the place is
+	-- unloaded (CWorldBuilder::saveMerged); a removed shape has none
+	local states = {}
+	for db_id in pairs(posted) do
+		local _, shape_id = self:findShape(self.LastEditedGroup, db_id)
+		if shape_id then
+			states[db_id] = self:shapePose(shape_id)
+		end
+	end
+	local packed = {}
+	for i, row in ipairs(rows) do
+		packed[i] = self:enc64(row.id..":"..Json.encode(row.values))
+	end
+	local group = self.LastEditedGroup
+	local props = self.Groups[group].props
+	self.PendingSave = {save_id = self:newSaveId(), group = group, group_id = props.groupId, scene = self.sceneId, rows = packed,
+		deleted = deleted, posted = posted, states = states, known_id = self:highestId({self.LoadedShapes[group] or {}, props.skipped or {}})}
+	worldBuilderSavePosted(self.PendingSave.group, self.PendingSave.save_id, posted)
+	self:sendPendingSave()
+end
+
+-- The post waits for Ark's pages as their other requests do (WorldBuilder:queueBrowse); its form goes on the page just
+-- before its submit, as one rendered earlier would replace a page Ark still answers
+function SceneEditor:sendPendingSave()
+	local save = self.PendingSave
+	if save == nil or not WorldBuilder:ownsSave(save) or WorldBuilder:removeWaits() then
+		return
+	end
+	WorldBuilder:queueBrowse({page = self.HtmlId, send = function()
+		-- a Remove asked after the save goes after it in the queue. A save whose window ended (dropWindowWork) still
+		-- goes, once: Ark's show_group after it is to show its rows. One too large to post (WorldBuilder:saveTooLarge)
+		-- never goes again, also from a retry queued before Ark's refusal.
+		if (self.PendingSave ~= save and not save.left) or (save.left and save.out) or save.tooLarge then
+			return false
+		end
+		-- a reply seen before belongs to the post this one replaces; the end of this one is the save's (onArkPage)
+		save.answered = nil
+		save.sent = true
+		save.out = true
+		if not save.left then
+			WorldBuilder:arkStatus(i18n.get("uiWbSavePending"):toUtf8())
+		end
+		WorldBuilder.arkBase = self.baseUrl
+		-- the save_id also in the address: Ark answers a body too large to read by it (SAVE_TOO_LARGE)
+		self:postTo(self.HtmlId, self.baseUrl.."_SaveShapes&save_id="..save.save_id, self:pendingFields(save))
+		return true
+	end})
+end
+
+function SceneEditor:pendingFields(save)
+	-- known_id: Ark forgets a save_id with its session; a new shape it finds stored under a higher number is then this
+	-- save's own, sent before
+	local fields = {{"group", save.group}, {"group_id", math.floor(save.group_id)}, {"scene_id", save.scene}, {"merge", "1"},
+		{"save_id", save.save_id}, {"known_id", math.floor(save.known_id)}, {"rows", tostring(#save.rows + #save.deleted)}}
+	-- each kind of row in one field: PHP drops the fields past max_input_vars, which a field per row reaches with a big
+	-- group. A row (base64) and a "db_id:fingerprint" hold no space.
+	table.insert(fields, {"shape_rows", table.concat(save.rows, " ")})
+	table.insert(fields, {"deleted_rows", table.concat(save.deleted, " ")})
+	return fields
+end
+
+-- A form that posts the fields, {name, value} in order, and the opening's token to Ark's action; html_submit_form
+-- posts it through its submit
+function SceneEditor:postForm(action, fields)
+	local html = '<form action="'..htmlText(action)..'" method="POST">'
+	-- CGroupHTML::htmlINPUT decodes a hidden value once more after the html parser did, so an & is escaped twice: a
+	-- name holding entity text such as "&amp;" posts back unchanged. Goes when that second decode goes.
+	local function hidden(name, value)
+		return '<input type="hidden" name="'..name..'" value="'..htmlText(value):gsub("&", "&amp;")..'" />'
+	end
+	for _, field in ipairs(fields) do
+		html = html..hidden(field[1], field[2])
+	end
+	-- a visitor's spawn asked again (WorldBuilder:runSkippedSpawn) may go without an opening before it
+	if self.editToken then
+		html = html..hidden("token", self.editToken)
+	end
+	return html..'<input type="submit" /></form>'
+end
+
+-- Every request to Ark is a post into one of the builder's hidden pages: the token goes in its body, never into an
+-- address the web server logs. Returns the form, which the scene panel's page shows until Ark answers.
+function SceneEditor:postTo(id, url, fields)
+	-- Ark's wrapper notes this send's page anew (WorldBuilder:pageOutcome)
+	WorldBuilder.arkPages[id] = nil
+	WorldBuilder.arkPageRanAt[id] = nil
+	local form = self:postForm(url.."&wbnonce="..WorldBuilder:newNonce(id), fields or {})
+	getUI(id):renderHtml(form)
+	runAH(nil, "html_submit_form", "name="..id.."|button=0")
+	return form
+end
+
+-- Ark's _Exit closes the window (SceneEditor:closeWindow) and resets the scene
+function SceneEditor:leaveScene()
+	-- the reply resets the scene, so a change made before it is lost (WorldBuilder:groupAction)
+	self.ReloadAsked = true
+	WorldBuilder.redraw = true
+	WorldBuilder:browseArk(self.baseUrl.."_Exit")
+end
+
+-- Ark's page is never shown (world_builder.xml content:ark): Ark's texts go to the scene panel and the status bar,
+-- which also offers what the page did. A pending save's form goes on the page when it is posted (sendPendingSave).
+-- reply: Ark's id of the answer the text belongs to; a text read before the group list held is late and says nothing
+-- about the groups now (Ark's own calls pass a color second).
+function SceneEditor:get_html(message, _, reply)
+	if getUI(self.HtmlId, false) == nil or self.baseUrl == nil then
+		return
+	end
+	if self:isOlderReply(reply, self.GroupIdsReply) or self:isLateReply(reply) then
+		self:noteReply(reply, false)
+		return
+	end
+	self:noteReply(reply, true)
+	WorldBuilder:arkReply(message)
 end
 
 -- VERSION --
-FILE_SCENEEDIT_VERSION = 43
+FILE_SCENEEDIT_VERSION = 44

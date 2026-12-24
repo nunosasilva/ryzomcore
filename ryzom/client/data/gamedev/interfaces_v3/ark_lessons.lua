@@ -289,12 +289,10 @@ function ArkLessons:openLessonBox(continent, name, text)
 	if box then
 		box = box[name]
 		if box then
-			if box[9] then
-				deleteShape(box[9])
-			end
+			game:deleteBoxShape(box, 9)
 			if box[8] and box[8]["action"] then
 				box[8]["action"]= text
-				game.spawnShapesByZone[continent][name][9] = SceneEditor:spawnShape(box[12]..".shape", box[2], box[3], box[4], box[5], box[6], box[7], box[8])
+				game:setBoxShape(box, 9, SceneEditor:spawnShape(box[12]..".shape", box[2], box[3], box[4], box[5], box[6], box[7], box[8]))
 			end
 		end
 	end
@@ -309,17 +307,13 @@ function ArkLessons:finishLessonBox(continent, name, text)
 	if box then
 		box = box[name]
 		if box then
-			if box[9] then
-				deleteShape(box[9])
-			end
-			if box[10] then
-				deleteShape(box[10])
-			end
+			game:deleteBoxShape(box, 9)
+			game:deleteBoxShape(box, 10)
 
 			if box[8] and box[8]["action"] then
 				box[8]["action"] = text
-				game.spawnShapesByZone[continent][name][9] = SceneEditor:spawnShape(box[12]..".shape", box[2], box[3], box[4], box[5], box[6], box[7], box[8])
-				game.spawnShapesByZone[continent][name][10] = nil
+				game:setBoxShape(box, 9, SceneEditor:spawnShape(box[12]..".shape", box[2], box[3], box[4], box[5], box[6], box[7], box[8]))
+				game:setBoxShape(box, 10, nil)
 			end
 		end
 	end

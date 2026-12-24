@@ -87,6 +87,8 @@ private:
 	const NLMISC::CVector& getInstancePos (uint instanceNb) const NL_OVERRIDE;
 	const NLMISC::CQuat& getInstanceRot (uint instanceNb) const NL_OVERRIDE;
 	const NLMISC::CVector& getInstanceScale (uint instanceNb) const NL_OVERRIDE;
+	sint32 getInstanceParent (uint instanceNb) const NL_OVERRIDE;
+	bool getInstanceVisible (uint instanceNb) const NL_OVERRIDE;
 	UInstance getByName (const std::string& name) const NL_OVERRIDE;
 	sint	  getIndexByName(const std::string &name) const NL_OVERRIDE;
 
