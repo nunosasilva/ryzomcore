@@ -130,16 +130,18 @@ public:
 	/// Set Parameter of the displayer if not set at the ctor time
 	void setParam (const std::string &filename, bool eraseLastLog = false);
 
-	/** Write the buffered lines to the file.
-	 * Lines are normally written in bursts and flushed once per second (errors
-	 * and asserts are flushed immediately), so this is only needed when a file
-	 * has to be complete before the process exits, e.g. from a crash handler.
+	/** Write the buffered lines to the file from normal code (waits for an
+	 * in-progress write). Lines are normally written in bursts and flushed
+	 * once per second (errors and asserts are flushed immediately), so this is
+	 * only needed when a file has to be complete before normal destruction.
+	 * The crash signal handler uses flushForCrashSignal() instead.
 	 */
 	void flush ();
 
 	/** Best-effort flush from a crash signal handler: writes the pending lines
-	 * to the underlying file descriptor with write(2) (no stdio call, no
-	 * blocking). Does nothing if another thread is inside doDisplay().
+	 * to the underlying file descriptor with write(2) (no stdio call, no lock
+	 * wait). Does nothing if another thread is inside doDisplay(), flush() or
+	 * setParam().
 	 */
 	void flushForCrashSignal ();
 

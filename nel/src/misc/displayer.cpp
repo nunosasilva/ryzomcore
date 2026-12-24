@@ -457,7 +457,11 @@ CFileDisplayer::CFileDisplayer () :
 
 CFileDisplayer::~CFileDisplayer ()
 {
-	_InDisplay.store(true, std::memory_order_release);
+	// Wait for a crash-signal flush that already claimed the state, then keep
+	// the flag set: the object does not exist after this destructor.
+	while (_InDisplay.exchange(true, std::memory_order_acquire))
+	{
+	}
 	if (_FilePointer > (FILE*)1)
 	{
 		flushPending ();

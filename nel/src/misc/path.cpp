@@ -571,21 +571,37 @@ string CFileContainer::lookup (const string &filename, bool throwException, bool
 	bool missingKeyBuilt= false;
 	if (!filename.empty() && _MissingFilesNonEmpty.load(std::memory_order_acquire))
 	{
-		// The local-directory probe and the alternative-directory/remap
-		// probes use the caller's exact name, and filesystems can be case
-		// sensitive, so key on the lowercased map name plus the real name.
-		missingKey = str;
+		// The local-directory probe (enabled or not) and the alternative-
+		// directory/remap probes use the caller's exact name, and filesystems
+		// can be case sensitive, so key on both modes, the lowercased map
+		// name and the real name.
+		missingKey = lookupInLocalDirectory ? "L\n" : "N\n";
+		missingKey += str;
 		missingKey += '\n';
 		missingKey += filename;
 		missingKeyBuilt= true;
 		bool skip= false;
 		{
 			std::lock_guard<std::mutex> lock(_MissingFilesMutex);
-			std::unordered_map<std::string, bool>::const_iterator it= _MissingFiles.find(missingKey);
+			std::unordered_map<std::string, bool>::iterator it= _MissingFiles.find(missingKey);
 			if (it != _MissingFiles.end())
-				// A silent miss is skipped silently; a visible lookup only
-				// skips the probes once its warning has been shown.
-				skip= !displayWarning || it->second;
+			{
+				if (!displayWarning || it->second)
+				{
+					// A silent miss is skipped silently; a visible lookup
+					// only skips the probes once its warning has been shown.
+					skip= true;
+				}
+				else
+				{
+					// A visible lookup re-probes a silent miss; drop the
+					// entry so a resolved file does not stay hidden from
+					// later silent lookups.
+					_MissingFiles.erase(it);
+					if (_MissingFiles.empty())
+						_MissingFilesNonEmpty.store(false, std::memory_order_release);
+				}
+			}
 		}
 		if (skip)
 		{
@@ -654,7 +670,8 @@ string CFileContainer::lookup (const string &filename, bool throwException, bool
 	{
 		if (!missingKeyBuilt)
 		{
-			missingKey = str;
+			missingKey = lookupInLocalDirectory ? "L\n" : "N\n";
+			missingKey += str;
 			missingKey += '\n';
 			missingKey += filename;
 		}

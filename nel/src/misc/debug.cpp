@@ -1181,6 +1181,8 @@ static void exceptionTranslator(unsigned, EXCEPTION_POINTERS *pexp)
 // writes with open(), write() and close(). Besides the functions POSIX allows in a signal handler it relies
 // on backtrace() and backtrace_symbols_fd() (the unwinder is loaded when the handlers are set), on getenv()
 // while nothing changes the environment, on vfork(), and on two accessors of the NeL context that read a flag.
+// Before reading the log tail it also claims the crash log's CFileDisplayer buffer atomically (never waiting
+// for a normal thread) and writes those pending lines with write(2), without stdio or locks.
 // The report has a time limit (an alarm), after which the process ends without the rest of it.
 // The report has what such a handler can give: the signal, the call stack and the end of the log file. The log
 // in memory and the crash callback of the application are not in it.
