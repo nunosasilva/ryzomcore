@@ -92,6 +92,14 @@ private:
 	static int	getPlayerName(CLuaState &ls);
 	static int	getPlayerTitleRaw(CLuaState &ls);
 	static int	getPlayerTitle(CLuaState &ls);
+	/// Name of a title in the language of the client: getTitleName(string titleId, boolean women)
+	static int	getTitleName(CLuaState &ls);
+	/// Emoji of a name without its colons, as the chat shows it: string character, string image = getEmoji(string name).
+	/// No image when the player chose the emoji of the font, nil for an unknown name or when he chose the names.
+	static int	getEmoji(CLuaState &ls);
+	/// The emoji of a text as ":name:": emojisToNames(string text, boolean all). Without all, only those that need a
+	/// character of four bytes.
+	static int	emojisToNames(CLuaState &ls);
 	static int	getPlayerTag(CLuaState &ls);
 	static int	getPlayerMode(CLuaState &ls);
 	static int	getPlayerPrivs(CLuaState &ls);

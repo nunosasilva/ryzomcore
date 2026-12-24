@@ -1295,6 +1295,9 @@ namespace NLGUI
 		bool ok = true;
 		while (cur)
 		{
+			for (size_t i = 0; i < childModules.size() && cur->type == XML_ELEMENT_NODE; ++i)
+				ok = ok && childModules[i]->parse( cur, parentGroup );
+
 			if ( !strcmp((char*)cur->name,"view") )
 				ok = ok && parseView(cur,parentGroup, reload);
 			else if ( !strcmp((char*)cur->name,"ctrl") )
@@ -1657,6 +1660,8 @@ namespace NLGUI
 
 		module->setParser( this );
 		moduleMap[ name ] = module;
+		if( module->canParseInStage( IParserModule::EachChild ) )
+			childModules.push_back( module );
 	}
 
 	CInterfaceParser::IParserModule* CInterfaceParser::getModuleFor( std::string name ) const
@@ -1677,6 +1682,7 @@ namespace NLGUI
 			delete itr->second;
 		}
 		moduleMap.clear();
+		childModules.clear();
 	}
 
 	// ----------------------------------------------------------------------------

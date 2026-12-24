@@ -1,5 +1,26 @@
 # ryzom-core
 
+## 2026-12-24 — ✨ the profile of a player is a native window, made of boxes and of the answers of the API
+
+The tab "Info" of the identity window and the profile opened from the friend list or the target window are no web page any more: `profile.xml` and `profile.lua` read and save through ryzom-openapi (`GET /api/v1/profile`, `GET /ryzom/v1/profile/note`, `POST /app/v1/profile`). A profile already read is shown at once, and one small call checks its version at each opening. Before the first answer the page is drawn with signs that nobody can read in place of the texts. The title follows the game (`UI:VARIABLES:PLAYER_TITLE`). The rewards of the game masters stay on the web page, opened by a button. `docs/ui/profile-window.md`.
+
+What it is made of can be used by any window:
+
+- **Boxes** `vbox`, `hbox`, `grid` (`nel/src/gui/group_box.cpp`, `box_layout.cpp`, `box_widget.cpp`, `box_frame.cpp`): the children are placed by the box, no position is written; frames, scroll bar, separator, percents. Styles of a page in `widgets.xml` (`header`, `note`, `line_label`...). `docs/ui/boxes.md`.
+- **`<api>`**, and the attributes `api` and `links` of any element (`api_parser.cpp`, `api_binding.lua`, `ui_links.lua`, `ryzom_api.lua`): the XML names the address and the fields, without a script. `docs/ui/api.md`.
+- **Texts of the players**: `bbcode.lua` writes HTML from its own list of tags only; `trusted="false"` on a `html` group refuses Lua, action handlers, interface templates and the identity of the player, `link_target` opens its links in another group. Languages `[fr]` `[en]`... of a biography, English when the one of the client is missing.
+- **Emojis** outside the chat: element `emoji_text`, pictures in the bbCode, `emoji_button` opens the picker for any edit box (`emoji_picker_open` with `field`). Lua: `getEmoji`, `emojisToNames`, `getTitleName`.
+- **Pictures**: `keep_ratio` and `placeholder` of a `bitmap`.
+
+Fixed on the way:
+
+- A text typed in an edit box that starts with `ui` was shown as a translation key.
+- A web picture that cannot be downloaded always gave the red cross: its `placeholder` stays (red cross by default).
+- In a `html` page, a blank before the address of a link (` ah:...`) hid an action handler from the check of the trusted pages.
+- In a paragraph, what follows a text of several lines is on the same base line, and goes to the next line when there is no room left.
+
+[MEASURED] Lua tests (`ryzom/client/tests/lua/`): 78, 20409, 31, 93 and 36 checks. The layout is the same as the one of `pynel/interface` on 24000 windows made at random. The client was built four times (dev, Linux) and tested by User on the live server on 2026-12-24: own profile, 16 profiles of other players, saving, title, emojis, API cut, nine traps in a biography (none ran), pictures at a dead address; no Lua error. Once the game is loaded, a reading takes 113 to 167 ms, 13 bytes when nothing has changed; a save about 420 ms. The unit test `ut_gui_box_layout` was run with a reduced copy of gtest, not in the real `nel_unit_test`. Windows and macOS not built. The new textures `box_header_border` and `box_header_back` (ryzom-data) need a new atlas.
+
 ## 2026-12-24 — 🐛 the title of an NPC is back in the target infos sent to the web apps
 
 The field 12 of `target_infos` (`CCharacter::getTargetInfos()`) was always empty for an NPC: since the merge `6d26fbf6ff` (2026-10-25) of core4, `CAIAliasTranslator::buildBotTree()` cut the name at the `$` before it stored it in the alias-to-name table, and the title is what follows that `$`. The table keeps the full name again, as in `ryzom/rtz`, with the spelling of the primitive. `setNameForNPCAliases()`, `removeNPCAlias()` and `sendAliasToIOS()` now cut the title themselves, so the alias removal and the names sent to the IOS do not change. `ai_alias_translator.cpp` and `creature.cpp` pass a syntax-only g++ check. EGS not built here, not tested on a shard. `docs/target-infos.md`.

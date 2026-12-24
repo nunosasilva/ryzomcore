@@ -60,6 +60,9 @@ namespace NLGUI
 		virtual CInterfaceElement* getElement (const std::string &id);
 		CInterfaceElement* findFromShortId(const std::string &id);
 
+		/// Called when a child has read its place and its size in the XML, before the rest of its attributes
+		virtual void onChildParsed(CInterfaceElement * /* child */, xmlNodePtr /* cur */) {}
+
 		/// Dynamic creation
 		virtual void addElement (CInterfaceElement *child, sint eltOrder = -1 );
 		virtual void addView  (CViewBase *child , sint eltOrder = -1);
@@ -363,7 +366,8 @@ namespace NLGUI
 		void computeClipContribution(sint32 &newX, sint32 &newY, sint32 &newW, sint32 &newH) const;
 
 		// Compute clip contribution for current window, and a previous clipping rectangle. This doesn't change the clip window in the driver.
-		void computeCurrentClipContribution(sint32 prevX, sint32 prevY, sint32 prevW, sint32 prevH,
+		// All that cuts the children comes from here: drawing, tests under the mouse.
+		virtual void computeCurrentClipContribution(sint32 prevX, sint32 prevY, sint32 prevW, sint32 prevH,
 								sint32 &newX, sint32 &newY, sint32 &newW, sint32 &newH) const;
 
 		void delEltOrder (CViewBase *pElt);

@@ -76,7 +76,8 @@ namespace NLGUI
 				None			= 0,  /// module cannot parse in any stage.
 				Unresolved		= 1,  /// module can parse in the first stage when styles, templates, etc have not been resolved yet
 				Resolved		= 2,  /// module can parse after resolving styles and templates
-				GroupChildren	= 4   /// module can parse when parsing the group children
+				GroupChildren	= 4,  /// module can parse when parsing the group children
+				EachChild		= 8   /// module is given each child of a group before it is parsed, whatever its tag: it can change its attributes
 			};
 
 			IParserModule()
@@ -358,6 +359,7 @@ namespace NLGUI
 
 	protected:
 		std::map< std::string, IParserModule* > moduleMap;
+		std::vector< IParserModule* > childModules; // those of moduleMap that are given each child
 
 		// List of script loaded (for reloadLua command)
 		std::set<std::string>	_LuaFileScripts;

@@ -56,6 +56,11 @@ public:
 	bool mayContainEmoji(const std::string &text) const;
 	// Replace every known ":name:", stepping over format tags.
 	std::string substituteShortcodes(const std::string &text) const;
+	// The contrary: every literal emoji becomes ":name:". Without all, only those with a character of four bytes
+	// in UTF-8, which some databases refuse.
+	std::string substituteUnicode(const std::string &text, bool all) const;
+	// Entry of a name without its colons, or NULL.
+	const CEntry *getByName(const std::string &name) const;
 	// Emoji written as ":name:" or as literal unicode at index, longest sequence first.
 	bool matchAt(const std::string &text, std::string::size_type index,
 				 std::string::size_type to,

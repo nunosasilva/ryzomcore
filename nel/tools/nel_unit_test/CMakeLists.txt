@@ -11,6 +11,7 @@ endif ()
 if (WITH_GUI)
     add_test_executable(nel_gui_test
             ut_gui_window_placement.test.cpp
+            ut_gui_box_layout.test.cpp
     )
     target_link_libraries(nel_gui_test
             PRIVATE

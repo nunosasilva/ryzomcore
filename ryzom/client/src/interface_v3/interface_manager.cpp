@@ -140,6 +140,7 @@ using namespace NLGUI;
 #include "../bg_downloader_access.h"
 
 #include "parser_modules.h"
+#include "api_parser.h"
 
 #include "../global.h"
 #include "user_agent.h"
@@ -509,6 +510,8 @@ CInterfaceManager::CInterfaceManager()
 	parser->addModule( "key", new CKeyParser() );
 	parser->addModule( "macro", new CMacroParser() );
 	parser->addModule( "landmarks", new CLandmarkParser() );
+	parser->addModule( "api", new CApiParser() );
+	parser->addModule( "links", new CLinksParser() );
 	parser->setCacheUIParsing( ClientCfg.CacheUIParsing );
 
 	CViewRenderer::setDriver( Driver );

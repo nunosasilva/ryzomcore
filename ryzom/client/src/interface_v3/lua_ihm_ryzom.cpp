@@ -130,6 +130,8 @@
 #include "../view.h"
 
 #include "bot_chat_page_all.h"
+#include "chat_text_manager.h"
+#include "emoji_manager.h"
 #include "bot_chat_page_ring_sessions.h"
 #include "nel/georges/u_form_loader.h"
 #include "nel/georges/u_form.h"
@@ -521,6 +523,9 @@ void CLuaIHMRyzom::RegisterRyzomFunctions(NLGUI::CLuaState &ls)
 	ls.registerFunc("getPlayerName", getPlayerName);
 	ls.registerFunc("getPlayerTitleRaw", getPlayerTitleRaw);
 	ls.registerFunc("getPlayerTitle", getPlayerTitle);
+	ls.registerFunc("getTitleName", getTitleName);
+	ls.registerFunc("getEmoji", getEmoji);
+	ls.registerFunc("emojisToNames", emojisToNames);
 	ls.registerFunc("getPlayerTag", getPlayerTag);
 	ls.registerFunc("getPlayerMode", getPlayerMode);
 	ls.registerFunc("getPlayerPrivs", getPlayerPrivs);
@@ -1738,6 +1743,46 @@ int CLuaIHMRyzom::getPlayerTitle(CLuaState &ls)
 {
 	CLuaIHM::checkArgCount(ls, "getPlayerTitle", 0);
 	ls.push(UserEntity ? UserEntity->getTitle() : std::string());
+	return 1;
+}
+
+// ***************************************************************************
+int CLuaIHMRyzom::getTitleName(CLuaState &ls)
+{
+	const char *funcName = "getTitleName";
+	CLuaIHM::checkArgCount(ls, funcName, 2);
+	CLuaIHM::checkArgType(ls, funcName, 1, LUA_TSTRING);
+	CLuaIHM::checkArgType(ls, funcName, 2, LUA_TBOOLEAN);
+	const std::string titleId = ls.toString(1);
+	ls.push(titleId.empty() ? std::string() : STRING_MANAGER::CStringManagerClient::getTitleLocalizedName(titleId, ls.toBoolean(2)));
+	return 1;
+}
+
+// ***************************************************************************
+int CLuaIHMRyzom::getEmoji(CLuaState &ls)
+{
+	const char *funcName = "getEmoji";
+	CLuaIHM::checkArgCount(ls, funcName, 1);
+	CLuaIHM::checkArgType(ls, funcName, 1, LUA_TSTRING);
+	const uint mode = getChatTextMngr().getEmojiMode();
+	const CEmojiManager::CEntry *entry = mode == CChatTextManager::EmojiText ? NULL : CEmojiManager::getInstance().getByName(ls.toString(1));
+	if (!entry)
+		return 0;
+	ls.push(entry->Utf8);
+	if (mode != CChatTextManager::EmojiImage || entry->Texture.empty())
+		return 1;
+	ls.push(entry->Texture);
+	return 2;
+}
+
+// ***************************************************************************
+int CLuaIHMRyzom::emojisToNames(CLuaState &ls)
+{
+	const char *funcName = "emojisToNames";
+	CLuaIHM::checkArgCount(ls, funcName, 2);
+	CLuaIHM::checkArgType(ls, funcName, 1, LUA_TSTRING);
+	CLuaIHM::checkArgType(ls, funcName, 2, LUA_TBOOLEAN);
+	ls.push(CEmojiManager::getInstance().substituteUnicode(ls.toString(1), ls.toBoolean(2)));
 	return 1;
 }
 

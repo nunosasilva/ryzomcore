@@ -1227,6 +1227,10 @@ private:
 	// Override for string reception callback
 	virtual void onStringAvailable(uint stringId, const std::string &value) NL_OVERRIDE;
 
+protected:
+	/// For the player connected only: shows his title in the interface, and tells the links that follow it (UI:VARIABLES:PLAYER_TITLE)
+	void showPlayerTitle() const;
+
 };
 
 

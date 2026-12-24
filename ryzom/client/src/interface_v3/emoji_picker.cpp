@@ -20,6 +20,7 @@
 #include "chat_text_manager.h"
 
 #include "nel/gui/action_handler.h"
+#include "nel/gui/ctrl_base_button.h"
 #include "nel/gui/ctrl_button.h"
 #include "nel/gui/ctrl_scroll.h"
 #include "nel/gui/group_editbox.h"
@@ -34,6 +35,7 @@ using namespace std;
 using namespace NLMISC;
 using namespace NLGUI;
 
+#define EMOJI_PICKER_OPEN	"emoji_picker_open"
 #define EMOJI_PICKER_WIN	"ui:interface:emoji_picker"
 #define EMOJI_PICKER_TABS	EMOJI_PICKER_WIN ":content:tabs"
 #define EMOJI_PICKER_GRID	EMOJI_PICKER_WIN ":content:grid_area:text_list"
@@ -58,22 +60,50 @@ namespace
 			CWidgetManager::getInstance()->getElementFromId(id));
 	}
 
+	// The edit box that a picker button writes in: the one named "field" near it, else the input of its chat window.
 	// Every chat window, including tells and channels, holds its input as "ebw:eb".
-	CGroupEditBox *findChatEditBox(CCtrlBase *caller)
+	CGroupEditBox *findEditBox(const CCtrlBase *button, const string &field)
 	{
-		CInterfaceGroup *g = caller ? caller->getParent() : NULL;
-		while (g)
+		const string id = field.empty() ? "ebw" : field;
+		for (CInterfaceGroup *g = button ? button->getParent() : NULL; g; g = g->getParent())
 		{
-			CInterfaceGroup *ebw = g->getGroup("ebw");
-			if (ebw)
-			{
-				CGroupEditBox *eb = dynamic_cast<CGroupEditBox *>(ebw->getGroup("eb"));
-				if (eb)
-					return eb;
-			}
-			g = g->getParent();
+			CInterfaceGroup *box = g->getGroup(id);
+			if (!box)
+				continue;
+			CGroupEditBox *eb = dynamic_cast<CGroupEditBox *>(box);
+			if (!eb) // the group of the template edit_box_widget
+				eb = dynamic_cast<CGroupEditBox *>(box->getGroup("eb"));
+			if (eb)
+				return eb;
 		}
 		return NULL;
+	}
+
+	// Looks in a window for a picker button that writes in this edit box.
+	class CPickerButtonFinder : public CInterfaceElementVisitor
+	{
+	public:
+		CPickerButtonFinder(const CGroupEditBox *editBox) : Found(false), _EditBox(editBox) {}
+
+		virtual void visit(CInterfaceElement *element)
+		{
+			const CCtrlBaseButton *button = dynamic_cast<const CCtrlBaseButton *>(element);
+			if (!Found && button && button->_getActionOnLeftClick() == EMOJI_PICKER_OPEN)
+				Found = findEditBox(button, IActionHandler::getParam(button->getParamsOnLeftClick(), "field")) == _EditBox;
+		}
+
+		bool	Found;
+
+	private:
+		const CGroupEditBox	*_EditBox;
+	};
+
+	bool hasPickerButton(CGroupEditBox *editBox)
+	{
+		CPickerButtonFinder finder(editBox);
+		if (editBox && editBox->getRootWindow())
+			editBox->getRootWindow()->visit(&finder);
+		return finder.Found;
 	}
 
 	string tooltipFor(const CEmojiManager::CEntry *e)
@@ -154,11 +184,11 @@ void CEmojiPicker::releaseInstance()
 //=================================================================================
 CGroupEditBox *CEmojiPicker::getTargetEb() const
 {
-	// The chat input that has the keyboard wins over the one whose button
-	// opened the picker: one window serves every chat.
+	// The input that has the keyboard wins over the one whose button opened
+	// the picker: one window serves every chat and every form.
 	CGroupEditBox *focused = dynamic_cast<CGroupEditBox *>(
 		CWidgetManager::getInstance()->getCaptureKeyboard());
-	if (getChatTextMngr().isChatInput(focused))
+	if (getChatTextMngr().isChatInput(focused) || hasPickerButton(focused))
 		return focused;
 
 	if (_TargetEb.empty())
@@ -168,12 +198,12 @@ CGroupEditBox *CEmojiPicker::getTargetEb() const
 }
 
 //=================================================================================
-void CEmojiPicker::toggle(CCtrlBase *caller)
+void CEmojiPicker::toggle(CCtrlBase *caller, const string &field)
 {
-	CGroupEditBox *eb = findChatEditBox(caller);
+	CGroupEditBox *eb = findEditBox(caller, field);
 	if (!eb)
 	{
-		nlwarning("Emoji: no chat input found next to the picker button");
+		nlwarning("Emoji: no input '%s' found next to the picker button", field.c_str());
 		return;
 	}
 
@@ -463,12 +493,12 @@ REGISTER_ACTION_HANDLER(CHandlerEmojiPickerOpened, "emoji_picker_opened");
 
 class CHandlerEmojiPickerOpen : public IActionHandler
 {
-	virtual void execute(CCtrlBase *pCaller, const string &/* Params */)
+	virtual void execute(CCtrlBase *pCaller, const string &Params)
 	{
-		CEmojiPicker::getInstance().toggle(pCaller);
+		CEmojiPicker::getInstance().toggle(pCaller, getParam(Params, "field"));
 	}
 };
-REGISTER_ACTION_HANDLER(CHandlerEmojiPickerOpen, "emoji_picker_open");
+REGISTER_ACTION_HANDLER(CHandlerEmojiPickerOpen, EMOJI_PICKER_OPEN);
 
 class CHandlerEmojiPickerTab : public IActionHandler
 {
