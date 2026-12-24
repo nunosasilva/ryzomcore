@@ -1,5 +1,9 @@
 # ryzom-core
 
+## 2026-12-24 — 🐛 the title of an NPC is back in the target infos sent to the web apps
+
+The field 12 of `target_infos` (`CCharacter::getTargetInfos()`) was always empty for an NPC: since the merge `6d26fbf6ff` (2026-10-25) of core4, `CAIAliasTranslator::buildBotTree()` cut the name at the `$` before it stored it in the alias-to-name table, and the title is what follows that `$`. The table keeps the full name again, as in `ryzom/rtz`, with the spelling of the primitive. `setNameForNPCAliases()`, `removeNPCAlias()` and `sendAliasToIOS()` now cut the title themselves, so the alias removal and the names sent to the IOS do not change. `ai_alias_translator.cpp` and `creature.cpp` pass a syntax-only g++ check. EGS not built here, not tested on a shard. `docs/target-infos.md`.
+
 ## 2026-12-23 — 🐛 the logger service shows the right number of logs in memory
 
 `doHourlyProcess()` (`logger_service.cpp`) cleared the logs in memory but not their counter `_LogInfosSize`: the number displayed by the service ("There are N log entry in memory", "Processing N logs still in memory...") grew without end. The counter is now reset with the logs. Display only, no log was lost. `logger_service.cpp` passes a syntax-only g++ check. LGS not built here, not tested on a shard.
