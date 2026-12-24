@@ -85,6 +85,7 @@
 #include "nel/gui/interface_expr.h"
 #include "people_interraction.h"
 #include "nel/misc/algo.h"
+#include "nel/misc/async_file_manager.h"
 #include "nel/misc/file.h"
 #include "nel/misc/i18n.h"
 #include "nel/misc/time_nl.h"
@@ -123,6 +124,7 @@
 #include "../r2/tool.h"
 #include "../r2/editor.h"
 #include "../entities.h"
+#include "../world_builder.h"
 #include "../misc.h"
 #include "../gabarit.h"
 #include "../view.h"
@@ -508,6 +510,7 @@ void CLuaIHMRyzom::RegisterRyzomFunctions(NLGUI::CLuaState &ls)
 	ls.registerFunc("getMouseDown", getMouseDown),
 	ls.registerFunc("getMouseMiddleDown", getMouseMiddleDown),
 	ls.registerFunc("getMouseRightDown", getMouseRightDown),
+	ls.registerFunc("getPointerDown", getPointerDown),
 	ls.registerFunc("isShiftDown", isShiftDown),
 	ls.registerFunc("isCtrlDown", isCtrlDown),
 	ls.registerFunc("isTabDown", isTabDown),
@@ -558,6 +561,7 @@ void CLuaIHMRyzom::RegisterRyzomFunctions(NLGUI::CLuaState &ls)
 	ls.registerFunc("moveShape",  moveShape);
 	ls.registerFunc("rotateShape",  rotateShape);
 	ls.registerFunc("getShapePos",  getShapePos);
+	ls.registerFunc("getShapeStamp",  getShapeStamp);
 	ls.registerFunc("getShapeScale",  getShapeScale);
 	ls.registerFunc("getShapeRot",  getShapeRot);
 	ls.registerFunc("getShapeColPos",  getShapeColPos);
@@ -579,6 +583,55 @@ void CLuaIHMRyzom::RegisterRyzomFunctions(NLGUI::CLuaState &ls)
 	ls.registerFunc("getMaxDynChan", getMaxDynChan);
 	ls.registerFunc("scrollElement", scrollElement);
 	ls.registerFunc("loadTextures", loadTextures);
+	ls.registerFunc("worldBuilderAllows", worldBuilderAllows);
+	ls.registerFunc("canEditWorldBuilder", canEditWorldBuilder);
+	ls.registerFunc("getWorldBuilderEditGroup", getWorldBuilderEditGroup);
+	ls.registerFunc("getWorldBuilderObjects", getWorldBuilderObjects);
+	ls.registerFunc("selectWorldBuilderObject", selectWorldBuilderObject);
+	ls.registerFunc("resetWorldBuilderObject", resetWorldBuilderObject);
+	ls.registerFunc("setWorldBuilderSnap", setWorldBuilderSnap);
+	ls.registerFunc("setWorldBuilderGroupVisible", setWorldBuilderGroupVisible);
+	ls.registerFunc("setWorldBuilderObjectVisible", setWorldBuilderObjectVisible);
+	ls.registerFunc("worldBuilderAddedShapes", worldBuilderAddedShapes);
+	ls.registerFunc("getWorldBuilderPlacePos", getWorldBuilderPlacePos);
+	ls.registerFunc("getWorldBuilderTransform", getWorldBuilderTransform);
+	ls.registerFunc("setWorldBuilderTransform", setWorldBuilderTransform);
+	ls.registerFunc("changeWorldBuilderSelection", changeWorldBuilderSelection);
+	ls.registerFunc("getWorldBuilderCollision", getWorldBuilderCollision);
+	ls.registerFunc("setWorldBuilderCollision", setWorldBuilderCollision);
+	ls.registerFunc("setWorldBuilderPlacing", setWorldBuilderPlacing);
+	ls.registerFunc("setWorldBuilderBrush", setWorldBuilderBrush);
+	ls.registerFunc("getWorldBuilderShapeWidth", getWorldBuilderShapeWidth);
+	ls.registerFunc("startWorldBuilderStroke", startWorldBuilderStroke);
+	ls.registerFunc("getWorldBuilderStroke", getWorldBuilderStroke);
+	ls.registerFunc("poseWorldBuilderStroke", poseWorldBuilderStroke);
+	ls.registerFunc("hasWorldBuilderMergeBlockers", hasWorldBuilderMergeBlockers);
+	ls.registerFunc("isWorldBuilderGroupStale", isWorldBuilderGroupStale);
+	ls.registerFunc("isWorldBuilderHeld", isWorldBuilderHeld);
+	ls.registerFunc("isWorldBuilderDragging", isWorldBuilderDragging);
+	ls.registerFunc("isWorldBuilderBrowsing", isWorldBuilderBrowsing);
+	ls.registerFunc("readWorldBuilderScene", readWorldBuilderScene);
+	ls.registerFunc("removeWorldBuilderEditShapes", removeWorldBuilderEditShapes);
+	ls.registerFunc("worldBuilderSaveMerged", worldBuilderSaveMerged);
+	ls.registerFunc("worldBuilderOwnsSave", worldBuilderOwnsSave);
+	ls.registerFunc("worldBuilderEditsLapsed", worldBuilderEditsLapsed);
+	ls.registerFunc("worldBuilderRowsStored", worldBuilderRowsStored);
+	ls.registerFunc("worldBuilderSavePosted", worldBuilderSavePosted);
+	ls.registerFunc("worldBuilderSaveDropped", worldBuilderSaveDropped);
+	ls.registerFunc("worldBuilderRestoreAsked", worldBuilderRestoreAsked);
+	ls.registerFunc("worldBuilderGroupsListed", worldBuilderGroupsListed);
+	ls.registerFunc("worldBuilderDecideConflicts", worldBuilderDecideConflicts);
+	ls.registerFunc("worldBuilderDropConflicts", worldBuilderDropConflicts);
+	ls.registerFunc("worldBuilderSceneOpened", worldBuilderSceneOpened);
+	ls.registerFunc("worldBuilderMergeReplyEnded", worldBuilderMergeReplyEnded);
+	ls.registerFunc("getWorldBuilderConflicts", getWorldBuilderConflicts);
+	ls.registerFunc("resolveWorldBuilderConflict", resolveWorldBuilderConflict);
+	ls.registerFunc("getWorldBuilderShapeFiles", getWorldBuilderShapeFiles);
+	ls.registerFunc("selectWorldBuilderGroup", selectWorldBuilderGroup);
+	ls.registerFunc("editWorldBuilderGroup", editWorldBuilderGroup);
+	ls.registerFunc("readWorldBuilderShapes", readWorldBuilderShapes);
+	ls.registerFunc("saveWorldBuilderShapes", saveWorldBuilderShapes);
+	ls.registerFunc("toLowerUtf8", toLowerUtf8);
 
 	lua_State *L = ls.getStatePointer();
 
@@ -1479,6 +1532,21 @@ int CLuaIHMRyzom::getMouseRightDown(CLuaState &ls)
 	return 3;
 }
 
+// whether the left button is held, also on an interface control, and where it went down; getMouseDown says only
+// whether it went down in this frame outside the interface
+int CLuaIHMRyzom::getPointerDown(CLuaState &ls)
+{
+	CLuaIHM::checkArgCount(ls, "getPointerDown", 0);
+	sint32 x, y;
+	bool down;
+	CTool::getMouseDown(down, x, y);
+	ls.push(down);
+	ls.push(x);
+	ls.push(y);
+
+	return 3;
+}
+
 int CLuaIHMRyzom::isShiftDown(CLuaState &ls)
 {
 	ls.push(Driver->AsyncListener.isKeyDown(KeySHIFT) ||
@@ -1844,12 +1912,20 @@ int CLuaIHMRyzom::moveToTarget(CLuaState &ls)
 
 
 // ***************************************************************************
-// Rescans user/ (mounted at startup), so files the player put there during the session are found. The Scene Editor
-// (ARCC) calls it to list and use new .shape/.ps files of user/. Kept without RYZOM_WEB_BNP_DOWNLOAD: it only mounts
-// the player's own folder, the bnp download stays off.
+// addSearchPathUser(): rescans user/ (mounted at startup), so files the player put there during the session are found;
+// the world builder calls it to use new .shape/.ps files of user/. Returns false without a rescan while the loading
+// thread has a task, which may look up a file in the path table rebuilt here (CPath::lookup). A task counts as running
+// before it leaves the queue. Kept without RYZOM_WEB_BNP_DOWNLOAD: it only mounts the player's own folder, the bnp
+// download stays off.
 int CLuaIHMRyzom::addSearchPathUser(CLuaState &ls)
 {
 	//H_AUTO(Lua_CLuaIHM_addSearchPathUser)
+	CAsyncFileManager &loader = CAsyncFileManager::getInstance();
+	if (loader.getNumWaitingTasks() != 0 || loader.isTaskRunning())
+	{
+		ls.push(false);
+		return 1;
+	}
 	bool memoryCompressed = CPath::isMemoryCompressed();
 
 	if (memoryCompressed)
@@ -1864,7 +1940,8 @@ int CLuaIHMRyzom::addSearchPathUser(CLuaState &ls)
 		CPath::memoryCompress();
 	}
 
-	return 0;
+	ls.push(true);
+	return 1;
 }
 
 // ***************************************************************************
@@ -2727,7 +2804,8 @@ int CLuaIHMRyzom::addShape(CLuaState &ls)
 				instance.getMaterial(j).setDoubleSided(true);
 			}
 
-			if (!texture.empty())
+			// a texture string of blanks only names no file
+			if (!texList.empty())
 			{
 				sint numStages = instance.getMaterial(j).getLastTextureStage() + 1;
 				for(sint l = 0; l < numStages; l++)
@@ -2814,7 +2892,9 @@ int CLuaIHMRyzom::addShape(CLuaState &ls)
 			primitive->setOcclusionMask(MaskColPlayer | MaskColNpc | MaskColDoor);
 			primitive->setObstacle(true);
 
-
+			// the world image leaves the heading unset, and a shape placed in the world builder gets no
+			// "col orientation" from a stored row
+			primitive->setOrientation(0, dynamicWI);
 			primitive->setGlobalPosition(instance.getPos(), dynamicWI);
 
 			primitive->insertInWorldImage(dynamicWI);
@@ -2959,6 +3039,17 @@ int CLuaIHMRyzom::getShapePos(CLuaState &ls)
 	ls.push(pos.y);
 	ls.push(pos.z);
 	return 3;
+}
+
+// the shape's id is reused after a delete; the stamp tells whether the slot still holds the same shape (0: none)
+int CLuaIHMRyzom::getShapeStamp(CLuaState &ls)
+{
+	const char* funcName = "getShapeStamp";
+	CLuaIHM::checkArgCount(ls, funcName, 1);
+	CLuaIHM::checkArgType(ls, funcName, 1, LUA_TNUMBER);
+
+	ls.push(EntitiesMngr.getInstanceStamp((uint32)ls.toInteger(1)));
+	return 1;
 }
 
 int CLuaIHMRyzom::getShapeRot(CLuaState &ls)
@@ -5229,5 +5320,1117 @@ int CLuaIHMRyzom::loadTextures(CLuaState &ls)
 
 	// Push true to Lua stack to indicate success
 	ls.push(true);
+	return 1;
+}
+
+// ***************************************************************************
+// World builder windows. Calls that list or change anything ask CWorldBuilder::allows for their action again.
+
+// worldBuilderAllows(action): action is a name of CWorldBuilder::TBuilderAction, such as "EditScene"
+int CLuaIHMRyzom::worldBuilderAllows(CLuaState &ls)
+{
+	const char *funcName = "worldBuilderAllows";
+	CLuaIHM::checkArgCount(ls, funcName, 1);
+	CLuaIHM::checkArgType(ls, funcName, 1, LUA_TSTRING);
+	CWorldBuilder::TBuilderAction action;
+	if (!CWorldBuilder::actionFromName(ls.toString(1), action))
+		throw ELuaIHMException("%s: unknown action '%s'", funcName, ls.toString(1));
+	ls.push(CWorldBuilder::allows(action));
+	return 1;
+}
+
+// canEditWorldBuilder(): the rights to edit and no state that holds editing, such as a save waiting for Ark
+int CLuaIHMRyzom::canEditWorldBuilder(CLuaState &ls)
+{
+	CLuaIHM::checkArgCount(ls, "canEditWorldBuilder", 0);
+	ls.push(CWorldBuilder::canChange());
+	return 1;
+}
+
+// getWorldBuilderEditGroup(): the only group a player places, duplicates and restores into, "" while there is none;
+// nil for Ark's staff and the team outside an Ark scene, who keep every group in edit
+int CLuaIHMRyzom::getWorldBuilderEditGroup(CLuaState &ls)
+{
+	CLuaIHM::checkArgCount(ls, "getWorldBuilderEditGroup", 0);
+	if (!WorldBuilder.isPlayer())
+		return 0;
+	ls.push(WorldBuilder.getEditGroupName());
+	return 1;
+}
+
+// ***************************************************************************
+static void pushVector(CLuaObject &table, const char *key, const CVector &v)
+{
+	CLuaState &ls = *table.getLuaState();
+	ls.newTable();
+	CLuaObject vector(ls);
+	vector.setValue("x", (double)v.x);
+	vector.setValue("y", (double)v.y);
+	vector.setValue("z", (double)v.z);
+	table.setValue(key, vector);
+}
+
+// ***************************************************************************
+static const char *worldBuilderTypeName(CWorldBuilder::TObjectType type)
+{
+	return type == CWorldBuilder::SceneShape ? "scene" : (type == CWorldBuilder::Pivot ? "pivot" : "decor");
+}
+
+static CWorldBuilder::TObjectType worldBuilderType(const char *funcName, const std::string &name)
+{
+	if (name == "decor")
+		return CWorldBuilder::Decor;
+	if (name == "pivot")
+		return CWorldBuilder::Pivot;
+	if (name != "scene")
+		throw ELuaIHMException("%s(): unknown object type '%s'", funcName, name.c_str());
+	return CWorldBuilder::SceneShape;
+}
+
+// ***************************************************************************
+// getWorldBuilderObjects(selectionOnly[, members]): array of {type, continent, group, place, index, shape, pos, rot, scale, removed, hidden,
+// group_hidden, shape_id, builder_group, missing}; members: the objects of a selected builder group in place of its pivot
+// rot is in degrees, Euler ZXY like rotateShape; the group of a "pivot" is the name of its builder group, and missing the
+// number of its members that are gone (CWorldBuilder::countGoneMembers)
+int CLuaIHMRyzom::getWorldBuilderObjects(CLuaState &ls)
+{
+	const char *funcName = "getWorldBuilderObjects";
+	CLuaIHM::checkArgMin(ls, funcName, 1);
+	CLuaIHM::checkArgMax(ls, funcName, 2);
+	CLuaIHM::checkArgType(ls, funcName, 1, LUA_TBOOLEAN);
+
+	std::vector<CWorldBuilder::CObjectInfo> objects;
+	if (WorldBuilder.isActive())
+	{
+		if (ls.toBoolean(1))
+			WorldBuilder.getSelection(objects, ls.getTop() == 2 && ls.toBoolean(2));
+		else
+			WorldBuilder.getObjects(objects);
+	}
+
+	const std::string continent = ContinentMngr.getCurrentContinentSelectName();
+	ls.newTable();
+	for (uint i = 0; i < objects.size(); ++i)
+	{
+		const CWorldBuilder::CObjectInfo &info = objects[i];
+		ls.push((double)(i + 1));
+		ls.newTable();
+		CLuaObject object(ls);
+		object.setValue("type", worldBuilderTypeName(info.Id.Type));
+		object.setValue("continent", continent);
+		object.setValue("group", info.Id.Group);
+		pushVector(object, "place", info.Id.Place);
+		object.setValue("index", info.Id.Index);
+		object.setValue("shape", info.Shape);
+		pushVector(object, "pos", info.Transform.Pos);
+		pushVector(object, "rot", CWorldBuilder::toEulerZXY(info.Transform.Rot) * (float)(180.0 / Pi));
+		pushVector(object, "scale", info.Transform.Scale);
+		object.setValue("removed", info.Removed);
+		object.setValue("hidden", WorldBuilder.isObjectHidden(info.Id));
+		object.setValue("group_hidden", WorldBuilder.isGroupHidden(info.Id.Type, info.Id.Group));
+		object.setValue("shape_id", WorldBuilder.getShapeIdx(info.Id));
+		object.setValue("builder_group", info.BuilderGroup);
+		object.setValue("missing", info.Missing);
+		object.push();
+		ls.setTable(-3);
+	}
+	return 1;
+}
+
+// ***************************************************************************
+// the object given as (type, group, x, y, z, index, ...): x, y, z is the place of a decor .ig
+static CWorldBuilder::CObjectId getWorldBuilderObjectId(CLuaState &ls, const char *funcName)
+{
+	CLuaIHM::checkArgType(ls, funcName, 1, LUA_TSTRING);
+	CLuaIHM::checkArgType(ls, funcName, 2, LUA_TSTRING);
+	CLuaIHM::checkArgType(ls, funcName, 3, LUA_TNUMBER);
+	CLuaIHM::checkArgType(ls, funcName, 4, LUA_TNUMBER);
+	CLuaIHM::checkArgType(ls, funcName, 5, LUA_TNUMBER);
+	CLuaIHM::checkArgType(ls, funcName, 6, LUA_TNUMBER);
+	CVector place((float)ls.toNumber(3), (float)ls.toNumber(4), (float)ls.toNumber(5));
+	return CWorldBuilder::CObjectId(worldBuilderType(funcName, ls.toString(1)), ls.toString(2), place, (uint32)ls.toInteger(6));
+}
+
+// ***************************************************************************
+// selectWorldBuilderObject(type, group, x, y, z, index, add)
+int CLuaIHMRyzom::selectWorldBuilderObject(CLuaState &ls)
+{
+	const char *funcName = "selectWorldBuilderObject";
+	CLuaIHM::checkArgCount(ls, funcName, 7);
+	CWorldBuilder::CObjectId id = getWorldBuilderObjectId(ls, funcName);
+	CLuaIHM::checkArgType(ls, funcName, 7, LUA_TBOOLEAN);
+	if (!WorldBuilder.isActive())
+		return 0;
+
+	WorldBuilder.select(id, ls.toBoolean(7));
+	return 0;
+}
+
+// The value was typed for the selection the panel showed; a read that changes it shows the new one instead.
+static bool canChangeShownSelection()
+{
+	return WorldBuilder.isActive() && !WorldBuilder.readSceneBeforeAction() && CWorldBuilder::canChange();
+}
+
+// ***************************************************************************
+// resetWorldBuilderObject(type, group, x, y, z, index, part): part is "pos", "rot", "scale", "col_pos", "col_size",
+// "col_rot" or "all"
+int CLuaIHMRyzom::resetWorldBuilderObject(CLuaState &ls)
+{
+	const char *funcName = "resetWorldBuilderObject";
+	CLuaIHM::checkArgCount(ls, funcName, 7);
+	CWorldBuilder::CObjectId id = getWorldBuilderObjectId(ls, funcName);
+	CLuaIHM::checkArgType(ls, funcName, 7, LUA_TSTRING);
+	if (!canChangeShownSelection())
+		return 0;
+
+	WorldBuilder.resetObject(id, ls.toString(7));
+	return 0;
+}
+
+// ***************************************************************************
+// setWorldBuilderSnap(snap, moveStep, rotateStep, surface, alignToNormal, objectSnap, vertexSnap)
+int CLuaIHMRyzom::setWorldBuilderSnap(CLuaState &ls)
+{
+	const char *funcName = "setWorldBuilderSnap";
+	CLuaIHM::checkArgCount(ls, funcName, 7);
+	CLuaIHM::checkArgType(ls, funcName, 1, LUA_TBOOLEAN);
+	CLuaIHM::checkArgType(ls, funcName, 2, LUA_TNUMBER);
+	CLuaIHM::checkArgType(ls, funcName, 3, LUA_TNUMBER);
+	CLuaIHM::checkArgType(ls, funcName, 4, LUA_TBOOLEAN);
+	CLuaIHM::checkArgType(ls, funcName, 5, LUA_TBOOLEAN);
+	CLuaIHM::checkArgType(ls, funcName, 6, LUA_TBOOLEAN);
+	CLuaIHM::checkArgType(ls, funcName, 7, LUA_TBOOLEAN);
+	if (!WorldBuilder.isActive())
+		return 0;
+
+	WorldBuilder.setSnap(ls.toBoolean(1), (float)ls.toNumber(2), (float)ls.toNumber(3));
+	WorldBuilder.setSurfaceSnap(ls.toBoolean(4), ls.toBoolean(5));
+	WorldBuilder.setObjectSnap(ls.toBoolean(6), ls.toBoolean(7));
+	return 0;
+}
+
+// ***************************************************************************
+// a scene group and a decor .ig of the same name are two layers
+// setWorldBuilderGroupVisible(type, group, visible): type "scene" or "decor"
+int CLuaIHMRyzom::setWorldBuilderGroupVisible(CLuaState &ls)
+{
+	const char *funcName = "setWorldBuilderGroupVisible";
+	CLuaIHM::checkArgCount(ls, funcName, 3);
+	CLuaIHM::checkArgType(ls, funcName, 1, LUA_TSTRING);
+	CLuaIHM::checkArgType(ls, funcName, 2, LUA_TSTRING);
+	CLuaIHM::checkArgType(ls, funcName, 3, LUA_TBOOLEAN);
+	CWorldBuilder::TObjectType type = worldBuilderType(funcName, ls.toString(1));
+	// a builder group has no layer
+	if (type == CWorldBuilder::Pivot)
+		throw ELuaIHMException("%s(): type 'scene' or 'decor' expected", funcName);
+	if (WorldBuilder.isActive() && CWorldBuilder::allows(type == CWorldBuilder::Decor ? CWorldBuilder::EditDecor : CWorldBuilder::EditScene))
+		WorldBuilder.setGroupVisible(type, ls.toString(2), ls.toBoolean(3));
+	return 0;
+}
+
+// ***************************************************************************
+// setWorldBuilderObjectVisible(type, group, x, y, z, index, visible): the object as selectWorldBuilderObject takes it
+int CLuaIHMRyzom::setWorldBuilderObjectVisible(CLuaState &ls)
+{
+	const char *funcName = "setWorldBuilderObjectVisible";
+	CLuaIHM::checkArgCount(ls, funcName, 7);
+	CWorldBuilder::CObjectId id = getWorldBuilderObjectId(ls, funcName);
+	CLuaIHM::checkArgType(ls, funcName, 7, LUA_TBOOLEAN);
+	if (!WorldBuilder.isActive() || !CWorldBuilder::allowsEdit(id))
+		return 0;
+
+	WorldBuilder.setObjectVisible(id, ls.toBoolean(7));
+	return 0;
+}
+
+// ***************************************************************************
+// worldBuilderAddedShapes({shape_id, ...}[, {[shape_id] = source_id, ...}]): shapes the builder windows just created, one undo step;
+// source_id: the shape each is a copy of
+int CLuaIHMRyzom::worldBuilderAddedShapes(CLuaState &ls)
+{
+	const char *funcName = "worldBuilderAddedShapes";
+	CLuaIHM::checkArgMin(ls, funcName, 1);
+	CLuaIHM::checkArgMax(ls, funcName, 2);
+	CLuaIHM::checkArgType(ls, funcName, 1, LUA_TTABLE);
+	if (!CWorldBuilder::canChange() || !WorldBuilder.isActive())
+		return 0;
+
+	std::map<uint32, uint32> sources;
+	if (ls.getTop() == 2)
+	{
+		CLuaIHM::checkArgType(ls, funcName, 2, LUA_TTABLE);
+		CLuaObject copies;
+		copies.pop(ls);
+		ENUM_LUA_TABLE(copies, it)
+		{
+			if (it.nextKey().isNumber() && it.nextValue().isNumber())
+				sources[(uint32)it.nextKey().toInteger()] = (uint32)it.nextValue().toInteger();
+		}
+	}
+	CLuaObject ids;
+	ids.pop(ls);
+	std::vector<uint32> shapeIdx;
+	ENUM_LUA_TABLE(ids, it)
+	{
+		if (it.nextValue().isNumber())
+			shapeIdx.push_back((uint32)it.nextValue().toInteger());
+	}
+	WorldBuilder.addedShapes(shapeIdx, sources);
+	return 0;
+}
+
+// ***************************************************************************
+int CLuaIHMRyzom::getWorldBuilderPlacePos(CLuaState &ls)
+{
+	CLuaIHM::checkArgCount(ls, "getWorldBuilderPlacePos", 0);
+	CVector pos;
+	if (!CWorldBuilder::allows(CWorldBuilder::PlaceFromPalette) || !WorldBuilder.getPointerPlacePos(pos))
+		return 0;
+	ls.push(pos.x);
+	ls.push(pos.y);
+	ls.push(pos.z);
+	return 3;
+}
+
+// ***************************************************************************
+// getWorldBuilderTransform(): position, rotation (Euler ZXY in degrees) and scale of the last selected object that is
+// loaded, then the size of the selection against the one it was made with and the number of that start; nothing without one
+int CLuaIHMRyzom::getWorldBuilderTransform(CLuaState &ls)
+{
+	CLuaIHM::checkArgCount(ls, "getWorldBuilderTransform", 0);
+	CWorldBuilder::CTransform t;
+	if (!CWorldBuilder::canEdit() || !WorldBuilder.getSelectionTransform(t))
+		return 0;
+	const CVector parts[3] = { t.Pos, CWorldBuilder::toEulerZXY(t.Rot) * (float)(180.0 / Pi), t.Scale };
+	for (uint p = 0; p < 3; ++p)
+	{
+		ls.push(parts[p].x);
+		ls.push(parts[p].y);
+		ls.push(parts[p].z);
+	}
+	ls.push(WorldBuilder.getSelectionSize());
+	ls.push(WorldBuilder.getSizeSelection());
+	return 11;
+}
+
+// ***************************************************************************
+// setWorldBuilderTransform(part, x, y, z, relativeX, relativeY, relativeZ): part is "pos", "rot" (Euler ZXY in degrees)
+// or "scale", for every selected object; a relative axis moves each object by its value
+int CLuaIHMRyzom::setWorldBuilderTransform(CLuaState &ls)
+{
+	const char *funcName = "setWorldBuilderTransform";
+	CLuaIHM::checkArgCount(ls, funcName, 7);
+	CLuaIHM::checkArgType(ls, funcName, 1, LUA_TSTRING);
+	bool relative[3];
+	for (uint a = 0; a < 3; ++a)
+	{
+		CLuaIHM::checkArgType(ls, funcName, 2 + a, LUA_TNUMBER);
+		CLuaIHM::checkArgType(ls, funcName, 5 + a, LUA_TBOOLEAN);
+		relative[a] = ls.toBoolean(5 + a);
+	}
+	if (!canChangeShownSelection())
+		return 0;
+	WorldBuilder.setSelectionTransform(ls.toString(1), CVector((float)ls.toNumber(2), (float)ls.toNumber(3), (float)ls.toNumber(4)), relative);
+	return 0;
+}
+
+// ***************************************************************************
+// changeWorldBuilderSelection(part, x, y, z): the whole selection as one, about the gizmo: "pos" and "rot" (Euler ZXY in
+// degrees) by the values, "scale" to x percent of the size it was selected with; "col_pos", "col_rot" (z) and "col_size"
+// (percent, an axis of 0 stays) the same for its collision boxes
+int CLuaIHMRyzom::changeWorldBuilderSelection(CLuaState &ls)
+{
+	const char *funcName = "changeWorldBuilderSelection";
+	CLuaIHM::checkArgCount(ls, funcName, 4);
+	CLuaIHM::checkArgType(ls, funcName, 1, LUA_TSTRING);
+	CLuaIHM::checkArgType(ls, funcName, 2, LUA_TNUMBER);
+	CLuaIHM::checkArgType(ls, funcName, 3, LUA_TNUMBER);
+	CLuaIHM::checkArgType(ls, funcName, 4, LUA_TNUMBER);
+	if (!canChangeShownSelection())
+		return 0;
+	const std::string part = ls.toString(1);
+	const CVector value((float)ls.toNumber(2), (float)ls.toNumber(3), (float)ls.toNumber(4));
+	if (part.compare(0, 4, "col_") == 0)
+		WorldBuilder.changeSelectionCollision(part, value);
+	else
+		WorldBuilder.changeSelection(part, value);
+	return 0;
+}
+
+// ***************************************************************************
+// getWorldBuilderCollision(): offset from the shape, size, heading in degrees and whether it is off, of the last
+// selected collision that is on, how many the selection has and how many are off, and each axis of their size against that
+// they were selected with; nothing when it has none
+int CLuaIHMRyzom::getWorldBuilderCollision(CLuaState &ls)
+{
+	CLuaIHM::checkArgCount(ls, "getWorldBuilderCollision", 0);
+	CWorldBuilder::CCollision collision;
+	uint boxes, off;
+	if (!CWorldBuilder::canEdit() || !WorldBuilder.getSelectionCollision(collision, boxes, off))
+		return 0;
+	ls.push(collision.Pos.x);
+	ls.push(collision.Pos.y);
+	ls.push(collision.Pos.z);
+	ls.push(collision.Size.x);
+	ls.push(collision.Size.y);
+	ls.push(collision.Size.z);
+	ls.push(collision.Orientation * 180.0 / Pi);
+	ls.push(off == boxes);
+	ls.push((double)boxes);
+	ls.push((double)off);
+	const CVector size = WorldBuilder.getSelectionBoxSize();
+	ls.push(size.x);
+	ls.push(size.y);
+	ls.push(size.z);
+	return 13;
+}
+
+// ***************************************************************************
+// setWorldBuilderCollision(part, x, y, z): part is "col_pos", "col_size" or "col_rot" (the heading in degrees in z)
+int CLuaIHMRyzom::setWorldBuilderCollision(CLuaState &ls)
+{
+	const char *funcName = "setWorldBuilderCollision";
+	CLuaIHM::checkArgCount(ls, funcName, 4);
+	CLuaIHM::checkArgType(ls, funcName, 1, LUA_TSTRING);
+	CLuaIHM::checkArgType(ls, funcName, 2, LUA_TNUMBER);
+	CLuaIHM::checkArgType(ls, funcName, 3, LUA_TNUMBER);
+	CLuaIHM::checkArgType(ls, funcName, 4, LUA_TNUMBER);
+	if (!canChangeShownSelection())
+		return 0;
+	WorldBuilder.setLastSelectedCollision(ls.toString(1), CVector((float)ls.toNumber(2), (float)ls.toNumber(3), (float)ls.toNumber(4)));
+	return 0;
+}
+
+// ***************************************************************************
+// setWorldBuilderPlacing(file): the palette has this shape armed, nil for none; it hangs under the pointer and the next
+// click on the world places it. Returns whether it is armed, so the palette shows no shape the right to place or
+// canChange refused, or that did not load.
+int CLuaIHMRyzom::setWorldBuilderPlacing(CLuaState &ls)
+{
+	const char *funcName = "setWorldBuilderPlacing";
+	CLuaIHM::checkArgCount(ls, funcName, 1);
+	if (!ls.isNil(1))
+		CLuaIHM::checkArgType(ls, funcName, 1, LUA_TSTRING);
+	ls.push(WorldBuilder.setPlacing(ls.isNil(1) ? "" : ls.toString(1)));
+	return 1;
+}
+
+// ***************************************************************************
+// setWorldBuilderBrush([files, spacing, width, minScale, maxScale, minTurn, maxTurn, tilts]): files is an array of shape
+// files, the turns are in degrees; without an argument the brush is off
+int CLuaIHMRyzom::setWorldBuilderBrush(CLuaState &ls)
+{
+	const char *funcName = "setWorldBuilderBrush";
+	if (ls.getTop() == 0)
+	{
+		WorldBuilder.setBrush(NULL, false);
+		return 0;
+	}
+	CLuaIHM::checkArgCount(ls, funcName, 8);
+	CLuaIHM::checkArgType(ls, funcName, 1, LUA_TTABLE);
+	for (uint i = 2; i <= 7; ++i)
+		CLuaIHM::checkArgType(ls, funcName, i, LUA_TNUMBER);
+	CLuaIHM::checkArgType(ls, funcName, 8, LUA_TBOOLEAN);
+	CWorldBuilderBrush::CSettings settings;
+	settings.Spacing = (float)ls.toNumber(2);
+	settings.Width = (float)ls.toNumber(3);
+	settings.MinScale = (float)ls.toNumber(4);
+	settings.MaxScale = (float)ls.toNumber(5);
+	settings.MinTurn = (float)(ls.toNumber(6) * Pi / 180.0);
+	settings.MaxTurn = (float)(ls.toNumber(7) * Pi / 180.0);
+	const bool tilts = ls.toBoolean(8);
+	ls.setTop(1);
+	CLuaObject files;
+	files.pop(ls);
+	ENUM_LUA_TABLE(files, it)
+		settings.Files.push_back(it.nextValue().toString());
+	if (settings.Files.empty())
+		CLuaIHM::fails(ls, "%s: no shape file", funcName);
+	WorldBuilder.setBrush(&settings, tilts);
+	return 0;
+}
+
+// ***************************************************************************
+// getWorldBuilderShapeWidth(file): the larger level side of the shape's box in meters and the one of what stands on the
+// ground (CWorldBuilder::getShapeWidth), nil when the client cannot load it
+int CLuaIHMRyzom::getWorldBuilderShapeWidth(CLuaState &ls)
+{
+	const char *funcName = "getWorldBuilderShapeWidth";
+	CLuaIHM::checkArgCount(ls, funcName, 1);
+	CLuaIHM::checkArgType(ls, funcName, 1, LUA_TSTRING);
+	float foot;
+	const float width = WorldBuilder.getShapeWidth(ls.toString(1), foot);
+	if (width == 0.f)
+		return 0;
+	ls.push(width);
+	ls.push(foot);
+	return 2;
+}
+
+// ***************************************************************************
+// startWorldBuilderStroke(group, room): called while the builder asks for a stroke (WorldBuilder:startStroke)
+int CLuaIHMRyzom::startWorldBuilderStroke(CLuaState &ls)
+{
+	const char *funcName = "startWorldBuilderStroke";
+	CLuaIHM::checkArgCount(ls, funcName, 2);
+	CLuaIHM::checkArgType(ls, funcName, 1, LUA_TSTRING);
+	CLuaIHM::checkArgType(ls, funcName, 2, LUA_TNUMBER);
+	if (CWorldBuilder::allows(CWorldBuilder::PlaceFromPalette) && CWorldBuilder::canChange())
+		WorldBuilder.startStroke(ls.toString(1), (uint)ls.toInteger(2));
+	return 0;
+}
+
+// ***************************************************************************
+// getWorldBuilderStroke(): array of {file, pos}, the shapes of the stroke that ends (WorldBuilder:placeStroke)
+int CLuaIHMRyzom::getWorldBuilderStroke(CLuaState &ls)
+{
+	CLuaIHM::checkArgCount(ls, "getWorldBuilderStroke", 0);
+	const std::vector<CWorldBuilderBrush::CPlaced> &stroke = WorldBuilder.getStroke();
+	ls.newTable();
+	for (uint i = 0; i < stroke.size(); ++i)
+	{
+		ls.push((double)(i + 1));
+		ls.newTable();
+		CLuaObject shape(ls);
+		shape.setValue("file", stroke[i].File);
+		pushVector(shape, "pos", stroke[i].Ground.Pos);
+		shape.push();
+		ls.setTable(-3);
+	}
+	return 1;
+}
+
+// ***************************************************************************
+// poseWorldBuilderStroke(ids): ids maps numbers of getWorldBuilderStroke to the runtime ids of the shapes created for them
+int CLuaIHMRyzom::poseWorldBuilderStroke(CLuaState &ls)
+{
+	const char *funcName = "poseWorldBuilderStroke";
+	CLuaIHM::checkArgCount(ls, funcName, 1);
+	CLuaIHM::checkArgType(ls, funcName, 1, LUA_TTABLE);
+	if (!CWorldBuilder::canChange() || !WorldBuilder.isActive())
+		return 0;
+	CLuaObject ids;
+	ids.pop(ls);
+	std::map<uint, uint32> shapeIdx;
+	ENUM_LUA_TABLE(ids, it)
+	{
+		if (it.nextKey().isNumber() && it.nextValue().isNumber() && it.nextKey().toInteger() > 0)
+			shapeIdx[(uint)it.nextKey().toInteger() - 1] = (uint32)it.nextValue().toInteger();
+	}
+	WorldBuilder.poseStroke(shapeIdx);
+	return 0;
+}
+
+// ***************************************************************************
+int CLuaIHMRyzom::hasWorldBuilderMergeBlockers(CLuaState &ls)
+{
+	CLuaIHM::checkArgCount(ls, "hasWorldBuilderMergeBlockers", 0);
+	ls.push(WorldBuilder.hasMergeBlockers());
+	return 1;
+}
+
+// ***************************************************************************
+int CLuaIHMRyzom::isWorldBuilderGroupStale(CLuaState &ls)
+{
+	const char *funcName = "isWorldBuilderGroupStale";
+	CLuaIHM::checkArgCount(ls, funcName, 1);
+	CLuaIHM::checkArgType(ls, funcName, 1, LUA_TSTRING);
+	ls.push(WorldBuilder.isGroupStale(ls.toString(1)));
+	return 1;
+}
+
+// ***************************************************************************
+int CLuaIHMRyzom::isWorldBuilderHeld(CLuaState &ls)
+{
+	CLuaIHM::checkArgCount(ls, "isWorldBuilderHeld", 0);
+	ls.push(WorldBuilder.isHeld());
+	return 1;
+}
+
+// ***************************************************************************
+int CLuaIHMRyzom::isWorldBuilderDragging(CLuaState &ls)
+{
+	CLuaIHM::checkArgCount(ls, "isWorldBuilderDragging", 0);
+	ls.push(WorldBuilder.isDraggingShapes());
+	return 1;
+}
+
+// ***************************************************************************
+// isWorldBuilderBrowsing(id): one of the builder's Ark pages loads or waits to load a page
+int CLuaIHMRyzom::isWorldBuilderBrowsing(CLuaState &ls)
+{
+	const char *funcName = "isWorldBuilderBrowsing";
+	CLuaIHM::checkArgCount(ls, funcName, 1);
+	CLuaIHM::checkArgType(ls, funcName, 1, LUA_TSTRING);
+	ls.push(WorldBuilder.isBrowsing(ls.toString(1)));
+	return 1;
+}
+
+// ***************************************************************************
+// for the Save click and the Lua edits; hasWorldBuilderMergeBlockers and isWorldBuilderGroupStale do not read, as Ark's save reply
+// refreshes the scene panel between its removeGroup and the reload
+int CLuaIHMRyzom::readWorldBuilderScene(CLuaState &ls)
+{
+	CLuaIHM::checkArgCount(ls, "readWorldBuilderScene", 0);
+	WorldBuilder.readSceneBeforeAction();
+	return 0;
+}
+
+int CLuaIHMRyzom::removeWorldBuilderEditShapes(CLuaState &ls)
+{
+	CLuaIHM::checkArgCount(ls, "removeWorldBuilderEditShapes", 0);
+	WorldBuilder.removeEditShapes();
+	return 0;
+}
+
+static void readDbIds(CLuaObject list, std::set<uint32> &dest)
+{
+	ENUM_LUA_TABLE(list, it)
+	{
+		if (it.nextValue().isNumber())
+			dest.insert((uint32)it.nextValue().toInteger());
+	}
+}
+
+static CVector luaVector(CLuaObject v)
+{
+	return CVector((float)v[1].toNumber(), (float)v[2].toNumber(), (float)v[3].toNumber());
+}
+
+// ***************************************************************************
+// worldBuilderSaveMerged(t, deleted, unposted, states, rev, group_id, save_id): Ark's onSaveMerge table {group,
+// ids = {["new:<db_id>"] = db_id}, conflicts, gone}, the db_ids the save removed, the temporary ids of new shapes
+// removed before it, {[db_id] = SceneEditor:shapePose(), ...} of the shapes it posted as the Save click took them,
+// Ark's revision and row of the group the reply stored, and the save_id of the save
+int CLuaIHMRyzom::worldBuilderSaveMerged(CLuaState &ls)
+{
+	const char *funcName = "worldBuilderSaveMerged";
+	CLuaIHM::checkArgCount(ls, funcName, 7);
+	CLuaIHM::checkArgType(ls, funcName, 1, LUA_TTABLE);
+	CLuaIHM::checkArgType(ls, funcName, 2, LUA_TTABLE);
+	CLuaIHM::checkArgType(ls, funcName, 3, LUA_TTABLE);
+	CLuaIHM::checkArgType(ls, funcName, 4, LUA_TTABLE);
+	CLuaIHM::checkArgType(ls, funcName, 5, LUA_TSTRING);
+	CLuaIHM::checkArgType(ls, funcName, 6, LUA_TNUMBER);
+	CLuaIHM::checkArgType(ls, funcName, 7, LUA_TSTRING);
+	std::string saveId = ls.toString(7);
+	uint32 rowId = (uint32)ls.toInteger(6);
+	std::string rev = ls.toString(5);
+	ls.pop(3);
+	CLuaObject stateList, unpostedList, deletedList, reply;
+	stateList.pop(ls);
+	unpostedList.pop(ls);
+	deletedList.pop(ls);
+	reply.pop(ls);
+	std::map<uint32, CWorldBuilder::CShapeState> states;
+	ENUM_LUA_TABLE(stateList, it)
+	{
+		if (!it.nextKey().isNumber() || !it.nextValue().isTable())
+			continue;
+		CLuaObject pose = it.nextValue();
+		CWorldBuilder::CShapeState &state = states[(uint32)it.nextKey().toInteger()];
+		state.Pos = luaVector(pose["pos"]);
+		state.Rot = luaVector(pose["rot"]);
+		state.Scale = luaVector(pose["scale"]);
+		// a shape without a primitive has a Null collision, as CWorldBuilder::getCollision gives it
+		CVector size = luaVector(pose["colSize"]);
+		if (size != CVector::Null)
+		{
+			state.Collision.Pos = luaVector(pose["colPos"]);
+			state.Collision.Size = size;
+			state.Collision.Orientation = pose["colOrient"][1].toNumber();
+		}
+	}
+	std::map<uint32, uint32> ids;
+	ENUM_LUA_TABLE(reply["ids"], it)
+	{
+		std::string tmp = it.nextKey().toString();
+		uint32 from;
+		// the temporary ids are the ones sceneedit.lua mergeRows posts
+		if (tmp.compare(0, 4, "new:") == 0 && fromString(tmp.substr(4), from) && it.nextValue().isNumber())
+			ids[from] = (uint32)it.nextValue().toInteger();
+	}
+	std::set<uint32> conflicts, gone, deleted, unposted;
+	readDbIds(reply["conflicts"], conflicts);
+	readDbIds(reply["gone"], gone);
+	readDbIds(deletedList, deleted);
+	readDbIds(unpostedList, unposted);
+	WorldBuilder.saveMerged(reply["group"].toString(), ids, conflicts, gone, deleted, unposted, states, rev, rowId, saveId);
+	return 0;
+}
+
+// ***************************************************************************
+// worldBuilderOwnsSave(save_id): the save is this character's and has not ended, so Ark's answer to it is applied
+int CLuaIHMRyzom::worldBuilderOwnsSave(CLuaState &ls)
+{
+	CLuaIHM::checkArgCount(ls, "worldBuilderOwnsSave", 1);
+	CLuaIHM::checkArgType(ls, "worldBuilderOwnsSave", 1, LUA_TSTRING);
+	ls.push(WorldBuilder.ownsSave(ls.toString(1)));
+	return 1;
+}
+
+// ***************************************************************************
+// worldBuilderEditsLapsed(group, {db_id, ...}): the edits of these rows of the group; without a list, of all of them
+int CLuaIHMRyzom::worldBuilderEditsLapsed(CLuaState &ls)
+{
+	const char *funcName = "worldBuilderEditsLapsed";
+	CLuaIHM::checkArgMin(ls, funcName, 1);
+	CLuaIHM::checkArgMax(ls, funcName, 2);
+	CLuaIHM::checkArgType(ls, funcName, 1, LUA_TSTRING);
+	std::string group = ls.toString(1);
+	if (ls.getTop() == 1)
+	{
+		WorldBuilder.editsLapsed(group);
+		return 0;
+	}
+	CLuaIHM::checkArgType(ls, funcName, 2, LUA_TTABLE);
+	CLuaObject list;
+	list.pop(ls);
+	std::set<uint32> indexes;
+	readDbIds(list, indexes);
+	WorldBuilder.editsLapsed(group, &indexes);
+	return 0;
+}
+
+// ***************************************************************************
+// worldBuilderRowsStored(scene, group, {db_id, ...}, upTo): the rows Ark stores of the group, by the reload after its
+// save; upTo is the highest row number the save knew
+int CLuaIHMRyzom::worldBuilderRowsStored(CLuaState &ls)
+{
+	const char *funcName = "worldBuilderRowsStored";
+	CLuaIHM::checkArgCount(ls, funcName, 4);
+	CLuaIHM::checkArgType(ls, funcName, 1, LUA_TSTRING);
+	CLuaIHM::checkArgType(ls, funcName, 2, LUA_TSTRING);
+	CLuaIHM::checkArgType(ls, funcName, 3, LUA_TTABLE);
+	CLuaIHM::checkArgType(ls, funcName, 4, LUA_TNUMBER);
+	std::string scene = ls.toString(1);
+	std::string group = ls.toString(2);
+	uint32 upTo = (uint32)ls.toInteger(4);
+	ls.pop();
+	CLuaObject list;
+	list.pop(ls);
+	std::set<uint32> rows;
+	readDbIds(list, rows);
+	WorldBuilder.rowsStored(scene, group, rows, upTo);
+	return 0;
+}
+
+// ***************************************************************************
+// worldBuilderSavePosted(group, save_id, {[db_id] = true, ...}): the merge save was assembled with the posted rows of
+// sceneedit.lua mergeRows; without the rows the save ended with Ark's reply or refusal, or its group went
+int CLuaIHMRyzom::worldBuilderSavePosted(CLuaState &ls)
+{
+	const char *funcName = "worldBuilderSavePosted";
+	CLuaIHM::checkArgMin(ls, funcName, 2);
+	CLuaIHM::checkArgMax(ls, funcName, 3);
+	CLuaIHM::checkArgType(ls, funcName, 1, LUA_TSTRING);
+	CLuaIHM::checkArgType(ls, funcName, 2, LUA_TSTRING);
+	std::string group = ls.toString(1);
+	std::string saveId = ls.toString(2);
+	if (ls.getTop() == 2 || ls.isNil(3))
+	{
+		WorldBuilder.saveEnded(saveId);
+		return 0;
+	}
+	CLuaIHM::checkArgType(ls, funcName, 3, LUA_TTABLE);
+	CLuaObject list;
+	list.pop(ls);
+	std::set<uint32> posted;
+	ENUM_LUA_TABLE(list, it)
+	{
+		if (it.nextKey().isNumber())
+			posted.insert((uint32)it.nextKey().toInteger());
+	}
+	WorldBuilder.savePosted(group, saveId, posted);
+	return 0;
+}
+
+// ***************************************************************************
+// worldBuilderSaveDropped(save_id): the merge save ended without Ark's reply (a close, a Reload, a reset)
+int CLuaIHMRyzom::worldBuilderSaveDropped(CLuaState &ls)
+{
+	const char *funcName = "worldBuilderSaveDropped";
+	CLuaIHM::checkArgCount(ls, funcName, 1);
+	CLuaIHM::checkArgType(ls, funcName, 1, LUA_TSTRING);
+	WorldBuilder.saveDropped(ls.toString(1));
+	return 0;
+}
+
+// ***************************************************************************
+// worldBuilderRestoreAsked(group, asked): a request that loads the group in edit again and drops its changes was sent;
+// asked false when its page ended without that load
+int CLuaIHMRyzom::worldBuilderRestoreAsked(CLuaState &ls)
+{
+	const char *funcName = "worldBuilderRestoreAsked";
+	CLuaIHM::checkArgCount(ls, funcName, 2);
+	CLuaIHM::checkArgType(ls, funcName, 1, LUA_TSTRING);
+	CLuaIHM::checkArgType(ls, funcName, 2, LUA_TBOOLEAN);
+	WorldBuilder.restoreAsked(ls.toString(1), ls.toBoolean(2));
+	return 0;
+}
+
+// ***************************************************************************
+// worldBuilderGroupsListed(scene, {[group] = row id, ...}): Ark's complete list of the scene's groups
+int CLuaIHMRyzom::worldBuilderGroupsListed(CLuaState &ls)
+{
+	const char *funcName = "worldBuilderGroupsListed";
+	CLuaIHM::checkArgCount(ls, funcName, 2);
+	CLuaIHM::checkArgType(ls, funcName, 1, LUA_TSTRING);
+	CLuaIHM::checkArgType(ls, funcName, 2, LUA_TTABLE);
+	std::string scene = ls.toString(1);
+	CLuaObject list;
+	list.pop(ls);
+	std::map<std::string, uint32> rowIds;
+	ENUM_LUA_TABLE(list, it)
+	{
+		if (it.nextValue().isNumber())
+			rowIds[it.nextKey().toString()] = (uint32)it.nextValue().toInteger();
+	}
+	WorldBuilder.groupsListed(scene, rowIds);
+	return 0;
+}
+
+// ***************************************************************************
+// worldBuilderDecideConflicts(group, rev, group_id, {[db_id] = fp, ...}, {[db_id] = fp or true, ...}): Ark's edit load
+// of the group, its revision, its row, the fingerprints of the rows it loaded and of those it skipped; returns whether
+// a waiting conflict lapsed
+int CLuaIHMRyzom::worldBuilderDecideConflicts(CLuaState &ls)
+{
+	const char *funcName = "worldBuilderDecideConflicts";
+	CLuaIHM::checkArgCount(ls, funcName, 5);
+	CLuaIHM::checkArgType(ls, funcName, 1, LUA_TSTRING);
+	CLuaIHM::checkArgType(ls, funcName, 2, LUA_TSTRING);
+	CLuaIHM::checkArgType(ls, funcName, 3, LUA_TNUMBER);
+	CLuaIHM::checkArgType(ls, funcName, 4, LUA_TTABLE);
+	CLuaIHM::checkArgType(ls, funcName, 5, LUA_TTABLE);
+	std::string group = ls.toString(1);
+	std::string rev = ls.toString(2);
+	uint32 rowId = (uint32)ls.toInteger(3);
+	CLuaObject skippedList, loadedList;
+	skippedList.pop(ls);
+	loadedList.pop(ls);
+	std::map<uint32, std::string> loaded, skipped;
+	CLuaObject *lists[2] = { &loadedList, &skippedList };
+	std::map<uint32, std::string> *dests[2] = { &loaded, &skipped };
+	for (uint l = 0; l < 2; ++l)
+	{
+		ENUM_LUA_TABLE(*lists[l], it)
+		{
+			if (it.nextKey().isNumber())
+				(*dests[l])[(uint32)it.nextKey().toInteger()] = it.nextValue().isString() ? it.nextValue().toString() : std::string();
+		}
+	}
+	// the table Lua just replaced: a shape that failed in this load waits
+	WorldBuilder.readSceneBeforeAction();
+	ls.push(WorldBuilder.decideConflicts(group, rev, rowId, loaded, skipped));
+	return 1;
+}
+
+// ***************************************************************************
+// worldBuilderDropConflicts(scene, group): the conflicts of the scene end, or of its group only
+int CLuaIHMRyzom::worldBuilderDropConflicts(CLuaState &ls)
+{
+	const char *funcName = "worldBuilderDropConflicts";
+	CLuaIHM::checkArgMin(ls, funcName, 1);
+	CLuaIHM::checkArgMax(ls, funcName, 2);
+	CLuaIHM::checkArgType(ls, funcName, 1, LUA_TSTRING);
+	if (ls.getTop() == 1)
+	{
+		WorldBuilder.dropSceneConflicts(ls.toString(1));
+		return 0;
+	}
+	CLuaIHM::checkArgType(ls, funcName, 2, LUA_TSTRING);
+	std::string group = ls.toString(2);
+	WorldBuilder.dropSceneConflicts(ls.toString(1), &group);
+	return 0;
+}
+
+// ***************************************************************************
+// worldBuilderSceneOpened(): Ark opens a scene (SceneEditor:reset(1))
+int CLuaIHMRyzom::worldBuilderSceneOpened(CLuaState &ls)
+{
+	CLuaIHM::checkArgCount(ls, "worldBuilderSceneOpened", 0);
+	WorldBuilder.sceneOpened();
+	return 0;
+}
+
+// ***************************************************************************
+// worldBuilderMergeReplyEnded(): the page of the scene panel that may have brought a merge save's reply ended
+int CLuaIHMRyzom::worldBuilderMergeReplyEnded(CLuaState &ls)
+{
+	CLuaIHM::checkArgCount(ls, "worldBuilderMergeReplyEnded", 0);
+	WorldBuilder.mergeReplyEnded();
+	return 0;
+}
+
+// ***************************************************************************
+// getWorldBuilderConflicts(): {{group, db_id, scene, removed, waiting}, ...}, removed when the player's version is a
+// removal, waiting until the group's next edit load decides it
+int CLuaIHMRyzom::getWorldBuilderConflicts(CLuaState &ls)
+{
+	CLuaIHM::checkArgCount(ls, "getWorldBuilderConflicts", 0);
+	const std::vector<CWorldBuilder::CConflict> &conflicts = WorldBuilder.getConflicts();
+	ls.newTable();
+	for (uint i = 0; i < conflicts.size(); ++i)
+	{
+		ls.push((double)(i + 1));
+		ls.newTable();
+		CLuaObject conflict(ls);
+		conflict.setValue("group", conflicts[i].Id.Group);
+		conflict.setValue("db_id", conflicts[i].Id.Index);
+		conflict.setValue("scene", conflicts[i].Id.Scene);
+		conflict.setValue("removed", conflicts[i].Removed);
+		conflict.setValue("waiting", conflicts[i].Waiting);
+		conflict.push();
+		ls.setTable(-3);
+	}
+	return 1;
+}
+
+// ***************************************************************************
+// resolveWorldBuilderConflict(group, db_id, scene, keep): the conflict as getWorldBuilderConflicts listed it, nothing when
+// it is gone since (a lapse may have changed the list); keep puts the player's version back
+int CLuaIHMRyzom::resolveWorldBuilderConflict(CLuaState &ls)
+{
+	const char *funcName = "resolveWorldBuilderConflict";
+	CLuaIHM::checkArgCount(ls, funcName, 4);
+	CLuaIHM::checkArgType(ls, funcName, 1, LUA_TSTRING);
+	CLuaIHM::checkArgType(ls, funcName, 2, LUA_TNUMBER);
+	CLuaIHM::checkArgType(ls, funcName, 3, LUA_TSTRING);
+	CLuaIHM::checkArgType(ls, funcName, 4, LUA_TBOOLEAN);
+	CWorldBuilder::CObjectId id(CWorldBuilder::SceneShape, ls.toString(1), CVector::Null, (uint32)ls.toInteger(2));
+	id.Scene = ls.toString(3);
+	const std::vector<CWorldBuilder::CConflict> &conflicts = WorldBuilder.getConflicts();
+	for (uint i = 0; i < conflicts.size(); ++i)
+	{
+		if (conflicts[i].Id == id)
+		{
+			WorldBuilder.resolveConflict(i, ls.toBoolean(4));
+			break;
+		}
+	}
+	return 0;
+}
+
+// ***************************************************************************
+// getWorldBuilderShapeFiles(): sorted names of every .shape file in the search paths, for the palette
+int CLuaIHMRyzom::getWorldBuilderShapeFiles(CLuaState &ls)
+{
+	CLuaIHM::checkArgCount(ls, "getWorldBuilderShapeFiles", 0);
+	std::vector<std::string> files;
+	// every file, as getFileList compares an extension as it is written and a player's file may be a .SHAPE
+	if (CWorldBuilder::allows(CWorldBuilder::ShowAllFiles))
+		CPath::getFileList("", files);
+	std::sort(files.begin(), files.end());
+
+	ls.newTable();
+	uint count = 0;
+	for (uint i = 0; i < files.size(); ++i)
+	{
+		if (toLowerAscii(CFile::getExtension(files[i])) != "shape")
+			continue;
+		ls.push((double)++count);
+		ls.push(files[i]);
+		ls.setTable(-3);
+	}
+	return 1;
+}
+
+// ***************************************************************************
+// selectWorldBuilderGroup(type, group, add): every pickable object of a scene group or a decor .ig
+int CLuaIHMRyzom::selectWorldBuilderGroup(CLuaState &ls)
+{
+	const char *funcName = "selectWorldBuilderGroup";
+	CLuaIHM::checkArgCount(ls, funcName, 3);
+	CLuaIHM::checkArgType(ls, funcName, 1, LUA_TSTRING);
+	CLuaIHM::checkArgType(ls, funcName, 2, LUA_TSTRING);
+	CLuaIHM::checkArgType(ls, funcName, 3, LUA_TBOOLEAN);
+	CWorldBuilder::TObjectType type = worldBuilderType(funcName, ls.toString(1));
+	if (WorldBuilder.isActive())
+		WorldBuilder.selectGroup(type, ls.toString(2), ls.toBoolean(3));
+	return 0;
+}
+
+// ***************************************************************************
+// editWorldBuilderGroup(action, name): action is "group" (the selection), "create" (the same with a new group, name and the
+// next free number), "rename" (the one selected), "delete" or "unlink_missing"
+int CLuaIHMRyzom::editWorldBuilderGroup(CLuaState &ls)
+{
+	const char *funcName = "editWorldBuilderGroup";
+	CLuaIHM::checkArgCount(ls, funcName, 2);
+	CLuaIHM::checkArgType(ls, funcName, 1, LUA_TSTRING);
+	CLuaIHM::checkArgType(ls, funcName, 2, LUA_TSTRING);
+	if (!WorldBuilder.isActive())
+		return 0;
+	std::string action = ls.toString(1);
+	// as setWorldBuilderTransform for the selection grouped; delete and unlink name their group, which a reload of the
+	// scene does not change
+	bool selectionChanged = WorldBuilder.readSceneBeforeAction();
+	const bool ofSelection = action == "group" || action == "create" || action == "rename";
+	if ((selectionChanged && ofSelection) || !CWorldBuilder::canChange())
+		return 0;
+
+	if (action == "group")
+		WorldBuilder.groupSelection(ls.toString(2));
+	else if (action == "create")
+		WorldBuilder.createGroup(ls.toString(2));
+	else if (action == "rename")
+		WorldBuilder.renameGroup(ls.toString(2));
+	else if (action == "delete")
+		WorldBuilder.deleteGroup(ls.toString(2));
+	else if (action == "unlink_missing")
+		WorldBuilder.unlinkMissing(ls.toString(2));
+	return 0;
+}
+
+// ***************************************************************************
+// The palette's categories, favourites, recent shapes and tags of the character, as flat records: each record is
+// one element under <world_builder_shapes>, its "node" the element name and its other strings the attributes.
+// Each character has its own file, so there is no shared_ fallback.
+static std::string worldBuilderShapesFile()
+{
+	return CInterfaceManager::getInstance()->getSaveFileName("world_builder_shapes", "xml", false);
+}
+
+// The bare root and flat elements saveWorldBuilderShapes writes: Lua gets only the names and attributes of the
+// elements, so a file with more in it (a comment, a DOCTYPE beside the root too) would lose it on the next save
+static bool isWorldBuilderShapesTree(xmlNodePtr root)
+{
+	if (strcmp((const char *)root->name, "world_builder_shapes") || root->properties || root->ns || root->nsDef || root->prev || root->next)
+		return false;
+	for (xmlNodePtr node = root->children; node; node = node->next)
+	{
+		if (node->type != XML_ELEMENT_NODE)
+		{
+			if (node->type != XML_TEXT_NODE || !xmlIsBlankNode(node))
+				return false;
+			continue;
+		}
+		if (node->children || node->ns || node->nsDef)
+			return false;
+		for (xmlAttrPtr attr = node->properties; attr; attr = attr->next)
+		{
+			// the key of the element's name in the record
+			if (attr->ns || !strcmp((const char *)attr->name, "node"))
+				return false;
+		}
+	}
+	return true;
+}
+
+// ***************************************************************************
+// readWorldBuilderShapes(): the records of saveWorldBuilderShapes, nothing without the file, false when the file
+// is there but cannot be read, so the caller keeps it instead of saving an empty palette over it
+int CLuaIHMRyzom::readWorldBuilderShapes(CLuaState &ls)
+{
+	CLuaIHM::checkArgCount(ls, "readWorldBuilderShapes", 0);
+	const std::string filename = worldBuilderShapesFile();
+	// isExists, as fileExists opens the file and so takes a locked one for a missing one
+	if (!CFile::isExists(filename))
+		return 0;
+	try
+	{
+		CIFile fd;
+		if (!fd.open(filename))
+		{
+			// as readListFile of the world builder: an empty file is read as missing
+			if (CFile::getFileSize(filename) == 0)
+				return 0;
+			ls.push(false);
+			return 1;
+		}
+		CIXml stream;
+		stream.init(fd);
+		xmlNodePtr root = stream.getRootNode();
+		if (!root || !isWorldBuilderShapesTree(root))
+		{
+			ls.push(false);
+			return 1;
+		}
+
+		ls.newTable();
+		uint count = 0;
+		for (xmlNodePtr node = root->children; node; node = node->next)
+		{
+			if (node->type != XML_ELEMENT_NODE)
+				continue;
+			ls.push((double)++count);
+			ls.newTable();
+			ls.push("node");
+			ls.push((const char *)node->name);
+			ls.setTable(-3);
+			for (xmlAttrPtr attr = node->properties; attr; attr = attr->next)
+			{
+				CXMLAutoPtr value(xmlGetProp(node, attr->name));
+				ls.push((const char *)attr->name);
+				ls.push((const char *)value);
+				ls.setTable(-3);
+			}
+			ls.setTable(-3);
+		}
+	}
+	catch (const Exception &e)
+	{
+		nlwarning("Error while parsing xml file %s : %s", filename.c_str(), e.what());
+		ls.push(false);
+		return 1;
+	}
+	return 1;
+}
+
+// ***************************************************************************
+// saveWorldBuilderShapes(records): writes the records, see readWorldBuilderShapes
+int CLuaIHMRyzom::saveWorldBuilderShapes(CLuaState &ls)
+{
+	const char *funcName = "saveWorldBuilderShapes";
+	CLuaIHM::checkArgCount(ls, funcName, 1);
+	CLuaIHM::checkArgType(ls, funcName, 1, LUA_TTABLE);
+	CLuaObject records;
+	records.pop(ls);
+
+	xmlDocPtr doc = xmlNewDoc((const xmlChar *)"1.0");
+	xmlNodePtr root = xmlNewDocNode(doc, NULL, (const xmlChar *)"world_builder_shapes", NULL);
+	xmlDocSetRootElement(doc, root);
+	ENUM_LUA_TABLE(records, it)
+	{
+		if (!it.nextValue().isTable())
+			continue;
+		CLuaObject node = it.nextValue()["node"];
+		if (!node.isString())
+			continue;
+		xmlNodePtr element = xmlNewChild(root, NULL, (const xmlChar *)node.toString().c_str(), NULL);
+		ENUM_LUA_TABLE(it.nextValue(), attr)
+		{
+			if (!attr.nextKey().isString() || !attr.nextValue().isString() || attr.nextKey().toString() == "node")
+				continue;
+			xmlSetProp(element, (const xmlChar *)attr.nextKey().toString().c_str(), (const xmlChar *)attr.nextValue().toString().c_str());
+		}
+	}
+	// written to memory first: COXml writes through a callback a write error throws out of, past libxml's frames,
+	// and its destructor writes again
+	xmlChar *text = NULL;
+	int size = 0;
+	xmlDocDumpFormatMemory(doc, &text, &size, 1);
+	xmlFreeDoc(doc);
+	// without memory for the text the old file stays
+	if (text)
+		CWorldBuilder::replaceTextFile(worldBuilderShapesFile(), std::string((const char *)text, size), "uiWbPaletteFailed");
+	else
+		nlwarning("%s: no memory for the text, '%s' is kept", funcName, worldBuilderShapesFile().c_str());
+	xmlFree(text);
+	return 0;
+}
+
+// ***************************************************************************
+// toLowerUtf8(text): the text in lower case for a search, capitals of every script included, which string.lower
+// leaves as they are
+int CLuaIHMRyzom::toLowerUtf8(CLuaState &ls)
+{
+	CLuaIHM::checkArgCount(ls, "toLowerUtf8", 1);
+	CLuaIHM::checkArgType(ls, "toLowerUtf8", 1, LUA_TSTRING);
+	std::string text;
+	ls.toString(1, text);
+	ls.push(toLower(text));
 	return 1;
 }

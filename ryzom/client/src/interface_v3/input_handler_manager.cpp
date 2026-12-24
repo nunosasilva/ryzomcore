@@ -38,6 +38,7 @@
 
 #include "../r2/editor.h"
 #include "../client_ctrl.h"
+#include "../world_builder.h"
 
 
 ///////////
@@ -69,6 +70,7 @@ CInputHandlerManager::CInputHandlerManager()
 	_MouseWheel = 0;
 	_SkipInterfaceManager=false;
 	_RecoverFocusLost = false;
+	_EscTaken = false;
 
 	inputHandler.setListener( CInterfaceManager::getInstance() );
 	CGroupEditBox::setComboKeyHandler( this );
@@ -217,6 +219,8 @@ void CInputHandlerManager::operator ()(const NLMISC::CEvent &event)
 				R2::getEditor().handleEvent(NLGUI::CEventDescriptorSetFocus(pEvent->Get));
 			}
 		}
+		// also during a loading screen: the release of a drag held into it never comes once the window lost the focus
+		WorldBuilder.handleEvent(NLGUI::CEventDescriptorSetFocus(pEvent->Get));
 
 		// re-post
 		FilteredEventServer.postEvent( event.clone() );
@@ -225,6 +229,12 @@ void CInputHandlerManager::operator ()(const NLMISC::CEvent &event)
 	// If want to skip the interface Manager
 	if(_SkipInterfaceManager)
 	{
+		// a loading screen or the zero-CPU loop pumps the events past the interface: the world builder took the press of
+		// its drag (below), and the release ends it; a raised view distance loads with the builder still open
+		if (event == EventMouseUpId)
+		{
+			WorldBuilder.mouseButton(static_cast<const NLMISC::CEventMouseUp &>(event).Button, false);
+		}
 		// redirect to FilteredEventServer
 		FilteredEventServer.postEvent( event.clone() );
 		/*	Invalidate Actions managers by simulate keyUp on all. Else can have this scenario:
@@ -245,6 +255,26 @@ void CInputHandlerManager::operator ()(const NLMISC::CEvent &event)
 			 event == EventCharId ||
 			 event == EventStringId)
 	{
+		// Esc closes the world builder's help, or ends the placing of a shape, before the interface closes a window or opens
+		// the quit dialog with it; a modal keeps it, and a focused edit box unless the help is open, as the click that opened
+		// the help left it the keyboard. The repeats of that press are taken too.
+		if (event == EventKeyDownId && ((const CEventKeyDown &) event).Key == KeyESCAPE)
+		{
+			if (((const CEventKeyDown &) event).FirstTime)
+				_EscTaken = !CWidgetManager::getInstance()->hasModal()
+					&& (WorldBuilder.closeHelp() || (!CWidgetManager::getInstance()->getCaptureKeyboard() && WorldBuilder.cancelPlacing()));
+			if (_EscTaken)
+			{
+				if (injected)
+					ClientCtrl::inputHandled(event, true);
+				return;
+			}
+		}
+		else if (event == EventKeyUpId && ((const CEventKeyUp &) event).Key == KeyESCAPE)
+		{
+			_EscTaken = false;
+		}
+
 		const bool handledByInterface = inputHandler.handleKeyboardEvent( event );
 		if (injected)
 			ClientCtrl::inputHandled(event, handledByInterface);
@@ -259,6 +289,11 @@ void CInputHandlerManager::operator ()(const NLMISC::CEvent &event)
 			   )
 			{
 				handled = R2::getEditor().handleEvent(NLGUI::CEventDescriptorKey((const CEventKey &) event) );
+			}
+			if (!handled)
+			{
+				bool repeat = event == EventKeyDownId && !((const CEventKeyDown &) event).FirstTime;
+				handled = WorldBuilder.handleEvent(NLGUI::CEventDescriptorKey((const CEventKey &) event), repeat);
 			}
 			if (!handled)
 			{
@@ -375,6 +410,16 @@ void CInputHandlerManager::operator ()(const NLMISC::CEvent &event)
 		if (injected)
 			ClientCtrl::inputHandled(event, handled);
 
+		// the world builder follows the right and middle buttons also where a window takes them, so it sees every release,
+		// and every press, as a click ends the drag of a held key. A window takes the left release of a drag only after a
+		// look with the right button, whose end gives the mouse back to the interface: it ends the drag there too
+		if (WorldBuilder.isActive() && (event == EventMouseDownId || event == EventMouseUpId))
+		{
+			NLMISC::TMouseButton button = static_cast<const NLMISC::CEventMouse &>(event).Button;
+			if (event == EventMouseDownId || handled || (button & (NLMISC::rightButton | NLMISC::middleButton)))
+				WorldBuilder.mouseButton(button, event == EventMouseDownId);
+		}
+
 		// if Event not handled, post to Action Manager
 		if (!handled)
 		{
@@ -441,6 +486,28 @@ void CInputHandlerManager::operator ()(const NLMISC::CEvent &event)
 					{
 						nlwarning("R2 unknown mouse event '%s'", event.toString().c_str());
 					}
+				}
+			}
+			// the world builder takes the left button, the pointer moves and the wheel (zoom and fly speed); the right
+			// button keeps the fly mode look
+			if (!handled && WorldBuilder.isActive())
+			{
+				sint32 type = -1;
+				if (event == EventMouseDownId && (static_cast<const NLMISC::CEventMouseDown &>(event).Button & NLMISC::leftButton))
+					type = CEventDescriptorMouse::mouseleftdown;
+				else if (event == EventMouseUpId && (static_cast<const NLMISC::CEventMouseUp &>(event).Button & NLMISC::leftButton))
+					type = CEventDescriptorMouse::mouseleftup;
+				else if (event == EventMouseMoveId)
+					type = CEventDescriptorMouse::mousemove;
+				else if (event == EventMouseWheelId)
+				{
+					type = CEventDescriptorMouse::mousewheel;
+					eventDesc.setWheel(static_cast<const NLMISC::CEventMouseWheel &>(event).Direction ? 1 : -1);
+				}
+				if (type != -1)
+				{
+					eventDesc.setEventTypeExtended(type);
+					handled = WorldBuilder.handleEvent(eventDesc);
 				}
 			}
 			if (!handled)

@@ -75,11 +75,18 @@ public:
 		autowalk	= 0x10
 	};
 
+	/// a button held longer than this many milliseconds is no click
+	NLMISC::TTime timeLongClick() const { return _TimeLongClick; }
+
 protected:
 	NLMISC::TTime	_LeftClickStart;
 	NLMISC::TTime	_LeftClickEnd;
 	NLMISC::TTime	_RightClickStart;
 	NLMISC::TTime	_RightClickEnd;
+	// fly mode: pointer at the right press, and whether the press turned the view or flew (no menu on release)
+	sint32			_RightClickX;
+	sint32			_RightClickY;
+	bool			_RightButtonUsed;
 	NLMISC::TTime	_TimeBeforeMouseSlide;
 	NLMISC::TTime	_TimeLongClick;
 

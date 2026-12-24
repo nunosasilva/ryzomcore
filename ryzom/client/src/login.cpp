@@ -95,6 +95,8 @@ extern NLMISC::CCmdArgs Args;
 vector<CShard> Shards;
 
 string LoginLogin, LoginPassword, ClientApp, Salt, LoginCustomParameters;
+// the StartupHost the login that gave the cookie asked: a character id is unique in its login domain only (world builder)
+string LoginHost;
 uint32 LoginShardId = 0xFFFFFFFF;
 
 
@@ -2886,6 +2888,7 @@ string checkLogin(const string &login, const string &password, const string &cli
 {
 	CPatchManager *pPM = CPatchManager::getInstance();
 	Shards.clear();
+	LoginHost.clear();
 
 	if(ClientCfg.ConfigFile.exists("VerboseLog"))
 		pPM->setVerboseLog(ClientCfg.ConfigFile.getVar("VerboseLog").asInt() == 1);
@@ -2900,7 +2903,8 @@ string checkLogin(const string &login, const string &password, const string &cli
 
 	string res;
 
-	std::string url = ClientCfg.ConfigFile.getVar("StartupHost").asString() + ClientCfg.ConfigFile.getVar("StartupPage").asString();
+	std::string startupHost = ClientCfg.ConfigFile.getVar("StartupHost").asString();
+	std::string url = startupHost + ClientCfg.ConfigFile.getVar("StartupPage").asString();
 
 	string protocolError;
 	const uint32 loginProtocol = getLoginProtocol(protocolError);
@@ -3072,6 +3076,7 @@ string checkLogin(const string &login, const string &password, const string &cli
 			// store the cookie value and FS address for next page request
 			CurrentCookie = parts[1];
 			Cookie = CurrentCookie;
+			LoginHost = startupHost;
 			FSAddr = parts[2];
 
 			// store the ring startup page
@@ -3243,6 +3248,7 @@ string selectShard(uint32 shardId, string &cookie, string &addr)
 {
 	cookie.clear();
 	addr.clear();
+	LoginHost.clear();
 
 	if(!HttpClient.connectToLogin()) return "Can't connect (error code 7)";
 
@@ -3250,7 +3256,8 @@ string selectShard(uint32 shardId, string &cookie, string &addr)
 	if(LoginPassword.empty()) return "Empty Password (error code 9)";
 	if(ClientApp.empty()) return "Empty Client Application (error code 10)";
 
-	std::string url = ClientCfg.ConfigFile.getVar("StartupHost").asString() + ClientCfg.ConfigFile.getVar("StartupPage").asString();
+	std::string startupHost = ClientCfg.ConfigFile.getVar("StartupHost").asString();
+	std::string url = startupHost + ClientCfg.ConfigFile.getVar("StartupPage").asString();
 
 	string protocolError;
 	const uint32 loginProtocol = getLoginProtocol(protocolError);
@@ -3336,6 +3343,7 @@ string selectShard(uint32 shardId, string &cookie, string &addr)
 
 		cookie = line[0].substr(2);
 		addr = line[1];
+		LoginHost = startupHost;
 
 		std::vector<std::string>	patchURIs;
 

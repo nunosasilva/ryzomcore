@@ -47,6 +47,8 @@ void CVisualCollisionManagerUser::getMeshs(const NLMISC::CAABBox &aabbox, std::v
 		dest[k].WorldMatrix = colInfos[k].WorldMatrix;
 		dest[k].ID = colInfos[k].ID;
 		dest[k].WorldBBox = colInfos[k].WorldBBox;
+		dest[k].AvoidCollisionWhenPlayerInside = colInfos[k].AvoidCollisionWhenPlayerInside;
+		dest[k].AvoidCollisionWhenPlayerOutside = colInfos[k].AvoidCollisionWhenPlayerOutside;
 	}
 }
 

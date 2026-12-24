@@ -104,6 +104,7 @@
 #include "nel/gui/http_cache.h"
 #include "nel/gui/http_hsts.h"
 #include "client_ctrl.h"
+#include "world_builder.h"
 
 #ifndef NL_OS_WINDOWS
 #include <unistd.h>
@@ -267,6 +268,7 @@ void	releaseMainLoopReselect()
 		nldebug("RCSR1: %u textures", Driver->getTotalAsyncTextureSizeAsked());
 	}
 
+	WorldBuilder.release();
 	EntitiesMngr.release();
 
 	if (Driver)
@@ -413,6 +415,7 @@ void releaseMainLoop(bool closeConnection)
 	STRING_MANAGER::CStringManagerClient::instance()->flushStringCache();
 
 	// Remove all entities.
+	WorldBuilder.release();
 	EntitiesMngr.release();
 
 	// Reset Fx manager (must be done after EntitiesMngr.release())

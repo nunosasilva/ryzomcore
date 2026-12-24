@@ -158,6 +158,8 @@ private:
 	bool					_Focus;
 	bool					_SkipInterfaceManager;
 	bool					_RecoverFocusLost;
+	// the press of Esc held now closed the world builder's help or ended its placing: its repeats are taken too
+	bool					_EscTaken;
 
 	// the events of a control tool (--ctrl-listen) in the pump that posted them: they pass the focus test, and leave
 	// the mouse capture of the window alone

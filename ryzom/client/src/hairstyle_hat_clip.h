@@ -17,14 +17,23 @@
 #ifndef RY_HAIRSTYLE_HAT_CLIP_H
 #define RY_HAIRSTYLE_HAT_CLIP_H
 
+#include <vector>
+
 #include "nel/misc/types_nl.h"
+#include "nel/misc/vector.h"
 #include "nel/3d/u_instance.h"
 
 namespace NL3D
 {
 	class CScene;
+	class IShape;
 	class USkeleton;
 }
+
+/** The vertices of a CMesh or CMeshMRMSkinned shape read from its file, and its triangles as
+ *  three vertex indices each. Returns false for any other shape.
+ */
+bool extractPositionsAndTriangles(NL3D::IShape *shape, std::vector<NLMISC::CVector> &verts, std::vector<uint32> &indices);
 
 /** Builds a private (not shape-bank-shared) instance of hairstyleShapeName, with the
  *  part of its geometry that falls inside hatShapeName's volume cut away at the exact
