@@ -17,9 +17,9 @@ WorldBuilder.arkGroups = WorldBuilder.arkGroups or {}
 -- the conflicts as the scene panel lists them (resolveConflict)
 WorldBuilder.shownConflicts = WorldBuilder.shownConflicts or {}
 WorldBuilder.paletteRows = WorldBuilder.paletteRows or {}
--- the key of the palette's category of all shapes
-local AllShapes = "*all"
--- the palette's marked shapes, current category and page
+-- the keys of the palette's categories the client makes itself
+local AllShapes, Favourites, Recent = "*all", "*favourites", "*recent"
+-- the palette's marked shapes, in the sort mode each with its category's key, the current category and the page
 WorldBuilder.marked = WorldBuilder.marked or {}
 WorldBuilder.current = WorldBuilder.current or AllShapes
 WorldBuilder.page = WorldBuilder.page or 1
@@ -131,8 +131,9 @@ local function warning(html)
 	return colored(html, "#ff6060")
 end
 
+-- lighter on the background of a group's colour (WorldBuilder:tinted)
 local function grey(html)
-	return colored(html, "#808080")
+	return colored(html, WorldBuilder.rowTint and Label or "#808080")
 end
 
 -- a text's width in the lists' font, measured by the view no one sees (world_builder.xml)
@@ -306,7 +307,10 @@ local CollisionParts = {"col_pos", "col_size", "col_rot"}
 -- the fields of each row: the collision turns around z only
 local XYZ = {"x", "y", "z"}
 local RowAxes = {pos = XYZ, rot = XYZ, scale = XYZ, col_pos = XYZ, col_size = XYZ, col_rot = {"z"}}
--- the rows of a size, in percent while they change the whole selection (WorldBuilder.several)
+-- the size of several objects in percent, and the one number and the percentage of one object (WorldBuilder:hasOneScale)
+local PercentAxes = {"x"}
+local OneScaleAxes = {"x", "y"}
+-- the rows of a size (WorldBuilder:inPercent)
 local SizeRows = {scale = true, col_size = true}
 
 -- a collision heading in degrees: Ark's text view prints it in radians with three decimals, 0.057 degrees apart
@@ -314,6 +318,8 @@ local HeadingFormat = "%.1f"
 -- numbers of several objects this close are one value: half of the last digit shown
 local ValueMatch = 0.005
 local HeadingMatch = 0.05
+-- axes of a scale this close are even, as for the collision (TransformMatch in world_builder.cpp)
+local ScaleMatch = 0.001
 -- a value of the properties in which the selected objects differ
 local Mixed = "—"
 
@@ -399,14 +405,15 @@ local ListTable = "<style>"..LinkStyle.." tr.sel a{color:"..SelectedText.."}</st
 -- rows pass marked as true or false: a marked row is lit, and the previewed row keeps the amber light only while it
 -- is marked, so the marks stay visible. Bar, indent, text and control are cells of the row's own table, so the lists
 -- keep one column and a wrapped text keeps its indent. A row with a control, also an empty one, keeps to one line: its
--- name was cut for it (rowWidth). height: the row's least height.
+-- name was cut for it (rowWidth). height: the row's least height. Without another light it has the one of its group's
+-- colour (WorldBuilder:tinted).
 local function listRow(html, selected, right, marked, indent, height)
 	local bar = selected and Selected or "transparent"
 	if selected then
 		html = colored(html, SelectedText)
 	end
-	local light = (selected and marked ~= false) and " bgcolor='"..Selected.."47'" or (marked and " bgcolor='"..Light.."'" or "")
-	return "<tr"..(selected and " class='sel'" or "")..light.."><td><table width='100%' cellspacing='0' cellpadding='0'><tr>"..
+	local light = (selected and marked ~= false) and Selected.."47" or marked and Light or WorldBuilder.rowTint
+	return "<tr"..(selected and " class='sel'" or "")..(light and " bgcolor='"..light.."'" or "").."><td><table width='100%' cellspacing='0' cellpadding='0'><tr>"..
 		"<td width='3' valign='top'"..(height and " height='"..height.."'" or "").." bgcolor='"..bar.."'></td><td width='"..(4 + (indent or 0)).."'></td><td"..(right and " nowrap" or "")..">"..html.."</td><td align='right'>"..(right or "").."</td></tr></table></td></tr>"
 end
 
@@ -439,10 +446,12 @@ local function chipRow(list)
 	return treeRow(html)
 end
 
--- a group's head row in the scene tree: its name and the number of its shapes, then its actions and eye (chips)
-local function headRow(name, size, actions, eyeHtml)
+-- a group's head row in the scene tree: the field with its colour, its name and the number of its shapes, then its actions
+-- and eye (chips); the decor has no field
+local function headRow(field, name, size, actions, eyeHtml)
 	local html, width = chips(actions, eyeHtml)
-	return treeRow(cutName(name, WorldBuilder.sceneRow - textWidth(size) - width)..grey(size), false, html)
+	width = width + textWidth(size) + (field ~= "" and textWidth(WorldBuilder.ColorField) or 0)
+	return treeRow(field..cutName(name, WorldBuilder.sceneRow - width)..grey(size), false, html)
 end
 
 -- the last row of a list shown in pages: which of its total rows are shown and the links to the pages beside it. turn:
@@ -795,9 +804,10 @@ local function inside(element, x, y)
 end
 
 -- The drag a press at x, y starts: a column's inner edge widens it, its head and that of the help move them, the edge
--- over the properties sets their height. Returns what the pointer's move from x, y does, or nil. The press point
--- decides, as the pointer may have left the grip by the first frame that sees the press; a window under the pointer
--- that covers the press point was over the column there.
+-- over the properties sets their height, and the sort mode drags the palette's rows. Returns what the pointer's move from
+-- x, y does, or nil, and in the sort mode what the release does. The press point decides, as the pointer may have left
+-- the grip by the first frame that sees the press; a window under the pointer that covers the press point was over the
+-- column there.
 function WorldBuilder:gripAt(x, y)
 	local window = getCurrentWindowUnder()
 	local function pressed(id)
@@ -817,6 +827,12 @@ function WorldBuilder:gripAt(x, y)
 				local w = getDbProp(LayoutLeaf..side.."_W")
 				return function(dx)
 					setDbProp(LayoutLeaf..side.."_W", w + column.inner * dx)
+				end
+			end
+			if side == "LEFT" and self.sorting then
+				local drag, drop = self:dragFromList(x, y)
+				if drag then
+					return drag, drop
 				end
 			end
 			-- the scene's tools sit in the head over the grip
@@ -850,10 +866,16 @@ end
 
 -- A press on a grip starts a drag that the frames follow until the button is up; the LAYOUT leaves keep the result
 function WorldBuilder:followDrag()
-	local down, x, y = getPointerDown()
+	local down, x, y, other = getPointerDown()
 	if not down then
+		-- another button was pressed in the drag, and nothing was let go
+		if self.drop and other then
+			self:cancelSorting()
+		elseif self.drop then
+			self.drop()
+		end
 		self.drag = nil
-		self.pressed = false
+		self.pressed = other and self.pressed
 		return
 	end
 	if self.drag then
@@ -862,8 +884,16 @@ function WorldBuilder:followDrag()
 		self:applyLayout()
 	elseif not self.pressed then
 		self.pressed = true
-		self.drag = self:gripAt(x, y)
+		self.drag, self.drop = self:gripAt(x, y)
 	end
+end
+
+-- the window lost the focus, and the release of the button does not come (CWorldBuilder::handleEvent), or the builder closes
+function WorldBuilder:leaveDrag()
+	if self.drop then
+		self:cancelSorting()
+	end
+	self.drag = nil
 end
 
 -- Ark's two hidden pages, the scene panel and ark_refresh, take one request at a time between them: a second browse
@@ -1304,6 +1334,7 @@ end
 -- The close button. A player's window opens again only with Ark's start, which resets the scene (SceneEditor:reset),
 -- so closing ends the scene's window and their unsaved changes go with it; the reset need not say so again.
 function WorldBuilder:close()
+	self:leaveDrag()
 	-- a value typed into a box that keeps the keyboard over the click is unsaved work too
 	self:applyTyping()
 	if worldBuilderAllows("OpenAnywhere") then
@@ -1431,6 +1462,7 @@ function WorldBuilder:onClose()
 		disableModalWindow()
 	end
 	self.placing = nil
+	self:leaveSorting()
 	-- what the close did not apply (CWorldBuilder::close) is for a selection that is gone
 	self.leaving = nil
 	self:showPanels(false)
@@ -1751,12 +1783,12 @@ local function setNewCollision(id, record)
 		setupShape(id, {["col pos x"] = 0})
 		return
 	end
+	local scaleX, scaleY, scaleZ = getShapeScale(id)
+	local meshWidth, meshDepth, height = getShapeColScale(id)
 	local x, y, width, depth = WorldBuilder:collisionSize(record.file)
 	if x == nil then
-		return
+		x, y, width, depth = 0, 0, meshWidth, meshDepth
 	end
-	local scaleX, scaleY, scaleZ = getShapeScale(id)
-	local _, _, height = getShapeColScale(id)
 	setupShape(id, {["col pos x"] = record.pos[1] + x * scaleX, ["col pos y"] = record.pos[2] + y * scaleY,
 		["col size x"] = width * scaleX, ["col size y"] = depth * scaleY, ["col size z"] = height * scaleZ})
 end
@@ -1783,6 +1815,11 @@ function WorldBuilder:createNewShape(record)
 	end
 	local id = self:createShape(record)
 	if id then
+		-- nor is one of a file that is mirrored itself
+		local scaleX, scaleY, scaleZ = getShapeScale(id)
+		if math.min(scaleX, scaleY, scaleZ) < 0 then
+			setupShape(id, {["scale x"] = math.abs(scaleX), ["scale y"] = math.abs(scaleY), ["scale z"] = math.abs(scaleZ)})
+		end
 		-- a copy has the collision of its original, and an effect starts with it off (placeShape)
 		if record.setup["col pos x"] == nil then
 			setNewCollision(id, record)
@@ -1790,10 +1827,16 @@ function WorldBuilder:createNewShape(record)
 		local props = SceneEditor.Groups[record.group].props
 		props.count = record.db_id
 		props.newPoses = props.newPoses or {}
-		props.newPoses[record.db_id] = SceneEditor:shapePose(id)
+		self:takeNewPose(id)
 		self:markModified(record.group, id)
 	end
 	return id, unmirrored
+end
+
+-- the pose a new shape has now is the one Reset goes back to
+function WorldBuilder:takeNewPose(id)
+	local shape = SceneEditor.Shapes[id]
+	SceneEditor.Groups[shape.group].props.newPoses[shape.db_id] = SceneEditor:shapePose(id)
 end
 
 -- The builder's history no longer holds the new shape, which is gone (CWorldBuilder::forgetDroppedShapes): true when
@@ -1915,6 +1958,8 @@ function WorldBuilder:placeShape(file)
 	local setup = isEffect(file) and {["col pos x"] = 0} or {}
 	local id = self:createNewShape(self:newRecord(group, {file = file, pos = {x, y, z}, rot = {0, 0, 0}, setup = setup}))
 	if id then
+		poseWorldBuilderPlaced(id)
+		self:takeNewPose(id)
 		self:updateForm()
 		worldBuilderAddedShapes({id})
 		self:addRecent({file})
@@ -2340,7 +2385,7 @@ function WorldBuilder:hasTypedValue()
 	local part = self.editing or self.leaving
 	if part and self.editingTarget == self:typingTarget() then
 		local value, _, typed = self:typedValues(part)
-		return value ~= nil and typed
+		return value ~= nil and typed ~= nil
 	end
 	return false
 end
@@ -2706,6 +2751,7 @@ function WorldBuilder:onGroupIds(scene_id, ids, reply)
 		end
 	end
 	worldBuilderGroupsListed(tostring(SceneEditor.sceneId), SceneEditor.GroupIds)
+	self:dropGroupColors()
 	-- the panel offers Remove by these names; an answer without rows, as a spawn of a scene left empty, draws nothing
 	-- else. Once, in the next frame (onDraw), after the rows of the same answer.
 	self.redraw = true
@@ -3276,10 +3322,13 @@ function WorldBuilder:builderGroupsHtml()
 					T("uittWbUnlinkMissing"), warns = true})
 			end
 			local right, width = chips(actions)
-			local name = cutName(object.group, self.sceneRow - width, not object.hidden and "WorldBuilder:selectObject("..i..")")
-			name = object.hidden and grey(name) or name
-			html = html..self:rowHtml(i, name, right)..self:pagedRows(i, members[object.group] or {}, function(k)
-				return self:objectRow(k, false)
+			local name = cutName(object.group, self.sceneRow - width - textWidth(self.ColorField), not object.hidden and "WorldBuilder:selectObject("..i..")")
+			html = html..self:tinted(object.color, function()
+				return self:rowHtml(i, self:builderGroupField(i)..(object.hidden and grey(name) or name), right)
+			end, function()
+				return self:pagedRows(i, members[object.group] or {}, function(k)
+					return self:objectRow(k, false)
+				end)
 			end)
 		end
 	end
@@ -3349,15 +3398,20 @@ function WorldBuilder:changesHtml(group)
 	return treeRow(#counts > 0 and table.concat(counts, ", ") or grey(T("uiWbNoChanges")))
 end
 
--- the layer's head row with Select all, the actions and its eye on the right, then its objects
-function WorldBuilder:layerHtml(layer, size, actions)
+-- The layer's head row with Select all, the actions and its eye on the right, then its objects. group: which of arkGroups
+-- the layer is, for its colour; the decor has none.
+function WorldBuilder:layerHtml(layer, size, actions, group)
 	-- what is hidden cannot be selected (objectRow)
 	if not layer.hidden and (layer.type == "decor" or layer.loaded) then
 		table.insert(actions, 1, {T("uiWbSelectGroup"), "WorldBuilder:selectLayer("..layer.first..")"})
 	end
 	local eyeHtml = eye(not layer.hidden, "WorldBuilder:setLayerVisible("..layer.first..", "..tostring(layer.hidden)..")")
-	return headRow(layer.group, size, actions, eyeHtml)..(layer.type == "scene" and self:changesHtml(layer.group) or "")..self:pagedRows(layer.first, layer.rows, function(i)
-		return self:objectRow(i, true)
+	return self:tinted(group and self:arkGroupColor(group), function()
+		return headRow(group and self:arkGroupField(group) or "", layer.group, size, actions, eyeHtml)
+	end, function()
+		return (group and self:changesHtml(layer.group) or "")..self:pagedRows(layer.first, layer.rows, function(i)
+			return self:objectRow(i, true)
+		end)
 	end)
 end
 
@@ -3570,13 +3624,18 @@ function WorldBuilder:sceneTreeHtml()
 	self.arkGroups = {}
 	for name, group in pairsByKeys(SceneEditor.Groups) do
 		table.insert(self.arkGroups, name)
-		local actions = self:groupActions(#self.arkGroups, name, group.props, unsaved, conflicts)
+		local i = #self.arkGroups
+		local actions = self:groupActions(i, name, group.props, unsaved, conflicts)
 		local layer = layers["scene|"..name]
 		if name == editGroup and layer then
-			html = html..self:layerHtml(layer, sizeText(group.props), actions)
+			html = html..self:layerHtml(layer, sizeText(group.props), actions, i)
 		else
 			-- also the group in edit with every shape deleted
-			html = html..headRow(name, sizeText(group.props), actions)..self:changesHtml(name)
+			html = html..self:tinted(self:arkGroupColor(i), function()
+				return headRow(self:arkGroupField(i), name, sizeText(group.props), actions)
+			end, function()
+				return self:changesHtml(name)
+			end)
 		end
 	end
 	-- after Leave scene Ark's url stays, but no group can go into edit
@@ -3598,9 +3657,28 @@ function WorldBuilder:sceneTreeHtml()
 	return html.."</table>"
 end
 
+-- how many times the size of its file the object of getWorldBuilderTransform's values is: on x, or the first axis that is not flat
+local function timesOwnSize(values)
+	for axis = 1, 3 do
+		if values[6 + axis] ~= 0 then
+			return math.abs(values[6 + axis] / values[11 + axis])
+		end
+	end
+	return 0
+end
+
+-- the size on every axis of getWorldBuilderTransform's values, a mirrored one too; nil where they differ
+local function evenScale(values)
+	local x, y, z = math.abs(values[7]), math.abs(values[8]), math.abs(values[9])
+	if math.abs(x - y) <= ScaleMatch and math.abs(x - z) <= ScaleMatch then
+		return x
+	end
+end
+
 -- The number fields of the selection; the row being typed into keeps its text. Several objects and a builder group
 -- (self.several) are changed as one, as with the handles: place and turn by an offset, which starts at 0 again after
--- each change, and the sizes in percent of those the objects were selected with.
+-- each change, and the sizes in percent of those the objects were selected with. One object has a number for
+-- each axis, or one for all of them, empty where they differ, and its size in percent of the one its file gives it.
 function WorldBuilder:showTransform()
 	local values = {getWorldBuilderTransform()}
 	getUI(Properties.."transform").active = #values > 0
@@ -3608,7 +3686,12 @@ function WorldBuilder:showTransform()
 		return
 	end
 	self.sizeStart = values[11]
-	self:showRows(TransformParts, self.several and {0, 0, 0, 0, 0, 0, values[10] * 100} or values)
+	if self.several then
+		values = {0, 0, 0, 0, 0, 0, values[10] * 100}
+	elseif self:hasOneScale() then
+		values[7], values[8] = evenScale(values), timesOwnSize(values) * 100
+	end
+	self:showRows(TransformParts, values)
 	values = {getWorldBuilderCollision()}
 	-- boxes that are all off have no rows (layoutTransform)
 	if #values > 0 and not values[8] then
@@ -3616,9 +3699,25 @@ function WorldBuilder:showTransform()
 	end
 end
 
--- the fields a row shows: several objects have one size, as the middle handle gives it
+-- one object whose scale is one number for all three axes and a percentage beside it: the switch in its row
+function WorldBuilder:hasOneScale()
+	return not self.several and option("SCALE_PERCENT")
+end
+
+function WorldBuilder:inPercent(part, id)
+	return self.several and SizeRows[part] or part == "scale" and id == "y" and self:hasOneScale()
+end
+
+-- the fields a row shows
 function WorldBuilder:rowAxes(part)
-	return self.several and part == "scale" and {"x"} or RowAxes[part]
+	return part == "scale" and (self.several and PercentAxes or self:hasOneScale() and OneScaleAxes) or RowAxes[part]
+end
+
+function WorldBuilder:toggleScalePercent()
+	self:applyTyping()
+	setDbProp("UI:SAVE:WORLD_BUILDER:SCALE_PERCENT", option("SCALE_PERCENT") and 0 or 1)
+	self:showTransform()
+	self:layoutTransform()
 end
 
 -- values: those of the rows' fields, one after the other
@@ -3633,7 +3732,7 @@ function WorldBuilder:showRows(parts, values)
 		for axis, id in ipairs(self:rowAxes(part)) do
 			i = i + 1
 			if not typing then
-				local text = number(values[i], part == "col_rot" and HeadingFormat or nil)..(self.several and SizeRows[part] and "%" or "")
+				local text = values[i] and number(values[i], part == "col_rot" and HeadingFormat or nil)..(self:inPercent(part, id) and "%" or "") or ""
 				self.shown[part][axis] = {text = text, value = values[i]}
 				getUI(rowPath(part)..":"..id..":eb").input_string = text
 			end
@@ -3651,12 +3750,17 @@ function WorldBuilder:layoutTransform()
 	end
 	getUI(rowPath("pos")..":label").hardtext = self.several and "uiWbOffset" or "uiWbPosition"
 	getUI(rowPath("scale")..":label").hardtext = self.several and "uiWbSize" or "uiWbScale"
-	getUI(rowPath("scale")..":x:bar").active = not self.several
+	local oneScale = self:hasOneScale()
+	getUI(rowPath("scale")..":x:bar").active = not (self.several or oneScale)
+	getUI(rowPath("scale")..":y:bar").active = not oneScale
 	getUI(rowPath("scale")..":y").active = not self.several
-	getUI(rowPath("scale")..":z").active = not self.several
+	getUI(rowPath("scale")..":z").active = not (self.several or oneScale)
+	getUI(Properties.."transform:percent").active = not self.several
+	getUI(Properties.."transform:percent:on").active = oneScale
 	for part, ids in pairs(RowAxes) do
-		local key = not self.several and "uittWbAxisEntry" or SizeRows[part] and "uittWbPercentEntry" or "uittWbOffsetEntry"
 		for _, id in ipairs(ids) do
+			local key = self.several and (SizeRows[part] and "uittWbPercentEntry" or "uittWbOffsetEntry") or
+				part == "scale" and oneScale and (id == "x" and "uittWbOneScaleEntry" or "uittWbScaleEntry") or "uittWbAxisEntry"
 			getUI(rowPath(part)..":"..id..":eb").tooltip = T(key)..(part == "col_rot" and "\n"..T("uiWbCollisionHeading") or "")
 		end
 	end
@@ -3705,9 +3809,9 @@ function WorldBuilder:decorRejected(held, typing)
 end
 
 -- A box of the row in edit took the keyboard: the row stays in edit. A box of another row applies the one left first,
--- so each row typed is one change and one undo step.
+-- so each row typed is one change and one undo step. The two boxes of hasOneScale set the same, so each is a change.
 function WorldBuilder:editTransform(part)
-	if self.leaving == part then
+	if self.leaving == part and not (part == "scale" and self:hasOneScale()) then
 		self.leaving = nil
 	else
 		self:applyLeftRow()
@@ -3743,30 +3847,31 @@ function WorldBuilder:applyTyping()
 	self:applyLeftRow()
 end
 
--- What a row's text sets: the value and whether it is relative per axis, and whether any axis was typed; nil for
--- text the row cannot take (applyTransform)
+-- What a row's text sets: the value and whether it is relative per axis, and the last field typed into, nil without
+-- one; nil for text the row cannot take (applyTransform)
 function WorldBuilder:typedValues(part)
-	-- setWorldBuilderTransform adds to each object's own value; the other setters take what comes out
-	local adds = not (self.several or part:find("^col_"))
 	local value, relative = {}, {}
-	local typed = false
+	local typed
 	for axis, id in ipairs(self:rowAxes(part)) do
+		local percent = self:inPercent(part, id)
+		-- setWorldBuilderTransform adds to each object's own value; the other setters take what comes out
+		local adds = not (self.several or percent or part:find("^col_"))
 		local input = getUI(rowPath(part)..":"..id..":eb").input_string:match("^%s*(.-)%s*$")
 		local text = self:decimalPoint(input)
 		if text == nil then
-			return nil, nil, false, input
+			return nil, nil, nil, input
 		end
 		local shown = self.shown[part][axis]
 		if text == shown.text then
 			-- 0 keeps the axis, which a collision's setter takes for one object only as its value
 			value[axis], relative[axis] = (adds or self.several) and 0 or shown.value, adds
 		else
-			if self.several and SizeRows[part] then
+			if percent then
 				text = text:gsub("%s*%%$", "")
 			end
 			local plus, digits = text:match("^(%+?)(%-?%d*%.?%d*)$")
 			value[axis], relative[axis] = digits and tonumber(digits), plus == "+"
-			typed = true
+			typed = id
 			if value[axis] == nil then
 				return
 			end
@@ -3791,9 +3896,13 @@ function WorldBuilder:canSaveTyping(part)
 	return self:hasTypedValue() and SceneEditor:canSaveGroup()
 end
 
-function WorldBuilder:onTyping(part)
+function WorldBuilder:onTyping(part, id)
 	-- the box typed into is the row in edit, also after an Enter that kept the keyboard (UI:SAVE:CHAT:ENTER_DONT_QUIT_CB)
 	self.editing = part
+	-- the number for all three axes is typed for good, also as the text that was shown: the axes may have more digits
+	if part == "scale" and id == "x" and self:hasOneScale() then
+		self.shown.scale[1].text = nil
+	end
 	self:showSaveButtons(self:canSaveTyping(part))
 	self:typedCleared()
 end
@@ -3819,6 +3928,40 @@ function WorldBuilder:showUnclear(text)
 	self:showMessage(string.format(T("uiWbUnclearNumber"), text, (text:gsub(",", "")), (text:gsub(",", "."))))
 end
 
+-- The scale of one object at this many times its file's size: the axes keep their ratio, and a mirrored one its sign; an
+-- object flat on all three starts from its file's size. nil while it is not loaded.
+local function scaleAt(size)
+	local now = {getWorldBuilderTransform()}
+	if #now == 0 then
+		return
+	end
+	local times = timesOwnSize(now)
+	local scale = {}
+	for axis = 1, 3 do
+		scale[axis] = times == 0 and now[11 + axis] * size or now[6 + axis] / times * size
+	end
+	return scale
+end
+
+-- The scale of one object with this size on every axis, or that much more: a mirrored one keeps its sign. nil while it is
+-- not loaded and for a size of zero or less.
+local function scaleTo(size, adds)
+	local now = {getWorldBuilderTransform()}
+	if #now == 0 then
+		return
+	end
+	local scale = {}
+	for axis = 1, 3 do
+		local was = now[6 + axis]
+		local is = adds and math.abs(was) + size or size
+		if is <= 0 then
+			return
+		end
+		scale[axis] = was < 0 and -is or is
+	end
+	return scale
+end
+
 -- The boxes show rounded values: an axis whose text is unchanged keeps the object's exact value, so leaving a box
 -- without typing is no edit. "+2" or "+-15" counts from the value shown. Unreadable text or a size of zero or less puts
 -- the shown values back, and so does a change of the selection while typing (an Ark reload, a pick): the setter would
@@ -3839,6 +3982,14 @@ function WorldBuilder:applyTransform(part)
 	end
 	if typed and part == "col_rot" then
 		value = {0, 0, value[1]}
+	end
+	if typed and part == "scale" and self:hasOneScale() then
+		if typed == "x" then
+			value = scaleTo(value[1], relative[1])
+		else
+			value = scaleAt(value[2] / 100)
+		end
+		typed, relative = value ~= nil, {false, false, false}
 	end
 	if typed and self.several then
 		changeWorldBuilderSelection(part, value[1], value[2] or 0, value[3] or 0)
@@ -4315,14 +4466,15 @@ function WorldBuilder:isPlaceable(file)
 end
 
 ------------------------------------------------------------------------------------------------------------
--- the character's categories, favourites, recent shapes and tags (readWorldBuilderShapes)
+-- the character's categories, favourites, recent shapes and tags, and the colours of Ark's groups (readWorldBuilderShapes)
 
 -- the attributes a record needs, by node
-local ShapeRecords = {category = {"id"}, own = {"n", "name"}, member = {"file"}, favourite = {"file"}, recent = {"file"}, tag = {"file", "name"}}
+local ShapeRecords = {category = {"id"}, own = {"n", "name"}, member = {"file"}, favourite = {"file"}, recent = {"file"}, tag = {"file", "name"},
+	order = {"category"}, group_color = {"scene", "row", "color"}}
 -- every attribute saveShapeData writes, by node
 local ShapeAttributes = {category = {id = true, name = true, deleted = true, open = true}, own = {n = true, name = true, open = true},
 	member = {file = true, category = true, own = true, removed = true}, favourite = {file = true}, recent = {file = true},
-	tag = {file = true, name = true}}
+	tag = {file = true, name = true}, order = {category = true}, group_color = {scene = true, row = true, color = true}}
 
 local function isKnownRecord(record)
 	local known = ShapeAttributes[record.node]
@@ -4356,7 +4508,7 @@ end
 
 -- Read on the first open: the Lua state starts again for each character. A damaged record is left out.
 function WorldBuilder:loadShapeData()
-	local data = {categories = {}, own = {}, favourites = {}, recent = {}, tags = {}}
+	local data = {categories = {}, own = {}, favourites = {}, recent = {}, tags = {}, order = {}, groupColors = {}}
 	local records = readWorldBuilderShapes()
 	-- a file that is there but cannot be read is kept: saving now would replace it with this session's changes only
 	local unreadable = records == false
@@ -4369,7 +4521,8 @@ function WorldBuilder:loadShapeData()
 			-- a node or an attribute of another client, which a save would cut
 			unreadable = true
 		elseif not hasAll(record, keys) or (record.node == "own" and (ownNumber(record.n) == nil or data.own[ownNumber(record.n)]))
-			or (record.node == "category" and data.categories[record.id]) then
+			or (record.node == "category" and data.categories[record.id])
+			or (record.node == "group_color" and not (tonumber(record.scene) and tonumber(record.row) and tonumber(record.color))) then
 			-- a second record of a number or id would take the place of the first one
 			dropped = dropped + 1
 		elseif record.node == "category" then
@@ -4382,6 +4535,10 @@ function WorldBuilder:loadShapeData()
 			data.favourites[record.file] = true
 		elseif record.node == "recent" then
 			table.insert(data.recent, record.file)
+		elseif record.node == "order" then
+			table.insert(data.order, record.category)
+		elseif record.node == "group_color" then
+			data.groupColors[tonumber(record.row)] = {scene = tonumber(record.scene), color = tonumber(record.color)}
 		else
 			data.tags[record.file] = data.tags[record.file] or {}
 			data.tags[record.file][record.name] = true
@@ -4444,6 +4601,12 @@ function WorldBuilder:saveShapeData()
 		for tag in pairs(tags) do
 			table.insert(records, {node = "tag", file = file, name = tag})
 		end
+	end
+	for _, key in ipairs(data.order) do
+		table.insert(records, {node = "order", category = key})
+	end
+	for row, group in pairs(data.groupColors) do
+		table.insert(records, {node = "group_color", scene = tostring(group.scene), row = tostring(row), color = tostring(group.color)})
 	end
 	saveWorldBuilderShapes(records)
 end
@@ -4549,9 +4712,48 @@ function WorldBuilder:defaultCategories()
 	return list
 end
 
--- The tree's categories in their order: Ark's sections (All shapes outside an Ark scene), Favourites, Recent,
--- the character's own. Each is {key, name, lower, files, kind ("special", "default", "own"), own (its number),
--- default (its files as a set)}. Deleted defaults go to self.hiddenCategories.
+local function placeOf(keys, key)
+	for i, other in ipairs(keys) do
+		if other == key then
+			return i
+		end
+	end
+end
+
+-- The categories' keys in the character's order (world_builder_sort.lua). One it does not name comes last, as a section new
+-- in Ark; an order that names none of Ark's sections was made without them, so they come first, and so does All shapes with
+-- an order made in Ark, where it is not.
+local function orderedKeys(list, order)
+	local keys, placed, named = {}, {}, false
+	local function place(key)
+		if not placed[key] then
+			placed[key] = true
+			table.insert(keys, key)
+		end
+	end
+	if list[1].key == AllShapes and not placeOf(order, AllShapes) then
+		place(AllShapes)
+	end
+	for _, key in ipairs(order) do
+		named = named or not key:find("^%*") and not key:find("^own:")
+	end
+	for _, category in ipairs(named and {} or list) do
+		if category.kind == "default" then
+			place(category.key)
+		end
+	end
+	for _, key in ipairs(order) do
+		place(key)
+	end
+	for _, category in ipairs(list) do
+		place(category.key)
+	end
+	return keys
+end
+
+-- The tree's categories in the character's order, without one Ark's sections (All shapes outside an Ark scene), Favourites,
+-- Recent, the character's own. Each is {key, name, lower, files, kind ("special", "default", "own"), own (its number),
+-- default (its files as a set), deleted}. Deleted defaults go to self.hiddenCategories.
 function WorldBuilder:categories()
 	if self.categoryList then
 		return self.categoryList
@@ -4565,7 +4767,6 @@ function WorldBuilder:categories()
 	if SceneEditor.openId == nil then
 		table.insert(list, {key = AllShapes, name = T("uiWbAllShapes"), files = self.shapeFiles, kind = "special"})
 	end
-	self.hiddenCategories = {}
 	local defaults = self:defaultCategories()
 	for _, default in ipairs(defaults or {}) do
 		local record = data.categories[default.id] or {added = {}, removed = {}}
@@ -4577,26 +4778,41 @@ function WorldBuilder:categories()
 				table.insert(files, file)
 			end
 		end
-		for _, file in ipairs(sortedKeys(record.added)) do
+		for file in pairs(record.added) do
 			if not set[file] then
 				table.insert(files, file)
 			end
 		end
-		local category = {key = default.id, name = record.name or default.name, files = files, kind = "default", default = set,
-			changed = record.name ~= nil or next(record.added) ~= nil or next(record.removed) ~= nil}
-		table.insert(record.deleted and self.hiddenCategories or list, category)
+		-- Ark's own are in this order already
+		if next(record.added) then
+			table.sort(files)
+		end
+		table.insert(list, {key = default.id, name = record.name or default.name, files = files, kind = "default", default = set,
+			changed = record.name ~= nil or next(record.added) ~= nil or next(record.removed) ~= nil, deleted = record.deleted})
 	end
-	table.insert(list, {key = "*favourites", name = T("uiWbFavourites"), files = sortedKeys(data.favourites), kind = "special"})
-	table.insert(list, {key = "*recent", name = T("uiWbRecent"), files = data.recent, kind = "special"})
+	table.insert(list, {key = Favourites, name = T("uiWbFavourites"), files = sortedKeys(data.favourites), kind = "special"})
+	table.insert(list, {key = Recent, name = T("uiWbRecent"), files = data.recent, kind = "special"})
 	for _, n in ipairs(sortedKeys(data.own)) do
 		local record = data.own[n]
 		table.insert(list, {key = "own:"..n, own = n, name = record.name, files = sortedKeys(record.added), kind = "own"})
 	end
+	local byKey = {}
 	for _, category in ipairs(list) do
 		category.lower = toLowerUtf8(category.name)
+		byKey[category.key] = category
 	end
-	self.categoryList = list
-	return list
+	self.categoryKeys = orderedKeys(list, data.order)
+	self.categoryList, self.hiddenCategories = {}, {}
+	-- the order keeps the keys of categories that are not here now
+	for _, key in ipairs(self.categoryKeys) do
+		if byKey[key] then
+			table.insert(byKey[key].deleted and self.hiddenCategories or self.categoryList, byKey[key])
+		end
+	end
+	if self.sorting then
+		self:dropLostMarks()
+	end
+	return self.categoryList
 end
 
 function WorldBuilder:isOpen(category)
@@ -4615,52 +4831,69 @@ function WorldBuilder:toggleCategory(i)
 	end
 end
 
--- The right click on the palette: on the head of one of Ark's or the character's own categories the menu of what can be
--- done with it, anywhere the armed shape goes. The head is looked up first, as disarming draws the list anew.
+-- The right click on the palette: the armed shape goes, and over the list its menu opens with the sort mode, on the head of
+-- a category also with what can be done with it. The head is looked up first, as disarming draws the list anew. A drag of
+-- the sort mode ends as on Esc. The interface may send one click twice, so the second one changes nothing.
 function WorldBuilder:categoryMenu()
-	self.menuCategory = self:categoryUnderPointer()
-	self:disarmPlacing()
-	local category = self:chosenCategory()
-	if category == nil or category.kind == "special" then
+	-- under a left button still down (followDrag)
+	if self.pressed then
+		if self.drop then
+			self:cancelSorting()
+		end
 		return
+	end
+	self.menuCategory = self.categoryRows[self:paletteRowAt(getMousePos())]
+	self:disarmPlacing()
+	if not inside(getUI(Shapes.."shape_list"), getMousePos()) then
+		return
+	end
+	local category = self:chosenCategory()
+	local entries = {{self.sorting and "uiWbSortDone" or "uiWbSort", "toggleSorting()"}}
+	-- All shapes, Favourites and Recent only have a place
+	if category and category.kind ~= "special" then
+		table.insert(entries, {"uiWbRename", "renameCategory()"})
+		table.insert(entries, {"uiWbAddMarked", "addMarked()"})
+		table.insert(entries, {"uiWbRemoveMarked", "removeMarked()"})
+		if category.changed then
+			table.insert(entries, {"uiWbResetCategory", "resetCategory()"})
+		end
+		table.insert(entries, {"uiWbDeleteCategory", "deleteCategory()"})
 	end
 	local menu = getUI("ui:interface:world_builder_menu")
 	menu:setMinW(180)
 	menu:updateCoords()
 	menu = menu:getRootMenu()
 	menu:reset()
-	local entries = {{"uiWbRename", "renameCategory"}, {"uiWbAddMarked", "addMarked"}, {"uiWbRemoveMarked", "removeMarked"}}
-	if category.changed then
-		table.insert(entries, {"uiWbResetCategory", "resetCategory"})
-	end
-	table.insert(entries, {"uiWbDeleteCategory", "deleteCategory"})
 	for i, entry in ipairs(entries) do
-		menu:addLine(i18n.get(entry[1]), "lua", "WorldBuilder:"..entry[2].."()", "wb_category_"..i)
+		menu:addLine(i18n.get(entry[1]), "lua", "WorldBuilder:"..entry[2], "wb_category_"..i)
 	end
 	launchContextMenuInGame("ui:interface:world_builder_menu")
 end
 
--- the key of the category whose head row is under the pointer (treeHtml); the html's table has one cell for each row
-function WorldBuilder:categoryUnderPointer()
-	local x, y = getMousePos()
-	if not inside(getUI(Shapes.."shape_list"), x, y) then
-		return nil
+-- the palette's row of a head or a shape at x, y (treeHtml), 0 where none is; the html's table has one cell for each row
+function WorldBuilder:paletteRowAt(x, y)
+	if inside(getUI(Shapes.."shape_list"), x, y) then
+		local cells = getUI(Shapes.."shape_list:text_list:GLA:TABLE0")
+		for row = 1, self.treeEnd do
+			if inside(cells:getGroup(row - 1), x, y) then
+				return row
+			end
+		end
 	end
-	local cells = getUI(Shapes.."shape_list:text_list:GLA:TABLE0")
-	for row, key in pairs(self.categoryRows) do
-		if inside(cells:getGroup(row - 1), x, y) then
-			return key
+	return 0
+end
+
+function WorldBuilder:categoryOf(key)
+	for _, category in ipairs(self:categories()) do
+		if category.key == key then
+			return category
 		end
 	end
 end
 
 -- the category the menu was opened for, by its key: Ark's catalogue may have changed the list meanwhile
 function WorldBuilder:chosenCategory()
-	for _, category in ipairs(self:categories()) do
-		if category.key == self.menuCategory then
-			return category
-		end
-	end
+	return self:categoryOf(self.menuCategory)
 end
 
 -- it takes the marked shapes
@@ -4676,6 +4909,12 @@ function WorldBuilder:newCategory()
 		end
 		self.shapeData.own[n] = {name = name, open = true, added = added}
 		self.current = "own:"..n
+		-- last now, but before a section that is new in Ark later
+		if next(self.shapeData.order) then
+			self.categoryList = nil
+			self:categories()
+			self.shapeData.order = self.categoryKeys
+		end
 		self:dataChanged()
 	end)
 end
@@ -4690,41 +4929,51 @@ function WorldBuilder:renameCategory()
 	end
 end
 
--- the menu's category and its record for a change with the marked shapes; without any it says how to mark
+-- an own category or one of Ark's sections takes the file
+function WorldBuilder:addFile(category, file)
+	local record = self:categoryRecord(category)
+	if category.default and category.default[file] then
+		record.removed[file] = nil
+	else
+		record.added[file] = true
+	end
+end
+
+function WorldBuilder:removeFile(category, file)
+	local record = self:categoryRecord(category)
+	record.added[file] = nil
+	if category.default and category.default[file] then
+		record.removed[file] = true
+	end
+end
+
+-- the menu's category for a change with the marked shapes; without any it says how to mark
 function WorldBuilder:markedTarget()
 	if next(self.marked) == nil then
 		message("uiWbMarkFirst")
 		return nil
 	end
-	local category = self:chosenCategory()
-	return category, category and self:categoryRecord(category)
+	return self:chosenCategory()
 end
 
 function WorldBuilder:addMarked()
-	local category, record = self:markedTarget()
+	local category = self:markedTarget()
 	if category == nil then
 		return
 	end
 	for file in pairs(self.marked) do
-		if category.default and category.default[file] then
-			record.removed[file] = nil
-		else
-			record.added[file] = true
-		end
+		self:addFile(category, file)
 	end
 	self:dataChanged()
 end
 
 function WorldBuilder:removeMarked()
-	local category, record = self:markedTarget()
+	local category = self:markedTarget()
 	if category == nil then
 		return
 	end
 	for file in pairs(self.marked) do
-		record.added[file] = nil
-		if category.default and category.default[file] then
-			record.removed[file] = true
-		end
+		self:removeFile(category, file)
 	end
 	self:dataChanged()
 end
@@ -4795,6 +5044,11 @@ function WorldBuilder:deleteCategory()
 	self:confirm(string.format(T("uiWbConfirmDelete"), category.name), function()
 		if category.own then
 			self.shapeData.own[category.own] = nil
+			-- a new one may get its number, and comes last
+			local place = placeOf(self.shapeData.order, category.key)
+			if place then
+				table.remove(self.shapeData.order, place)
+			end
 		else
 			self:categoryRecord(category).deleted = true
 		end
@@ -4816,6 +5070,7 @@ function WorldBuilder:resetAllCategories()
 	self:confirm(T("uiWbConfirmResetAll"), function()
 		self.shapeData.categories = {}
 		self.shapeData.own = {}
+		self.shapeData.order = {}
 		self.current = AllShapes
 		self:dataChanged()
 	end)
@@ -4889,7 +5144,8 @@ function WorldBuilder:searchHits(category, words)
 	return files
 end
 
--- a shape row: its name (grey when not placeable here), the marked ones lit, the favourite star on the right
+-- A shape row: its name (grey when not placeable here), the marked ones lit, the favourite star on the right. The sort mode
+-- shows what is marked in this category as selected.
 function WorldBuilder:shapeRowHtml(i, file)
 	local shown = shownFile(file)
 	local cut = fitted(shown, self.paletteRow - ShapeIndent - textWidth("★"))
@@ -4898,19 +5154,22 @@ function WorldBuilder:shapeRowHtml(i, file)
 		name = grey(name)
 	end
 	local star = self.shapeData.favourites[file] and "<font color='"..Selected.."'>★</font>" or "☆"
-	return listRow(link(name, "WorldBuilder:clickShape("..i..", isCtrlDown())", cut ~= shown and shown), file == self.preview,
-		link(star, "WorldBuilder:toggleFavourite("..i..")"), self.marked[file] == true, ShapeIndent)
+	local marked = self.marked[file] ~= nil and (not self.sorting or self.marked[file] == self.paletteKeys[i])
+	return listRow(link(name, "WorldBuilder:clickShape("..i..", isCtrlDown())", cut ~= shown and shown), self.sorting and marked or not self.sorting and file == self.preview,
+		link(star, "WorldBuilder:toggleFavourite("..i..")"), marked, ShapeIndent)
 end
 
 -- The tree: a header per category, the open ones with their shapes. While searching, every category with hits
 -- is shown open and the empty ones are left out; the saved open state does not change. Shape rows come in pages
--- of PaletteLines, the headers on every page.
+-- of PaletteLines, the headers on every page. A drag of the sort mode shows the headers of all alone (dragFromList).
 function WorldBuilder:treeHtml(categories, words, catWord)
-	local searching = #words > 0 or catWord ~= nil
+	local headsOnly = self.listOffset ~= nil
+	local searching = not headsOnly and (#words > 0 or catWord ~= nil)
+	self.searching = searching
 	local rows = {}
 	self.paletteRow = rowWidth("ui:interface:world_builder_shapes", "shape_list")
-	-- the category of each header by its row, for the right click (categoryUnderPointer)
-	self.categoryRows = {}
+	-- by row: the category of each header and which of paletteRows a shape is (paletteRowAt)
+	self.categoryRows, self.shapeRows = {}, {}
 	if SceneEditor.openId and (not self:hasCatalog() or self.catalogStale == SceneEditor.baseUrl) then
 		local retry = ""
 		if self.catalogLost == SceneEditor.baseUrl then
@@ -4918,16 +5177,17 @@ function WorldBuilder:treeHtml(categories, words, catWord)
 		end
 		table.insert(rows, listRow(T("uiWbWaitingArk")..retry))
 	end
-	local first = (self.page - 1) * PaletteLines
+	local first = headsOnly and 0 or (self.page - 1) * PaletteLines
 	local total = 0
-	self.paletteRows = {}
+	-- the shapes of all pages and the category each is listed in
+	self.paletteRows, self.paletteKeys = {}, {}
 	for i, category in ipairs(categories) do
 		local files = category.files
 		if searching then
 			files = (catWord == nil or category.lower:find(catWord, 1, true)) and self:searchHits(category, words) or {}
 		end
 		if not searching or #files > 0 then
-			local open = searching or self:isOpen(category)
+			local open = searching or not headsOnly and self:isOpen(category)
 			local current = category.key == self.current
 			-- a search shows every category with hits open, so a click there would only change the saved state unseen
 			local action = not searching and "WorldBuilder:toggleCategory("..i..")" or nil
@@ -4938,14 +5198,16 @@ function WorldBuilder:treeHtml(categories, words, catWord)
 			if open then
 				for _, file in ipairs(files) do
 					total = total + 1
-					if total > first and #self.paletteRows < PaletteLines then
-						table.insert(self.paletteRows, file)
-						table.insert(rows, self:shapeRowHtml(#self.paletteRows, file))
+					self.paletteRows[total], self.paletteKeys[total] = file, category.key
+					if total > first and total <= first + PaletteLines then
+						table.insert(rows, self:shapeRowHtml(total, file))
+						self.shapeRows[#rows] = total
 					end
 				end
 			end
 		end
 	end
+	self.treeEnd = #rows
 	-- a shorter tree (a collapse, removed shapes) goes back to its last page with rows
 	if first > 0 and first >= total then
 		self.page = math.max(1, math.ceil(total / PaletteLines))
@@ -4971,10 +5233,18 @@ function WorldBuilder:treeHtml(categories, words, catWord)
 	return ListTable..table.concat(rows).."</table>", total
 end
 
--- also the search box's onchange, which may come before the window first opens
+-- Also the search box's onchange, which may come before the window first opens. The hits start at the top, and without a
+-- search the list stands where it stood.
 function WorldBuilder:onSearch()
-	self.page = 1
+	local rows = getUI(Shapes.."shape_list:text_list")
+	local place = self.unsearched or {page = self.page, offset = rows.ofsy}
+	self.unsearched = nil
+	if getUI(Shapes.."search:eb").input_string:find("%S") then
+		self.unsearched, place = place, {page = 1, offset = 0}
+	end
+	self.page = place.page
 	self:showPalette()
+	rows.ofsy = place.offset
 end
 
 function WorldBuilder:showPage(step)
@@ -5025,15 +5295,21 @@ end
 
 -- A click shows the shape's name, marks it alone, or with the brush on its kind (relatedShapes), and arms it, so it hangs
 -- under the pointer until a click on the world places it; a click on the armed one puts it away, also while placing is
--- refused. Ctrl adds the shape to the marked ones or takes it out, and leaves the armed one.
+-- refused. Ctrl adds the shape to the marked ones or takes it out, and leaves the armed one. The sort mode only marks.
 function WorldBuilder:clickShape(i, add)
 	local file = self.paletteRows[i]
 	if file == nil then
 		return
 	end
+	if self.sorting then
+		self:markShape(i)
+		return
+	end
 	if add then
 		self.marked[file] = not self.marked[file] or nil
 	else
+		-- the shape in hand may keep a size typed without Enter
+		self:applyTyping()
 		self.marked = self.brushOn and self:relatedShapes(file) or {[file] = true}
 		-- the status bar tells why it was refused: a line in the list would push the rows away from under the pointer
 		local refusal = self:placeRefusal(file)
@@ -5342,9 +5618,11 @@ function WorldBuilder:updateRights()
 	end
 end
 
--- what world_builder_brush.lua and world_builder_help.lua take of this file
-WorldBuilder.text, WorldBuilder.isEffect, WorldBuilder.shownFile, WorldBuilder.clamp, WorldBuilder.sortedKeys, WorldBuilder.groupSize =
-	T, isEffect, shownFile, clamp, sortedKeys, groupSize
+-- what world_builder_brush.lua, world_builder_colors.lua, world_builder_help.lua and world_builder_sort.lua take of this file
+WorldBuilder.text, WorldBuilder.isEffect, WorldBuilder.shownFile, WorldBuilder.clamp, WorldBuilder.sortedKeys, WorldBuilder.groupSize,
+	WorldBuilder.option, WorldBuilder.enableButton = T, isEffect, shownFile, clamp, sortedKeys, groupSize, option, enableButton
+WorldBuilder.AllShapes, WorldBuilder.Favourites, WorldBuilder.Recent, WorldBuilder.placeOf, WorldBuilder.link, WorldBuilder.colored =
+	AllShapes, Favourites, Recent, placeOf, link, colored
 
 -- the script runs again on every interface reload; the login interface, which loads it too, has no milko menu
 if getUI("ui:interface:milko_menu", false) then

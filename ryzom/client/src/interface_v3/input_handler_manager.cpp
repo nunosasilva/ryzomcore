@@ -255,14 +255,14 @@ void CInputHandlerManager::operator ()(const NLMISC::CEvent &event)
 			 event == EventCharId ||
 			 event == EventStringId)
 	{
-		// Esc closes the world builder's help, or ends the placing of a shape, before the interface closes a window or opens
-		// the quit dialog with it; a modal keeps it, and a focused edit box unless the help is open, as the click that opened
-		// the help left it the keyboard. The repeats of that press are taken too.
+		// Esc closes the world builder's help, or ends the sorting of its list or the placing of a shape, before the interface
+		// closes a window or opens the quit dialog with it; a modal keeps it, and a focused edit box unless the help is open, as
+		// the click that opened the help left it the keyboard. The repeats of that press are taken too.
 		if (event == EventKeyDownId && ((const CEventKeyDown &) event).Key == KeyESCAPE)
 		{
 			if (((const CEventKeyDown &) event).FirstTime)
 				_EscTaken = !CWidgetManager::getInstance()->hasModal()
-					&& (WorldBuilder.closeHelp() || (!CWidgetManager::getInstance()->getCaptureKeyboard() && WorldBuilder.cancelPlacing()));
+					&& (WorldBuilder.closeHelp() || (!CWidgetManager::getInstance()->getCaptureKeyboard() && (WorldBuilder.cancelSorting() || WorldBuilder.cancelPlacing())));
 			if (_EscTaken)
 			{
 				if (injected)

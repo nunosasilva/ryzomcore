@@ -42,8 +42,8 @@ The client (`CWorldBuilder::allows()`) only hides what Ark would refuse. Ark che
 | Window | Content |
 |---|---|
 | Toolbar | tools, World or Local axes, pivot (Center, Last, Point), Grid, steps, Ground, Slope, Pivots, Vertices, undo, redo, duplicate, delete, free camera, Save, **?** |
-| **Shapes** | search, categories, favourites, recent shapes, tags, brush, file switches |
-| **Scene** | the groups of the scene with Show, Hide, Edit and Remove, **Add group**, **Reload scene**, **Guild islands**, **Leave scene**, **Open Ark**, builder groups, conflicts |
+| **Shapes** | search, categories, favourites, recent shapes, tags, brush, **Keep size**, **Keep rotation**, file switches |
+| **Scene** | the groups of the scene with their color, Show, Hide, Edit and Remove, **Add group**, **Reload scene**, **Guild islands**, **Leave scene**, **Open Ark**, builder groups, conflicts |
 | **Properties** | position, rotation, scale, collision and link of the selection |
 | **Team tools** | **Move character here** and the fixed decor |
 | Status bar | tool, messages, cursor position, group in edit |
@@ -74,8 +74,10 @@ The windows have two styles. **Ryzom**, the default, looks like the game's other
 | Middle drag, with Shift | turn the camera around the selection or the point under the pointer, pan it to the side, up and down (free camera) |
 | Click, held left button with an armed shape | place it, spread shapes with the brush. Shift + click keeps it armed |
 | Esc, short right click, a click on it in **Shapes** | put the armed shape away. During a brush stroke only the stroke is dropped |
+| Esc while sorting | end the drag, then the sorting |
 | Ctrl + click in **Shapes** | mark several shapes |
-| Right click on a category in **Shapes** | its menu |
+| Right click in **Shapes** | **Sort list**, on a category also its menu |
+| Drag in **Shapes** while sorting | put a category in another place, the marked shapes into another category |
 | Drag a title bar | move the window |
 | Drag the inner edge of a column, the edge over **Properties** | its width, their height |
 
@@ -88,6 +90,9 @@ A step key uses the move or the rotate step of the toolbar, 1 degree when the ro
 3. Click in the world. Shift + click keeps the shape armed.
 
 - The search takes words, `#tag` for tags only and `cat:` for a category. Ctrl + click marks several shapes, a right click on a category opens its menu.
+- **Keep size** and **Keep rotation** give the next shape the size and the rotation of the object placed or changed last, also when that one is deleted. The size is taken in percent of the shape's own. Both rest while the brush is on, and after a restart of the client or with another character a shape has to be placed or changed first.
+- **Sort list** in the right-click menu of **Shapes** turns the list into sorting, until **Done sorting** or Esc. Nothing can be placed meanwhile. A category is dragged by its name to another place. A click marks a shape, Shift + click all up to it, and a drag takes the marked shapes into another category, where they stand by name.
+- Out of **All shapes**, **Favourites** and **Recent** shapes are only added to the other category, and dragging them into **Favourites** marks them as favourites. A category new in Ark comes last, **Reset all** brings the order back to Ark's.
 - A new shape gets its collision size from `world_builder_collisions.lua`. A file that is not listed gets the box around its whole mesh, one listed as `false` starts with its collision off. So do effects (`.ps`).
 - **Duplicate** copies scene shapes. The copy of a builder group becomes a new builder group.
 
@@ -100,6 +105,7 @@ A step key uses the move or the rotate step of the toolbar, 1 degree when the ro
 - **Ground** puts a free move exactly on the ground, without the grid. **Slope** also tilts the object to it.
 - **Pivots** and **Vertices** let a free move snap to other objects.
 - Several selected objects are changed as one: position and rotation as an offset, size in percent.
+- The scale of one object is a number for each axis. **%** in the row switches to two fields for all three axes: the left one is the number, empty while the axes differ, and sets all three to it; the right one is in percent, 100 is the shape's own size, as with the brush: it shows the X axis, and the axes keep their ratio.
 
 ## Brush
 
@@ -117,6 +123,10 @@ With **Brush** on, holding the left button spreads the armed shape and the marke
 - The brush keeps its spacing to other shapes and stays out of the fixed decor on land. It sets no effects.
 - Ground inside a house or under a bridge gets nothing while the pointer is beside it or a wall stands between.
 - Limits: 200 shapes in a stroke, 5000 in a group, 2000 new ones in a save, 10000 in a scene. They are the brush's own: placing single shapes and duplicating do not check them, and Ark has no such numbers.
+
+## Group colors
+
+Each group in **Scene** has a small field before its name. A click on it opens the choice of its color: ten colors or none. All rows of the group then have a light background in that color. Only this character sees it, on this computer. The color of a group goes when the group is deleted.
 
 ## Builder groups
 
@@ -179,11 +189,13 @@ Several people can have the same group in edit. Ark merges a save shape by shape
 | `ryzom/client/src/world_builder_brush.cpp`, `.h` | `CWorldBuilderBrush`: where a stroke places its shapes |
 | `ryzom/client/src/world_builder_list_file.cpp`, `.h` | reading, writing and backup of the list files |
 | `ryzom/client/src/interface_v3/lua_ihm_ryzom.cpp` | the Lua functions |
-| `ryzom/client/data/gamedev/interfaces_v3/world_builder.xml` | windows and saved switches, loads the next four files |
+| `ryzom/client/data/gamedev/interfaces_v3/world_builder.xml` | windows and saved switches, loads the next six files |
 | `.../world_builder.lua` | windows, shape list, requests to Ark |
 | `.../world_builder_brush.lua` | the brush fields and limits |
 | `.../world_builder_collisions.lua` | collision sizes of new shapes |
+| `.../world_builder_colors.lua` | the colors of the groups |
 | `.../world_builder_help.lua` | the help window |
+| `.../world_builder_sort.lua` | sorting the shape list |
 | `.../sceneedit.lua` | `SceneEditor`: the shapes and groups Ark sent, and the save |
 
 ## Lua functions
@@ -193,9 +205,9 @@ Registered in `CLuaIHMRyzom::RegisterRyzomFunctions`. `worldBuilderAllows` takes
 | Purpose | Functions |
 |---|---|
 | Rights and state | `worldBuilderAllows`, `canEditWorldBuilder`, `getWorldBuilderEditGroup`, `isWorldBuilderHeld`, `isWorldBuilderDragging`, `isWorldBuilderBrowsing`, `isWorldBuilderGroupStale`, `hasWorldBuilderMergeBlockers`, `readWorldBuilderScene`, `removeWorldBuilderEditShapes` |
-| Objects and groups | `getWorldBuilderObjects`, `selectWorldBuilderObject`, `selectWorldBuilderGroup`, `resetWorldBuilderObject`, `setWorldBuilderObjectVisible`, `setWorldBuilderGroupVisible`, `editWorldBuilderGroup`, `worldBuilderAddedShapes` |
+| Objects and groups | `getWorldBuilderObjects`, `selectWorldBuilderObject`, `selectWorldBuilderGroup`, `resetWorldBuilderObject`, `setWorldBuilderObjectVisible`, `setWorldBuilderGroupVisible`, `editWorldBuilderGroup`, `setWorldBuilderGroupColor`, `worldBuilderAddedShapes` |
 | Position and collision | `getWorldBuilderTransform`, `setWorldBuilderTransform`, `changeWorldBuilderSelection`, `getWorldBuilderCollision`, `setWorldBuilderCollision`, `setWorldBuilderSnap` |
-| Placing and brush | `setWorldBuilderPlacing`, `getWorldBuilderPlacePos`, `getWorldBuilderShapeFiles`, `getWorldBuilderShapeWidth`, `setWorldBuilderBrush`, `startWorldBuilderStroke`, `getWorldBuilderStroke`, `poseWorldBuilderStroke` |
+| Placing and brush | `setWorldBuilderPlacing`, `getWorldBuilderPlacePos`, `setWorldBuilderKeep`, `poseWorldBuilderPlaced`, `getWorldBuilderShapeFiles`, `getWorldBuilderShapeWidth`, `setWorldBuilderBrush`, `startWorldBuilderStroke`, `getWorldBuilderStroke`, `poseWorldBuilderStroke` |
 | Save and conflicts | `worldBuilderSavePosted`, `worldBuilderSaveMerged`, `worldBuilderSaveDropped`, `worldBuilderOwnsSave`, `worldBuilderEditsLapsed`, `worldBuilderRowsStored`, `worldBuilderRestoreAsked`, `worldBuilderGroupsListed`, `worldBuilderSceneOpened`, `worldBuilderMergeReplyEnded`, `getWorldBuilderConflicts`, `resolveWorldBuilderConflict`, `worldBuilderDecideConflicts`, `worldBuilderDropConflicts` |
 | Shape list file | `readWorldBuilderShapes`, `saveWorldBuilderShapes` |
 | General | `getPointerDown`, `getShapeStamp`, `toLowerUtf8` |
@@ -214,13 +226,13 @@ There is no new variable.
 
 | File | Content |
 |---|---|
-| `world_builder_shapes_<character>.xml` | own categories, favourites, the 20 recent shapes and tags. It is deleted with the character |
-| `world_builder_groups_<character>.tsv` | builder groups and attached objects. It is deleted with the character |
+| `world_builder_shapes_<character>.xml` | own categories, the order of the categories, favourites, the 20 recent shapes, tags and the colors of the scene groups. It is deleted with the character |
+| `world_builder_groups_<character>.tsv` | builder groups with their colors and attached objects. It is deleted with the character |
 | `decor-changes_<application>_<login host>_<character id>_<first connection>.tsv` | the exported list of decor changes. It becomes a `.bak` when the character is deleted |
 
 ## Known limits
 
-- Undo keeps 50 steps. Save, links, file switches and **Ungroup** have no undo.
+- Undo keeps 50 steps. Save, links, file switches, group colors and **Ungroup** have no undo.
 - Hiding is only a view. It is not saved, and everything shows again when the builder closes.
 - A link can be set only on a shape that is already stored.
 - New shapes and copies are never mirrored. A stored mirrored shape loses its mirror when its size changes.

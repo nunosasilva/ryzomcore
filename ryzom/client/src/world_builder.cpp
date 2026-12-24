@@ -979,7 +979,7 @@ CWorldBuilder::CWorldBuilder()
 	  _PivotMode(PivotCenter), _ChosenPivotMode(PivotCenter), _HasCustomPivot(false),
 	  _CustomPivot(0.0, 0.0, 0.0), _MovePivot(false), _PivotPut(false), _HasMenuPos(false), _MenuPos(CVector::Null),
 	  _VertexRadius(0.f), _VertexPair(false), _VertexJoined(false), _WaterRevision(0), _HasGridMiddle(false), _GridMiddle(CVector::Null),
-	  _GridTurn(0), _BrushOn(false), _BrushTilts(false), _StrokeGroupTable(0), _StrokeMoved(false),
+	  _GridTurn(0), _BrushOn(false), _BrushTilts(false), _KeepSize(false), _KeepRotation(false), _StrokeGroupTable(0), _StrokeMoved(false),
 	  _StrokeOnWorld(false), _StrokeOnGround(false), _StrokeAway(false), _StrokeLeft(CVector::Null), _StrokeFull(false),
 	  _StrokeShapesRevision(0),
 	  _RightPressTime(0), _RightPressX(0), _RightPressY(0)
@@ -1171,6 +1171,15 @@ void CWorldBuilder::editDecorChanged()
 	onChange();
 }
 
+// the buttons the pointer counts as held, whose drags the windows follow (WorldBuilder:followDrag)
+static void setPointerButtons(TMouseButton buttons)
+{
+	CViewPointerBase *pointer = CWidgetManager::getInstance()->getPointer();
+	pointer->setPointerDown((buttons & leftButton) != 0);
+	pointer->setPointerMiddleDown((buttons & middleButton) != 0);
+	pointer->setPointerRightDown((buttons & rightButton) != 0);
+}
+
 void CWorldBuilder::open()
 {
 	if (_Active || !allows(OpenBuilder))
@@ -1211,6 +1220,8 @@ void CWorldBuilder::open()
 	hideWindows();
 	// "/builder" typed in the chat leaves the keyboard in its now hidden edit box
 	CWidgetManager::getInstance()->setCaptureKeyboard(NULL);
+	// a button held as the window lost the focus may still count, as its release never came
+	setPointerButtons(noButton);
 	_HiddenObjects.swap(_ClosedHiddenObjects);
 	// the shapes of the hidden objects swapped in are hidden by a full read
 	_ShapesRead = false;
@@ -1546,6 +1557,7 @@ void CWorldBuilder::releaseCharacter()
 	clearSelection();
 	_SizeSelection.clear();
 	clearHistory();
+	_LastFile.clear();
 	// what kept the file from being written may be over
 	if (_GroupListFailed)
 	{
@@ -3444,7 +3456,10 @@ void CWorldBuilder::addedShapes(const std::vector<uint32> &shapeIdx, const std::
 			copyGroup(selection[i], copies);
 	}
 	if (!edit.Objects.empty())
+	{
 		pushEdit(edit);
+		takeLast(edit);
+	}
 	onChange();
 }
 
@@ -3629,17 +3644,27 @@ bool CWorldBuilder::cancelPlacing()
 	return true;
 }
 
-UInstance CWorldBuilder::createGhost(const std::string &file) const
+bool CWorldBuilder::cancelSorting()
+{
+	return _Active && callWorldBuilderLua("cancelSorting");
+}
+
+UInstance CWorldBuilder::createGhost(const std::string &file)
 {
 	UInstance ghost = Scene->createInstance(file);
 	if (ghost.empty())
 		return ghost;
-	// as the palette places the shape (addShape, WorldBuilder:placeShape): the season's textures, opaque, not turned. Its
-	// cluster system goes by its place (setShapeCluster).
+	// as the palette places the shape (addShape, WorldBuilder:placeShape): the season's textures, opaque, with what it keeps
+	// of the last one. Its cluster system goes by its place (setShapeCluster).
 	ghost.selectTextureSet((uint)computeCurrSeason());
 	makeInstanceTransparent(ghost, 255, false);
 	ghost.setTransformMode(UTransformable::RotEuler);
-	ghost.setRotEuler(CVector::Null);
+	CTransform t;
+	t.Rot = CQuat::Identity;
+	t.Scale = getShapeSize(file).Scale;
+	keepPose(t);
+	ghost.setRotEuler(toEulerZXY(t.Rot));
+	ghost.setScale(t.Scale);
 	return ghost;
 }
 
@@ -3699,6 +3724,50 @@ void CWorldBuilder::updateGhost()
 		_Ghost.setScale(t.Scale);
 	}
 	_Ghost.show();
+}
+
+void CWorldBuilder::setKeep(bool size, bool rotation)
+{
+	// the ghost gets its pose when it is made (createGhost)
+	if (size != _KeepSize || rotation != _KeepRotation)
+		deleteGhost();
+	_KeepSize = size;
+	_KeepRotation = rotation;
+}
+
+void CWorldBuilder::takeLast(const CEdit &edit)
+{
+	for (sint i = (sint)edit.Objects.size() - 1; i >= 0; --i)
+	{
+		const CObjectId &id = edit.Objects[i];
+		const sint32 idx = getShapeIdx(id);
+		if (id.Type != SceneShape || idx < 0 || std::find(edit.Followers.begin(), edit.Followers.end(), id) != edit.Followers.end())
+			continue;
+		getTransform(id, _Last);
+		_LastFile = EntitiesMngr.getInstance((uint32)idx).getShapeName();
+		if (_KeepSize || _KeepRotation)
+			deleteGhost();
+		return;
+	}
+}
+
+// how many times its own size a shape is on an axis; a flat one keeps that of the next shape
+static float timesOwn(float scale, float own)
+{
+	return scale == 0.f ? 1.f : fabsf(scale / own);
+}
+
+// The size is the one against the shape's own, as the two may have different files. A new shape is never mirrored, and two
+// negative axes are the half turn they are.
+void CWorldBuilder::keepPose(CTransform &t)
+{
+	if (_LastFile.empty() || !(_KeepSize || _KeepRotation))
+		return;
+	const CVector &own = getShapeSize(_LastFile).Scale;
+	if (_KeepRotation)
+		t.Rot = atScale(_Last, withSigns(_Last.Scale, own)).Rot;
+	if (_KeepSize)
+		t.Scale.set(t.Scale.x * timesOwn(_Last.Scale.x, own.x), t.Scale.y * timesOwn(_Last.Scale.y, own.y), t.Scale.z * timesOwn(_Last.Scale.z, own.z));
 }
 
 void CWorldBuilder::setGroupVisible(TObjectType type, const std::string &group, bool visible)
@@ -4759,6 +4828,24 @@ CWorldBuilder::CCollision CWorldBuilder::followCollision(const CObjectId &id, co
 	return collision;
 }
 
+void CWorldBuilder::posePlaced(uint32 shapeIdx)
+{
+	readSceneEditor();
+	std::map<uint32, CObjectId>::const_iterator id = _ShapeIds.find(shapeIdx);
+	CTransform t;
+	if (id == _ShapeIds.end() || !getTransform(id->second, t))
+		return;
+	const CTransform own = t;
+	keepPose(t);
+	if (t == own)
+		return;
+	setTransform(std::vector<CDecorIG>(), id->second, t, true);
+	_CollisionStart.clear();
+	const CCollision collision = getCollision(id->second);
+	if (!isCollisionOff(t, collision) && collisionTooLarge(collision.Size, collision.Orientation))
+		displayWarning("uiWbCollisionTooLarge");
+}
+
 bool CWorldBuilder::isCollisionTarget(const CObjectId &id, bool on, CTransform &t, CCollision &collision) const
 {
 	collision = getCollision(id);
@@ -5440,6 +5527,7 @@ void CWorldBuilder::getObjects(std::vector<CObjectInfo> &dest) const
 		if (!isInEditGroup(info.Id) || !getTransform(info.Id, info.Transform) || isEmptied(igs, info.Id))
 			continue;
 		info.Missing = countGoneMembers(igs, info.Id);
+		info.Color = it->second.Color;
 		dest.push_back(info);
 	}
 	for (std::map<CObjectId, uint32>::const_iterator it = _ShapeIdx.begin(); it != _ShapeIdx.end(); ++it)
@@ -6941,6 +7029,9 @@ bool CWorldBuilder::pushTransformEdit(CEdit &edit, const std::vector<CObjectId> 
 		edit.Objects.push_back(followers[i]);
 		edit.Before.push_back(followStart[i]);
 		edit.After.push_back(t);
+		std::map<CObjectId, CLink>::const_iterator link = _Links.find(followers[i]);
+		if (link != _Links.end() && link->second.Parent.Type != Pivot)
+			edit.Followers.push_back(followers[i]);
 	}
 	bool changed = edit.HandBefore != edit.HandAfter;
 	for (uint i = 0; i < edit.Objects.size(); ++i)
@@ -6981,6 +7072,7 @@ bool CWorldBuilder::pushTransformEdit(CEdit &edit, const std::vector<CObjectId> 
 	pushEdit(edit);
 	for (uint i = 0; i < edit.Objects.size(); ++i)
 		shapeEdited(edit.Objects[i]);
+	takeLast(edit);
 	callWorldBuilderLua("updateForm");
 	// a gizmo drag resolves in stopDrag
 	runDueResolve();
@@ -7084,6 +7176,8 @@ void CWorldBuilder::CEdit::eraseObject(uint i)
 {
 	if (Objects[i].Type == Pivot)
 		PivotsAlone.erase(Objects[i].Group);
+	// a save may give its db_id to another object of the step
+	Followers.erase(std::remove(Followers.begin(), Followers.end(), Objects[i]), Followers.end());
 	Objects.erase(Objects.begin() + i);
 	if (Kind == Group)
 		Parents.erase(Parents.begin() + i);
@@ -7115,6 +7209,7 @@ void CWorldBuilder::CEdit::replaceIds(const std::map<CObjectId, CObjectId> &ids)
 {
 	::replaceIds(Objects, ids);
 	::replaceIds(Parents, ids);
+	::replaceIds(Followers, ids);
 	for (std::map<CObjectId, CObjectId>::const_iterator id = ids.begin(); id != ids.end(); ++id)
 	{
 		if (id->first.Type != Pivot)
@@ -7341,6 +7436,8 @@ void CWorldBuilder::applyEdit(CEdit &edit, bool undo)
 	}
 	if (edit.Kind == CEdit::Transform)
 		takeMiddle(igs, edit, undo, to.Selection == _Sized.Selection);
+	if (edit.Kind == CEdit::Transform || (edit.Kind == CEdit::Add && !undo))
+		takeLast(edit);
 	callWorldBuilderLua("updateForm");
 	onChange();
 }
@@ -8402,6 +8499,15 @@ void CWorldBuilder::deleteGroup(const std::string &name)
 	onChange();
 }
 
+void CWorldBuilder::setGroupColor(const std::string &name, uint32 color)
+{
+	std::map<std::string, CPivot>::iterator it = _Pivots.find(name);
+	if (it == _Pivots.end())
+		return;
+	it->second.Color = color;
+	onChange();
+}
+
 void CWorldBuilder::unlinkMissing(const std::string &name)
 {
 	CObjectId pivot = pivotId(name);
@@ -8474,7 +8580,14 @@ void CWorldBuilder::focusSelection()
 	_Focusing = true;
 }
 
-bool CWorldBuilder::getSelectionTransform(CTransform &dest) const
+// the file of the name an .ig has for a shape, as the scene loads it (CInstanceGroup::addToSceneAsync)
+static std::string getDecorFile(const std::string &name)
+{
+	const std::string file = toLowerAscii(name);
+	return file.find('.') == std::string::npos ? file + ".shape" : file;
+}
+
+bool CWorldBuilder::getSelectionTransform(CTransform &dest, CVector &ownScale)
 {
 	std::vector<CDecorIG> igs;
 	for (sint i = (sint)_Selection.size() - 1; i >= 0; --i)
@@ -8482,8 +8595,17 @@ bool CWorldBuilder::getSelectionTransform(CTransform &dest) const
 		// the landscape igs are only walked for decor, as this runs on every move of a drag
 		if (_Selection[i].Type == Decor && igs.empty())
 			getDecorIGs(igs);
-		if (getTransform(resolve(igs, _Selection[i]), dest))
-			return true;
+		const CObjectRef object = resolve(igs, _Selection[i]);
+		if (!getTransform(object, dest))
+			continue;
+		// changed decor has a transform also while its .ig is not loaded; a builder pivot has no file
+		const CDecorChange *change = findDecorChange(object.Id);
+		ownScale.set(1.f, 1.f, 1.f);
+		if (!object.Instance.empty())
+			ownScale = getShapeSize(object.Instance.getShapeName()).Scale;
+		else if (change)
+			ownScale = getShapeSize(getDecorFile(change->Shape)).Scale;
+		return true;
 	}
 	return false;
 }
@@ -8518,8 +8640,8 @@ void CWorldBuilder::setSelectionTransform(const std::string &part, const CVector
 		for (uint a = 0; a < 3 && !(part == "scale" && id.Type == Pivot); ++a)
 		{
 			*axes[a] = relative[a] ? *axes[a] + values[a] : values[a];
-			// mirrored decor keeps a negative axis that was not typed
-			if (!isWritable(*axes[a]) || (part == "scale" && *axes[a] != *wasAxes[a] && *axes[a] <= 0.f))
+			// mirrored decor keeps a negative axis that was not typed, or that one size for all three changes
+			if (!isWritable(*axes[a]) || (part == "scale" && *axes[a] != *wasAxes[a] && *axes[a] <= 0.f && (relative[a] || *wasAxes[a] >= 0.f)))
 				return;
 		}
 		// a pivot stays in the step, as in endDrag: undo then keeps its group's members with it
@@ -9823,12 +9945,12 @@ void CWorldBuilder::clearDecorChanges()
 // files: builder groups
 // ***************************************************************************
 
-// A line is a builder group, with the place of its pivot, or a link, which names both its ends: an object and what it
-// hangs on.
+// A line is a builder group, with the place of its pivot and its color, or a link, which names both its ends: an object and
+// what it hangs on. The first files have no color.
 static const char *GroupListHeader = "world builder groups 1";
 // by TObjectType
 static const char *GroupLineTypes[] = { "shape", "decor", "group" };
-static const uint GroupLineColumns = 6;
+static const uint GroupLineColumns = 7;
 static const uint LinkEndColumns = 7;
 
 // named as the character's other files, which go with its rename and its deletion (CharacterFilePatterns)
@@ -9903,8 +10025,8 @@ std::string CWorldBuilder::getGroupList() const
 	{
 		const CPivot &pivot = _Pivots.find(*it)->second;
 		const CTransform &transform = saved.count(*it) ? pivot.Transform : pivot.Loaded;
-		text += toString("%s\t%s\t%s\t%s\t%s\t%u\n", GroupLineTypes[Pivot], it->c_str(), pivot.Continent.c_str(),
-			vectorToString(transform.Pos).c_str(), rotationToString(transform.Rot).c_str(), (uint)pivot.ByHand);
+		text += toString("%s\t%s\t%s\t%s\t%s\t%u\t%u\n", GroupLineTypes[Pivot], it->c_str(), pivot.Continent.c_str(),
+			vectorToString(transform.Pos).c_str(), rotationToString(transform.Rot).c_str(), (uint)pivot.ByHand, pivot.Color);
 	}
 	return text + links;
 }
@@ -9928,12 +10050,13 @@ bool CWorldBuilder::readGroupLine(const std::string &line)
 {
 	std::vector<std::string> cols;
 	explode(line, std::string("\t"), cols, false);
-	if (cols.size() == GroupLineColumns)
+	if (cols.size() == GroupLineColumns || cols.size() == GroupLineColumns - 1)
 	{
 		CPivot pivot;
 		CVector rot;
 		if (cols[0] != GroupLineTypes[Pivot] || cols[1].empty() || _Pivots.count(cols[1]) ||
-			!vectorFromString(cols[3], pivot.Transform.Pos) || !vectorFromString(cols[4], rot) || (cols[5] != "0" && cols[5] != "1"))
+			!vectorFromString(cols[3], pivot.Transform.Pos) || !vectorFromString(cols[4], rot) || (cols[5] != "0" && cols[5] != "1") ||
+			(cols.size() == GroupLineColumns && !indexFromString(cols[6], pivot.Color)))
 			return false;
 		pivot.Transform.Rot = fromEulerZXY(rot * (float)(Pi / 180.0));
 		pivot.Transform.Scale.set(1.f, 1.f, 1.f);
@@ -10149,6 +10272,8 @@ bool CWorldBuilder::handleEvent(const CEventDescriptor &event, bool repeat)
 		if (system.getEventTypeExtended() == CEventDescriptorSystem::setfocus && !((const CEventDescriptorSetFocus &)system).hasFocus())
 		{
 			stopDrag();
+			callWorldBuilderLua("leaveDrag");
+			setPointerButtons(noButton);
 			_RiseDown = _SinkDown = false;
 		}
 		return false;
@@ -10562,6 +10687,10 @@ void CWorldBuilder::mouseButton(TMouseButton button, bool down)
 {
 	if (!_Active)
 		return;
+	// the pointer does not count a press with Ctrl, Shift or Alt held (HandleSystemCursorCapture), which the event has beside
+	// the button, but a drag of the windows may start with one
+	if (down)
+		setPointerButtons(button);
 	// a click ends the drag of a held key before it does its own work
 	if (down && _DragKey != KeyCount)
 		stopDrag();
@@ -11763,7 +11892,7 @@ static float levelWidth(const CAABBox &box)
 	return 2.f * std::max(box.getHalfSize().x, box.getHalfSize().y);
 }
 
-const CWorldBuilder::CShapeSize &CWorldBuilder::getShapeSize(const std::string &file)
+CWorldBuilder::CShapeSize &CWorldBuilder::getShapeSize(const std::string &file)
 {
 	std::map<std::string, CShapeSize>::iterator known = _ShapeSizes.find(file);
 	if (known != _ShapeSizes.end())
@@ -11776,18 +11905,25 @@ const CWorldBuilder::CShapeSize &CWorldBuilder::getShapeSize(const std::string &
 		return size;
 	CAABBox box;
 	inst.getShapeAABBox(box);
-	size.Scale = inst.getScale();
+	// no new shape is mirrored, not even one of a file that is mirrored itself (WorldBuilder:createNewShape)
+	size.Scale = withSigns(inst.getScale(), CVector(1.f, 1.f, 1.f));
 	Scene->deleteInstance(inst);
 	const float scale = std::max(size.Scale.x, size.Scale.y);
 	// a meter as getWorldBox has it for a shape without a box
 	size.Width = levelWidth(box) > 0.f ? levelWidth(box) * scale : 1.f;
-	size.Foot = getFootBox(getShapeGeometry(file).Faces, box) ? std::min(levelWidth(box) * scale, size.Width) : size.Width;
+	size.Foot = -1.f;
 	return size;
 }
 
 float CWorldBuilder::getShapeWidth(const std::string &file, float &foot)
 {
-	const CShapeSize &size = getShapeSize(file);
+	CShapeSize &size = getShapeSize(file);
+	if (size.Foot < 0.f)
+	{
+		CAABBox box;
+		size.Foot = getFootBox(getShapeGeometry(file).Faces, box) ?
+			std::min(levelWidth(box) * std::max(size.Scale.x, size.Scale.y), size.Width) : size.Width;
+	}
 	foot = size.Foot;
 	return size.Width;
 }

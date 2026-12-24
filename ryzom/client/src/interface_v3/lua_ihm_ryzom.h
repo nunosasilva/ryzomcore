@@ -163,6 +163,8 @@ private:
 	static int setWorldBuilderCollision(CLuaState &ls);
 	static int setWorldBuilderPlacing(CLuaState &ls);
 	static int setWorldBuilderBrush(CLuaState &ls);
+	static int setWorldBuilderKeep(CLuaState &ls);
+	static int poseWorldBuilderPlaced(CLuaState &ls);
 	static int getWorldBuilderShapeWidth(CLuaState &ls);
 	static int startWorldBuilderStroke(CLuaState &ls);
 	static int getWorldBuilderStroke(CLuaState &ls);
@@ -191,6 +193,7 @@ private:
 	static int getWorldBuilderShapeFiles(CLuaState &ls);
 	static int selectWorldBuilderGroup(CLuaState &ls);
 	static int editWorldBuilderGroup(CLuaState &ls);
+	static int setWorldBuilderGroupColor(CLuaState &ls);
 	static int readWorldBuilderShapes(CLuaState &ls);
 	static int saveWorldBuilderShapes(CLuaState &ls);
 	static int toLowerUtf8(CLuaState &ls);

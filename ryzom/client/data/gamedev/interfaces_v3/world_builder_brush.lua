@@ -2,8 +2,8 @@
 -- (CWorldBuilder's strokes and CWorldBuilderBrush). This file has its block in the shapes panel, the shapes it mixes and
 -- how many more fit, and it puts a stroke's shapes into the scene. world_builder.lua loads before it.
 
-local T, isEffect, shownFile, clamp, sortedKeys, groupSize = WorldBuilder.text, WorldBuilder.isEffect,
-	WorldBuilder.shownFile, WorldBuilder.clamp, WorldBuilder.sortedKeys, WorldBuilder.groupSize
+local T, isEffect, shownFile, clamp, sortedKeys, groupSize, option, enableButton = WorldBuilder.text, WorldBuilder.isEffect,
+	WorldBuilder.shownFile, WorldBuilder.clamp, WorldBuilder.sortedKeys, WorldBuilder.groupSize, WorldBuilder.option, WorldBuilder.enableButton
 
 -- the most shapes of one stroke, which is one step of the undo
 local StrokeShapes = 200
@@ -167,6 +167,35 @@ function WorldBuilder:toggleBrushTilts()
 	self:showBrush()
 end
 
+-- Keep size and Keep rotation, for the shapes a click places: the brush has numbers of its own, so they rest while it is on
+local function showKeep(self, id)
+	local kept = not self.brushOn and option(id:upper())
+	getUI(Brush.."switch:"..id..":on").active = kept
+	enableButton(Brush.."switch:"..id, not self.brushOn)
+	return kept
+end
+
+-- they stand beside Brush, and under it where a language's texts are too long for one row
+local function placeKeep(self)
+	local switch, brush, size = getUI(Brush.."switch"), getUI(Brush.."switch:toggle"), getUI(Brush.."switch:keep_size")
+	-- the panel may not have been laid out yet
+	switch:updateCoords()
+	-- the xml's places are those of one row
+	self.keepX, self.switchHeight = self.keepX or size.x, self.switchHeight or switch.h
+	local row = brush.w + size.w + getUI(Brush.."switch:keep_rotation").w + 2 * self.keepX
+	local under = row > getUI("ui:interface:world_builder_shapes").w + getUI(Brush:sub(1, -2)).w
+	size.x = under and -brush.w or self.keepX
+	size.y = under and -size.h or 0
+	switch.h = self.switchHeight + (under and size.h or 0)
+	getUI(Values:sub(1, -2)).y = -switch.h
+end
+
+function WorldBuilder:toggleKeep(id)
+	local leaf = "UI:SAVE:WORLD_BUILDER:"..id:upper()
+	setDbProp(leaf, 1 - getDbProp(leaf))
+	self:showBrush()
+end
+
 -- Enter, or the keyboard left the field: a number counts, an emptied field starts again, anything else brings the last
 -- value back
 function WorldBuilder:applyBrushField(id)
@@ -192,12 +221,19 @@ function WorldBuilder:showBrushHint(id)
 end
 
 -- The block with the brush's state, which the client takes too. y: where it starts in the panel; returns where the
--- shape list goes on.
+-- shape list goes on. The sort mode has its hint there, and with no shape in hand no brush.
 function WorldBuilder:showBrush(y)
 	local block = getUI(Brush:sub(1, -2))
 	local values = getUI(Values:sub(1, -2))
 	block.y = y or block.y
+	block.active = not self.sorting
+	getUI("ui:interface:world_builder_shapes:content:sort").active = self.sorting == true
+	if self.sorting then
+		return self:showSortHint(block.y)
+	end
+	placeKeep(self)
 	getUI(Brush.."switch:toggle:on").active = self.brushOn == true
+	setWorldBuilderKeep(showKeep(self, "keep_size"), showKeep(self, "keep_rotation"))
 	values.active = self.brushOn == true
 	block.h = getUI(Brush.."switch").h + (self.brushOn and values.h or 0)
 	if self.brushOn then
@@ -303,10 +339,8 @@ function WorldBuilder:placeStroke(onWorld, onGround)
 	end
 	if #ids > 0 then
 		poseWorldBuilderStroke(poses)
-		-- Reset goes back to the pose the stroke gave
-		local newPoses = SceneEditor.Groups[group].props.newPoses
 		for _, id in ipairs(ids) do
-			newPoses[SceneEditor.Shapes[id].db_id] = SceneEditor:shapePose(id)
+			self:takeNewPose(id)
 		end
 		self:updateForm()
 		worldBuilderAddedShapes(ids)

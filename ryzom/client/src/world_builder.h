@@ -116,10 +116,11 @@ public:
 		bool		Removed;
 		// name of the builder group the object is in, empty when none
 		std::string	BuilderGroup;
-		// a pivot: the number of its members that are gone (countGoneMembers)
+		// a pivot: the number of its members that are gone (countGoneMembers), and its color (setGroupColor)
 		uint32		Missing;
+		uint32		Color;
 		// one that is not loaded has no place and no scale
-		CObjectInfo() : Removed(false), Missing(0) { Transform.Pos = Transform.Scale = NLMISC::CVector::Null; }
+		CObjectInfo() : Removed(false), Missing(0), Color(0) { Transform.Pos = Transform.Scale = NLMISC::CVector::Null; }
 	};
 
 	/// The collision primitive of a scene shape: Pos is relative to the shape, as setupInstance keeps it.
@@ -189,8 +190,8 @@ public:
 	/// Short right click: open the builder menu over the selection instead of the game one.
 	bool openContextMenu();
 	/// Raw right and middle button events, also over windows: NLGUI gives the builder no events for them. Of the left
-	/// button its press, which ends the drag of a held key, and during a loading screen its release, which ends a drag
-	/// as handleEvent does.
+	/// button its press, which ends the drag of a held key and may start one in the windows, and during a loading screen
+	/// its release, which ends a drag as handleEvent does.
 	void mouseButton(NLMISC::TMouseButton button, bool down);
 	/// A middle button drag turns or pans the camera: the fly mode leaves the mouse to it.
 	bool ownsMouse() const { return _Active && _Drag == CameraDrag; }
@@ -344,6 +345,10 @@ public:
 	  * stand upright.
 	  */
 	void setBrush(const CWorldBuilderBrush::CSettings *settings, bool tilts);
+	/// The next shape a click places takes the size and the rotation of the scene shape placed or changed last (takeLast).
+	void setKeep(bool size, bool rotation);
+	/// Gives the shape a click just created what it keeps of the last one, which the collision follows
+	void posePlaced(uint32 shapeIdx);
 	/** The larger level side of the shape's box, a meter for one without a box; 0 when the client cannot load it.
 	  * foot: the same for what stands from the ground to a character's height, as the trunk of a tree.
 	  */
@@ -362,6 +367,8 @@ public:
 	/// Esc or a short right click: the armed shape goes, also from the palette (WorldBuilder:disarmPlacing); false when
 	/// none was armed.
 	bool cancelPlacing();
+	/// Esc: the shape list's sort mode ends, or first the drag under way in it; false when it was not on.
+	bool cancelSorting();
 	/// Fly mode speed multiplier, set with the wheel while the builder is open.
 	float flySpeedFactor() const { return _Active ? _FlySpeed : 1.f; }
 	/// Scene editor shapes use Euler angles in ZXY order.
@@ -409,13 +416,15 @@ public:
 	void renameGroup(const std::string &name);
 	/// The members stay where they are.
 	void deleteGroup(const std::string &name);
+	/// The number of the builder group's color in the scene tree (world_builder_colors.lua), 0 for none. No undo step.
+	void setGroupColor(const std::string &name, uint32 color);
 	/// Drops the links of the members that are gone, which would keep the group from moving.
 	void unlinkMissing(const std::string &name);
 	/// Selects the layer of the object the context menu was opened on.
 	void selectMenuLayer();
 	void focusSelection();
-	/// The last selected object that is loaded, for the properties; false when none is.
-	bool getSelectionTransform(CTransform &dest) const;
+	/// The last selected object that is loaded, for the properties, and the scale its file gives it; false when none is.
+	bool getSelectionTransform(CTransform &dest, NLMISC::CVector &ownScale);
 	/// Values typed into the properties for every selected object: part is "pos", "rot" (Euler ZXY in degrees) or
 	/// "scale"; an axis is set to its value, or moved by it where relative is set.
 	void setSelectionTransform(const std::string &part, const NLMISC::CVector &value, const bool relative[3]);
@@ -549,7 +558,8 @@ private:
 		CTransform		Loaded;
 		// put where it is by hand: the handles of the group stand there and not in its middle
 		bool			ByHand;
-		CPivot() : ByHand(false) {}
+		uint32			Color;
+		CPivot() : ByHand(false), Color(0) {}
 	};
 
 	struct CEdit
@@ -571,6 +581,8 @@ private:
 		std::vector<bool>		Restores;
 		// the builder pivots a Transform moved without any of their members: their loaded pose moves with them
 		std::set<std::string>	PivotsAlone;
+		// the shapes a Transform only moved along with the object they are attached to, not the members of a builder group
+		std::vector<CObjectId>	Followers;
 		// of a Transform: Undo and Redo bring back the numbers with the objects
 		CSelectionSize			SizeBefore, SizeAfter;
 		// of a Transform: a turn or a stretch about one point, not of each object about its own
@@ -1203,16 +1215,23 @@ private:
 	CWorldBuilderBrush		_Brush;
 	bool					_BrushOn;
 	bool					_BrushTilts;
+	// what the next shape takes of the last one (setKeep)
+	bool					_KeepSize;
+	bool					_KeepRotation;
+	// the scene shape placed or changed last, which may be gone since: its file, empty without one, and its transform
+	std::string				_LastFile;
+	CTransform				_Last;
 	// each shape asked for once (getShapeSize)
 	struct CShapeSize
 	{
 		float			Width;
+		// below 0 until it is asked for (getShapeWidth)
 		float			Foot;
 		// the size the file gives its shape
 		NLMISC::CVector	Scale;
 	};
 	std::map<std::string, CShapeSize>	_ShapeSizes;
-	const CShapeSize &getShapeSize(const std::string &file);
+	CShapeSize &getShapeSize(const std::string &file);
 	// PACS's place of each box and the one getCollisionPlace found for it, by the shape's index
 	mutable std::map<uint32, std::pair<NLMISC::CVector, NLMISC::CVector> >	_CollisionPlaces;
 	// each shape asked for once (getBody)
@@ -1253,10 +1272,14 @@ private:
 
 	// placing
 	/// a shape set up as a placed one is; empty when it does not load
-	NL3D::UInstance createGhost(const std::string &file) const;
+	NL3D::UInstance createGhost(const std::string &file);
 	void deleteGhost();
 	/// once a frame while placing: the ghost stands where the click would place the shape, hidden over the interface
 	void updateGhost();
+	/// edit: one that is done; the last scene shape it changed itself is the one the next shape keeps something of
+	void takeLast(const CEdit &edit);
+	/// t: the pose a new shape has by itself
+	void keepPose(CTransform &t);
 
 	// brush
 	CTransform getBrushTransform(const CWorldBuilderBrush::CPlaced &placed, const CWorldBuilderBrush::CGround &ground);

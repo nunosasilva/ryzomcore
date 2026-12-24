@@ -601,6 +601,8 @@ void CLuaIHMRyzom::RegisterRyzomFunctions(NLGUI::CLuaState &ls)
 	ls.registerFunc("setWorldBuilderCollision", setWorldBuilderCollision);
 	ls.registerFunc("setWorldBuilderPlacing", setWorldBuilderPlacing);
 	ls.registerFunc("setWorldBuilderBrush", setWorldBuilderBrush);
+	ls.registerFunc("setWorldBuilderKeep", setWorldBuilderKeep);
+	ls.registerFunc("poseWorldBuilderPlaced", poseWorldBuilderPlaced);
 	ls.registerFunc("getWorldBuilderShapeWidth", getWorldBuilderShapeWidth);
 	ls.registerFunc("startWorldBuilderStroke", startWorldBuilderStroke);
 	ls.registerFunc("getWorldBuilderStroke", getWorldBuilderStroke);
@@ -629,6 +631,7 @@ void CLuaIHMRyzom::RegisterRyzomFunctions(NLGUI::CLuaState &ls)
 	ls.registerFunc("getWorldBuilderShapeFiles", getWorldBuilderShapeFiles);
 	ls.registerFunc("selectWorldBuilderGroup", selectWorldBuilderGroup);
 	ls.registerFunc("editWorldBuilderGroup", editWorldBuilderGroup);
+	ls.registerFunc("setWorldBuilderGroupColor", setWorldBuilderGroupColor);
 	ls.registerFunc("readWorldBuilderShapes", readWorldBuilderShapes);
 	ls.registerFunc("saveWorldBuilderShapes", saveWorldBuilderShapes);
 	ls.registerFunc("toLowerUtf8", toLowerUtf8);
@@ -1532,19 +1535,23 @@ int CLuaIHMRyzom::getMouseRightDown(CLuaState &ls)
 	return 3;
 }
 
-// whether the left button is held, also on an interface control, and where it went down; getMouseDown says only
-// whether it went down in this frame outside the interface
+// whether the left button is held, also on an interface control, where it went down, and whether another one is, whose
+// press ends the state of the left one (HandleSystemCursorCapture); getMouseDown says only whether it went down in this
+// frame outside the interface
 int CLuaIHMRyzom::getPointerDown(CLuaState &ls)
 {
 	CLuaIHM::checkArgCount(ls, "getPointerDown", 0);
-	sint32 x, y;
-	bool down;
+	sint32 x, y, otherX, otherY;
+	bool down, middle = false, right = false;
 	CTool::getMouseDown(down, x, y);
+	CTool::getMouseMiddleDown(middle, otherX, otherY);
+	CTool::getMouseRightDown(right, otherX, otherY);
 	ls.push(down);
 	ls.push(x);
 	ls.push(y);
+	ls.push(middle || right);
 
-	return 3;
+	return 4;
 }
 
 int CLuaIHMRyzom::isShiftDown(CLuaState &ls)
@@ -5389,9 +5396,10 @@ static CWorldBuilder::TObjectType worldBuilderType(const char *funcName, const s
 
 // ***************************************************************************
 // getWorldBuilderObjects(selectionOnly[, members]): array of {type, continent, group, place, index, shape, pos, rot, scale, removed, hidden,
-// group_hidden, shape_id, builder_group, missing}; members: the objects of a selected builder group in place of its pivot
-// rot is in degrees, Euler ZXY like rotateShape; the group of a "pivot" is the name of its builder group, and missing the
-// number of its members that are gone (CWorldBuilder::countGoneMembers)
+// group_hidden, shape_id, builder_group, missing, color}; members: the objects of a selected builder group in place of its
+// pivot
+// rot is in degrees, Euler ZXY like rotateShape; the group of a "pivot" is the name of its builder group, missing the number
+// of its members that are gone (CWorldBuilder::countGoneMembers) and color the number of its color
 int CLuaIHMRyzom::getWorldBuilderObjects(CLuaState &ls)
 {
 	const char *funcName = "getWorldBuilderObjects";
@@ -5431,6 +5439,7 @@ int CLuaIHMRyzom::getWorldBuilderObjects(CLuaState &ls)
 		object.setValue("shape_id", WorldBuilder.getShapeIdx(info.Id));
 		object.setValue("builder_group", info.BuilderGroup);
 		object.setValue("missing", info.Missing);
+		object.setValue("color", info.Color);
 		object.push();
 		ls.setTable(-3);
 	}
@@ -5595,12 +5604,14 @@ int CLuaIHMRyzom::getWorldBuilderPlacePos(CLuaState &ls)
 
 // ***************************************************************************
 // getWorldBuilderTransform(): position, rotation (Euler ZXY in degrees) and scale of the last selected object that is
-// loaded, then the size of the selection against the one it was made with and the number of that start; nothing without one
+// loaded, then the size of the selection against the one it was made with and the number of that start, and the scale the
+// object's file gives it; nothing without one
 int CLuaIHMRyzom::getWorldBuilderTransform(CLuaState &ls)
 {
 	CLuaIHM::checkArgCount(ls, "getWorldBuilderTransform", 0);
 	CWorldBuilder::CTransform t;
-	if (!CWorldBuilder::canEdit() || !WorldBuilder.getSelectionTransform(t))
+	CVector ownScale;
+	if (!CWorldBuilder::canEdit() || !WorldBuilder.getSelectionTransform(t, ownScale))
 		return 0;
 	const CVector parts[3] = { t.Pos, CWorldBuilder::toEulerZXY(t.Rot) * (float)(180.0 / Pi), t.Scale };
 	for (uint p = 0; p < 3; ++p)
@@ -5611,7 +5622,10 @@ int CLuaIHMRyzom::getWorldBuilderTransform(CLuaState &ls)
 	}
 	ls.push(WorldBuilder.getSelectionSize());
 	ls.push(WorldBuilder.getSizeSelection());
-	return 11;
+	ls.push(ownScale.x);
+	ls.push(ownScale.y);
+	ls.push(ownScale.z);
+	return 14;
 }
 
 // ***************************************************************************
@@ -5748,6 +5762,30 @@ int CLuaIHMRyzom::setWorldBuilderBrush(CLuaState &ls)
 	if (settings.Files.empty())
 		CLuaIHM::fails(ls, "%s: no shape file", funcName);
 	WorldBuilder.setBrush(&settings, tilts);
+	return 0;
+}
+
+// ***************************************************************************
+// setWorldBuilderKeep(size, rotation): what the next shape a click places takes of the one placed or changed last
+int CLuaIHMRyzom::setWorldBuilderKeep(CLuaState &ls)
+{
+	const char *funcName = "setWorldBuilderKeep";
+	CLuaIHM::checkArgCount(ls, funcName, 2);
+	CLuaIHM::checkArgType(ls, funcName, 1, LUA_TBOOLEAN);
+	CLuaIHM::checkArgType(ls, funcName, 2, LUA_TBOOLEAN);
+	WorldBuilder.setKeep(ls.toBoolean(1), ls.toBoolean(2));
+	return 0;
+}
+
+// ***************************************************************************
+// poseWorldBuilderPlaced(id): gives the shape just created for the armed one what it keeps (WorldBuilder:placeShape)
+int CLuaIHMRyzom::poseWorldBuilderPlaced(CLuaState &ls)
+{
+	const char *funcName = "poseWorldBuilderPlaced";
+	CLuaIHM::checkArgCount(ls, funcName, 1);
+	CLuaIHM::checkArgType(ls, funcName, 1, LUA_TNUMBER);
+	if (CWorldBuilder::canChange() && WorldBuilder.isActive())
+		WorldBuilder.posePlaced((uint32)ls.toInteger(1));
 	return 0;
 }
 
@@ -6285,8 +6323,22 @@ int CLuaIHMRyzom::editWorldBuilderGroup(CLuaState &ls)
 }
 
 // ***************************************************************************
-// The palette's categories, favourites, recent shapes and tags of the character, as flat records: each record is
-// one element under <world_builder_shapes>, its "node" the element name and its other strings the attributes.
+// setWorldBuilderGroupColor(name, color): the number of the builder group's color, 0 for none
+int CLuaIHMRyzom::setWorldBuilderGroupColor(CLuaState &ls)
+{
+	const char *funcName = "setWorldBuilderGroupColor";
+	CLuaIHM::checkArgCount(ls, funcName, 2);
+	CLuaIHM::checkArgType(ls, funcName, 1, LUA_TSTRING);
+	CLuaIHM::checkArgType(ls, funcName, 2, LUA_TNUMBER);
+	if (WorldBuilder.isActive())
+		WorldBuilder.setGroupColor(ls.toString(1), (uint32)ls.toInteger(2));
+	return 0;
+}
+
+// ***************************************************************************
+// The palette's categories in their order, favourites, recent shapes and tags of the character and the colors of Ark's
+// groups, as flat records: each record is one element under <world_builder_shapes>, its "node" the element name and its
+// other strings the attributes.
 // Each character has its own file, so there is no shared_ fallback.
 static std::string worldBuilderShapesFile()
 {

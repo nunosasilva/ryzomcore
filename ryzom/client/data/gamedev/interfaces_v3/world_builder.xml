@@ -41,6 +41,9 @@
 	<variable entry="UI:SAVE:WORLD_BUILDER:BRUSH_TURN_FROM" type="sint32" value="0" />
 	<variable entry="UI:SAVE:WORLD_BUILDER:BRUSH_TURN_TO" type="sint32" value="360" />
 	<variable entry="UI:SAVE:WORLD_BUILDER:BRUSH_TILTS" type="sint32" value="0" />
+	<variable entry="UI:SAVE:WORLD_BUILDER:KEEP_SIZE" type="sint32" value="0" />
+	<variable entry="UI:SAVE:WORLD_BUILDER:KEEP_ROTATION" type="sint32" value="0" />
+	<variable entry="UI:SAVE:WORLD_BUILDER:SCALE_PERCENT" type="sint32" value="0" />
 
 	<!-- the columns of the number fields; the link fields span the three -->
 	<define id="wb_axis_x" value="72" />
@@ -58,7 +61,9 @@
 	<lua file="world_builder.lua" />
 	<lua file="world_builder_brush.lua" />
 	<lua file="world_builder_collisions.lua" />
+	<lua file="world_builder_colors.lua" />
 	<lua file="world_builder_help.lua" />
+	<lua file="world_builder_sort.lua" />
 
 	<!-- The editor is four panels on the screen edges around the free 3D view. They are separate windows: the
 	     interface takes every click inside a window's rectangle, so one window over the whole screen would take the
@@ -194,11 +199,11 @@
 	</template>
 
 	<!-- one value of a transform row, with the colour of its axis on the left; Enter or the keyboard leaving the row applies the row -->
-	<template name="world_builder_axis" id="" x="0" color="" part="">
-		<group id="#id" posref="ML ML" x="#x" y="0" w="%wb_axis_w" h="22">
+	<template name="world_builder_axis" id="" x="0" w="%wb_axis_w" color="" part="">
+		<group id="#id" posref="ML ML" x="#x" y="0" w="#w" h="22">
 			<instance template="world_builder_frame" id="back" color="255 255 255 15" border="255 255 255 25" />
 			<view type="bitmap" id="bar" posref="TL TL" sizeref="h" w="2" h="0" scale="true" texture="blank.tga" color="#color" global_color="false" />
-			<group type="edit_box" id="eb" posref="ML ML" x="5" y="0" sizeref="w" w="-8" child_resize_h="true" select_all_on_click="true" onenter="lua" params="WorldBuilder:applyTransform('#part')" on_focus="lua" on_focus_params="WorldBuilder:editTransform('#part')" on_focus_lost="lua" on_focus_lost_params="WorldBuilder:leaveRow('#part')" onchange="lua" onchange_params="WorldBuilder:onTyping('#part')" max_num_chars="12" prompt="" enter_loose_focus="true" enter_recover_focus="false" entry_type="text" reset_focus_on_hide="true" max_historic="0">
+			<group type="edit_box" id="eb" posref="ML ML" x="5" y="0" sizeref="w" w="-8" child_resize_h="true" select_all_on_click="true" onenter="lua" params="WorldBuilder:applyTransform('#part')" on_focus="lua" on_focus_params="WorldBuilder:editTransform('#part')" on_focus_lost="lua" on_focus_lost_params="WorldBuilder:leaveRow('#part')" onchange="lua" onchange_params="WorldBuilder:onTyping('#part', '#id')" max_num_chars="12" prompt="" enter_loose_focus="true" enter_recover_focus="false" entry_type="text" reset_focus_on_hide="true" max_historic="0">
 				<view id="edit_text" type="text" continuous_update="false" posref="BL BL" fontsize="11" color="223 229 234 255" shadow="false" hardtext="" global_color="false" />
 			</group>
 		</group>
@@ -206,12 +211,12 @@
 
 	<!-- a transform row of the properties: its name, the three axes and the reset to the starting value; layoutTransform
 	     names the row and gives its fields their tooltip -->
-	<template name="world_builder_axes" id="" y="0" hardtext="" part="">
+	<template name="world_builder_axes" id="" y="0" hardtext="" part="" z_w="%wb_axis_w">
 		<group id="#id" posref="TL TL" x="0" y="#y" sizeref="w" w="0" h="24">
 			<view type="text" id="label" posref="ML ML" x="10" y="0" fontsize="11" color="143 154 163 255" global_color="false" hardtext="#hardtext" />
 			<instance template="world_builder_axis" id="x" x="%wb_axis_x" color="224 85 85 255" part="#part" />
 			<instance template="world_builder_axis" id="y" x="%wb_axis_y" color="89 194 100 255" part="#part" />
-			<instance template="world_builder_axis" id="z" x="%wb_axis_z" color="79 142 247 255" part="#part" />
+			<instance template="world_builder_axis" id="z" x="%wb_axis_z" w="#z_w" color="79 142 247 255" part="#part" />
 			<ctrl type="button" id="reset" posref="ML ML" x="%wb_axis_reset" y="0" w="18" h="18" scale="true" button_type="push_button" tx_normal="r2ed_tool_undo.tga" tx_pushed="r2ed_tool_undo.tga" tx_over="r2ed_tool_undo.tga" color="143 154 163 255" col_over="223 229 234 255" col_pushed="223 229 234 255" global_color_normal="false" global_color_over="false" global_color_pushed="false" tooltip="uittWbResetPart" onclick_l="lua" params_l="WorldBuilder:resetPart('#part')" />
 		</group>
 	</template>
@@ -344,10 +349,13 @@
 				<instance template="world_builder_toggle" id="active" posparent="parent" posref="BL BL" x="0" hardtext="uiWbFlagActive" tooltip="uittWbFlagActive" onclick_l="lua" params_l="WorldBuilder:askShapeFlag('a')" />
 				<instance template="world_builder_toggle" id="gi" posparent="active" hardtext="uiWbFlagGi" tooltip="uittWbFlagGi" onclick_l="lua" params_l="WorldBuilder:askShapeFlag('gi')" />
 			</group>
-			<!-- the brush: its switch and, while it is on, the shapes it mixes, its numbers and what still fits (world_builder_brush.lua) -->
+			<!-- the brush: its switch, beside it what a single shape keeps of the last one, and, while it is on, the shapes it mixes, its numbers and
+			     what still fits (world_builder_brush.lua) -->
 			<group id="brush" posref="TL TL" x="8" y="-122" sizeref="w" w="-16" h="34">
 				<group id="switch" posref="TL TL" sizeref="w" w="0" h="34">
 					<instance template="world_builder_toggle" id="toggle" posparent="parent" posref="TL TL" x="0" hardtext="uiWbBrush" tooltip="uittWbBrush" onclick_l="lua" params_l="WorldBuilder:toggleBrush()" />
+					<instance template="world_builder_toggle" id="keep_size" posparent="toggle" hardtext="uiWbKeepSize" tooltip="uittWbKeepSize" onclick_l="lua" params_l="WorldBuilder:toggleKeep('keep_size')" />
+					<instance template="world_builder_toggle" id="keep_rotation" posparent="keep_size" hardtext="uiWbKeepRotation" tooltip="uittWbKeepRotation" onclick_l="lua" params_l="WorldBuilder:toggleKeep('keep_rotation')" />
 				</group>
 				<group id="values" posref="TL TL" y="-34" sizeref="w" w="0" h="134" active="false">
 					<view type="text" id="mix" posref="TL TL" x="2" y="-2" fontsize="9" auto_clamp="true" color="143 154 163 255" global_color="false" localize="false" />
@@ -369,8 +377,21 @@
 					<view type="text" id="room" posref="TL TL" x="2" y="-108" fontsize="9" multi_line="true" line_maxw="308" multi_line_space="0" multi_max_line="2" color="143 154 163 255" global_color="false" localize="false" />
 				</group>
 			</group>
+			<!-- in its place while the list is sorted: what to do and the way out (world_builder_sort.lua) -->
+			<group id="sort" posref="TL TL" x="8" y="-122" sizeref="w" w="-16" h="48" active="false">
+				<view type="bitmap" id="light" posref="TL TL" sizeref="wh" w="0" h="-4" scale="true" texture="blank.tga" color="232 163 58 46" global_color="false" />
+				<view type="text" id="text" posref="TL TL" x="7" y="-6" fontsize="11" multi_line="true" line_maxw="306" multi_line_maxw_only="true" multi_line_space="1" color="255 215 154 255" global_color="false" hardtext="uiWbSortHint" />
+				<instance template="world_builder_toggle" id="done" posparent="text" posref="BL TL" x="-4" y="-4" on="true" hardtext="uiWbSortDone" onclick_l="lua" params_l="WorldBuilder:endSorting()" />
+			</group>
 			<!-- the palette tree fills the rest; showShapeFlags moves it under the flags and the brush -->
 			<instance template="world_builder_list" id="shape_list" x="8" y="-122" sizeref="wh" w="-16" h="-130" />
+			<!-- while the sort mode drags: the category that takes the shapes, the line where a category goes, what is dragged -->
+			<view type="bitmap" id="sort_target" posref="TL TL" w="0" h="0" render_layer="3" scale="true" texture="blank.tga" color="232 163 58 140" global_color="false" active="false" />
+			<view type="bitmap" id="sort_line" posref="TL TL" w="0" h="2" render_layer="3" scale="true" texture="blank.tga" color="232 163 58 255" global_color="false" active="false" />
+			<group id="sort_label" posref="TL TL" h="20" child_resize_w="true" child_resize_wmargin="16" active="false">
+				<instance template="world_builder_frame" color="14 20 26 240" border="232 163 58 153" />
+				<view type="text" id="text" posref="ML ML" x="8" fontsize="11" color="255 215 154 255" global_color="false" localize="false" />
+			</group>
 			<!-- the shape list, guild list, flags and links (WorldBuilder:sendArkRequest): a WebIG group adds the parameters Ark checks. A transfer still running
 			     keeps its request (WorldBuilder:requestLost) until the timeout ends it. -->
 			<instance template="world_builder_list" id="ark_request" html_type="webig_html" active="false" timeout="%wb_ark_timeout" />
@@ -444,7 +465,13 @@
 				<group id="transform" posref="TL TL" x="0" y="0" sizeref="w" w="0" h="76" active="false">
 					<instance template="world_builder_axes" id="pos" hardtext="uiWbPosition" part="pos" />
 					<instance template="world_builder_axes" id="rot" y="-26" hardtext="uiWbRotation" part="rot" />
-					<instance template="world_builder_axes" id="scale" y="-52" hardtext="uiWbScale" part="scale" />
+					<instance template="world_builder_axes" id="scale" y="-52" hardtext="uiWbScale" part="scale" z_w="54" />
+					<!-- in the room its last field leaves: the scale of one object as one number and a percentage instead of a number for each axis -->
+					<group id="percent" posref="TL TL" x="286" y="-55" w="18" h="18">
+						<instance template="world_builder_on" />
+						<instance template="world_builder_grip" id="button" sizeref="wh" col_pushed="255 255 255 15" tooltip="uittWbScalePercent" onclick_l="lua" params_l="WorldBuilder:toggleScalePercent()" />
+						<view type="text" id="text" posref="MM MM" fontsize="11" color="223 229 234 255" global_color="false" hardtext="%" />
+					</group>
 					<!-- the collision of the selection under its own title, shown by layoutTransform when it has
 					     one; the heading row has the z field only -->
 					<group id="collision" posref="TL TL" x="0" y="-86" sizeref="w" w="0" h="134" active="false">
