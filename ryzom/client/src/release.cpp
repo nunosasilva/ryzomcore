@@ -737,6 +737,7 @@ void release()
 		WarningLog->removeDisplayer(clientLogDisplayer);
 		ErrorLog->removeDisplayer(clientLogDisplayer);
 		AssertLog->removeDisplayer(clientLogDisplayer);
+		setCrashReportDisplayer(nullptr);
 		delete clientLogDisplayer;
 	}
 

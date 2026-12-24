@@ -48,7 +48,7 @@ namespace NL3D
 {
 
 // ***************************************************************************
-const uint32 IDriver::InterfaceVersion = 0x83; // shadow/water tuning capabilities and ITexture in-frame version hooks (supportBlendConstantAlpha, flushTextureUploads, renderRawLines and renderRawTriangles start at a vertex, getDriverReport, CProgramStats::HeldPrograms, CProgramIndex::NlMaterialAmbient, setLights attenuationInFactors, profileSetupedLights, setDiagnostics, getProgramStats, default shadow/water tuning capabilities, supportsDirectTargetCopy before it)
+const uint32 IDriver::InterfaceVersion = 0x84; // shadow/water tuning capabilities and ITexture in-frame version hooks (supportBlendConstantAlpha, flushTextureUploads, renderRawLines and renderRawTriangles start at a vertex, getDriverReport, CProgramStats::HeldPrograms, CProgramIndex::NlMaterialAmbient, setLights attenuationInFactors, profileSetupedLights, setDiagnostics, getProgramStats, default shadow/water tuning capabilities, supportsDirectTargetCopy, copyTargetToTextures before it)
 
 // ***************************************************************************
 IDriver::IDriver() : _SyncTexDrvInfos( "IDriver::_SyncTexDrvInfos" )

@@ -607,7 +607,22 @@ void			CLandscape::setDriver(IDriver *drv)
 		{
 			nlwarning("VEGETABLE: MicroVegetExtra disabled: the driver's hard vertex buffer limit (%u) does not hold 32-bit vegetation indices",
 				driverMaxVertices);
+			// Existing blocks cache the distance bands and build their IGs with
+			// the extra blend distances. Release them before the LUT changes and
+			// recreate them under the stock layout, as a relog would.
+			for(ItZoneMap it= Zones.begin();it!=Zones.end();it++)
+			{
+				sint	N= (*it).second->getNumPatchs();
+				for(sint i=0;i<N;i++)
+					((*it).second)->getPatch(i)->deleteAllVegetableIgs();
+			}
 			_VegetableManager->setExtraEnabled(false);
+			for(ItZoneMap it= Zones.begin();it!=Zones.end();it++)
+			{
+				sint	N= (*it).second->getNumPatchs();
+				for(sint i=0;i<N;i++)
+					((*it).second)->getPatch(i)->recreateAllVegetableIgs();
+			}
 		}
 
 		// Enable unsynchronized write mode if VP and triple-buffered frame pipeline are available.

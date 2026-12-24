@@ -1200,6 +1200,8 @@ static char s_CrashReportDirectory[1024];
 static char s_CrashLogFile[1024 + 16];
 // the log file the application named with setCrashReportLogFile, instead of the log.log of createDebug
 static char s_CrashLogFileOfApplication[1024 + 16];
+// the file displayer that writes that log file; its pending lines are written before the tail is read
+static CFileDisplayer * volatile s_CrashReportDisplayer = nullptr;
 // the name of the program, for the title of the report
 static char s_CrashProgramName[256];
 // crash_report: beside the program, else in PATH; empty when it is in neither
@@ -1470,10 +1472,11 @@ static void writeCrashSignalReport(int sig, siginfo_t *info)
 	backtrace_symbols_fd(frames, frameCount, out);
 	crashWrite(out, "-------------------------------\n");
 
-	// the end of the log file: flush the buffered lines first so the report
-	// keeps the context emitted just before the crash
-	if (fd != nullptr)
-		fd->flush();
+	// the end of the log file: write the displayer's pending lines first so the
+	// report keeps the context emitted just before the crash
+	CFileDisplayer *crashDisplayer = s_CrashReportDisplayer;
+	if (crashDisplayer != nullptr)
+		crashDisplayer->flushForCrashSignal();
 	if (s_CrashLogFile[0] != '\0')
 	{
 		int logFile = open(s_CrashLogFile, O_RDONLY);
@@ -1712,6 +1715,15 @@ void setCrashReportLogFile(const std::string &fileName)
 #endif
 }
 
+void setCrashReportDisplayer(CFileDisplayer *displayer)
+{
+#if defined(NL_OS_UNIX) && !defined(__EMSCRIPTEN__)
+	s_CrashReportDisplayer = displayer;
+#else
+	nlunreferenced(displayer);
+#endif
+}
+
 void markEndOfProgramReported()
 {
 #if defined(NL_OS_UNIX) && !defined(__EMSCRIPTEN__)
@@ -1863,6 +1875,8 @@ void destroyDebug()
 	delete ed; ed = nullptr;
 #endif
 	delete DefaultMsgBoxDisplayer; DefaultMsgBoxDisplayer = nullptr;
+	if (s_CrashReportDisplayer == fd)
+		setCrashReportDisplayer(nullptr);
 	delete fd; fd = nullptr;
 #if defined(NL_OS_UNIX) && !defined(__EMSCRIPTEN__)
 	updateCrashReportPaths();
@@ -1968,6 +1982,8 @@ void createDebug (const char *logPath, bool logInFile, bool eraseLastLog)
 #else // FINAL_VERSION
 			fd = new CFileDisplayer (fn, eraseLastLog, "DEFAULT_FD");
 #endif // FINAL_VERSION
+			if (s_CrashReportDisplayer == nullptr)
+				setCrashReportDisplayer(fd);
 		}
 #endif // LOG_IN_FILE
 		DefaultMemDisplayer = new CMemDisplayer ("DEFAULT_MD");

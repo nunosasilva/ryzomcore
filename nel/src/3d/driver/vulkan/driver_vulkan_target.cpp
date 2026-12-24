@@ -39,6 +39,7 @@
 #include "stdvulkan.h"
 #include "driver_vulkan.h"
 
+#include <algorithm>
 #include <cstdlib>
 
 using namespace std;
@@ -1012,44 +1013,104 @@ bool CDriverVulkan::getRenderTargetSize(uint32 &width, uint32 &height)
 
 bool CDriverVulkan::copyTargetToTexture(ITexture *tex, uint32 offsetx, uint32 offsety, uint32 x, uint32 y, uint32 width, uint32 height, uint32 mipmapLevel)
 {
-	if (!tex || !_RenderTargetInfo || !_FrameOpen)
-		return false;
 	if (mipmapLevel != 0)
 		return false;
+	TTargetCopyRequest request(tex, offsetx, offsety, x, y, width, height);
+	uint8 succeeded = 0;
+	if (!copyTargetToTextures(&request, 1, &succeeded))
+		return false;
+	return succeeded != 0;
+}
+
+bool CDriverVulkan::copyTargetToTextures(const TTargetCopyRequest *requests, uint32 count, uint8 *succeeded)
+{
+	if (requests == nullptr || succeeded == nullptr)
+		return false;
+	for (uint32 i = 0; i < count; ++i)
+		succeeded[i] = 0;
+	if (count == 0)
+		return true;
+	if (!_RenderTargetInfo || !_FrameOpen)
+		return true;
 
 	CTextureVulkan *src = _RenderTargetInfo;
 	// Copying a whole cube face out would need per-layer layouts and a layer
 	// index; no caller copies from a cube target.
 	if (src->Cube)
-		return false;
-	CTextureVulkan *dst = getTextureVulkan(*tex);
-	if (!dst || dst->Image == VK_NULL_HANDLE)
-		return false;
-	if (dst == src)
-		return false;
-	// vkCmdCopyImage requires identical formats. stretchRect() refuses a
-	// mismatch the same way; the caller falls back to its quad copy.
-	if (src->Format != dst->Format)
-		return false;
+		return true;
 
-	if (width == 0)
-		width = src->Width > x ? src->Width - x : 0;
-	if (height == 0)
-		height = src->Height > y ? src->Height - y : 0;
-	if (width == 0 || height == 0)
-		return false;
-	if (x + width > src->Width || y + height > src->Height ||
-		offsetx + width > dst->Width || offsety + height > dst->Height)
-		return false;
+	struct SValidCopy
+	{
+		CTextureVulkan *Dst;
+		uint32 RequestIndex;
+		uint32 SrcX;
+		uint32 SrcY;
+		uint32 DstX;
+		uint32 DstY;
+		uint32 Width;
+		uint32 Height;
+	};
+	std::vector<SValidCopy> jobs;
+	jobs.reserve(count);
+	for (uint32 i = 0; i < count; ++i)
+	{
+		const TTargetCopyRequest &request = requests[i];
+		if (request.Texture == nullptr)
+			continue;
+		CTextureVulkan *dst = getTextureVulkan(*request.Texture);
+		if (dst == nullptr || dst->Image == VK_NULL_HANDLE)
+			continue;
+		if (dst == src || dst->Image == src->Image)
+			continue;
+		// vkCmdCopyImage requires identical formats. stretchRect() refuses a
+		// mismatch the same way; the caller falls back to its quad copy.
+		if (src->Format != dst->Format)
+			continue;
+		if (request.X >= src->Width || request.Y >= src->Height ||
+			request.OffsetX >= dst->Width || request.OffsetY >= dst->Height)
+			continue;
+		uint32 width = request.Width;
+		uint32 height = request.Height;
+		if (width == 0)
+			width = src->Width - request.X;
+		if (height == 0)
+			height = src->Height - request.Y;
+		if (width == 0 || height == 0 ||
+			width > src->Width - request.X || height > src->Height - request.Y ||
+			width > dst->Width - request.OffsetX || height > dst->Height - request.OffsetY)
+			continue;
+		SValidCopy job;
+		job.Dst = dst;
+		job.RequestIndex = i;
+		job.SrcX = request.X;
+		job.SrcY = request.Y;
+		job.DstX = request.OffsetX;
+		job.DstY = request.OffsetY;
+		job.Width = width;
+		job.Height = height;
+		jobs.push_back(job);
+	}
+	if (jobs.empty())
+		return true;
 
 	VkCommandBuffer cmd = _CommandBuffers[_FrameIndex];
 
-	// Suspend the pass: an attachment cannot be a transfer source while it is
-	// being rendered into.
+	// Suspend the source pass once for the whole batch: an attachment cannot
+	// be a transfer source while it is being rendered into.
 	endOffscreenPass(cmd, *src);
 
-	VkImageMemoryBarrier barriers[2];
-	memset(barriers, 0, sizeof(barriers));
+	// Each destination is transitioned once even if several cells target it.
+	std::vector<CTextureVulkan *> destinations;
+	destinations.reserve(jobs.size());
+	for (size_t i = 0; i < jobs.size(); ++i)
+	{
+		if (std::find(destinations.begin(), destinations.end(), jobs[i].Dst) == destinations.end())
+			destinations.push_back(jobs[i].Dst);
+	}
+
+	std::vector<VkImageMemoryBarrier> barriers;
+	barriers.resize(1 + destinations.size());
+	memset(&barriers[0], 0, sizeof(barriers[0]));
 	barriers[0].sType = VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER;
 	barriers[0].oldLayout = src->Layout;
 	barriers[0].newLayout = VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL;
@@ -1062,46 +1123,58 @@ bool CDriverVulkan::copyTargetToTexture(ITexture *tex, uint32 offsetx, uint32 of
 	barriers[0].srcAccessMask = VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT;
 	barriers[0].dstAccessMask = VK_ACCESS_TRANSFER_READ_BIT;
 
-	barriers[1].sType = VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER;
-	barriers[1].oldLayout = dst->Layout;
-	barriers[1].newLayout = VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL;
-	barriers[1].srcQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
-	barriers[1].dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
-	barriers[1].image = dst->Image;
-	barriers[1].subresourceRange.aspectMask = VK_IMAGE_ASPECT_COLOR_BIT;
-	barriers[1].subresourceRange.levelCount = 1;
-	barriers[1].subresourceRange.layerCount = 1;
-	barriers[1].srcAccessMask = VK_ACCESS_SHADER_READ_BIT;
-	barriers[1].dstAccessMask = VK_ACCESS_TRANSFER_WRITE_BIT;
+	for (size_t i = 0; i < destinations.size(); ++i)
+	{
+		CTextureVulkan *dst = destinations[i];
+		VkImageMemoryBarrier &barrier = barriers[1 + i];
+		memset(&barrier, 0, sizeof(barrier));
+		barrier.sType = VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER;
+		barrier.oldLayout = dst->Layout;
+		barrier.newLayout = VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL;
+		barrier.srcQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
+		barrier.dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
+		barrier.image = dst->Image;
+		barrier.subresourceRange.aspectMask = VK_IMAGE_ASPECT_COLOR_BIT;
+		barrier.subresourceRange.levelCount = 1;
+		barrier.subresourceRange.layerCount = 1;
+		barrier.srcAccessMask = dst->Layout == VK_IMAGE_LAYOUT_UNDEFINED ? 0 : VK_ACCESS_SHADER_READ_BIT;
+		barrier.dstAccessMask = VK_ACCESS_TRANSFER_WRITE_BIT;
+	}
 	vkCmdPipelineBarrier(cmd, VK_PIPELINE_STAGE_ALL_COMMANDS_BIT, VK_PIPELINE_STAGE_TRANSFER_BIT,
-		0, 0, NULL, 0, NULL, 2, barriers);
+		0, 0, NULL, 0, NULL, (uint32)barriers.size(), &barriers[0]);
 	src->Layout = VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL;
-	dst->Layout = VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL;
+	for (size_t i = 0; i < destinations.size(); ++i)
+		destinations[i]->Layout = VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL;
 
 	// Both images are RGBA8, so a (possibly offset) copy is exact and cheaper
 	// than a blit; offsets of 0 with equal sizes would also allow a blit, but
 	// the formats have to match for vkCmdCopyImage. NeL rects have their origin
 	// at the bottom left while the images are stored top down, hence the flip.
+	for (size_t i = 0; i < jobs.size(); ++i)
 	{
+		const SValidCopy &job = jobs[i];
 		VkImageCopy region;
 		memset(&region, 0, sizeof(region));
 		region.srcSubresource.aspectMask = VK_IMAGE_ASPECT_COLOR_BIT;
 		region.srcSubresource.layerCount = 1;
-		region.srcOffset.x = (sint32)x;
-		region.srcOffset.y = (sint32)(src->Height - y - height);
+		region.srcOffset.x = (sint32)job.SrcX;
+		region.srcOffset.y = (sint32)(src->Height - job.SrcY - job.Height);
 		region.dstSubresource.aspectMask = VK_IMAGE_ASPECT_COLOR_BIT;
 		region.dstSubresource.layerCount = 1;
-		region.dstOffset.x = (sint32)offsetx;
-		region.dstOffset.y = (sint32)(dst->Height - offsety - height);
-		region.extent.width = width;
-		region.extent.height = height;
+		region.dstOffset.x = (sint32)job.DstX;
+		region.dstOffset.y = (sint32)(job.Dst->Height - job.DstY - job.Height);
+		region.extent.width = job.Width;
+		region.extent.height = job.Height;
 		region.extent.depth = 1;
 		vkCmdCopyImage(cmd, src->Image, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL,
-			dst->Image, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, 1, &region);
+			job.Dst->Image, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, 1, &region);
+		succeeded[job.RequestIndex] = 1;
 	}
 
-	// Put both images back where the rest of the driver expects them.
-	memset(barriers, 0, sizeof(barriers));
+	// Put the source and all destinations back where the rest of the driver
+	// expects them.
+	barriers.resize(1 + destinations.size());
+	memset(&barriers[0], 0, sizeof(barriers[0]));
 	barriers[0].sType = VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER;
 	barriers[0].oldLayout = VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL;
 	barriers[0].newLayout = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
@@ -1113,30 +1186,35 @@ bool CDriverVulkan::copyTargetToTexture(ITexture *tex, uint32 offsetx, uint32 of
 	barriers[0].subresourceRange.layerCount = 1;
 	barriers[0].srcAccessMask = VK_ACCESS_TRANSFER_READ_BIT;
 	barriers[0].dstAccessMask = VK_ACCESS_SHADER_READ_BIT;
-
-	barriers[1].sType = VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER;
-	barriers[1].oldLayout = VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL;
-	barriers[1].newLayout = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
-	barriers[1].srcQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
-	barriers[1].dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
-	barriers[1].image = dst->Image;
-	barriers[1].subresourceRange.aspectMask = VK_IMAGE_ASPECT_COLOR_BIT;
-	barriers[1].subresourceRange.levelCount = 1;
-	barriers[1].subresourceRange.layerCount = 1;
-	barriers[1].srcAccessMask = VK_ACCESS_TRANSFER_WRITE_BIT;
-	barriers[1].dstAccessMask = VK_ACCESS_SHADER_READ_BIT;
+	for (size_t i = 0; i < destinations.size(); ++i)
+	{
+		CTextureVulkan *dst = destinations[i];
+		VkImageMemoryBarrier &barrier = barriers[1 + i];
+		memset(&barrier, 0, sizeof(barrier));
+		barrier.sType = VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER;
+		barrier.oldLayout = VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL;
+		barrier.newLayout = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
+		barrier.srcQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
+		barrier.dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
+		barrier.image = dst->Image;
+		barrier.subresourceRange.aspectMask = VK_IMAGE_ASPECT_COLOR_BIT;
+		barrier.subresourceRange.levelCount = 1;
+		barrier.subresourceRange.layerCount = 1;
+		barrier.srcAccessMask = VK_ACCESS_TRANSFER_WRITE_BIT;
+		barrier.dstAccessMask = VK_ACCESS_SHADER_READ_BIT;
+	}
 	vkCmdPipelineBarrier(cmd, VK_PIPELINE_STAGE_TRANSFER_BIT,
 		VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT | VK_PIPELINE_STAGE_VERTEX_SHADER_BIT,
-		0, 0, NULL, 0, NULL, 2, barriers);
+		0, 0, NULL, 0, NULL, (uint32)barriers.size(), &barriers[0]);
 	src->Layout = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
-	dst->Layout = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
+	for (size_t i = 0; i < destinations.size(); ++i)
+		destinations[i]->Layout = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
 
-	// Resume the target's pass so the engine can keep drawing into it.
+	// Resume the source pass once so the engine can keep drawing into it.
 	VkExtent2D extent;
 	extent.width = src->Width;
 	extent.height = src->Height;
 	beginOffscreenPass(cmd, *src, src->Framebuffer, extent);
-	applyViewportScissor(cmd, extent);
 	return true;
 }
 

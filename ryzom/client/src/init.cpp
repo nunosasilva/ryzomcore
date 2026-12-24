@@ -954,6 +954,7 @@ void initLog()
 
 	// the log a crash report ends with: there is no log.log
 	setCrashReportLogFile(clientLogFileName);
+	setCrashReportDisplayer(ClientLogDisplayer);
 	DebugLog->addDisplayer (ClientLogDisplayer);
 	InfoLog->addDisplayer (ClientLogDisplayer);
 	WarningLog->addDisplayer (ClientLogDisplayer);

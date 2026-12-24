@@ -110,6 +110,29 @@ struct EBadDisplay : public NLMISC::Exception
 // ****************************************************************************
 typedef void (*emptyProc)(void);
 
+/** One copy request in a copyTargetToTextures() batch: copy the region
+  * (X,Y,Width,Height) of the currently bound render target into Texture at
+  * (OffsetX,OffsetY). Width/Height 0 covers the rest of the source from X/Y,
+  * like copyTargetToTexture().
+  */
+struct TTargetCopyRequest
+{
+	ITexture	*Texture;
+	uint32		OffsetX;
+	uint32		OffsetY;
+	uint32		X;
+	uint32		Y;
+	uint32		Width;
+	uint32		Height;
+
+	TTargetCopyRequest ()
+		: Texture(nullptr), OffsetX(0), OffsetY(0), X(0), Y(0), Width(0), Height(0)
+	{}
+	TTargetCopyRequest (ITexture *texture, uint32 offsetX, uint32 offsetY, uint32 x, uint32 y, uint32 width, uint32 height)
+		: Texture(texture), OffsetX(offsetX), OffsetY(offsetY), X(x), Y(y), Width(width), Height(height)
+	{}
+};
+
 // ****************************************************************************
 // *** IMPORTANT ********************
 // *** IF YOU MODIFY THE STRUCTURE OF THIS CLASS, PLEASE INCREMENT IDriver::InterfaceVersion TO INVALIDATE OLD DRIVER DLL
@@ -1114,7 +1137,8 @@ public:
 	  *
 	  * The quad-copy implementations invalidate the vertex buffer, the view and
 	  * model matrices, the viewport and the frustum. The Vulkan direct copy
-	  * restores the viewport and leaves those matrices alone.
+	  * re-applies the current viewport and scissor and leaves those matrices
+	  * alone.
 	  *
 	  * \param tex					the texture to render into.
 	  * \param offsetx				x position within the destination texture.
@@ -1873,8 +1897,9 @@ public:
 	/// Minimum projected water plane area in pixels for a realtime reflection pass.
 	/// Zero (the default, upstream GL/D3D behaviour) keeps every admitted plane.
 	virtual float getWaterReflectionMinPixels() const { return 0.f; }
-	/** True if copyTargetToTexture() copies the currently bound texture target
-	  * directly, without a setRenderTarget() round trip per copy.
+	/** True if copyTargetToTexture() (and copyTargetToTextures()) copies the
+	  * currently bound texture target directly, without a setRenderTarget()
+	  * round trip per copy.
 	  *
 	  * Contract: the source is the offscreen target that is bound at call time,
 	  * the copy is exact (same format and orientation as a render-target read),
@@ -1883,6 +1908,17 @@ public:
 	  * driver DLL keeps the existing slots; the default is false (GL, D3D).
 	  */
 	virtual bool supportsDirectTargetCopy() const { return false; }
+	/** Copy several regions of the currently bound texture target in one batch,
+	  * as repeated copyTargetToTexture() calls at mipmap 0 would.
+	  *
+	  * Succeeded[i] is set to non-zero when request i was copied; a null Texture
+	  * or an invalid region is skipped and left zero while the other requests
+	  * still copy. Returns false when the driver has no batched direct copy, so
+	  * the caller falls back to copyTargetToTexture() or its own path. A driver
+	  * that returns true ends and resumes the source pass at most once for the
+	  * batch and restores the viewport/scissor like copyTargetToTexture().
+	  */
+	virtual bool copyTargetToTextures (const TTargetCopyRequest * /* requests */, uint32 /* count */, uint8 * /* succeeded */) { return false; }
 	// @}
 
 private:

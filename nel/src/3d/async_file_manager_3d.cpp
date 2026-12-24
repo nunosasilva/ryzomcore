@@ -246,7 +246,8 @@ void CAsyncFileManager3D::CMeshLoad::run()
 		const string path = CPath::lookup(MeshName);
 		if (!meshfile.open(path))
 		{
-			nlwarning("Couldn't open '%s'", path.c_str());
+			// CShapeBank::processWaitingShapes() reports a missing shape once
+			// on the main thread instead of this worker warning on every retry.
 			*_ppShp = (IShape *)-1;
 			delete this;
 			return;
@@ -284,7 +285,7 @@ void CAsyncFileManager3D::CMeshLoad::run()
 		// Is the pointer is invalid return -1
 		if (mesh.getShapePointer() == nullptr)
 		{
-			nlwarning ("Couldn't load '%s'", MeshName.c_str());
+			// Reported once on the main thread by processWaitingShapes().
 			*_ppShp = (IShape*)-1;
 			delete this;
 			return;
@@ -378,7 +379,7 @@ void CAsyncFileManager3D::CMeshLoad::run()
 	}
 	catch(const EPathNotFound &)
 	{
-		nlwarning ("Couldn't load '%s'", MeshName.c_str());
+		// Reported once on the main thread by processWaitingShapes().
 		*_ppShp = (IShape*)-1;
 		delete this;
 		return;

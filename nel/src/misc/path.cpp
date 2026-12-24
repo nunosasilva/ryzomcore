@@ -291,8 +291,11 @@ void CPath::clearMap ()
 
 void CFileContainer::clearMissingFiles ()
 {
+	if (!_MissingFilesNonEmpty.load(std::memory_order_relaxed))
+		return;
 	std::lock_guard<std::mutex> lock(_MissingFilesMutex);
 	_MissingFiles.clear();
+	_MissingFilesNonEmpty.store(false, std::memory_order_relaxed);
 }
 
 void CFileContainer::clearMap ()
@@ -562,20 +565,29 @@ string CFileContainer::lookup (const string &filename, bool throwException, bool
 
 	// A name that already failed is not probed again until the search paths,
 	// the file maps or a remapping change. This check is after the map search
-	// so successful lookups do not pay for the cache key, lock or lookup.
+	// so successful lookups do not pay for the cache key, lock or lookup; the
+	// atomic flag keeps the empty-cache case free of key construction too.
 	string missingKey;
-	if (!filename.empty())
+	bool missingKeyBuilt= false;
+	if (!filename.empty() && _MissingFilesNonEmpty.load(std::memory_order_acquire))
 	{
+		// The local-directory probe and the alternative-directory/remap
+		// probes use the caller's exact name, and filesystems can be case
+		// sensitive, so key on the lowercased map name plus the real name.
 		missingKey = str;
-		if (lookupInLocalDirectory)
+		missingKey += '\n';
+		missingKey += filename;
+		missingKeyBuilt= true;
+		bool skip= false;
 		{
-			// The local-directory probe uses the caller's exact name, and
-			// Linux filesystems are case sensitive, so keep the real case.
-			missingKey += '\n';
-			missingKey += filename;
+			std::lock_guard<std::mutex> lock(_MissingFilesMutex);
+			std::unordered_map<std::string, bool>::const_iterator it= _MissingFiles.find(missingKey);
+			if (it != _MissingFiles.end())
+				// A silent miss is skipped silently; a visible lookup only
+				// skips the probes once its warning has been shown.
+				skip= !displayWarning || it->second;
 		}
-		std::lock_guard<std::mutex> lock(_MissingFilesMutex);
-		if (_MissingFiles.find(missingKey) != _MissingFiles.end())
+		if (skip)
 		{
 			if (throwException)
 				throw EPathNotFound (filename);
@@ -628,20 +640,37 @@ string CFileContainer::lookup (const string &filename, bool throwException, bool
 	}
 
 	// Not found
-	// Only remember misses that were allowed to warn: a silent probe (e.g.
-	// the zone search) must not suppress a later visible warning.
-	if (displayWarning && !missingKey.empty())
-	{
-		std::lock_guard<std::mutex> lock(_MissingFilesMutex);
-		if (_MissingFiles.size() < MissingFileCacheSize)
-			_MissingFiles.insert(missingKey);
-	}
 	if (displayWarning)
 	{
 		if(filename.empty())
 			nlwarning ("PATH: Try to lookup for an empty filename. TODO: check why.");
 		else
 			nlwarning ("PATH: File (%s) not found (%s)", str.c_str(), filename.c_str());
+	}
+
+	// Remember silent misses too, so repeated probes stop; a later visible
+	// lookup sees the entry as not yet warned and repeats the warning once.
+	if (!filename.empty())
+	{
+		if (!missingKeyBuilt)
+		{
+			missingKey = str;
+			missingKey += '\n';
+			missingKey += filename;
+		}
+		std::lock_guard<std::mutex> lock(_MissingFilesMutex);
+		std::unordered_map<std::string, bool>::iterator it= _MissingFiles.find(missingKey);
+		if (it == _MissingFiles.end() && (sint)_MissingFiles.size() >= MissingFileCacheSize)
+		{
+			// Rotate rather than let old one-off misses lock out new names.
+			_MissingFiles.clear();
+		}
+		it= _MissingFiles.find(missingKey);
+		if (it == _MissingFiles.end())
+			it= _MissingFiles.insert(std::make_pair(missingKey, displayWarning)).first;
+		else if (displayWarning)
+			it->second= true;
+		_MissingFilesNonEmpty.store(true, std::memory_order_release);
 	}
 
 	if (throwException)
@@ -803,6 +832,7 @@ bool CFileContainer::setCurrentPath (const std::string &path)
 	res = chdir(path.c_str());
 #endif
 	if(res != 0) nlwarning("Cannot change current path to '%s' (current path is '%s') res: %d errno: %d (%s)", path.c_str(), getCurrentPath().c_str(), res, errno, strerror(errno));
+	else clearMissingFiles ();
 	return res == 0;
 }
 
@@ -1705,8 +1735,7 @@ void CFileContainer::addIgnoredDoubleFile(const std::string &ignoredFile)
 void CFileContainer::insertFileInMap (const string &filename, const string &filepath, bool remap, const string &extension)
 {
 	nlassert(!_MemoryCompressed);
-	// The file may be one that lookup() previously reported as missing.
-	clearMissingFiles ();
+	// Every caller clears the negative lookup cache at its entry.
 	// find if the file already exist
 	TFiles::iterator it = _Files.find (toLowerAscii(filename));
 	if (it != _Files.end ())

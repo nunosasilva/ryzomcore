@@ -19,6 +19,7 @@
 
 #include "types_nl.h"
 
+#include <atomic>
 #include <string>
 
 #include "log.h"
@@ -136,6 +137,12 @@ public:
 	 */
 	void flush ();
 
+	/** Best-effort flush from a crash signal handler: writes the pending lines
+	 * to the underlying file descriptor with write(2) (no stdio call, no
+	 * blocking). Does nothing if another thread is inside doDisplay().
+	 */
+	void flushForCrashSignal ();
+
 protected:
 	/// Put the string into the file.
     virtual void doDisplay ( const CLog::TDisplayInfo& args, const char *message ) NL_OVERRIDE;
@@ -151,8 +158,21 @@ private:
 
 	bool		_Raw;
 
-	/// Performance time (seconds) of the last fflush().
-	double		_LastFlushTime;
+	/// Local monotonic time (milliseconds) of the last periodic fflush().
+	sint64		_LastFlushTime;
+
+	/// File descriptor of _FilePointer, -1 when not open; used by the crash signal flush without calling fileno().
+	int			_FileDescriptor;
+
+	/// Lines written since the last flush; written by flushPending().
+	std::string _PendingLines;
+
+	/// True while doDisplay()/flush() is touching _FilePointer or _PendingLines;
+	/// the crash signal handler only flushes when it can claim this without waiting.
+	std::atomic<bool> _InDisplay;
+
+	/// Write _PendingLines to _FilePointer and flush the stream.
+	void flushPending ();
 };
 
 /**

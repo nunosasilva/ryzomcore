@@ -260,10 +260,11 @@ private:
 	// Special for buildSystemGeometryForshape
 	std::set<std::string>	_ShapeNeedingSystemGeometryCopy;
 
-	/// Shapes that load() could not open, so the same missing file does not
-	/// print its warning for every instance of the entity. The lookup itself
-	/// still goes through CPath (which has its own negative cache and clears
-	/// it when a path is added), so a shape that appears later still loads.
+	/// Shapes that load()/loadAsync() could not open, so the same missing file
+	/// does not print its warning for every instance of the entity. The lookup
+	/// itself still goes through CPath (which has its own negative cache and
+	/// clears it when a path is added), so a shape that appears later still
+	/// loads; add() erases a shape that becomes available.
 	std::set<std::string>	_MissingShapes;
 	//@}
 };

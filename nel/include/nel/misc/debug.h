@@ -126,6 +126,13 @@ void	setCrashAlreadyReported(bool state);
 void setCrashReportLogFile(const std::string &fileName);
 
 /**
+ * The file displayer that writes setCrashReportLogFile(): before the report reads the end of that file, the handler
+ * asks this displayer to write its pending buffered lines with a raw write (best effort, never blocking on another
+ * thread). Pass null before destroying the displayer.
+ */
+void setCrashReportDisplayer(CFileDisplayer *displayer);
+
+/**
  * Tells the handler of crash signals (Unix) that the end of the program that follows, by abort() or by the trap of
  * NLMISC_BREAKPOINT, is reported already, as a fatal error is: such an end writes no second report. Only for code
  * that ends the program right after its report. A report the program survives says nothing about a later crash.
