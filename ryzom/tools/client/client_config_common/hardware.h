@@ -68,6 +68,9 @@ TDriver3D getDriver3DFromConfig(const std::string &value);
 std::string getDriver3DText(TDriver3D driver);
 /// The text key of that label
 const char *getDriver3DTextKey(TDriver3D driver);
+/// The label of a driver where the player chooses one: Auto with the driver the game has for it
+/// (CDriverProbes::getGameAutoDriver3D) behind it, "Auto (OpenGL 3)"
+std::string getDriver3DChoiceText(TDriver3D driver, TDriver3D autoDriver);
 
 /// The value of DriverSound for a driver ("Auto", "OpenAL", "XAudio2", "DirectSound", "FMod")
 const char *getSoundDriverConfigName(TSoundDriver driver);
@@ -140,7 +143,7 @@ void addDriverLibraryPaths();
  * A driver is installed when its library is where NeL loads it from, or when it is linked into the tool
  * (NL3D::CDRU, NLSOUND::ISoundDriver::getInstalledDrivers): the tool loads no driver, neither a 3D driver nor a sound
  * driver. Auto is always there: for the 3D drivers it stands for the driver the client takes for it, which its build
- * decides: OpenGL3 in a 64-bit build with that driver, else Direct3D on Windows, else OpenGL.
+ * decides: OpenGL3 in a 64-bit build with that driver (not on macOS), else Direct3D on Windows, else OpenGL.
  */
 class CHardware
 {
@@ -160,6 +163,8 @@ public:
 	void detect();
 
 	bool isDriver3DInstalled(TDriver3D driver) const;
+	/// The driver the client starts first for Auto
+	static TDriver3D getClientAutoDriver3D();
 	/// The driver Auto stands for; when that one is not installed, the next one that is; Driver3DAuto when none is
 	TDriver3D getAutoDriver3D() const;
 

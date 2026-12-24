@@ -59,6 +59,10 @@ public:
 	/// settings.
 	void updateVideoModes();
 
+	/// Sets the names of the drivers, with the one the game has with Auto. Also called when the probe of a driver tells
+	/// something new.
+	void updateDriverTexts();
+
 	// Implementation
 protected:
 	virtual void loadSettings(const CLIENT_CONFIG::CSettings &settings) NL_OVERRIDE;

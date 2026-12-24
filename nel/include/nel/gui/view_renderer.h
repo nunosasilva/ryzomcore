@@ -187,8 +187,10 @@ namespace NLGUI
 
 		/*
 		 * UI scaling
+		 * width, height: the screen size on which the scale is meant, the interface grows and shrinks with the screen.
+		 * enlargeOnly: on a smaller screen the scale stays
 		 */
-		void setInterfaceScale(float scale, sint32 width = 0, sint32 height = 0);
+		void setInterfaceScale(float scale, sint32 width = 0, sint32 height = 0, bool enlargeOnly = false);
 		float getInterfaceScale() const { return _InterfaceScale; }
 		void setBilinearFiltering(bool b) { _Bilinear = b; }
 
@@ -580,6 +582,7 @@ namespace NLGUI
 		float		_InterfaceScale;
 		float		_InterfaceUserScale;
 		sint32		_InterfaceBaseW, _InterfaceBaseH;
+		bool		_InterfaceEnlargeOnly;
 		sint32		_EffectiveScreenW, _EffectiveScreenH;
 		bool		_Bilinear;
 

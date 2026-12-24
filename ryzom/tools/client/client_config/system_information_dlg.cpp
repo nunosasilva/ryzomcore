@@ -106,8 +106,8 @@ void CSystemInformationDlg::retranslateTexts()
 	GetDlgItem(IDC_SYS_INFO_PRIMARY_TEXT)->ShowWindow(show);
 	GetDlgItem(IDC_SYS_INFO_PRIMARY)->ShowWindow(show);
 
-	// the driver the game takes for Auto; no driver when none is installed
-	CLIENT_CONFIG::TDriver3D autoDriver = system.Hardware.getAutoDriver3D();
+	// the driver the game has with Auto; no driver when it does not start
+	CLIENT_CONFIG::TDriver3D autoDriver = system.Probes.getGameAutoDriver3D(system.Hardware);
 	setText(IDC_SYS_INFO_AUTO, autoDriver == CLIENT_CONFIG::Driver3DAuto ? std::string() : CLIENT_CONFIG::getDriver3DText(autoDriver));
 
 	for (int i = 0; i < s_DriverCount; ++i)

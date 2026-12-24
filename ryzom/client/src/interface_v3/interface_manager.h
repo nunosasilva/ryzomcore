@@ -342,6 +342,8 @@ public:
 	void	resetMode(uint8 newMode);
 	// Keep the current virtual desktop as it is now, as a change of desktop does
 	void	storeMode();
+	// forget all desktops
+	void	resetAllModes();
 	// Update image of a single group container in a virtual desktop.
 	// This is faster than switching to a new desktop using 'setMode' to update the changes
 	// \param mode Index of the virtual desktop
@@ -647,10 +649,14 @@ private:
 
 	uint32			_ScreenW, _ScreenH; // Change res detection
 	sint32			_LastInGameScreenW, _LastInGameScreenH; // Resolution used for last InGame interface
+	// The part of the interface config with where the player put the windows of each desktop
+	void serialWindowHomes(NLMISC::IStream &f);
 	float			_InterfaceScale;
 	bool			_InterfaceScaleAuto;
 	bool			_InterfaceScaleChanged;
 	bool			_InterfaceScale768;
+	// give the scale set with setInterfaceScale() to the CViewRenderer
+	void			applyInterfaceScale();
 
 	// Modes
 	std::vector<CInterfaceConfig::CDesktopImage> _Modes;

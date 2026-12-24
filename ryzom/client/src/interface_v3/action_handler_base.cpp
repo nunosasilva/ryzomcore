@@ -400,10 +400,17 @@ class CAHResetInterface : public IActionHandler
 					// Can close ?
 					if (pGC->isOpenable()&&pGC->isOpen())
 						pGC->close();
+
+					// the window must not go back to where it was before the reset
+					pGC->clearBackup();
+					pGC->setHome(SWindowHome());
 				}
 			}
 
 			CWidgetManager::getInstance()->getMasterGroup((uint8)nMasterGroup).deactiveAllContainers();
+
+			// Open again the containers that are open by default
+			rMG.Group->launch();
 		}
 	}
 };
