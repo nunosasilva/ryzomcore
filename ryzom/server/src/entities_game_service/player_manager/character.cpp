@@ -10704,8 +10704,10 @@ bool CCharacter::buyRolemasterPhrase( const NLMISC::CSheetId &phraseId, uint16 k
 	}
 
 	// startTradePhrases checks the fame when the trade starts, for both messages, and it can drop while the trade page
-	// stays open
-	if (CFameInterface::getInstance().getFameIndexed(_Id, bot->getForm()->getFaction()) < MinFameToTrade)
+	// stays open. The rule is the one of startTradePhrases: the bot of an organization trades with the members of
+	// its organization whatever their fame with its race, and with no one else.
+	if ((bot->getOrganization() == 0 && CFameInterface::getInstance().getFameIndexed(_Id, bot->getForm()->getFaction()) < MinFameToTrade)
+	    || (bot->getOrganization() != 0 && bot->getOrganization() != getOrganization()))
 	{
 		nldebug("Server refused buy phrase action for player %s, phrase %s, fame too low to trade with rolemaster %s",
 		    _Id.toString().c_str(), phraseId.toString().c_str(), bot->getId().toString().c_str());
