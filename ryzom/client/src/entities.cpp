@@ -559,6 +559,7 @@ CShapeInstanceReference CEntityManager::createInstance(const string& shape, cons
 		{
 			primitive = PACS->addCollisionablePrimitive(dynamicWI, 1);
 			primitive->setDontSnapToGround(false);
+			primitive->UserData = UserDataShape;
 		}
 
 		CShapeInstanceReference instref = CShapeInstanceReference(instance, text, url, !text.empty() || !url.empty(), inIgZone > 0);

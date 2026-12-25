@@ -21,7 +21,8 @@ local LabelX, LabelY = 14, 18
 function WorldBuilder:toggleSorting()
 	if self.sorting then
 		self:endSorting()
-	else
+	-- the panel may go while its menu is open
+	elseif getUI("ui:interface:world_builder_shapes").active then
 		self.sorting = true
 		self.marked = {}
 		self:showPalette()

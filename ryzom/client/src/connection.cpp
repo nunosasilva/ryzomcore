@@ -870,13 +870,13 @@ std::string buildCharacterFileName(const std::string &playerNameIn, TSessionId h
 // ------------------------------------------------------------------------------------------------
 // The files a character keeps in save/, %s standing for its file name (buildCharacterFileName): its keys, the
 // layouts of the game and of the Ring editor (the editor's in animation play has no prefix), its landmarks, its item
-// groups and their backup, its chat channels, its contact groups, its world builder shape palette and builder groups,
-// and last its chat log, which is the player's record and stays when the character is deleted.
+// groups and their backup, its chat channels, its contact groups, its world builder shape palette, list view and
+// builder groups, and last its chat log, which is the player's record and stays when the character is deleted.
 static const char *const CharacterFilePatterns[] = {
 	"save/keys_%s.xml", "save/keys_r2ed_%s.xml", "save/interface_%s.icfg", "save/r2ed_interface_%s.icfg",
 	"save/%s.icfg", "save/landmarks_%s.xml", "save/groups_%s.xml", "save/groups_%s_backup.xml",
 	"save/channels_%s.xml", "save/contactgroups_%s.xml", "save/world_builder_shapes_%s.xml",
-	"save/world_builder_groups_%s.tsv", "save/log_%s.txt" };
+	"save/world_builder_view_%s.xml", "save/world_builder_groups_%s.tsv", "save/log_%s.txt" };
 static const uint CharacterFilePatternCount = sizeof(CharacterFilePatterns) / sizeof(CharacterFilePatterns[0]);
 
 // The new names (buildCharacterFileName) that had their copy of the files of the old name, one per line. The copy

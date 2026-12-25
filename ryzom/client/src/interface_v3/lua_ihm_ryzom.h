@@ -158,6 +158,7 @@ private:
 	static int getWorldBuilderEditGroup(CLuaState &ls);
 	static int getWorldBuilderObjects(CLuaState &ls);
 	static int selectWorldBuilderObject(CLuaState &ls);
+	static int selectWorldBuilderMenuObject(CLuaState &ls);
 	static int resetWorldBuilderObject(CLuaState &ls);
 	static int setWorldBuilderSnap(CLuaState &ls);
 	static int setWorldBuilderGroupVisible(CLuaState &ls);
@@ -171,7 +172,9 @@ private:
 	static int setWorldBuilderCollision(CLuaState &ls);
 	static int setWorldBuilderPlacing(CLuaState &ls);
 	static int setWorldBuilderBrush(CLuaState &ls);
+	static int showWorldBuilderCollisions(CLuaState &ls);
 	static int setWorldBuilderKeep(CLuaState &ls);
+	static int fitWorldBuilderPlaced(CLuaState &ls);
 	static int poseWorldBuilderPlaced(CLuaState &ls);
 	static int getWorldBuilderShapeWidth(CLuaState &ls);
 	static int startWorldBuilderStroke(CLuaState &ls);
@@ -200,7 +203,9 @@ private:
 	static int resolveWorldBuilderConflict(CLuaState &ls);
 	static int getWorldBuilderShapeFiles(CLuaState &ls);
 	static int selectWorldBuilderGroup(CLuaState &ls);
+	static int focusWorldBuilderGroup(CLuaState &ls);
 	static int editWorldBuilderGroup(CLuaState &ls);
+	static int getWorldBuilderFreeGroupName(CLuaState &ls);
 	static int setWorldBuilderGroupColor(CLuaState &ls);
 	static int readWorldBuilderShapes(CLuaState &ls);
 	static int saveWorldBuilderShapes(CLuaState &ls);

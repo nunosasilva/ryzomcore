@@ -1,9 +1,10 @@
 -- The colours of the groups in the world builder's scene tree: a field before the name, for the groups of Ark's scene and
 -- the builder groups, which a click changes, and a light background of all their rows. They are kept for the character on
 -- this computer only: those of Ark's groups with the shape list's data (loadShapeData), that of a builder group with its
--- group (CWorldBuilder::setGroupColor). world_builder.lua loads before it.
+-- group (CWorldBuilder::setGroupColor). Before the field an arrow folds the rows of a group or decor layer, which is kept
+-- for the character, too (saveView). world_builder.lua loads before it.
 
-local T, link, colored = WorldBuilder.text, WorldBuilder.link, WorldBuilder.colored
+local T, link, colored, layerKey = WorldBuilder.text, WorldBuilder.link, WorldBuilder.colored, WorldBuilder.layerKey
 
 -- The files keep the number of a colour here, so an entry keeps its place. The ten are as different as they get from each
 -- other, from the colours of the tree's texts and from the panels, also for a red-green blind player. The third is the
@@ -55,8 +56,7 @@ end
 
 function WorldBuilder:arkGroupColor(i)
 	local row = arkRow(self.arkGroups[i])
-	-- the first tree of an opening may come before the shape list has read the file (fillLists)
-	local record = row and self.shapeData and self.shapeData.groupColors[row]
+	local record = row and self.shapeData.groupColors[row]
 	return record and record.color or 0
 end
 
@@ -83,11 +83,7 @@ end
 
 function WorldBuilder:chooseColor(action)
 	self.setColor = action
-	local menu = getUI("ui:interface:world_builder_menu")
-	menu:setMinW(140)
-	menu:updateCoords()
-	menu = menu:getRootMenu()
-	menu:reset()
+	local menu = self.emptyMenu(140)
 	for i, color in ipairs(Colors) do
 		menu:addLine(i18n.get(color[1]), "lua", "WorldBuilder.setColor("..i..")", "wb_color_"..i)
 		local r, g, b = color[2]:match("(%x%x)(%x%x)(%x%x)")
@@ -98,8 +94,79 @@ function WorldBuilder:chooseColor(action)
 	launchContextMenuInGame("ui:interface:world_builder_menu")
 end
 
--- After Ark's whole list of the scene's groups (onGroupIds): the colour of a group deleted there goes. Before the builder
--- was open, which reads the file, the next list does it.
+WorldBuilder.FoldArrow = "▾ "
+
+local function sceneKey(key)
+	return (tonumber(SceneEditor.sceneId) or 0).."|"..key
+end
+
+-- What a group is folded under, by scene: one of Ark's under its row, as its colour, the others under their name. kind:
+-- "ark" with its place in arkGroups, "recent" for the recent changes, else i is the pivot of a builder group or the first
+-- object of a decor layer.
+local function foldKey(self, kind, i)
+	if kind == "recent" then
+		return "0|recent"
+	elseif kind == "ark" then
+		local row = arkRow(self.arkGroups[i])
+		return row and sceneKey("ark|"..row)
+	end
+	local key = layerKey(self.objects[i])
+	return self.objects[i].type == "pivot" and sceneKey(key) or "0|"..key
+end
+
+-- folded without a scene holds in every scene until it is changed in one
+local function everyScene(key)
+	return "0|"..key:match("|(.*)")
+end
+
+local function isKeyFolded(self, key)
+	return (self.folded[key] or self.folded[everyScene(key)]) == true
+end
+
+local function foldKeyed(self, key, folded)
+	self.folded[everyScene(key)] = nil
+	self.folded[key] = folded or nil
+	self:saveView()
+	self:refresh()
+end
+
+function WorldBuilder:isFolded(kind, i)
+	local key = foldKey(self, kind, i)
+	return key ~= nil and isKeyFolded(self, key)
+end
+
+function WorldBuilder:foldArrow(kind, i)
+	return link(self:isFolded(kind, i) and "▸" or "▾", foldKey(self, kind, i) and "WorldBuilder:toggleFolded('"..kind.."', "..tostring(i)..")" or "", T("uittWbFoldRows")).."&nbsp;"
+end
+
+function WorldBuilder:toggleFolded(kind, i)
+	foldKeyed(self, foldKey(self, kind, i), not self:isFolded(kind, i))
+end
+
+-- A builder group made or deleted is not folded under its name, one renamed is as it was under the old one, which keeps
+-- its folding for the undo.
+function WorldBuilder:takeFolding(name, old)
+	local key = sceneKey("pivot|"..name)
+	local folded = old ~= nil and isKeyFolded(self, sceneKey("pivot|"..old))
+	if isKeyFolded(self, key) ~= folded then
+		foldKeyed(self, key, folded)
+	end
+end
+
+-- whether the selection has objects in the group of object, or of a builder group's pivot, and whether the last one is
+function WorldBuilder:selectionIn(object)
+	local key = layerKey(object)
+	local holds, last = false, false
+	for i, selected in ipairs(self.selection) do
+		if layerKey(selected) == key or object.type == "pivot" and selected.builder_group == object.group then
+			holds, last = true, i == #self.selection
+		end
+	end
+	return holds, last
+end
+
+-- After Ark's whole list of the scene's groups (onGroupIds): the colour and the folding of a group deleted there go.
+-- Before the builder was open, which reads the file, the next list does it.
 function WorldBuilder:dropGroupColors()
 	if self.shapeData == nil then
 		return
@@ -108,14 +175,25 @@ function WorldBuilder:dropGroupColors()
 	for _, row in pairs(SceneEditor.GroupIds) do
 		listed[row] = true
 	end
-	local dropped = false
+	local scene, dropped = tonumber(SceneEditor.sceneId), false
 	for row, record in pairs(self.shapeData.groupColors) do
-		if record.scene == tonumber(SceneEditor.sceneId) and not listed[row] then
+		if record.scene == scene and not listed[row] then
 			self.shapeData.groupColors[row] = nil
 			dropped = true
 		end
 	end
 	if dropped then
 		self:saveShapeData()
+	end
+	dropped = false
+	for key in pairs(self.folded) do
+		local row = key:match("^"..scene.."|ark|(%d+)$")
+		if row and not listed[tonumber(row)] then
+			self.folded[key] = nil
+			dropped = true
+		end
+	end
+	if dropped then
+		self:saveView()
 	end
 end
