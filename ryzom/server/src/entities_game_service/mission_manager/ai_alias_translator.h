@@ -195,7 +195,8 @@ inline void CAIAliasTranslator::removeNPCAlias(TAIAlias alias)
 	if ( it == _BotIdsToNames.end() )
 		return;
 
-	std::string lwr = NLMISC::strlwr((*it).second);
+	// the alias-to-name table keeps the title after the '$', the keys of the other one do not
+	std::string lwr = NLMISC::toLower((*it).second.substr(0, (*it).second.find('$')));
 	std::pair< CHashMultiMap< std::string, TAIAlias>::const_iterator, CHashMultiMap< std::string, TAIAlias>::const_iterator > result = _BotNamesToIds.equal_range(lwr);
 	CHashMultiMap< std::string, TAIAlias>::const_iterator it2 = result.first;
 
@@ -233,7 +234,7 @@ inline void CAIAliasTranslator::removeName(const std::string &name)
 
 inline void CAIAliasTranslator::setNameForNPCAliases(const std::string &name, TAIAlias id)
 {
-	std::string lwr = NLMISC::strlwr(name);
+	std::string lwr = NLMISC::toLower(name.substr(0, name.find('$')));
 	_BotNamesToIds.insert(make_pair(lwr, id));
 	
 	CHashMap<uint,std::string>::iterator it = _BotIdsToNames.find(id);

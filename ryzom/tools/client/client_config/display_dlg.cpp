@@ -164,12 +164,21 @@ void CDisplayDlg::save(CLIENT_CONFIG::CSettings &settings) const
 
 void CDisplayDlg::retranslateTexts()
 {
-	for (int i = 0; i < CLIENT_CONFIG::Driver3DCount; ++i)
-		setText(s_DriverButtons[i], CLIENT_CONFIG::getDriver3DText((CLIENT_CONFIG::TDriver3D)i));
+	updateDriverTexts();
 
 	// the texts of the modes
 	m_VideoModes.clear();
 	updateVideoModes();
+}
+
+// ***************************************************************************
+
+void CDisplayDlg::updateDriverTexts()
+{
+	const CSystem &system = theApp.getSystem();
+	const CLIENT_CONFIG::TDriver3D autoDriver = system.Probes.getGameAutoDriver3D(system.Hardware);
+	for (int i = 0; i < CLIENT_CONFIG::Driver3DCount; ++i)
+		setText(s_DriverButtons[i], CLIENT_CONFIG::getDriver3DChoiceText((CLIENT_CONFIG::TDriver3D)i, autoDriver));
 }
 
 // ***************************************************************************

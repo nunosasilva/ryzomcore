@@ -33,6 +33,7 @@ The item events are tied to a context that names the character and the reason (`
 The LGS deletes only its `minutely_*` files:
 
 - while it runs, every hour, after it has written the `hourly_*` file from the logs in memory;
+- when a client registers and no other is connected (its log definitions replace the current ones), after it has written the `hourly_*` file in the same way (`registerClient`);
 - at startup, after it has rebuilt an `hourly_*` file from the `minutely_*` files left by a crash or a kill (`consolidatePreviousFiles`): each file is loaded in its own storage, in the order of the dates of their names, and merged with the others (`CLogStorage::mergeLogs`).
 
 It never deletes an `hourly_*.binlog`: without a purge outside the service, the client addresses and the private messages are kept forever.

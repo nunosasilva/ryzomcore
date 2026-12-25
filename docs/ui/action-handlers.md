@@ -29,7 +29,7 @@ A named list of actions, run by the handler `proc`:
 | `lua` | Lua code | Runs it. The code gets the element that called with `getUICaller()`. |
 | `proc` | `name\|arg0\|arg1` | Runs a procedure. |
 | `set` | `dblink`, `target_property`, `target`, `value` | Evaluates `value`, then writes it in the database (`dblink`) or in a property (`target_property=ui:interface:win:content:text:x`). `target` is an expression that gives the property. Never `SERVER:` nor `LOCAL:` (except `LOCAL:R2`): it stops a debug client. |
-| `show`, `hide`, `show_hide` | id of a container, without a name | `show` also brings it to the front. |
+| `show`, `hide`, `show_hide` | id of a container, without a name | `show` also brings it to the front. `show_hide` with `profile\|pname=Name\|ptype=1` opens the [profile](profile-window.md) of a player. |
 | `set_active` | `target`, `active` | Shows or hides any element. |
 | `set_open` | `target`, `open` | Folds or unfolds a container. |
 | `show_one` | `list`, `show` | Hides the elements of `list` (commas), shows `show`. |
@@ -638,7 +638,7 @@ By source file. The parameters are the names passed to `getParam` in the class, 
 | `popup_popin` | raw text |  |
 | `set_top_window` | `win` | 1 |
 | `show` | raw text | 23 |
-| `show_hide` | `pname`, `ptype` | 233 |
+| `show_hide` | `pname`, `ptype`, `web` | 233 |
 | `show_on_press` | raw text |  |
 | `talk_untalk` |  | 7 |
 
@@ -787,7 +787,7 @@ By source file. The parameters are the names passed to `getParam` in the class, 
 |---|---|---|
 | `emoji_pick` | `name` |  |
 | `emoji_picker_filter` |  | 1 |
-| `emoji_picker_open` |  | 1 |
+| `emoji_picker_open` | `field` | 2 |
 | `emoji_picker_opened` |  | 1 |
 | `emoji_picker_tab` | `group` |  |
 

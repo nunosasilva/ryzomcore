@@ -1727,8 +1727,23 @@ const CDriverProbeResult &CDriverProbes::getSoundResult(TSoundDriver driver) con
 const CDriverProbeResult &CDriverProbes::getVideoModeResult(TDriver3D driver, const CHardware &hardware) const
 {
 	if (driver <= Driver3DAuto || driver >= Driver3DCount)
-		driver = hardware.getAutoDriver3D();
+	{
+		driver = getGameAutoDriver3D(hardware);
+		if (driver == Driver3DAuto)
+			driver = hardware.getAutoDriver3D();
+	}
 	return getResult(driver);
+}
+
+TDriver3D CDriverProbes::getGameAutoDriver3D(const CHardware &hardware) const
+{
+	TDriver3D driver = CHardware::getClientAutoDriver3D();
+	// not when the check crashed or hung: the client takes OpenGL only when OpenGL3 refuses its display
+	if (driver == Driver3DOpenGL3 && (!hardware.isDriver3DInstalled(driver) || getResult(driver).Report.DisplayState == NL3D::CDriverReport::DisplayRefused))
+		driver = Driver3DOpenGL;
+	if (!hardware.isDriver3DInstalled(driver) || getResult(driver).State == CDriverProbeResult::DoesNotStart)
+		return Driver3DAuto;
+	return driver;
 }
 
 void CDriverProbes::getGameVideoDevice(const CHardware &hardware, CGameVideoDevice &device) const

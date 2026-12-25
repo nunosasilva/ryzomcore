@@ -4,11 +4,14 @@ How the client interface is described, and how to write a complete window. The f
 
 | Page | Content |
 |---|---|
+| [boxes.md](boxes.md) | `vbox`, `hbox`, `grid`: a window without any position, the frames, the styles of a page. |
+| [api.md](api.md) | `<api>`: data of ryzom-openapi in a window, the links, the bbCode and the emojis of the players. |
 | [elements.md](elements.md) | Every view, ctrl and group: attributes, defaults, required children, Lua properties. |
 | [widgets.md](widgets.md) | The ready-made styles and templates, with their parameters. |
 | [action-handlers.md](action-handlers.md) | What a click can run, and the procedures. |
 | [expressions.md](expressions.md) | Expressions, links, database. |
 | [lua.md](lua.md) | Lua access to the elements, creation at runtime, all the functions. |
+| [profile-window.md](profile-window.md) | The profile of a player: a window made of boxes and `<api>`, the model to follow. |
 
 Everything here was read in the code. The example window below was checked by a script (valid XML; known types, attributes, styles, templates, parameters and handlers), **not displayed in the client**.
 
@@ -34,6 +37,8 @@ Other lists: `XMLLoginInterfaceFiles` (login), `XMLOutGameInterfaceFiles` (chara
 To add a window: create `my_window.xml` and `my_window.lua` in `interfaces_v3`, then add `"my_window.xml"` to `XMLInterfaceFiles` after `widgets.xml`. The Lua file is loaded by the XML.
 
 ## Position and size
+
+For a new window, use the [boxes](boxes.md): they place their children themselves, nothing below is needed inside them. This part is for the outer box, and for the windows already written.
 
 ```
 posref="TL TL" x="8" y="-8"          top left corner of the parent, 8 pixels inside

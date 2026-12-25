@@ -39,6 +39,7 @@
 #include "input.h"
 #include "sound_manager.h"
 #include "camera.h"
+#include "world_builder.h"
 #include "interface_v3/interface_manager.h"
 #include "interface_v3/music_player.h"
 
@@ -184,6 +185,8 @@ void updateFromClientCfg()
 					Landscape->refreshAllZonesAround(View.refinePos(), ClientCfg.Vision + ExtraZoneLoadingVision, zonesAdded, zonesRemoved, ProgressBar, ci ? &(ci->ZoneIDs) : nullptr);
 					LandscapeIGManager.unloadArrayZoneIG(zonesRemoved);
 					LandscapeIGManager.loadArrayZoneIG(zonesAdded);
+					// also when no zone was reported: refreshAllZonesAround leaves out the ones of its first step
+					WorldBuilder.landscapeZonesChanged();
 				}
 			}
 		}

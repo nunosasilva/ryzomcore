@@ -23,6 +23,7 @@
 #define NL_INTERFACE_CONFIG_H
 
 #include "nel/misc/stream.h"
+#include "nel/gui/window_placement.h"
 
 namespace NLGUI
 {
@@ -79,6 +80,8 @@ public:
 		sint32			BackupY;
 		// touch flag
 		bool			TouchFlag;
+		// where the player put the window (not in serial(), see CInterfaceManager::saveConfig)
+		NLGUI::SWindowHome	Home;
 
 		//
 		// ------------------------------

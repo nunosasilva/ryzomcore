@@ -153,6 +153,8 @@ Class `CViewBitmap`, takes the common attributes. Uses in `interfaces_v3`: 1467.
 | `tile` | bool | false | Texture repeated. |
 | `align` | text |  |  |
 | `inherit_gc_alpha` | bool |  | Takes the transparency of the container. |
+| `keep_ratio` | bool | false | With `scale`: the texture keeps its proportions, in the middle of `w` x `h`. |
+| `placeholder` | text | web_del.tga | For a `texture` that is a web address: shown while it is downloaded, and when it cannot be. A texture, or a web address, used only once it is in the cache. |
 
 Lua properties: `color` string, `color_as_int` int, `color_rgba` rgba, `alpha` int, `texture` string, `scale` bool.
 
@@ -559,7 +561,7 @@ Class `CCtrlLink`, takes the attributes of `button`. Uses in `interfaces_v3`: 16
 
 ## Groups
 
-Hold other elements. Node `<group type="...">`; without `type` it is an `interface_group`. They all take the "Every ctrl and group" and "Every group" attributes. An unknown `type` silently gives an `interface_group`.
+Hold other elements. Node `<group type="...">`; without `type` it is an `interface_group`. To place the children, prefer `vbox`, `hbox` and `grid`: [boxes.md](boxes.md). They all take the "Every ctrl and group" and "Every group" attributes. An unknown `type` silently gives an `interface_group`.
 
 ### interface_group
 
@@ -596,6 +598,10 @@ Class `CInterfaceGroup`, takes the ctrl attributes. Uses in `interfaces_v3`: 163
 Lua properties: `left_click` string, `right_click` string, `left_click_params` string, `right_click_params` string, `on_active` string, `on_active_params` string, `on_deactive` string, `on_deactive_params` string, `on_enter` string, `on_enter_params` string, `on_escape` string, `on_escape_params` string, `ofsx` int, `ofsy` int, `child_resize_w` bool, `child_resize_wmargin` int, `child_resize_h` bool, `child_resize_hmargin` int, `max_sizeref` string, `max_w` int, `max_h` int, `max_w_real` int (read only), `max_h_real` int (read only).
 
 Lua methods: `find(string)`, `deleteLUAEnvTable(boolean)`, `getEnclosingContainer()`, `addGroup(element)`, `delGroup(element)`, `getNumGroups()`, `getGroup(number)`, `dumpSize()`, `dumpEltsOrder()`, `dumpGroups()`.
+
+### vbox, hbox, grid
+
+Classes `CGroupVBox`, `CGroupHBox`, `CGroupGrid`, take the group attributes. They place their children: one below the other, side by side, in columns. All their attributes are in [boxes.md](boxes.md). They have no Lua property of their own.
 
 ### container
 
@@ -749,7 +755,7 @@ Lua methods: `addTextChild(string)`, `addColoredTextChild(string, number, number
 
 Class `CGroupScrollText`, takes the group attributes. Uses in `interfaces_v3`: 16.
 
-Required children: `<ctrl type="scroll" id="scroll_bar">` and `<group type="list" id="text_list">`. Optional buttons: `button_add`, `button_sub`, `button_newest`, `button_unread`.
+Required children: `<ctrl type="scroll" id="scroll_bar">` and `<group type="list" id="text_list">`. Optional buttons: `button_add`, `button_sub`, `button_newest`, `button_unread`. Without any child, the list is created and the group is as high as its text: the box around it scrolls.
 
 | Attribute | Type | Default | Meaning |
 |---|---|---|---|
@@ -759,7 +765,7 @@ Required children: `<ctrl type="scroll" id="scroll_bar">` and `<group type="list
 
 Class `CGroupEditBox`, takes the group attributes. Uses in `interfaces_v3`: 25.
 
-Optional child `<view type="text" id="edit_text">`: the text, created when absent. In Lua: `input_string`. The template `edit_box_widget` gives the frame and all these options.
+Optional child `<view type="text" id="edit_text">`: the text, created when absent. In Lua: `input_string`. The template `edit_box_widget` gives the frame and all these options. What the player types is never translated, even when it starts with `ui`.
 
 | Attribute | Type | Default | Meaning |
 |---|---|---|---|
@@ -941,7 +947,7 @@ Lua properties: `color` string.
 
 Class `CGroupHTML`, takes the attributes of `scroll_text`. Uses in `interfaces_v3`: 27.
 
-Required children: the ones of [`scroll_text`](#scroll_text). Runs a web page in the window. The colours and font sizes of the titles (`h1_color`, `text_font_size`...), still written in many XML files, are ignored: the style comes from the CSS (`browser_css_file`).
+Children: the ones of [`scroll_text`](#scroll_text), or none in a box that scrolls. Runs a web page in the window. The colours and font sizes of the titles (`h1_color`, `text_font_size`...), still written in many XML files, are ignored: the style comes from the CSS (`browser_css_file`).
 
 | Attribute | Type | Default | Meaning |
 |---|---|---|---|
@@ -976,6 +982,8 @@ Required children: the ones of [`scroll_text`](#scroll_text). Runs a web page in
 | `browse_refresh` | text |  | Id of the reload button. |
 | `timeout` | number |  |  |
 | `browser_css_file` | text |  |  |
+| `trusted` | bool | true | `false` for the text of a player: no page of this group is ever trusted, whatever its address is and even when Lua gives it with `renderHtml`. No Lua, no `ah:` link, no interface template, no identity of the player in the addresses. There is no Lua property for it. |
+| `link_target` | text | this group | Full id of the `html` group that opens the links of the page. |
 
 Lua properties: `url` string, `html` string, `home` string, `timeout` float, `title` string.
 
@@ -1106,6 +1114,14 @@ Class `CGroupEditBoxDecor`, takes the attributes of `edit_box`. Uses in `interfa
 | `tx_l` | texture |  |  |
 | `tx_r` | texture |  |  |
 | `tx_bg` | texture |  |  |
+
+### emoji_text
+
+Class `CGroupEmojiText`, takes the group attributes. A text of several lines, cut at the width that it is given, where `:name:` and the emojis are drawn as the chat of the player draws them: picture 1.2 times as high as the letters, font or text.
+
+It takes the attributes of a view [`text`](#text) that change its look: `hardtext`, `color`, `global_color`, `fontsize`, `fontweight`, `shadow`...
+
+Lua properties: `text` string.
 
 ### emoji_grid
 

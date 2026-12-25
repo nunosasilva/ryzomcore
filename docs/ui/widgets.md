@@ -19,6 +19,8 @@ The most useful ones:
 | Frame around an area | `inner_thin_border` (lines), `box_widget`, `frame_widget` |
 | Tooltip on a view | `<instance template="text_tt" posparent=".." tooltip=".."/>` |
 | Web page window | `webig_browser` |
+| Page made of boxes: header, note, lines of values | the styles `header`, `note`, `line_label`...: [boxes.md](boxes.md#styles-of-a-page) |
+| Emoji picker for a text field | `<instance template="emoji_button" field=".."/>` |
 | Dialog window | `<group style="container_modal">` |
 
 In a cell of the tables, `...` means that the value was cut.
@@ -130,6 +132,14 @@ The attributes set by each style (the element can override any of them).
 | `button_cancel` | text_button | `id="cancel" button_type="push_button" tx_normal="w_text_button_normal" tx_pushed="w_text_button_pushed" tx_over="w_text_button_over" global_color_normal="true" global_color_over="true" global_color_pushed="true" text_y="0" fontsize="10" shadow="true" case_mode="%case_upper" wmargin="8"` |
 | `button_close` | button | `id="close" button_type="push_button" posref="TR TR" x="0" y="0" tx_normal="W_close_1.tga" tx_pushed="W_close_1.tga" tx_over="W_button_12_over.tga" global_color_normal="false" global_color_pushed="false"` |
 | `text_button_16` | text_button | `button_type="push_button" tx_normal="w_text_button_normal" tx_pushed="w_text_button_pushed" tx_over="w_text_button_over" global_color_normal="true" global_color_over="true" global_color_pushed="true" text_y="0" fontsize="10" shadow="true" case_mode="%case_upper" wmargin="8" text_color_normal="255 255 255 128" text_color_pushed="255 255 255 255" text_color_over="255 255 255 255"` |
+| `header` |  | `frame="header" margin="4" space="8" valign="middle"` |
+| `header_title` |  | `color="173 216 230 255" global_color="false" fontsize="16" fontweight="bold" shadow="true"` |
+| `header_subtitle` |  | `color="255 165 0 255" global_color="false" fontsize="12" shadow="true"` |
+| `note` |  | `bgcolor="223 210 176 255" margin="5" space="8" skip_empty="true"` |
+| `note_text` |  | `color="0 0 0 255" global_color="false" fontsize="12"` |
+| `line_label` |  | `color="173 216 230 255" global_color="false" fontsize="12" shadow="true"` |
+| `line_value` |  | `color="255 165 0 255" global_color="false" fontsize="12" shadow="true"` |
+| `edit_button` | button | `button_type="push_button" scale="true" w="16" h="16" tx_normal="r2_icon_scenario_small.tga" tx_pushed="r2_icon_scenario_small.tga" tx_over="r2_icon_scenario_small.tga" color="255 255 255 190" col_over="255 255 255 255" col_pushed="255 255 255 255" global_color_normal="false" global_color_over="false" global_color_pushed="false"` |
 | `text_button_header` | text_button | `button_type="push_button" tx_normal="w_text_button_normal" tx_pushed="w_text_button_pushed" tx_over="w_text_button_over" text_y="0" fontsize="10" shadow="true" case_mode="%case_upper" wmargin="8" text_color_normal="255 255 255 128" text_color_pushed="255 255 255 255" text_color_over="255 255 255 255" global_color_normal="false" global_color_over="false" global_color_pushed="false" text_global_color_normal="false" ...` |
 | `new_element_header` | text_button | `button_type="push_button" tx_normal="w_text_button_normal" tx_pushed="w_text_button_pushed" tx_over="w_text_button_over" global_color_normal="true" global_color_over="true" global_color_pushed="true" text_y="0" fontsize="10" shadow="true" case_mode="%case_upper" wmargin="8" text_global_color_normal="true" text_global_color_pushed="true" text_global_color_over="true" text_color_normal="255 255 255 128" ...` |
 | `new_element_content` | text_button | `button_type="push_button" tx_normal="w_text_button_normal" tx_pushed="w_text_button_pushed" tx_over="w_text_button_over" text_y="0" fontsize="10" shadow="true" case_mode="%case_upper" wmargin="8" global_color_normal="true" global_color_over="true" global_color_pushed="true" text_global_color_normal="true" text_global_color_pushed="true" text_global_color_over="true" text_color_normal="255 255 255 128" ...` |
@@ -517,6 +527,14 @@ Columns: the parameters with their default (an empty default is shown as `name=`
 | `pa_template` |  | group:container link | `index= beast_db_entry= bars_entry= startitem= bag_path=` |  |
 | `animal_inventory_template` |  | group:inv_container link tree | `id= title= info_entry= bag_entry= icon_db=` |  |
 
+### profile.xml
+
+| Template | R | Root | Parameters | Required |
+|---|---|---|---|---|
+| `profile_line` |  | view:text group:emoji_text | `id= label=` |  |
+| `profile_field` |  | view:text group:hbox | `id= label= emoji=true` |  |
+| `profile` |  | api | `id= player= own=true title=Profile:getOwnTitle on_title=Profile:openTitles()` |  |
+
 ### r2_logic_entities.xml
 
 | Template | R | Root | Parameters | Required |
@@ -686,6 +704,7 @@ Columns: the parameters with their default (an empty default is shown as `name=`
 | `bc_border_text` | R | group | `posref=TM TM posparent=parent x=0 y=-20 w=-4` | `id` |
 | `bc_border_text2` | R | group | `posref=TM TM posparent=parent x=0 y=0 w=-4` | `id`, `text_id` |
 | `inner_thin_border_group` | R | group | `posparent=parent inherit_gc_alpha=false posref=BL BL w=0 h=0` |  |
+| `emoji_button` |  | ctrl:button | `id=emoji field=` |  |
 | `string_cursor` | R | group | `id=` |  |
 | `string_cursor_hardware` | R | group | `id=` |  |
 | `in_scene_user_info` | R | group:in_scene_user_info | `id=` |  |

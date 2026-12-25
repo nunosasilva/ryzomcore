@@ -134,7 +134,10 @@ namespace NLGUI
 		{
 			float wRatio = (float)_ScreenW / _InterfaceBaseW;
 			float rRatio = (float)_ScreenH / _InterfaceBaseH;
-			_InterfaceScale *= std::min(wRatio, rRatio);
+			float ratio = std::min(wRatio, rRatio);
+			if (_InterfaceEnlargeOnly)
+				ratio = std::max(ratio, 1.0f);
+			_InterfaceScale *= ratio;
 		}
 
 		if (_InterfaceScale != 1.0f)
@@ -171,7 +174,7 @@ namespace NLGUI
 		ooh= _OneOverScreenH;
 	}
 
-	void CViewRenderer::setInterfaceScale(float scale, sint32 width/*=0*/, sint32 height/*=0*/)
+	void CViewRenderer::setInterfaceScale(float scale, sint32 width/*=0*/, sint32 height/*=0*/, bool enlargeOnly/*=false*/)
 	{
 		// prevent #div/0
 		if (sint(scale*100) > 0)
@@ -181,6 +184,7 @@ namespace NLGUI
 
 		_InterfaceBaseW = width;
 		_InterfaceBaseH = height;
+		_InterfaceEnlargeOnly = enlargeOnly;
 
 		updateInterfaceScale();
 	}
@@ -196,6 +200,7 @@ namespace NLGUI
 		_InterfaceUserScale = 1.0f;
 		_InterfaceBaseW = 0;
 		_InterfaceBaseH = 0;
+		_InterfaceEnlargeOnly = false;
 		_IsMinimized= false;
 		_WFigurTexture= 0;
 		_HFigurTexture= 0;

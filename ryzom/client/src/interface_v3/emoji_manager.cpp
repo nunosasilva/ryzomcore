@@ -305,3 +305,32 @@ std::string CEmojiManager::substituteShortcodes(const string &text) const
 	}
 	return out;
 }
+
+//=================================================================================
+std::string CEmojiManager::substituteUnicode(const string &text, bool all) const
+{
+	string out;
+	out.reserve(text.size());
+	for (std::string::size_type i = 0; i < text.size();)
+	{
+		std::string::size_type length;
+		const CEntry *entry;
+		if (text[i] != ':' && matchAt(text, i, text.size(), length, entry) &&
+			(all || entry->Utf8.find_first_of("\xF0\xF1\xF2\xF3\xF4") != string::npos))
+		{
+			out += ":" + entry->Name + ":";
+			i += length;
+			continue;
+		}
+		out += text[i];
+		++i;
+	}
+	return out;
+}
+
+//=================================================================================
+const CEmojiManager::CEntry *CEmojiManager::getByName(const string &name) const
+{
+	const std::map<string, CEntry>::const_iterator it = _ByName.find(name);
+	return it == _ByName.end() ? NULL : &it->second;
+}

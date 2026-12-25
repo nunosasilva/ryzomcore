@@ -110,12 +110,19 @@ void CDisplaySettingsWidget::save(CLIENT_CONFIG::CSettings &settings) const
 
 void CDisplaySettingsWidget::retranslateTexts()
 {
-	for (int i = 0; i < CLIENT_CONFIG::Driver3DCount; ++i)
-		ButtonText::setText(m_DriverGroup->button(i), QString::fromUtf8(CLIENT_CONFIG::getDriver3DText((CLIENT_CONFIG::TDriver3D)i).c_str()));
+	updateDriverTexts();
 
 	// the texts of the modes
 	m_VideoModes.clear();
 	updateVideoModes();
+}
+
+void CDisplaySettingsWidget::updateDriverTexts()
+{
+	const CSystem &system = CSystem::GetInstance();
+	const CLIENT_CONFIG::TDriver3D autoDriver = system.Probes.getGameAutoDriver3D(system.Hardware);
+	for (int i = 0; i < CLIENT_CONFIG::Driver3DCount; ++i)
+		ButtonText::setText(m_DriverGroup->button(i), QString::fromUtf8(CLIENT_CONFIG::getDriver3DChoiceText((CLIENT_CONFIG::TDriver3D)i, autoDriver).c_str()));
 }
 
 void CDisplaySettingsWidget::onDriverClicked()

@@ -61,6 +61,7 @@ local win = createRootGroupInstance("webig_browser", "my_browser", { w = "480", 
 |---|---|
 | `setOnDraw(group, "code")` | Runs the code each time the group is drawn, so at each frame while it is visible: keep it light. `""` stops it. |
 | `addOnDbChange(group, "PATH1,PATH2", "code")` | Runs the code when a value changes. `removeOnDbChange(group, "PATH1,PATH2")` stops it. |
+| `<link expr="depends(@UI:VARIABLES:PLAYER_TITLE)" action="lua" params="..."/>` | In the XML: runs the code when the title of the player connected changes. |
 | `runAH(elem, "handler", "params")` | An [action handler](action-handlers.md). |
 | `runExpr("expr")`, `runFct("name", args...)` | An [expression](expressions.md), a function of the expressions. |
 
@@ -74,7 +75,7 @@ local win = createRootGroupInstance("webig_browser", "my_browser", { w = "480", 
 
 ## Libraries
 
-`nlfile.getFilename`, `nlfile.getExtension`, `nlfile.getFilenameWithoutExtension`; `nltime.getPreciseLocalTime`, `nltime.getSecondsSince1970`, `nltime.getLocalTime`; `CRGBA(r, g, b, a)`, `CVector2f(x, y)`, `SNode()` (a node of a `tree`). `openDoc`, `launchProgram` and `shellExecute` are deliberately not available.
+`RyzomApi`, `ApiBinding`, `BBCode`: the calls to ryzom-openapi and the texts of the players, see [api.md](api.md). `nlfile.getFilename`, `nlfile.getExtension`, `nlfile.getFilenameWithoutExtension`; `nltime.getPreciseLocalTime`, `nltime.getSecondsSince1970`, `nltime.getLocalTime`; `CRGBA(r, g, b, a)`, `CVector2f(x, y)`, `SNode()` (a node of a `tree`). `openDoc`, `launchProgram` and `shellExecute` are deliberately not available.
 
 ## All the functions
 
@@ -158,7 +159,10 @@ The arguments are the ones checked by the code, when a script could find them; `
 | `getPlayerGender` | `()` |  |
 | `getPlayerName` | `()` |  |
 | `getPlayerTitleRaw` | `()` |  |
-| `getPlayerTitle` | `()` |  |
+| `getPlayerTitle` | `()` | text of the title of the player connected; `UI:VARIABLES:PLAYER_TITLE` changes each time that it does |
+| `getTitleName` | `(string, boolean)` | name of a title in the language of the client: id of the title, for a woman |
+| `getEmoji` | `(string)` | character and picture of an emoji, from its name without the colons. No picture when the chat uses the font, `nil` for an unknown name or when the chat shows the names |
+| `emojisToNames` | `(string, boolean)` | the emojis of a text as `:name:`; `false`: only those that have a character of four bytes |
 | `getPlayerTag` | `(number)` |  |
 | `getPlayerMode` | `()` |  |
 | `getPlayerPrivs` | `(...)` |  |

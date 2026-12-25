@@ -2366,8 +2366,7 @@ void CEntityCL::onStringAvailable(uint /* stringId */, const std::string &value)
 	if (_Slot == 0)
 	{
 		CInterfaceManager *pIM = CInterfaceManager::getInstance();
-		CViewText *pVT = dynamic_cast<CViewText*>(CWidgetManager::getInstance()->getElementFromId("ui:interface:player:header_opened:player_title"));
-		if (pVT != nullptr) pVT->setText(_Title);
+		showPlayerTitle();
 
 		CGroupContainer *pGC = dynamic_cast<CGroupContainer*>(CWidgetManager::getInstance()->getElementFromId("ui:interface:player"));
 		if (pGC != nullptr) pGC->setTitle(_EntityName);
@@ -2383,6 +2382,19 @@ void CEntityCL::onStringAvailable(uint /* stringId */, const std::string &value)
 	updateVisualPropertyVpa(0, prop);
 
 }// onStringAvailable //
+
+//-----------------------------------------------
+// showPlayerTitle
+//-----------------------------------------------
+void CEntityCL::showPlayerTitle() const
+{
+	CViewText *pVT = dynamic_cast<CViewText*>(CWidgetManager::getInstance()->getElementFromId("ui:interface:player:header_opened:player_title"));
+	if (pVT != nullptr) pVT->setText(_Title);
+
+	// A value cannot hold a text: this one only changes with the title
+	CCDBNodeLeaf *changes = NLGUI::CDBManager::getInstance()->getDbProp("UI:VARIABLES:PLAYER_TITLE");
+	changes->setValue32(changes->getValue32() + 1);
+}
 
 //-----------------------------------------------
 // getTitleFromName

@@ -427,7 +427,9 @@ void CClient_configDlg::OnTimer(UINT_PTR nIDEvent)
 	CLIENT_CONFIG::CDriverProbes &probes = theApp.getSystem().Probes;
 	if (probes.update())
 	{
-		// the video modes of the driver that is selected, and the sound drivers whose library does not load
+		// the driver behind Auto, the video modes of the driver that is selected, and the sound drivers whose library does
+		// not load
+		DisplayDlg.updateDriverTexts();
 		DisplayDlg.updateVideoModes();
 		Dialogs[CLIENT_CONFIG::PageSound]->retranslate();
 

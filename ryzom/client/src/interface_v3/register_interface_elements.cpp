@@ -22,6 +22,7 @@
 #include "view_radar.h"
 #include "dbctrl_sheet.h"
 #include "dbgroup_list_sheet.h"
+#include "group_emoji_text.h"
 #include "sphrase_manager.h"
 #include "../r2/displayer_visual.h"
 #include "../r2/displayer_visual_entity.h"
@@ -39,6 +40,7 @@ void registerInterfaceElements()
 	REGISTER_REFLECTABLE_CLASS(CViewRadar, CViewBase);
 	REGISTER_REFLECTABLE_CLASS(CGroupMap, CInterfaceGroup);
 	REGISTER_REFLECTABLE_CLASS(CDBCtrlSheet, CCtrlDraggable);
+	REGISTER_REFLECTABLE_CLASS(CGroupEmojiText, CInterfaceGroup);
 	REGISTER_REFLECTABLE_CLASS(IListSheetBase, CInterfaceGroup);
 	REGISTER_REFLECTABLE_CLASS(CInterface3DScene, CInterfaceGroup);
 	REGISTER_REFLECTABLE_CLASS(CInterface3DCharacter, CInterfaceElement);

@@ -92,6 +92,7 @@
 #include "interface_v3/action_handler_base.h"
 #include "client_ctrl.h"
 #include "nel/misc/json.h"
+#include "world_builder.h"
 
 // Std.
 #include <vector>
@@ -320,6 +321,7 @@ static void readPrivileges(NLMISC::CBitMemStream &impulse)
 		nlwarning("User privileges not serialised, assuming none");
 		UserPrivileges.clear();
 	}
+	WorldBuilder.privilegesChanged();
 }
 
 void impulseNoUserChar(NLMISC::CBitMemStream &impulse)
@@ -400,6 +402,7 @@ void impulseUserChars(NLMISC::CBitMemStream &impulse)
 	FreeTrial = false;
 	impulse.serialCont(Mainlands);
 	userChar = true;
+	WorldBuilder.charactersListed();
 
 	LoginSM.pushEvent(CLoginStateMachine::ev_chars_received);
 
@@ -457,6 +460,7 @@ void impulseUserChar(NLMISC::CBitMemStream &impulse)
 	uint32 userRole;
 	CUserCharMsg::read( impulse, posState, ServerSeasonValue, userRole, IsInRingSession, HighestMainlandSessionId, CharFirstConnectedTime, CharPlayedTime );
 	ServerSeasonReceived = true; // set the season that will be used when selecting the continent from the position
+	WorldBuilder.characterEntered();
 
 	if (UserEntity)
 	{

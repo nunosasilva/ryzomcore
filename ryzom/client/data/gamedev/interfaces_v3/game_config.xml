@@ -156,6 +156,8 @@
 <variable entry="UI:TEMP:CONNECTION_RATE" type="sint32" value="-1" />
 <!-- edited by the dropdown, applied to UI:SAVE:CHAT:EMOJI_MODE -->
 <variable entry="UI:TEMP:CHAT:EMOJI_MODE" type="sint32" value="2" />
+<!-- edited by the dropdown, applied to UI:SAVE:WORLD_BUILDER:WINDOW_STYLE (world_builder.xml) -->
+<variable entry="UI:TEMP:WORLD_BUILDER:WINDOW_STYLE" type="sint32" value="0" />
 
 <define id="game_config_screen_ratio_eb" value="ui:interface:game_config:content:general:screen_ratio:edit:eb" />
 <define id="game_config_screen_ratio_cb" value="ui:interface:game_config:content:general:screen_ratio:combo" />
@@ -165,6 +167,7 @@
 <proc id="game_config_init">
 	<action handler="set" params="dblink=UI:VARIABLES:ISACTIVE:GAME_CONFIG|value=1" />
 	<action handler="set" params="dblink=UI:TEMP:CHAT:EMOJI_MODE|value=@UI:SAVE:CHAT:EMOJI_MODE" />
+	<action handler="set" params="dblink=UI:TEMP:WORLD_BUILDER:WINDOW_STYLE|value=@UI:SAVE:WORLD_BUILDER:WINDOW_STYLE" />
 	<action handler="ddx_init" params="ui:interface:game_config:content:all" />
 	<action handler="tree_reset" params="ui:interface:game_config:content:sbtree:tree_list" />
 	<action handler="lua" params="game:configShowOne('explanation')" />
@@ -185,6 +188,7 @@
 
 <proc id="game_config_apply">
 	<action handler="set" params="dblink=UI:SAVE:CHAT:EMOJI_MODE|value=@UI:TEMP:CHAT:EMOJI_MODE" />
+	<action handler="set" params="dblink=UI:SAVE:WORLD_BUILDER:WINDOW_STYLE|value=@UI:TEMP:WORLD_BUILDER:WINDOW_STYLE" />
 	<action handler="game_config_change_screen_ratio_custom" params="" />
 	<action handler="ddx_update" params="ui:interface:game_config:content:all" />
 	<action handler="game_config_apply" params="" />
@@ -545,6 +549,17 @@
 			<instance template="tgcw_scrollbarint" id="ch_con" text="uiAlphaContent" posref="BL TL" posparent="ch_win" x="0" y="-2" />
 			<instance template="tgcw_color2" id="ch_col" text="uiTooltipColor" title="uiDefTooltipColor" tooltip="uiDefTooltipColor" posref="BL TL" posparent="ch_con" x="0" y="-2" />
 			<instance template="tgcw_checkbox" id="show_3d_item_preview" text="uiShow3dItemPreview" tooltip="uittShow3dItemPreview" posref="BL TL" posparent="ch_col" x="-20" y="-12" />
+			<!-- no ddx param covers a combo box, so its link enables the Apply button -->
+			<group id="wb_windows" posparent="show_3d_item_preview" posref="BL TL" x="0" y="-8" w="280" h="20">
+				<view type="text" id="text" posref="ML ML" x="0" y="0" color="255 255 255 192" fontsize="12" shadow="true" hardtext="uiWbWindows" />
+				<instance template="text_tt" posparent="text" tooltip="uittWbWindows" />
+				<group type="combo_box" id="combo" w="100" h="20" value="UI:TEMP:WORLD_BUILDER:WINDOW_STYLE" posref="MR ML" posparent="text" x="4" y="0">
+					<instance template="combo_box_def1" />
+					<combo_text name="Ryzom" />
+					<combo_text name="uiWbWindowsModern" />
+				</group>
+				<link expr="@UI:TEMP:WORLD_BUILDER:WINDOW_STYLE" cond="ne(@UI:TEMP:WORLD_BUILDER:WINDOW_STYLE, @UI:SAVE:WORLD_BUILDER:WINDOW_STYLE)" action="set" params="target_property=ui:interface:game_config:content:apply:frozen|value=0" />
+			</group>
 		</group>
 		<ctrl style="skin_scroll" id="sb_alpha_colors" align="T" target="alpha_colors" posparent="crop" posref="TL TR" x="-8" y="0" />
 

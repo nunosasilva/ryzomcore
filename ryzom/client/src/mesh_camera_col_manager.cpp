@@ -25,6 +25,7 @@
 #include "nel/misc/hierarchical_timer.h"
 #include "nel/misc/system_info.h"
 #include "nel/3d/u_visual_collision_mesh.h"
+#include "nel/3d/visual_collision_mesh.h"
 
 using namespace NL3D;
 using namespace NLMISC;
@@ -43,6 +44,25 @@ extern UDriver						*Driver;
 // ***************************************************************************
 CMeshCameraColManager::CMeshCameraColManager()
 {
+	_Revision= 0;
+}
+
+// ***************************************************************************
+static void	getInstanceCollisionMesh(NL3D::UInstanceGroup *ig, uint instance, UVisualCollisionMesh &colMesh, string &shapeName)
+{
+	shapeName= ig->getShapeName(instance);
+	if (shapeName.empty())
+		return;
+
+	// well... get the actual name (not transformed)
+	if (shapeName.find('.') == std::string::npos)
+		shapeName += ".shape";
+
+	// try to get the shape
+	UShape shape= Driver->getShapeBank()->getShape(shapeName);
+	// if found
+	if(!shape.empty())
+		shape.getVisualCollisionMesh(colMesh);
 }
 
 // ***************************************************************************
@@ -58,7 +78,7 @@ CMeshCameraColManager::~CMeshCameraColManager()
 		CMeshGroup	&mg= it->second;
 		for(uint i=0;i<mg.Meshs.size();i++)
 		{
-			CollisionManager->removeMeshCollision(mg.Meshs[i]);
+			CollisionManager->removeMeshCollision(mg.Meshs[i].Id);
 		}
 	}
 	_IgMap.clear();
@@ -86,39 +106,31 @@ void CMeshCameraColManager::instanceGroupAdded(NL3D::UInstanceGroup *ig)
 	// for all instance of the ig
 	for(uint i=0;i<ig->getNumInstance();i++)
 	{
-		string shapeName= ig->getShapeName(i);
-		if (!shapeName.empty())
+		string shapeName;
+		UVisualCollisionMesh	colMesh;
+		getInstanceCollisionMesh(ig, i, colMesh, shapeName);
+		// if this mesh has a collision
+		if(!colMesh.empty())
 		{
-			// well... get the actual name (not transformed)
-			if (shapeName.find('.') == std::string::npos)
-				shapeName += ".shape";
+			// get the instance matrix
+			CMatrix	mat;
+			ig->getInstanceMatrix(i, mat);
 
-			// try to get the shape
-			UShape shape= Driver->getShapeBank()->getShape(shapeName);
-			// if found
-			if(!shape.empty())
-			{
-				UVisualCollisionMesh	colMesh;
-				shape.getVisualCollisionMesh(colMesh);
-				// if this mesh has a collision
-				if(!colMesh.empty())
-				{
-					// get the instance matrix
-					CMatrix	mat;
-					ig->getInstanceMatrix(i, mat);
+			// special code for matis serre. Use the same flags as for shadows
+			bool	avoidCollisionInside= ig->dontCastShadowForInterior(i);
+			bool	avoidCollisionOutside= ig->dontCastShadowForExterior(i);
+			// very special patch for the matis serre (grrrrrrrrrrrrr)
+			avoidCollisionOutside= avoidCollisionOutside || toLowerAscii(shapeName)== "ma_serre_interieur.shape";
 
-					// special code for matis serre. Use the same flags as for shadows
-					bool	avoidCollisionInside= ig->dontCastShadowForInterior(i);
-					bool	avoidCollisionOutside= ig->dontCastShadowForExterior(i);
-					// very special patch for the matis serre (grrrrrrrrrrrrr)
-					avoidCollisionOutside= avoidCollisionOutside || toLowerAscii(shapeName)== "ma_serre_interieur.shape";
-
-					// then send the result to the collision manager, and keep the mesh col id if succeed
-					uint32	meshId= CollisionManager->addMeshInstanceCollision(colMesh, mat, avoidCollisionInside, avoidCollisionOutside);
-					if(meshId)
-						mg.Meshs.push_back(meshId);
-				}
-			}
+			// then send the result to the collision manager, and keep the mesh col id if succeed
+			CMeshCol	mesh;
+			mesh.Id= CollisionManager->addMeshInstanceCollision(colMesh, mat, avoidCollisionInside, avoidCollisionOutside);
+			mesh.Instance= i;
+			mesh.AvoidInside= avoidCollisionInside;
+			mesh.AvoidOutside= avoidCollisionOutside;
+			mesh.AtIg= true;
+			if(mesh.Id)
+				mg.Meshs.push_back(mesh);
 		}
 	}
 
@@ -153,7 +165,9 @@ void CMeshCameraColManager::instanceGroupRemoved(NL3D::UInstanceGroup *ig)
 		CMeshGroup	&mg= it->second;
 		for(uint i=0;i<mg.Meshs.size();i++)
 		{
-			CollisionManager->removeMeshCollision(mg.Meshs[i]);
+			CollisionManager->removeMeshCollision(mg.Meshs[i].Id);
+			_ApartIds.erase(mg.Meshs[i].Id);
+			_LeftMeshs.erase(TLeftMap::key_type(ig, mg.Meshs[i].Instance));
 			//HeightGrid.removeCollisionMesh(mg.Meshs[i]);
 		}
 		// remove
@@ -164,6 +178,93 @@ void CMeshCameraColManager::instanceGroupRemoved(NL3D::UInstanceGroup *ig)
 		double freq = (double) CSystemInfo::getProcessorFrequency(false);
 		double msPerTick = 1000 / (double) freq;
 		nlinfo("IG Camera Removed: %.3f ms", msPerTick * clock.getNumTicks());*/
+	}
+}
+
+// ***************************************************************************
+uint CMeshCameraColManager::CMeshGroup::find(uint instance) const
+{
+	uint	i= 0;
+	while(i<Meshs.size() && Meshs[i].Instance!=instance)
+		i++;
+	return i;
+}
+
+// ***************************************************************************
+uint32 CMeshCameraColManager::getCollisionId(NL3D::UInstanceGroup *ig, uint instance) const
+{
+	TIgMap::const_iterator	it= _IgMap.find(ig);
+	if(it==_IgMap.end())
+		return 0;
+	const uint	i= it->second.find(instance);
+	if(i==it->second.Meshs.size())
+		return 0;
+	const CMeshCol	&mesh= it->second.Meshs[i];
+	return (CollisionManager->isPlayerInside() ? mesh.AvoidInside : mesh.AvoidOutside) ? 0 : mesh.Id;
+}
+
+// ***************************************************************************
+void CMeshCameraColManager::setInstanceCollision(NL3D::UInstanceGroup *ig, uint instance, bool shown, const NLMISC::CMatrix *world, bool apart)
+{
+	TIgMap::iterator	it= _IgMap.find(ig);
+	if(it==_IgMap.end())
+		return;
+	CMeshGroup	&mg= it->second;
+	const uint	i= mg.find(instance);
+	if(i==mg.Meshs.size())
+		return;
+	CMeshCol	&mesh= mg.Meshs[i];
+	// already where it is asked
+	if((!shown && !mesh.Id) || (shown && !world && mesh.Id && mesh.AtIg))
+		return;
+
+	if(mesh.Id)
+	{
+		CollisionManager->removeMeshCollision(mesh.Id);
+		_ApartIds.erase(mesh.Id);
+		mesh.Id= 0;
+	}
+	_Revision++;
+
+	string shapeName;
+	UVisualCollisionMesh	colMesh;
+	getInstanceCollisionMesh(ig, instance, colMesh, shapeName);
+	CMatrix	mat;
+	ig->getInstanceMatrix(instance, mat);
+	if(!shown || apart)
+	{
+		CLeftMesh	&left= _LeftMeshs[TLeftMap::key_type(ig, instance)];
+		left.WorldMatrix= mat;
+		left.WorldBBox= colMesh.getMeshPtr()->computeWorldBBox(mat);
+	}
+	else
+		_LeftMeshs.erase(TLeftMap::key_type(ig, instance));
+	if(!shown)
+		return;
+
+	if(world)
+		mat= *world;
+	// the new id is the one instanceGroupRemoved frees
+	mesh.Id= CollisionManager->addMeshInstanceCollision(colMesh, mat, mesh.AvoidInside, mesh.AvoidOutside);
+	mesh.AtIg= world==NULL;
+	if(apart && mesh.Id)
+		_ApartIds.insert(mesh.Id);
+}
+
+// ***************************************************************************
+void CMeshCameraColManager::getLeftMeshs(const NLMISC::CAABBox &box, std::vector<NL3D::UVisualCollisionManager::CMeshInstanceColInfo> &dest) const
+{
+	dest.clear();
+	for(TLeftMap::const_iterator it= _LeftMeshs.begin();it!=_LeftMeshs.end();it++)
+	{
+		if(!it->second.WorldBBox.intersect(box))
+			continue;
+		string shapeName;
+		UVisualCollisionManager::CMeshInstanceColInfo	info;
+		getInstanceCollisionMesh(it->first.first, it->first.second, info.Mesh, shapeName);
+		info.WorldMatrix= &it->second.WorldMatrix;
+		info.WorldBBox= &it->second.WorldBBox;
+		dest.push_back(info);
 	}
 }
 
