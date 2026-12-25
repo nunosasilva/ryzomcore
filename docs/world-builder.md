@@ -14,7 +14,7 @@ The client part is `CWorldBuilder` (`ryzom/client/src/world_builder.cpp`) and th
 
 | Right | DEV | EM | SGM | GM | Players |
 |---|---|---|---|---|---|
-| Open the builder without Ark, use the free camera | yes | yes | yes | yes | no |
+| Open the builder without Ark | yes | yes | yes | yes | no |
 | Edit fixed decor, export it, **Move character here** | yes | yes | yes | no | no |
 | Edit as team inside an Ark scene | yes | yes | no | no | no |
 | Place any file in an Ark scene | yes | yes | yes | yes | only where the scene has no file rule |
@@ -42,14 +42,14 @@ The client (`CWorldBuilder::allows()`) only hides what Ark would refuse. Ark che
 | Window | Content |
 |---|---|
 | Toolbar | tools, World or Local axes, pivot (Center, Last, Point), Grid, steps, Ground, Slope, Pivots, Vertices, undo, redo, duplicate, delete, free camera, Save, **?** |
-| **Shapes** | search, categories, favourites, recent shapes, tags, brush, **Keep size**, **Keep rotation**, file switches |
-| **Scene** | the groups of the scene with their color, Show, Hide, Edit and Remove, **Add group**, **Reload scene**, **Guild islands**, **Leave scene**, **Open Ark**, builder groups, conflicts |
+| **Shapes**, while a group is in edit | search, categories, favourites, recent shapes, tags, brush, **Keep size**, **Keep rotation**, file switches |
+| **Scene** | **Add group**, the next step, the recent changes, the groups of the scene with their color, Show, Hide, Edit and Remove, **Reload scene**, **Guild islands**, **Leave scene**, **Open Ark**, builder groups, conflicts, **Create group** |
 | **Properties** | position, rotation, scale, collision and link of the selection |
 | **Team tools** | **Move character here** and the fixed decor |
 | Status bar | tool, messages, cursor position, group in edit |
 | **Help** | a short guide and all keys and mouse actions; **?** in the toolbar opens and closes it, Esc closes it |
 
-The windows have two styles. **Ryzom**, the default, looks like the game's other windows and follows the player's interface color and window opacity; **Modern** is dark, slightly transparent glass. The style is chosen in the game's configuration under **INTERFACE > WINDOWS**, line **World Builder windows**, and also changes an open World Builder when it is applied.
+The windows have two styles. **Ryzom**, the default, looks like the game's other windows and follows the player's interface color and window opacity; **Clean** is dark, slightly transparent glass. The style is chosen in the game's configuration under **INTERFACE > WINDOWS**, line **World Builder windows**, and also changes an open World Builder when it is applied.
 
 ## Mouse and keys
 
@@ -57,9 +57,9 @@ The windows have two styles. **Ryzom**, the default, looks like the game's other
 |---|---|
 | Click, also on a row in **Scene** | select the object or its builder group, on empty ground deselect. Shift or Ctrl adds it or takes it out |
 | Drag | box selection. Shift or Ctrl adds, Alt takes the objects alone |
-| Alt + click | the object alone, not its builder group |
+| Alt + click, double click | the object alone, not its builder group |
 | Drag a handle | move, rotate or scale. Ctrl leaves out the grid and the rotate step, or takes the grid |
-| Short right click on the selection | menu |
+| Short right click on the selection, right click on a row in **Scene** | menu. A row that is not selected is selected first |
 | 1, 2, 3, 0 | Move, Rotate, Scale, Select |
 | 4 | collision mode on or off |
 | G | grid on or off |
@@ -67,14 +67,15 @@ The windows have two styles. **Ryzom**, the default, looks like the game's other
 | End | **Drop to ground** |
 | Arrows, Page Up, Page Down | one step sideways, away and back, up and down. Shift: a tenth |
 | H, Shift+H, Alt+H | hide the selection, hide everything else, show all |
-| F | focus the selection (free camera) |
-| Shift+F8 by default | free camera on or off (team) |
+| F | focus the selection with the free camera |
+| Shift+F8 by default | free camera on or off; off each time the World Builder opens. A player's stays within 500 m of the character |
 | E, Q, Ctrl+Page Up, Ctrl+Page Down | fly up, down (free camera). Q and E only while they are no movement keys |
 | Wheel, right button + wheel | zoom, fly speed (free camera) |
 | Middle drag, with Shift | turn the camera around the selection or the point under the pointer, pan it to the side, up and down (free camera) |
 | Click, held left button with an armed shape | place it, spread shapes with the brush. Shift + click keeps it armed |
 | Esc, short right click, a click on it in **Shapes** | put the armed shape away. During a brush stroke only the stroke is dropped |
 | Esc while sorting | end the drag, then the sorting |
+| Enter, Esc in the field for a group's name | take the name, close the field |
 | Ctrl + click in **Shapes** | mark several shapes |
 | Right click in **Shapes** | **Sort list**, on a category also its menu |
 | Drag in **Shapes** while sorting | put a category in another place, the marked shapes into another category |
@@ -85,20 +86,21 @@ A step key uses the move or the rotate step of the toolbar, 1 degree when the ro
 
 ## Placing
 
-1. Put a group of the scene in edit. Only one is in edit at a time.
+1. Put a group of the scene in edit with **Edit** in **Scene**, or make a new one with **Add group**. **Shapes** opens with it. Only one is in edit at a time.
 2. Click a shape in **Shapes**. It hangs under the pointer.
 3. Click in the world. Shift + click keeps the shape armed.
 
 - The search takes words, `#tag` for tags only and `cat:` for a category. Ctrl + click marks several shapes, a right click on a category opens its menu.
 - **Keep size** and **Keep rotation** give the next shape the size and the rotation of the object placed or changed last, also when that one is deleted. The size is taken in percent of the shape's own. Both rest while the brush is on, and after a restart of the client or with another character a shape has to be placed or changed first.
 - **Sort list** in the right-click menu of **Shapes** turns the list into sorting, until **Done sorting** or Esc. Nothing can be placed meanwhile. A category is dragged by its name to another place. A click marks a shape, Shift + click all up to it, and a drag takes the marked shapes into another category, where they stand by name.
-- Out of **All shapes**, **Favourites** and **Recent** shapes are only added to the other category, and dragging them into **Favourites** marks them as favourites. A category new in Ark comes last, **Reset all** brings the order back to Ark's.
-- A new shape gets its collision size from `world_builder_collisions.lua`. A file that is not listed gets the box around its whole mesh, one listed as `false` starts with its collision off. So do effects (`.ps`).
+- Out of **All shapes**, **Favourites** and **Recent** shapes are only added to the other category, and dragging them into **Favourites** marks them as favourites. At first **Favourites** and **Recent** come first and **All shapes** or **All client files** last; they can be dragged, too. An order saved by an older client is changed to that once. A category new in Ark comes after the one it follows there, **Reset all** brings the first order back.
+- A new shape gets its collision size from `world_builder_collisions.lua`, under the middle of its mesh as with **Fit**. A file that is not listed gets the box around its whole mesh, one listed as `false` starts with its collision off. So do effects (`.ps`).
 - **Duplicate** copies scene shapes. The copy of a builder group becomes a new builder group.
 
 ## Handles and grid
 
-- An axis handle works along or around one axis. The middle handle moves freely on the surface under the pointer, or scales evenly.
+- An axis handle works along or around one axis. The middle handle moves freely on the surface under the pointer, or scales evenly. Arrows and a ring in the middle move, circles rotate, boxes scale.
+- With the pivot **Center** the handles of one object stand under the middle of its shape, at the height of its own point, and it turns and scales about them. **Last** has them at its own point. Effects always have them there.
 - Move steps: 0.1, 0.25, 0.5, 1, 2, 5 and 10 m. Rotate steps: Free, 5, 15, 30, 45 and 90 degrees. The client starts with 1 m and Free.
 - **Grid** moves in steps: along an axis from where the drag started, in a free move on a world grid. Ctrl switches it while dragging and leaves out the rotate step.
 - The lines reach 30 m around the pointer or the selected object. They show on what a character can walk on (ground, bridges, floors) and on water.
@@ -124,13 +126,23 @@ With **Brush** on, holding the left button spreads the armed shape and the marke
 - Ground inside a house or under a bridge gets nothing while the pointer is beside it or a wall stands between.
 - Limits: 200 shapes in a stroke, 5000 in a group, 2000 new ones in a save, 10000 in a scene. They are the brush's own: placing single shapes and duplicating do not check them, and Ark has no such numbers.
 
-## Group colors
+## Groups in Scene
+
+**Scene** names the next step at the top of its list and marks its button: **Open Ark** without a scene, **Add group** in a scene without groups, **Edit** on every group while none is in edit. Ark's open window, the open name field and an empty group in edit get the sentence only. There is none with unsaved changes or while a warning waits.
+
+**Add group** turns into a field for the name with **Save** and **Cancel**. The new group goes into edit by itself, unless another one is in edit or unsaved changes would be lost. When Ark refuses the name, the field comes back with it.
 
 Each group in **Scene** has a small field before its name. A click on it opens the choice of its color: ten colors or none. All rows of the group then have a light background in that color. Only this character sees it, on this computer. The color of a group goes when the group is deleted.
 
+The arrow before it folds the rows of a group of the scene in edit, a builder group or a decor file. A folded group keeps its actions and its line of changes, and its name is marked while the selection is in it. The client keeps this for the character and the scene, too.
+
+**Recent changes** above the groups lists the ten objects placed or changed last, as far as Undo goes back. A builder group changed as a whole is one of them.
+
+A right click on the head of a group offers **Select all**, **Focus** and **Hide**. What is hidden offers only **Show**. A group that is not in edit has no **Select all**.
+
 ## Builder groups
 
-- **Create group** joins the selection under a name. A click on one member then selects the whole group.
+- **Create group** joins the selection under a name. A click on one member then selects the whole group. The button under the list of **Scene** needs several selected objects and asks for the name; with one builder group selected it is **Rename**. In the right-click menu the group gets the next free name at once.
 - **Attach to last selected** ties the selection to the object selected last. With a builder group in the selection the rest joins that group. **Detach** unties it.
 - A builder group holds shapes of one scene group only. The team can also add fixed decor.
 - The client keeps builder groups and what is attached to what in a file per character, on this computer only. Ark and other players do not get them.
@@ -140,6 +152,7 @@ Each group in **Scene** has a small field before its name. A click on it opens t
 
 ## Collision
 
+- **Collisions** in the toolbar shows the boxes of all shapes within 200 m of the camera, those of the selection in yellow, and what else stands in a character's way. A hidden shape has its box too, as it still stops characters.
 - Collision mode (key 4) turns the handles to the collision boxes of the selection.
 - A box turns around its vertical axis only. Its smallest size is 0.01 m.
 - **On** switches the collision on or off. **To shape** puts the box back to the shape, **Fit** also sets its size.
@@ -193,7 +206,7 @@ Several people can have the same group in edit. Ark merges a save shape by shape
 | `.../world_builder.lua` | windows, shape list, requests to Ark |
 | `.../world_builder_brush.lua` | the brush fields and limits |
 | `.../world_builder_collisions.lua` | collision sizes of new shapes |
-| `.../world_builder_colors.lua` | the colors of the groups |
+| `.../world_builder_colors.lua` | the colors of the groups, folding them |
 | `.../world_builder_help.lua` | the help window |
 | `.../world_builder_sort.lua` | sorting the shape list |
 | `.../sceneedit.lua` | `SceneEditor`: the shapes and groups Ark sent, and the save |
@@ -205,9 +218,9 @@ Registered in `CLuaIHMRyzom::RegisterRyzomFunctions`. `worldBuilderAllows` takes
 | Purpose | Functions |
 |---|---|
 | Rights and state | `worldBuilderAllows`, `canEditWorldBuilder`, `getWorldBuilderEditGroup`, `isWorldBuilderHeld`, `isWorldBuilderDragging`, `isWorldBuilderBrowsing`, `isWorldBuilderGroupStale`, `hasWorldBuilderMergeBlockers`, `readWorldBuilderScene`, `removeWorldBuilderEditShapes` |
-| Objects and groups | `getWorldBuilderObjects`, `selectWorldBuilderObject`, `selectWorldBuilderGroup`, `resetWorldBuilderObject`, `setWorldBuilderObjectVisible`, `setWorldBuilderGroupVisible`, `editWorldBuilderGroup`, `setWorldBuilderGroupColor`, `worldBuilderAddedShapes` |
-| Position and collision | `getWorldBuilderTransform`, `setWorldBuilderTransform`, `changeWorldBuilderSelection`, `getWorldBuilderCollision`, `setWorldBuilderCollision`, `setWorldBuilderSnap` |
-| Placing and brush | `setWorldBuilderPlacing`, `getWorldBuilderPlacePos`, `setWorldBuilderKeep`, `poseWorldBuilderPlaced`, `getWorldBuilderShapeFiles`, `getWorldBuilderShapeWidth`, `setWorldBuilderBrush`, `startWorldBuilderStroke`, `getWorldBuilderStroke`, `poseWorldBuilderStroke` |
+| Objects and groups | `getWorldBuilderObjects`, `selectWorldBuilderObject`, `selectWorldBuilderMenuObject`, `selectWorldBuilderGroup`, `focusWorldBuilderGroup`, `resetWorldBuilderObject`, `setWorldBuilderObjectVisible`, `setWorldBuilderGroupVisible`, `editWorldBuilderGroup`, `getWorldBuilderFreeGroupName`, `setWorldBuilderGroupColor`, `worldBuilderAddedShapes` |
+| Position and collision | `getWorldBuilderTransform`, `setWorldBuilderTransform`, `changeWorldBuilderSelection`, `getWorldBuilderCollision`, `setWorldBuilderCollision`, `showWorldBuilderCollisions`, `setWorldBuilderSnap` |
+| Placing and brush | `setWorldBuilderPlacing`, `getWorldBuilderPlacePos`, `setWorldBuilderKeep`, `poseWorldBuilderPlaced`, `fitWorldBuilderPlaced`, `getWorldBuilderShapeFiles`, `getWorldBuilderShapeWidth`, `setWorldBuilderBrush`, `startWorldBuilderStroke`, `getWorldBuilderStroke`, `poseWorldBuilderStroke` |
 | Save and conflicts | `worldBuilderSavePosted`, `worldBuilderSaveMerged`, `worldBuilderSaveDropped`, `worldBuilderOwnsSave`, `worldBuilderEditsLapsed`, `worldBuilderRowsStored`, `worldBuilderRestoreAsked`, `worldBuilderGroupsListed`, `worldBuilderSceneOpened`, `worldBuilderMergeReplyEnded`, `getWorldBuilderConflicts`, `resolveWorldBuilderConflict`, `worldBuilderDecideConflicts`, `worldBuilderDropConflicts` |
 | Shape list file | `readWorldBuilderShapes`, `saveWorldBuilderShapes` |
 | General | `getPointerDown`, `getShapeStamp`, `toLowerUtf8` |
@@ -227,6 +240,7 @@ There is no new variable.
 | File | Content |
 |---|---|
 | `world_builder_shapes_<character>.xml` | own categories, the order of the categories, favourites, the 20 recent shapes, tags and the colors of the scene groups. It is deleted with the character |
+| `world_builder_view_<character>.xml` | the folded groups of **Scene**, and that an older order of the categories was changed. It is a file of its own, as a client that does not know a record in the file above saves nothing to that one. Without it no group is folded, and the order is changed once more. It is deleted with the character |
 | `world_builder_groups_<character>.tsv` | builder groups with their colors and attached objects. It is deleted with the character |
 | `decor-changes_<application>_<login host>_<character id>_<first connection>.tsv` | the exported list of decor changes. It becomes a `.bak` when the character is deleted |
 
@@ -242,4 +256,4 @@ There is no new variable.
 
 The client and Ark go live together, while the game is down. The old client with the new Ark and the new client with the old Ark are not supported.
 
-An effect without a row in Ark's table `ps` counts as active but not as GI active, so players cannot place it under the file rule. After going live a DEV has to release the two fire effects `ge_feudecamp.ps` and `ge_mission_reverbere.ps` once: open an Ark scene, click the effect in **Shapes** and switch on **GI active**.
+An effect without a row in Ark's table `ps` counts as active but not as GI active, so players cannot place it under the file rule. After going live a DEV has to release the two fire effects `ge_feudecamp.ps` and `ge_mission_reverbere.ps` once: open an Ark scene, put a group in edit, click the effect in **Shapes** and switch on **GI active**.

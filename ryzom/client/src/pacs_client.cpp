@@ -65,6 +65,7 @@ const uint16 UserDataTree	= 0;
 const uint16 UserDataLift	= 1;
 const uint16 UserDataDoor	= 2;
 const uint16 UserDataEntity	= 3;
+const uint16 UserDataShape	= 4;
 
 
 ///////////////

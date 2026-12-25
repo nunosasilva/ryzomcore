@@ -59,8 +59,8 @@ struct CLineHit;
 /**
  * In-game world builder: edits the shapes of the scene editor group in edit, saved through Ark's scene editor, and
  * previews changes of the fixed decor, which stay in the client and are exported as a list for the level designers.
- * The team's tools (the decor previews and their export, "move character here", which sends the "a Position" admin
- * command, and the fly camera) are for privileged accounts; players edit the scene shapes of the group Ark has in edit
+ * The team's tools (the decor previews and their export, and "move character here", which sends the "a Position" admin
+ * command) are for privileged accounts; players edit the scene shapes of the group Ark has in edit
  * for them, within Ark's catalog rights (see allows()).
  */
 class CWorldBuilder : public IIGObserver, public CWorldBuilderBrush::IScene
@@ -119,8 +119,10 @@ public:
 		// a pivot: the number of its members that are gone (countGoneMembers), and its color (setGroupColor)
 		uint32		Missing;
 		uint32		Color;
+		// its place among the recent changes, 1 the newest, or 0 (getRecentChanges)
+		uint32		Recent;
 		// one that is not loaded has no place and no scale
-		CObjectInfo() : Removed(false), Missing(0), Color(0) { Transform.Pos = Transform.Scale = NLMISC::CVector::Null; }
+		CObjectInfo() : Removed(false), Missing(0), Color(0), Recent(0) { Transform.Pos = Transform.Scale = NLMISC::CVector::Null; }
 	};
 
 	/// The collision primitive of a scene shape: Pos is relative to the shape, as setupInstance keeps it.
@@ -138,6 +140,7 @@ public:
 
 	/// A button press that moves no more than this many pixels is a click, not a drag.
 	static const sint32 ClickPixels = 4;
+	static const uint RecentChanges = 10;
 	/// Checked by every entry point in every build.
 	static bool allows(TBuilderAction action);
 	/// EditDecor for decor, EditScene for scene shapes and builder pivots
@@ -189,6 +192,9 @@ public:
 	bool ownsClick() const { return _Active && _OwnsClick; }
 	/// Short right click: open the builder menu over the selection instead of the game one.
 	bool openContextMenu();
+	/// The object of a row in the scene list, for the same menu: it is selected unless it is in the selection. False when
+	/// it cannot be.
+	bool selectMenuObject(const CObjectId &object);
 	/// Raw right and middle button events, also over windows: NLGUI gives the builder no events for them. Of the left
 	/// button its press, which ends the drag of a held key and may start one in the windows, and during a loading screen
 	/// its release, which ends a drag as handleEvent does.
@@ -202,9 +208,9 @@ public:
 	/// The free camera puts the eye at View.viewPos instead of behind it.
 	bool eyeAtViewPos() const { return _Active && _EyeAtViewPos; }
 	/// Once a frame in fly mode, after its move (steering: a fly key is held; stepFrom: the eye before the move): drag,
-	/// zoom and focus.
+	/// zoom and focus, a player's within reach of the character.
 	void updateCamera(bool steering, const NLMISC::CVector &stepFrom);
-	/// The check box changed (UI:SAVE:WORLD_BUILDER:FREE_CAMERA).
+	/// The check box changed (UI:TEMP:WORLD_BUILDER:FREE_CAMERA).
 	void readFreeCamera();
 	/// toggle_fly while the builder is open.
 	void toggleFreeCamera();
@@ -212,6 +218,9 @@ public:
 	void update();
 	/// Draw the ground grid, the brush's circle, the selection and the gizmo, in the 3D pass of the main loop.
 	void display();
+	/// The switch Collisions: the box of every shape near the camera; displayPACSPrimitive draws the trees and characters.
+	void showCollisions(bool show) { _CollisionsShown = show; }
+	bool showsCollisions() const { return _CollisionsShown; }
 	/// Landscape zones were loaded or unloaded: the surfaces known there are looked for again.
 	void landscapeZonesChanged();
 
@@ -347,6 +356,8 @@ public:
 	void setBrush(const CWorldBuilderBrush::CSettings *settings, bool tilts);
 	/// The next shape a click places takes the size and the rotation of the scene shape placed or changed last (takeLast).
 	void setKeep(bool size, bool rotation);
+	/// Gives a shape just created the collision box of a Fit, on the floor it was placed on
+	void fitPlaced(uint32 shapeIdx);
 	/// Gives the shape a click just created what it keeps of the last one, which the collision follows
 	void posePlaced(uint32 shapeIdx);
 	/** The larger level side of the shape's box, a meter for one without a box; 0 when the client cannot load it.
@@ -369,6 +380,8 @@ public:
 	bool cancelPlacing();
 	/// Esc: the shape list's sort mode ends, or first the drag under way in it; false when it was not on.
 	bool cancelSorting();
+	/// Esc: the field for a group's name goes when it has the keyboard, or when none has it; false when none went.
+	bool cancelNaming();
 	/// Fly mode speed multiplier, set with the wheel while the builder is open.
 	float flySpeedFactor() const { return _Active ? _FlySpeed : 1.f; }
 	/// Scene editor shapes use Euler angles in ZXY order.
@@ -412,6 +425,9 @@ public:
 	void groupSelection(const std::string &name);
 	/// The same with a new group, "<base> 1" or the next number that is free.
 	void createGroup(const std::string &base);
+	/// name with its number, or first, counted up to one no builder group has. clear: a group that Undo emptied goes for its
+	/// name, and with it the redo that would fill it.
+	std::string freeGroupName(const std::string &name, uint first, bool clear = true);
 	/// The one builder group selected gets the name, unless another group has it. One undo step.
 	void renameGroup(const std::string &name);
 	/// The members stay where they are.
@@ -422,7 +438,10 @@ public:
 	void unlinkMissing(const std::string &name);
 	/// Selects the layer of the object the context menu was opened on.
 	void selectMenuLayer();
+	/// The camera flies to the selection, or to a scene group or a decor .ig, and the free camera goes on for it. Nothing
+	/// for players. shapes: the runtime ids of the shapes of a group that is only shown.
 	void focusSelection();
+	void focusGroup(TObjectType type, const std::string &group, const std::set<uint32> &shapes);
 	/// The last selected object that is loaded, for the properties, and the scale its file gives it; false when none is.
 	bool getSelectionTransform(CTransform &dest, NLMISC::CVector &ownScale);
 	/// Values typed into the properties for every selected object: part is "pos", "rot" (Euler ZXY in degrees) or
@@ -541,9 +560,12 @@ private:
 		// while it is to be read
 		NLMISC::CVectorD					Middle;
 		uint								MiddleOf;
+		// of a single object (getMiddleArm)
+		NLMISC::CVector						MiddleArm;
 		// NULL while the objects stand at 100 %. The steps of the history share it, so a change makes a new one.
 		NLMISC::CSmartPtr<CSizeStarts>		Starts;
-		CSelectionSize() : Selection(0), Size(1.f), BoxSize(1.f, 1.f, 1.f), Origin(0.0, 0.0, 0.0), Middle(0.0, 0.0, 0.0), MiddleOf(0) {}
+		CSelectionSize() : Selection(0), Size(1.f), BoxSize(1.f, 1.f, 1.f), Origin(0.0, 0.0, 0.0), Middle(0.0, 0.0, 0.0), MiddleOf(0),
+			MiddleArm(NLMISC::CVector::Null) {}
 		bool isStart() const { return Size == 1.f && BoxSize.x == 1.f && BoxSize.y == 1.f && BoxSize.z == 1.f; }
 		/// a size about pivot
 		void scale(const NLMISC::CVector &pivot, float size);
@@ -709,6 +731,18 @@ private:
 
 	enum TDrag { NoDrag, ClickPending, BoxSelect, GizmoDrag, CameraDrag, BrushDrag };
 
+	/// A left click in the 3D scene: its press, what lay under it and the selection before and after it
+	struct CClick
+	{
+		CClick() : Time(0), X(0), Y(0) {}
+		NLMISC::TTime			Time;
+		sint32					X;
+		sint32					Y;
+		CObjectId				Object;
+		std::vector<CObjectId>	Before;
+		std::vector<CObjectId>	After;
+	};
+
 	/// Where the pointer was with the brush on, with the ray it had then
 	struct CStrokeSample
 	{
@@ -759,6 +793,8 @@ private:
 	bool					_CameraPan;
 	NLMISC::CVector			_CameraPivot;
 	bool					_Focusing;
+	// it starts once the camera is free (update)
+	bool					_FocusDue;
 	float					_FocusTime;
 	// the focus ends this far in front of the selection's center, along the view as it is when the frame is drawn
 	NLMISC::CVector			_FocusFrom;
@@ -767,6 +803,7 @@ private:
 	bool					_OwnsClick;
 	TGizmoMode				_GizmoMode;
 	bool					_CollisionMode;
+	bool					_CollisionsShown;
 	bool					_LocalSpace;
 	// the grid: a move goes in _MoveStep, a rotation always goes in _RotateStep degrees, 0 turns freely
 	bool					_Snap;
@@ -920,6 +957,9 @@ private:
 	sint					_DragAxis;
 	sint32					_DragStartX;
 	sint32					_DragStartY;
+	CClick					_LastClick;
+	// the button is down for the second click after _LastClick, or was last
+	bool					_SecondClick;
 	NLMISC::CMatrix			_DragGizmo;
 	float					_DragGizmoSize;
 	float					_DragStartParam;
@@ -1396,11 +1436,11 @@ private:
 	/** Where the box stands, the middle of its bottom face. PACS has the landscape's height in steps of two meters only:
 	  * there it is the ground that is drawn, as for a character (CEntityCL::snapToGround).
 	  */
-	NLMISC::CVector getCollisionPlace(const CObjectId &id) const;
+	NLMISC::CVector getCollisionPlace(uint32 shapeIdx) const;
 	/// the box at its getCollisionPlace, for drawBox
-	void getCollisionBox(const CObjectId &id, const CCollision &collision, NLMISC::CMatrix &box) const;
+	void getCollisionBox(uint32 shapeIdx, const CCollision &collision, NLMISC::CMatrix &box) const;
 	/// the box under the middle of the shape's world box, turned with it; fit: sized to it too
-	bool getCollisionUnderShape(const CObjectId &id, CCollision &collision, bool fit);
+	bool getCollisionUnderShape(const CObjectRef &object, CCollision &collision, bool fit);
 	/// what of the shape stands in a character's way, in the shape's own space (world_builder_collisions.lua); the whole
 	/// mesh for a shape not listed there
 	const NLMISC::CAABBox &getBody(const NL3D::UInstance &inst);
@@ -1443,6 +1483,8 @@ private:
 	void takeLoadedPlaces(const std::vector<CDecorIG> &igs, const std::vector<CObjectId> &objects,
 		const std::vector<CObjectId> &followers, float loadedSize, float size);
 	float getLoadedSize(const std::vector<CDecorIG> &igs, const std::vector<CObjectId> &objects) const;
+	/// the sizes of the single selected object, which a reset brings to t, go about its middle there
+	void restartOwnMiddle(const CObjectId &id, const CTransform &t);
 	/// the boxes as they stand are 100 %
 	void restartBoxes();
 	/// every start there is, those of the history too
@@ -1468,12 +1510,18 @@ private:
 	void getMembers(const CObjectId &pivot, std::vector<CObjectId> &dest) const;
 	/// ids with the members of a builder pivot in its place, each once: ids itself without a pivot, else list
 	const std::vector<CObjectId> &withMembers(const std::vector<CObjectId> &ids, std::vector<CObjectId> &list) const;
+	/// a click takes the object into the selection, or out of it
+	bool canSelect(const CObjectId &id) const;
 	/// what a click or the box on the object takes: the pivot of its builder group, or the object
 	CObjectId clickedObject(const CObjectId &id) const;
+	/// the press of a left click, and its release over object with the selection from before it
+	void pressClick(sint32 x, sint32 y);
+	void releaseClick(const CObjectId &object, const std::vector<CObjectId> &before);
+	/// The second click on an object selects it alone, as Alt does, from the selection before the first one. False where
+	/// it is no second one on it, or the object cannot be taken.
+	bool doubleClick(const CObjectId &object, bool add);
 	/// copies: the copy of each object
 	void copyGroup(const CObjectId &pivot, const std::map<CObjectId, CObjectId> &copies);
-	/// name with its number, or first, counted up to one no builder group has
-	std::string freeGroupName(const std::string &name, uint first);
 	/// false, with its message, for a name that is none
 	bool checkGroupName(const std::string &name) const;
 	/// a name the windows do not list (getObjects) is free, but for a group of another continent
@@ -1528,6 +1576,16 @@ private:
 	/// places: where they count to be, else where they are.
 	uint getMiddle(const std::vector<CDecorIG> &igs, const std::vector<CObjectId> &objects, NLMISC::CVector &dest,
 		const std::map<CObjectId, CTransform> *places = NULL) const;
+	/** The way from the point the object turns around to its middle, in its own axes: under the middle of its body, as high
+	  * as that point. None for an effect, whose bounds change while it plays, and for a mesh without bounds.
+	  */
+	bool getMiddleArm(const CObjectRef &object, NLMISC::CVector &arm);
+	/// the middle of the single selected object, were it at t
+	NLMISC::CVectorD getOwnMiddle(const CObjectId &id, const CTransform &t) const;
+	/// a single object is selected and turns and scales about its middle
+	bool hasOwnMiddle() const;
+	/// t with the place that leaves this middle where it is
+	CTransform aboutOwnMiddle(const CObjectId &id, const CTransform &t) const;
 	/// how far a move drag has the objects now
 	NLMISC::CVectorD getDragWay(const std::vector<CDecorIG> &igs) const;
 	/// which of the points the gizmo stands at now
@@ -1640,6 +1698,9 @@ private:
 	bool isDecorRemoved(const CObjectId &id) const;
 	bool reachesChild(const CObjectId &parent, const CObjectId &child) const;
 	CObjectId linkRoot(const CObjectId &id) const;
+	/// The objects the history changed last, the newest first, at most RecentChanges: of those a step moved along with
+	/// another one, or with their builder group, only that one.
+	void getRecentChanges(std::vector<CObjectId> &dest) const;
 	CObjectId selectedAbove(const CObjectId &follower) const;
 	/// the follower itself or anything it hangs on, up to the selected object, is in failed
 	bool hasFailedAbove(const CObjectId &follower, const std::set<CObjectId> &failed) const;
@@ -1659,7 +1720,7 @@ private:
 	bool rayGround(const NLMISC::CVector &start, const NLMISC::CVector &end, NLMISC::CVector &hit, bool *onMesh = NULL);
 	/// the surface under the pointer at (x, y); normal: turned to the eye; onObject: it is no landscape or floor
 	bool raySurface(sint32 x, sint32 y, NLMISC::CVector &pos, NLMISC::CVector *normal = NULL, bool *onObject = NULL);
-	void getSnapPoints(std::vector<NLMISC::CVector> &dest) const;
+	void getSnapPoints(std::vector<NLMISC::CVector> &dest);
 	bool snapToObject(sint32 x, sint32 y, NLMISC::CVector &dest) const;
 	const CShapeGeometry &getShapeGeometry(const std::string &shape);
 	void startVertexSnap();
@@ -1732,6 +1793,8 @@ private:
 	bool rayCamera(sint32 x, sint32 y, NLMISC::CVector &origin, NLMISC::CVector &dir, float &dist);
 	/// around the world boxes of the objects; false when none has one
 	bool getBounds(const std::vector<CObjectId> &ids, NLMISC::CAABBox &bounds) const;
+	bool getBounds(const std::vector<CObjectRef> &objects, NLMISC::CAABBox &bounds) const;
+	void focus(const NLMISC::CVector &center, float radius);
 	/// center and radius of the selection's world boxes
 	bool getSelectionSphere(NLMISC::CVector &center, float &radius) const;
 	void startCameraDrag(bool pan);
@@ -1779,7 +1842,12 @@ private:
 	void drawBrushCircle();
 	/// a line facing the camera, GizmoLinePixels wide on screen
 	void drawThickLine(const NLMISC::CVector &v0, const NLMISC::CVector &v1, NLMISC::CRGBA color);
+	/// u, v: across each other, 1 long
+	void drawRing(const NLMISC::CVector &middle, const NLMISC::CVector &u, const NLMISC::CVector &v, float radius, NLMISC::CRGBA color);
+	void drawArrow(const NLMISC::CMatrix &gizmo, uint axis, float size, NLMISC::CRGBA color);
 	void drawGizmo(const NLMISC::CMatrix &gizmo, float size, sint hoverAxis);
+	/// selection: with the members of its builder groups
+	void drawCollisions(const std::vector<CObjectId> &selection);
 
 	// grid
 	/// it is shown while a move snaps to it; the surfaces it lies on need the collision manager

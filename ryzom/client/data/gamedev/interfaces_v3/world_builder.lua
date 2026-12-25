@@ -9,8 +9,8 @@ WorldBuilder = WorldBuilder or {}
 WorldBuilder.moveStep = WorldBuilder.moveStep or 1
 WorldBuilder.rotateStep = WorldBuilder.rotateStep or 0
 WorldBuilder.objects = WorldBuilder.objects or {}
--- a reload makes the fields anew: the name of a new group is closed, those of a link are empty (showLinks)
-WorldBuilder.newGroupOpen, WorldBuilder.linkShape = nil
+-- a reload makes the fields of a link anew, empty (showLinks)
+WorldBuilder.linkShape = nil
 -- the text and value of each number field, by part and axis
 WorldBuilder.shown = WorldBuilder.shown or {}
 WorldBuilder.arkGroups = WorldBuilder.arkGroups or {}
@@ -18,7 +18,7 @@ WorldBuilder.arkGroups = WorldBuilder.arkGroups or {}
 WorldBuilder.shownConflicts = WorldBuilder.shownConflicts or {}
 WorldBuilder.paletteRows = WorldBuilder.paletteRows or {}
 -- the keys of the palette's categories the client makes itself
-local AllShapes, Favourites, Recent = "*all", "*favourites", "*recent"
+local AllShapes, Favourites, Recent, ClientFiles = "*all", "*favourites", "*recent", "*client"
 -- the palette's marked shapes, in the sort mode each with its category's key, the current category and the page
 WorldBuilder.marked = WorldBuilder.marked or {}
 WorldBuilder.current = WorldBuilder.current or AllShapes
@@ -89,6 +89,8 @@ local Pivots = {{"center", "uiWbPivotCenter"}, {"last", "uiWbPivotLast"}, {"cust
 local CursorInterval = 250
 -- the amber of the selection and of its text, a label's grey and the light of a chip and a marked row
 local Selected, SelectedText, Label, Light = "#e8a33a", "#ffd79a", "#8f9aa3", "#ffffff1a"
+-- the text and the frame of a chip that is the next step, on that amber, and the sentence about it (nextStep)
+local StepText, StepFrame, StepSentence = "#14181c", "#fff4d6", "#ffffff"
 -- the colour of the group's name in the status bar, with unsaved changes and without
 local UnsavedColor, SavedColor = "255 215 154 255", "143 154 163 255"
 -- the new and the changed shapes of the group in edit in the scene tree
@@ -104,10 +106,11 @@ local ChipHeight = 20
 local ChipInset = 5
 local ChipGap = 4
 local ChipIcon = 18
--- the width and height of a row's eye (ico_visibility.tga, r2ed_toolbar_hide_small.tga)
+-- the width and height of a row's eye (ico_visibility.tga, ico_visibility_off.tga)
 local EyeSize = 24
 -- the scene editor's page on the shard's web server (WebIgMainDomain), as Ark's own pages link it
-local ArkSceneEditorPath = "/app_arcc/index.php?action=mSceneEditor"
+local ArkPath = "/app_arcc/"
+local ArkSceneEditorPath = ArkPath.."index.php?action=mSceneEditor"
 
 local function T(key)
 	return i18n.get(key):toUtf8()
@@ -269,21 +272,29 @@ local Tools = {[0] = "uiWbToolMove", [1] = "uiWbToolRotate", [2] = "uiWbToolScal
 local CollisionTools = {[0] = "uiWbToolColMove", [1] = "uiWbToolColRotate", [2] = "uiWbToolColScale", [3] = "uiWbToolSelect"}
 
 local function eye(visible, action)
-	return link("<img src='"..(visible and "ico_visibility.tga" or "r2ed_toolbar_hide_small.tga").."' />", action)
+	return link("<img src='"..(visible and "ico_visibility.tga" or "ico_visibility_off.tga").."' />", action)
 end
 
 -- A row's actions as flat chips in the look of the panel buttons, so they do not read as list entries, side by side in
--- one line: each {label, action, title of a shortened label, warns, icon in place of the label, which is its tooltip
--- then}; eyeHtml: the row's eye, in a cell of the row after them (listRow). Returns the html and its width.
+-- one line: each {label, action, title of a shortened label, warns, marked as the next step (nextStep), icon in place of
+-- the label, which is its tooltip then}; eyeHtml: the row's eye, in a cell of the row after them (listRow). Returns the
+-- html and its width.
 local function chips(list, eyeHtml)
 	local html, width = "", 0
 	for _, chip in ipairs(list) do
 		local label = escape(chip[1])
 		if chip.icon then
 			label = "<img src='"..chip.icon.."' width='"..ChipIcon.."' height='"..ChipIcon.."' title=\""..label.."\" />"
+		elseif chip.warns then
+			label = warning(label)
 		end
-		html = html.."<td bgcolor='"..Light.."' height='"..ChipHeight.."' nowrap style='padding:0px "..ChipInset.."px'>"..
-			link(chip.warns and warning(label) or label, chip[2], chip[3]).."</td><td width='"..ChipGap.."'></td>"
+		local light, style = Light, "padding:0px "..ChipInset.."px"
+		if chip.marked then
+			label = colored(label, StepText)
+			light, style = Selected, "border:1px solid "..StepFrame..";padding:0px "..(ChipInset - 1).."px"
+		end
+		html = html.."<td bgcolor='"..light.."' height='"..ChipHeight.."' nowrap style='"..style.."'>"..
+			link(label, chip[2], chip[3]).."</td><td width='"..ChipGap.."'></td>"
 		width = width + (chip.icon and ChipIcon or textWidth(chip[1])) + 2 * ChipInset + ChipGap
 	end
 	if html ~= "" then
@@ -344,6 +355,14 @@ local Help = "ui:interface:world_builder_help"
 local LayoutLeaf = "UI:SAVE:WORLD_BUILDER:LAYOUT_"
 local Columns = {LEFT = {id = "ui:interface:world_builder_shapes", inner = 1, more = 0},
 	RIGHT = {id = "ui:interface:world_builder", inner = -1, more = 64}}
+-- the rows of the scene panel that name a group, a new one of Ark's scene and the builder group of the selection, and what
+-- takes the name (takeName)
+local NamingRows = {new_group = "addGroup", place = "groupSelection"}
+-- the next step (nextStep): its sentence, its button with the mark world_builder_step, and how long that one's frame
+-- takes to fade and come back, in milliseconds
+local StepTexts = {open = "uiWbStepOpen", ark = "uiWbStepArk", add = "uiWbStepAdd", name = "uiWbStepName", edit = "uiWbNoEditGroup", place = "uiWbStepPlace"}
+local StepButtons = {open = Window.."actions:scene:open_ark", add = Window.."new_group:rest:add_group"}
+local StepPulse = 2000
 
 local function clamp(value, low, high)
 	return math.max(low, math.min(value, high))
@@ -419,12 +438,16 @@ end
 
 -- A row of the scene tree, as high with chips or without a control as with an eye. A text that wraps takes whole rows, so
 -- the list does not end inside one (layoutColumn); three of its lines fit in two. anchor: the row a pick scrolls to. The
--- list goes to the place of its first cell, so listRow keeps that one at the row's top.
-local function treeRow(html, selected, right, anchor)
+-- list goes to the place of its first cell, so listRow keeps that one at the row's top. id: what the row stands for
+-- (sceneRowAt); marked: as listRow's.
+local function treeRow(html, selected, right, anchor, id, marked)
 	-- measured as it is shown (escape)
 	local text = html:gsub("<[^>]*>", ""):gsub("&quot;", '"'):gsub("&lt;", "<"):gsub("&gt;", ">"):gsub("&amp;", "&")
 	local lines = right and 1 or math.max(math.ceil(textWidth(text) / WorldBuilder.sceneRow), 1)
-	local row = listRow(html, selected, right, nil, nil, EyeSize + (lines - 1) * TreeRowHeight)
+	local row = listRow(html, selected, right, marked, nil, EyeSize + (lines - 1) * TreeRowHeight)
+	if id then
+		row = row:gsub("<td", "<td id='"..id.."'", 1)
+	end
 	return anchor and "<tr id='wbsel'"..row:sub(#"<tr" + 1) or row
 end
 
@@ -446,12 +469,20 @@ local function chipRow(list)
 	return treeRow(html)
 end
 
--- a group's head row in the scene tree: the field with its colour, its name and the number of its shapes, then its actions
--- and eye (chips); the decor has no field
-local function headRow(field, name, size, actions, eyeHtml)
+-- A group's head row in the scene tree: the arrow that folds its rows, the field with its colour, its name and the number
+-- of its shapes, then its actions and eye (chips). kind: "ark" with its place in arkGroups, or "decor", which has no
+-- field, with its first object. object: the first of its rows, without which it has no arrow. Folded it is marked while the
+-- selection is in its rows.
+local function headRow(self, kind, i, name, size, actions, eyeHtml, object)
+	local arrow = object and self:foldArrow(kind, i) or ""
+	local field = kind == "ark" and self:arkGroupField(i) or ""
 	local html, width = chips(actions, eyeHtml)
-	width = width + textWidth(size) + (field ~= "" and textWidth(WorldBuilder.ColorField) or 0)
-	return treeRow(field..cutName(name, WorldBuilder.sceneRow - width)..grey(size), false, html)
+	width = width + textWidth(size) + (object and textWidth(self.FoldArrow) or 0) + (field ~= "" and textWidth(self.ColorField) or 0)
+	local holds, last
+	if object and self:isFolded(kind, i) then
+		holds, last = self:selectionIn(object)
+	end
+	return treeRow(arrow..field..cutName(name, self.sceneRow - width)..grey(size), holds, html, last, kind.."_"..i, false)
 end
 
 -- the last row of a list shown in pages: which of its total rows are shown and the links to the pages beside it. turn:
@@ -486,11 +517,6 @@ local function fillSteps(id, steps, unit, set)
 	return entry
 end
 
--- free flight is the team's: a player keeps the game camera whatever the saved switch says
-local function freeCamera()
-	return worldBuilderAllows("OpenAnywhere") and option("FREE_CAMERA")
-end
-
 -- A selection set here runs the combo's on_change, setSteps or setPivot. The first setSteps reads the rotate
 -- list before it is set, the second both, so both lists and entries are made first.
 local function showSteps(self)
@@ -511,45 +537,78 @@ local function objectKey(object)
 	return object.type.."|"..object.group.."|"..vector(object.place).."|"..object.index
 end
 
+-- the scene group or the decor .ig of an object, and a builder group of its pivot
+local function layerKey(object)
+	return object.type.."|"..object.group
+end
+
+-- the builder's context menu, emptied for new lines; launchContextMenuInGame shows it
+local function emptyMenu(width)
+	local menu = getUI("ui:interface:world_builder_menu")
+	menu:setMinW(width)
+	menu:updateCoords()
+	menu = menu:getRootMenu()
+	menu:reset()
+	return menu
+end
+
 -- SceneEditor:init comes with Ark's scene page; before it there is no address for a request
 function WorldBuilder:hasArk()
 	return SceneEditor.baseUrl ~= nil
-end
-
-local function showRights(self)
-	-- the switch's links cover the team; a player's switch does nothing
-	getUI(Toolbar.."edits:free_camera:button").frozen = not worldBuilderAllows("OpenAnywhere")
-	getUI(Status.."speed").active = freeCamera()
-	getUI(Toolbar.."edits:focus:button").frozen = not freeCamera()
-	self:showTeamTools()
 end
 
 function WorldBuilder:onOpen()
 	setOnDraw(getUI("ui:interface:world_builder"), "WorldBuilder:onDraw()")
 	showSteps(self)
 	self:applySnap()
-	showRights(self)
+	self:showTeamTools()
+	-- the scene list has its colours and folded groups from there
+	if self.shapeData == nil then
+		self:loadShapeData()
+	end
 	self:showPanels(true)
 	-- a hidden group reads w and h 0
 	self:applyLayout()
-	-- fillLists draws the lists
 	self.widthChanged = nil
+	self.redraw = true
 	-- files copied into the user folder since the last opening
 	self.userFiles = nil
 	self.categoryList = nil
-	setOnDraw(getUI("ui:interface:world_builder_shapes"), "WorldBuilder:fillLists()")
+	setOnDraw(getUI("ui:interface:world_builder_shapes"), "WorldBuilder:fillShapes()")
 	setOnDraw(getUI("ui:interface:world_builder_status"), "WorldBuilder:showCursor()")
+	self:showShapes()
+end
+
+-- A shape needs a group in edit to go into: without one the shapes' panel is away, and what was under way in it ends as
+-- with the builder's close.
+function WorldBuilder:showShapes()
+	local panel = getUI("ui:interface:world_builder_shapes")
+	local shown = self:editGroup() ~= nil
+	if shown == panel.active then
+		return
+	end
+	if shown then
+		setOnDraw(panel, "WorldBuilder:fillShapes()")
+	else
+		self:disarmPlacing()
+		self:leaveSorting()
+	end
+	panel.active = shown
 end
 
 -- the first layout after login gives the lists a negative height, and the scroll bar turns that into an offset
 -- that only a layout with a real height and an empty list clears
-function WorldBuilder:fillLists()
+function WorldBuilder:fillShapes()
 	if getUI(Shapes.."shape_list").h_real <= 0 then
 		return
 	end
 	setOnDraw(getUI("ui:interface:world_builder_shapes"), "")
-	self:onSearch()
-	self:refresh()
+	-- onSearch would start the hits of a search still typed at the top again
+	if self.unsearched and getUI(Shapes.."search:eb").input_string:find("%S") then
+		self:showPalette()
+	else
+		self:onSearch()
+	end
 end
 
 function WorldBuilder:showCursor()
@@ -709,8 +768,8 @@ function WorldBuilder:applyLayout()
 			local clear = self.toolbarWidth and column.inner * place.x + w + PanelGap <= (screen.w - self.toolbarWidth) / 2
 			y = clear and toolbar.y or top
 		end
-		-- the names in the lists are cut to the new width (onDraw)
-		self.widthChanged = self.widthChanged or group.w ~= w
+		-- the names in the lists are cut to the new width (onDraw); fillShapes draws those of a hidden column
+		self.widthChanged = self.widthChanged or group.active and group.w ~= w
 		group.w, group.x, group.y, group.h = w, x, y, y - bottom
 		setDbProp(LayoutLeaf..side.."_W", w - usual)
 		setDbProp(LayoutLeaf..side.."_X", x - place.x)
@@ -835,8 +894,7 @@ function WorldBuilder:gripAt(x, y)
 					return drag, drop
 				end
 			end
-			-- the scene's tools sit in the head over the grip
-			if inside(getUI(content.."move_grip"), x, y) and not (side == "RIGHT" and inside(getUI(Window.."scene_tools"), x, y)) then
+			if inside(getUI(content.."move_grip"), x, y) then
 				local cx, cy = getDbProp(LayoutLeaf..side.."_X"), getDbProp(LayoutLeaf..side.."_Y")
 				-- beside the toolbar the column stands over the place its leaf counts from (applyLayout)
 				local from = getUI(column.id).y - self:columnTop(side)
@@ -1001,7 +1059,7 @@ function WorldBuilder:browseArk(url, request)
 		self.sceneReloading = url:find("reset_scene=1", 1, true) ~= nil
 		-- Ark's answer to an added group may have stored it also when it is cut (onArkPage)
 		self.arkChange = request.adding ~= nil
-		self.adding = request.adding and {name = request.adding, known = SceneEditor.GroupIds, open = SceneEditor.openId}
+		self.adding = request.adding and {name = request.adding, sent = SceneEditor.GroupIds, known = SceneEditor.GroupIds, open = SceneEditor.openId}
 		-- a post NeL ends with an error (the timeout) keeps the form on the page, which onArkPage tells from Ark's
 		SceneEditor.PanelPost = SceneEditor:postTo(SceneEditor.HtmlId, url)
 		return true
@@ -1074,10 +1132,37 @@ function WorldBuilder:arkStatus(message)
 end
 
 -- Whether Ark's answer to a new group brought it: it comes shown, while a refusal registers a group the client did not
--- know as hidden (mSceneEditor's displayGroups). known: the scene's groups as listed before.
+-- know as hidden (mSceneEditor's displayGroups). known: the scene's groups as listed before the answer (onGroupIds).
 local function groupCreated(known)
 	for name, id in pairs(SceneEditor.GroupIds) do
-		if known[name] ~= id and SceneEditor.Groups[name] and SceneEditor.Groups[name].props.show then
+		local group = SceneEditor.Groups[name]
+		if known[name] ~= id and group and group.props.show and not group.props.edit then
+			return true
+		end
+	end
+	return false
+end
+
+local function isTypedName(adding, name)
+	return name:gsub("%W", ""):lower() == adding.name:gsub("%W", ""):lower()
+end
+
+-- The group Ark made of an Add group, whose name Ark may have cut or cleaned: the one new row in its answer, between
+-- several the one with the typed letters and digits. nil when that is not clear, as another player may add groups too.
+local function createdGroup(adding)
+	local made, named = {}, {}
+	for name, id in pairs(SceneEditor.GroupIds) do
+		if adding.known[name] ~= id then
+			table.insert(isTypedName(adding, name) and named or made, name)
+		end
+	end
+	local name = #named < 2 and (named[1] or #made == 1 and made[1]) or nil
+	return name and SceneEditor.Groups[name] and SceneEditor.Groups[name].props.show and name or nil
+end
+
+local function isListedSinceSent(adding)
+	for name, id in pairs(SceneEditor.GroupIds) do
+		if adding.sent[name] ~= id and isTypedName(adding, name) then
 			return true
 		end
 	end
@@ -1100,7 +1185,10 @@ end
 -- scene tree shows; it ends the text before it. The text of a refusal says why.
 function WorldBuilder:arkReply(message)
 	if message ~= "" and self:requestDone() then
-		self:clearArkText()
+		-- the builder's own refresh of a group keeps the reason of a refusal before it
+		if not self.refreshShowing then
+			self:clearArkText()
+		end
 		message = ""
 	end
 	self:arkStatus(message)
@@ -1178,9 +1266,18 @@ function WorldBuilder:onArkPage()
 	self.editLoaded = nil
 	local adding = self.adding
 	self.adding = nil
-	if adding and adding.open == SceneEditor.openId and getUI(Window.."new_group:name:eb").input_string == "" and
-		not groupCreated(adding.known) then
-		self:showNewGroup(true, adding.name)
+	-- the next step waited for this answer
+	self.redraw = self.redraw or adding ~= nil
+	if adding and adding.open == SceneEditor.openId then
+		-- an answer that a newer list overtook did not run, and the new row may be another player's
+		local page = self.arkPages[SceneEditor.HtmlId]
+		local ran = page and page.ran
+		if ran and groupCreated(adding.known) then
+			self.added = {name = createdGroup(adding), open = adding.open}
+		elseif ran and not groupCreated(adding.sent) or not isListedSinceSent(adding) then
+			-- showSceneTools puts it back into the field
+			self.refused = adding
+		end
 	end
 	local showing, changing = self.showing, self.arkChange
 	self.showing = nil
@@ -1220,7 +1317,9 @@ function WorldBuilder:onArkPage()
 		return
 	end
 	local outcome = self:pageOutcome(SceneEditor.HtmlId, page)
-	if outcome then
+	if outcome == "replayed" and adding and self.refused == adding then
+		return T("uiWbArkRefused")
+	elseif outcome then
 		return self:outcomeText(outcome, showing, changing)
 	end
 	-- a page that only ran Lua, such as Ark's exit, has nothing to say; one asked by an opening that ended says it to
@@ -1463,6 +1562,9 @@ function WorldBuilder:onClose()
 	end
 	self.placing = nil
 	self:leaveSorting()
+	for row in pairs(NamingRows) do
+		self:closeNaming(row)
+	end
 	-- what the close did not apply (CWorldBuilder::close) is for a selection that is gone
 	self.leaving = nil
 	self:showPanels(false)
@@ -1776,21 +1878,13 @@ function WorldBuilder:collisionSize(file)
 	end
 end
 
--- The collision of a new shape, which addShape made as large as the whole mesh and without the size the file gives its
--- shape. The offset is taken from the place, as a setup holds the collision's place in the world.
+-- The collision of a new shape, which addShape made as large as the whole mesh, around the shape's place and without the
+-- size the file gives its shape.
 local function setNewCollision(id, record)
+	fitWorldBuilderPlaced(id)
 	if WorldBuilder.CollisionSizes[record.file:lower()] == false then
 		setupShape(id, {["col pos x"] = 0})
-		return
 	end
-	local scaleX, scaleY, scaleZ = getShapeScale(id)
-	local meshWidth, meshDepth, height = getShapeColScale(id)
-	local x, y, width, depth = WorldBuilder:collisionSize(record.file)
-	if x == nil then
-		x, y, width, depth = 0, 0, meshWidth, meshDepth
-	end
-	setupShape(id, {["col pos x"] = record.pos[1] + x * scaleX, ["col pos y"] = record.pos[2] + y * scaleY,
-		["col size x"] = width * scaleX, ["col size y"] = depth * scaleY, ["col size z"] = height * scaleZ})
 end
 
 -- Creates a shape placed or duplicated now and keeps its pose for a reset, as it has no stored row; the undo of its
@@ -2257,51 +2351,89 @@ function WorldBuilder:reloadUnloadedScene(guarded)
 	end)
 end
 
--- the name field of a new group opens under the panel head and the scene list moves down by its height; refused: the name
--- Ark did not take, which leaves the keyboard where it is by now
-function WorldBuilder:showNewGroup(open, refused)
-	self.newGroupOpen = open
-	getUI(Window.."new_group").active = open
-	self:placeSceneList()
-	getUI(Window.."scene_tools:add_group:on").active = open
-	if refused then
-		getUI(Window.."new_group:name:eb").input_string = refused
-	elseif open then
-		local field = getUI(Window.."new_group:name:eb")
+-- greyed while it has nothing to do
+local function enableButton(path, enabled, view)
+	getUI(path..":button").frozen = not enabled
+	getUI(path..":"..(view or "text")).alpha = enabled and 255 or 96
+end
+
+local function namePath(row)
+	return Window..row..":naming:name:eb"
+end
+
+-- Add group and Create group: the row of the button turns into a field for the name with a button that takes it and
+-- Cancel. refused: the name is back from Ark, and the keyboard stays where it is by now.
+function WorldBuilder:openNaming(row, name, refused)
+	getUI(Window..row..":rest").active = false
+	getUI(Window..row..":naming").active = true
+	local field = getUI(namePath(row))
+	field.input_string = name
+	self.namingOpen = SceneEditor.openId
+	self:onNaming(row)
+	self.redraw = true
+	if not refused then
 		setCaptureKeyboard(field)
 		field:setSelectionAll()
 	end
 end
 
--- the scene list between the name field of a new group, when open, and the buttons under it
+-- false when it was not open
+function WorldBuilder:closeNaming(row)
+	local naming = getUI(Window..row..":naming")
+	if not naming.active then
+		return false
+	end
+	getUI(namePath(row)).input_string = ""
+	naming.active = false
+	getUI(Window..row..":rest").active = true
+	self.redraw = true
+	return true
+end
+
+function WorldBuilder:onNaming(row)
+	enableButton(Window..row..":naming:take", getUI(namePath(row)).input_string:find("%S") ~= nil)
+end
+
+function WorldBuilder:takeName(row)
+	local name = getUI(namePath(row)).input_string:match("^%s*(.-)%s*$")
+	if name ~= "" then
+		self[NamingRows[row]](self, name)
+	end
+end
+
+-- Esc (CWorldBuilder::cancelNaming): the name field with the keyboard closes, or an open one while none has it. typing:
+-- the id of the one with it. Returns the row closed.
+function WorldBuilder:cancelNaming(typing)
+	for row in pairs(NamingRows) do
+		if (typing == "" or typing == namePath(row)) and self:closeNaming(row) then
+			return row
+		end
+	end
+end
+
+-- the scene list between the row of Add group, when shown, and the buttons under it
 function WorldBuilder:placeSceneList()
 	local list = getUI(Window.."scene")
-	-- the xml's place is the one without the field and the buttons
+	-- the xml's place is the one without the row and the buttons
 	self.sceneListPlace = self.sceneListPlace or {y = list.y, h = list.h}
-	local shift = self.newGroupOpen and getUI(Window.."new_group").h + 4 or 0
+	local row = getUI(Window.."new_group")
+	local shift = row.active and row.h + 4 or 0
 	list.y = self.sceneListPlace.y - shift
-	-- the field and the buttons take from the tree's rows (layoutColumn)
+	-- the row and the buttons take from the tree's rows (layoutColumn)
 	self.sceneListTaken = shift + (self.actionsHeight or 0)
 	list.h = self.sceneListPlace.h - self.sceneListTaken
 	self:layoutColumn()
 end
 
 -- Ark's _AddGroup with a name creates the group and sends the scene again
-function WorldBuilder:addGroup()
-	local field = getUI(Window.."new_group:name:eb")
-	local name = field.input_string
-	if name == "" then
-		return
-	end
-	field.input_string = ""
-	self:showNewGroup(false)
+function WorldBuilder:addGroup(name)
+	self:closeNaming("new_group")
 	self:browseArk(SceneEditor.baseUrl.."_AddGroup&scene_id="..SceneEditor.sceneId.."&group_name="..encodeURLParam(name), {adding = name})
 end
 
--- Ark's collision borders (ah:ark_pacs_borders) are set, not toggled, so the switch keeps their state
 function WorldBuilder:showCollisions(shown)
 	self.collisionsShown = shown
-	runAH(nil, "ark_pacs_borders", shown and "on=1" or "off=1")
+	showWorldBuilderCollisions(shown)
 	getUI(Toolbar.."edits:collisions:on").active = shown
 end
 
@@ -2636,6 +2768,21 @@ function WorldBuilder:dropSave()
 	end)
 end
 
+-- the frame of the next step's button fades and comes back, and stays bright under the pointer
+function WorldBuilder:pulseStep()
+	local path = StepButtons[self.step]
+	if not path then
+		return
+	end
+	local alpha = 255
+	if not inside(getUI(path), getMousePos()) then
+		alpha = math.floor(160 + 95 * math.cos(nltime.getLocalTime() % StepPulse * 2 * math.pi / StepPulse))
+	end
+	for _, side in ipairs({"t", "b", "l", "r"}) do
+		getUI(path..":on:"..side).alpha = alpha
+	end
+end
+
 function WorldBuilder:onDraw()
 	-- a new screen size gives the columns another room and may fold the team tools
 	if getUI("ui:interface:world_builder").h_real ~= self.columnHeight then
@@ -2655,10 +2802,14 @@ function WorldBuilder:onDraw()
 		self:showPalette()
 		self.redraw = true
 	end
-	if self.redraw then
+	if (self.step == "open" or self.step == "ark") and self:isArkShown() ~= (self.step == "ark") then
+		self.redraw = true
+	end
+	if self.redraw and getUI(Window.."scene").h_real > 0 then
 		self.redraw = nil
 		self:refresh()
 	end
+	self:pulseStep()
 	if self.infoFrames > 0 then
 		self.infoFrames = self.infoFrames - 1
 		local height = getUI(Properties.."info:list:text_list:GLA").h_real
@@ -2708,8 +2859,12 @@ function WorldBuilder:onGroupIds(scene_id, ids, reply)
 		return
 	end
 	SceneEditor:noteReply(reply, true)
-	SceneEditor.GroupIdsReply = reply
 	local known = SceneEditor.GroupIds
+	-- an answer may bring its list twice
+	if self.adding and reply ~= SceneEditor.GroupIdsReply then
+		self.adding.known = known
+	end
+	SceneEditor.GroupIdsReply = reply
 	SceneEditor.GroupIds = {}
 	for name, id in pairs(ids) do
 		local group = SceneEditor.Groups[name]
@@ -3058,6 +3213,13 @@ function WorldBuilder:refreshMarked()
 			end
 		end
 	end
+	-- the group of an Add group goes into edit as with its Edit, unless another one is or work would be lost
+	local added = self.added
+	self.added = nil
+	if added and added.name and added.open == SceneEditor.openId and getUI("ui:interface:world_builder").active and SceneEditor:isWindowScene() and
+		self:editGroup() == nil and not SceneEditor.ReloadAsked and SceneEditor.Groups[added.name] and not self:wouldLoseWork() then
+		self:groupAction("edit_group", added.name)
+	end
 	for _, group in ipairs(markedGroups(self.refreshGroups, true)) do
 		if self.refreshGroups[group] == true then
 			local shapes = SceneEditor.Groups[group]
@@ -3116,19 +3278,30 @@ function WorldBuilder:openArk()
 	getUI("ui:interface:webig").opened = true
 end
 
+function WorldBuilder:isArkShown()
+	local window = getUI("ui:interface:webig")
+	return window.active and window.opened and getUI("ui:interface:webig:content:html").url:find(ArkPath, 1, true) ~= nil
+end
+
 ------------------------------------------------------------------------------------------------------------
 -- tree rows: links pass the row index, the row holds the object. A value typed for the selection goes in before a
 -- row selects another or hides one, which leaves the selection too (WorldBuilder:applyTyping). A selection with Ctrl
 -- or Shift adds.
 
--- action: what the click does with the row's object; the tree stays where it is while it is drawn for it (refresh)
+-- the tree stays where it is while it is drawn for the click (refresh)
+local function clickedTree(self, action)
+	self:applyTyping()
+	self.treeClick = true
+	action()
+	self.treeClick = false
+end
+
 local function clickTree(self, i, action)
 	local object = self.objects[i]
 	if object then
-		self:applyTyping()
-		self.treeClick = true
-		action(object)
-		self.treeClick = false
+		clickedTree(self, function()
+			action(object)
+		end)
 	end
 end
 
@@ -3140,7 +3313,11 @@ end
 
 function WorldBuilder:setObjectVisible(i, visible)
 	clickTree(self, i, function(object)
-		setWorldBuilderObjectVisible(object.type, object.group, object.place.x, object.place.y, object.place.z, object.index, visible)
+		if visible then
+			self:showObject(object)
+		else
+			setWorldBuilderObjectVisible(object.type, object.group, object.place.x, object.place.y, object.place.z, object.index, false)
+		end
 	end)
 end
 
@@ -3154,6 +3331,134 @@ function WorldBuilder:selectLayer(i)
 	clickTree(self, i, function(object)
 		selectWorldBuilderGroup(object.type, object.group, isCtrlDown() or isShiftDown())
 	end)
+end
+
+-- The row of the scene list at x, y, as its cell names it (treeRow): "object" with its place in objects, or a head's kind
+-- and place (headRow). Nothing where none is.
+local function sceneRowAt(x, y)
+	local list = Window.."scene"
+	if inside(getUI(list), x, y) then
+		local cells = getUI(list..":text_list:GLA:TABLE0")
+		for k = 0, cells:getNumGroups() - 1 do
+			local cell = cells:getGroup(k)
+			if inside(cell, x, y) then
+				local kind, i = cell.id:match(":(%a+)_(%d+)$")
+				return kind, tonumber(i)
+			end
+		end
+	end
+end
+
+-- The right click on the scene panel. Over an object's row the menu of the 3D scene opens for the selection, which the
+-- object becomes unless it is in it, and over a group's head one for the group; what is hidden can only be shown. Beside
+-- the rows nothing happens. The interface may send one click twice, the second one only where the first opened no menu.
+function WorldBuilder:sceneMenu()
+	-- under a left button still down (followDrag)
+	if self.pressed then
+		return
+	end
+	local kind, i = sceneRowAt(getMousePos())
+	if kind == nil then
+		return
+	end
+	self:disarmPlacing()
+	if kind ~= "object" then
+		self:groupMenu(kind, i)
+		return
+	end
+	local object = self.objects[i]
+	if object.hidden or object.group_hidden then
+		self:rowMenu({{"uiWbShow", function()
+			self:showObject(object)
+		end}})
+		return
+	end
+	local selected
+	clickTree(self, i, function()
+		selected = selectWorldBuilderMenuObject(object.type, object.group, object.place.x, object.place.y, object.place.z, object.index)
+	end)
+	if selected then
+		self:contextMenu(false, object.type == "pivot")
+	end
+end
+
+-- the entries {label, action} of a row's menu; an action keeps what the row stood for, as the list may change meanwhile
+function WorldBuilder:rowMenu(entries)
+	self.rowActions = {}
+	local menu = emptyMenu(160)
+	for i, entry in ipairs(entries) do
+		self.rowActions[i] = entry[2]
+		menu:addLine(i18n.get(entry[1]), "lua", "WorldBuilder.rowActions["..i.."]()", "wb_row_"..i)
+	end
+	launchContextMenuInGame("ui:interface:world_builder_menu")
+end
+
+-- a hidden object or builder group again, with the layers hidden as a whole that it has objects in
+function WorldBuilder:showObject(object)
+	local layers = {}
+	for _, other in ipairs(self.objects) do
+		if other.group_hidden and (objectKey(other) == objectKey(object) or object.type == "pivot" and other.builder_group == object.group) then
+			layers[layerKey(other)] = other
+		end
+	end
+	clickedTree(self, function()
+		setWorldBuilderObjectVisible(object.type, object.group, object.place.x, object.place.y, object.place.z, object.index, true)
+		for _, layer in pairs(layers) do
+			setWorldBuilderGroupVisible(layer.type, layer.group, true)
+		end
+	end)
+end
+
+-- The menu of a group's head (headRow). A group Ark only shows has no layer, and Ark hides and shows it (groupActions).
+function WorldBuilder:groupMenu(kind, i)
+	local layerType = kind == "ark" and "scene" or "decor"
+	local name = kind == "ark" and self.arkGroups[i] or self.objects[i].group
+	local group = kind == "ark" and SceneEditor.Groups[name]
+	local layer = self:layers()[layerType.."|"..name]
+	local selectable = layer and layer.loaded and not layer.hidden
+	local entries = {}
+	local function offer(label, action)
+		table.insert(entries, {label, function()
+			clickedTree(self, action)
+		end})
+	end
+	if selectable then
+		offer("uiWbSelectGroup", function()
+			selectWorldBuilderGroup(layerType, name, false)
+		end)
+	end
+	if selectable or not layer and group.props.show and next(group.props.slots) then
+		offer("uiWbFocus", function()
+			local ids = {}
+			for _, k in pairs(group and group.props.slots or {}) do
+				local shape = SceneEditor.Shapes[group[k]]
+				if shape and shape.stamp == getShapeStamp(group[k]) then
+					table.insert(ids, group[k])
+				end
+			end
+			focusWorldBuilderGroup(layerType, name, ids)
+		end)
+	end
+	if layer then
+		offer(layer.hidden and "uiWbShow" or "uiWbHide", function()
+			setWorldBuilderGroupVisible(layerType, name, layer.hidden)
+		end)
+	else
+		local label, param = "uiWbShow", "show_group"
+		if group.props.show then
+			label, param = "uiWbHide", "hide_group"
+		end
+		for _, action in ipairs(self:groupActions(i, name, group.props, self:hasUnsavedWork(), getWorldBuilderConflicts())) do
+			if action.param == param then
+				table.insert(entries, {label, function()
+					self:arkGroupAction(self.placeOf(self.arkGroups, name), param)
+				end})
+			end
+		end
+	end
+	if #entries > 0 then
+		self:rowMenu(entries)
+	end
 end
 
 -- the reset icon of a number row, part one of TransformParts or CollisionParts: the one selected object, or the whole selection
@@ -3197,7 +3502,7 @@ function WorldBuilder:objectName(object, width)
 	elseif change then
 		paint = function(html) return colored(html, change) end
 	end
-	local shown = shownFile(file)
+	local shown = object.type == "pivot" and object.group or shownFile(file)
 	local cut = fitted(shown, width - textWidth(note))
 	local name = escape(cut..note)
 	return paint and paint(name) or name, cut ~= shown and shown or nil
@@ -3217,41 +3522,60 @@ function WorldBuilder:editBuilderGroup(i, action)
 		or string.format(T("uiWbConfirmUnlinkMissing"), object.missing, object.group)
 	self:confirm(question, function()
 		editWorldBuilderGroup(action, object.group)
+		if action == "delete" then
+			self:takeFolding(object.group)
+		end
 	end)
 end
 
 function WorldBuilder:createGroup()
 	self:applyTyping()
+	-- Ark's answer may have taken objects out of the selection while the menu was open
+	if self.selectedCount < 2 then
+		return
+	end
 	editWorldBuilderGroup("create", T("uiWbGroup"))
+	if self.selectedGroup then
+		self:takeFolding(self.selectedGroup)
+	end
 end
 
--- the button beside the name field and its Enter: the one builder group selected gets the name, else the selection becomes
--- a group of this name, or of the next free one when none is typed
-function WorldBuilder:groupSelection()
-	local name = getUI(Window.."place:group_name:eb").input_string
-	if not self.selectedGroup and not name:find("%S") then
-		self:createGroup()
-		return
-	end
+-- the button under the list: a field with the name of the one builder group selected, else with the next free one
+function WorldBuilder:nameSelection()
+	self:openNaming("place", self.selectedGroup or getWorldBuilderFreeGroupName(T("uiWbGroup")))
+end
+
+-- the one builder group selected gets the name, else the selection becomes a group of this name
+function WorldBuilder:groupSelection(name)
 	self:applyTyping()
-	editWorldBuilderGroup(self.selectedGroup and "rename" or "group", name)
-end
-
--- the name field shows the name of the one builder group selected, to change it there
-function WorldBuilder:showSelectedGroup(group)
-	if group == self.selectedGroup then
-		return
+	local old = self.selectedGroup
+	editWorldBuilderGroup(old and "rename" or "group", name)
+	-- refused where another group has the name, which stays in the field; a hidden group takes the objects without being
+	-- selected
+	local first = getWorldBuilderObjects(true)[1]
+	if self.selectedGroup == name or (not old and first and first.builder_group == name) then
+		if old ~= name then
+			self:takeFolding(name, old)
+		end
+		self:closeNaming("place")
 	end
-	local field = getUI(Window.."place:group_name:eb")
-	field.input_string = group or ""
-	-- the button leaves the keyboard in the field, and typing would go on behind the name
-	field:cancelFocusOnText()
-	self.selectedGroup = group
-	getUI(Window.."place:group_selection:text").hardtext = group and "uiWbRename" or "uiWbCreateGroup"
 end
 
-local function layerKey(object)
-	return object.type.."|"..object.group
+-- The row under the list for the selection: what cannot be done with it is grey, and the name field closes with the
+-- group it was opened for.
+function WorldBuilder:showSelectedGroup(group)
+	local rest = Window.."place:rest:"
+	local editable = canEditWorldBuilder()
+	local several = editable and self.selectedCount > 1
+	local nameable = several or editable and group ~= nil
+	if group ~= self.selectedGroup or not nameable then
+		self:closeNaming("place")
+	end
+	self.selectedGroup = group
+	getUI(rest.."group_selection:text").hardtext = group and "uiWbRename" or "uiWbCreateGroup"
+	enableButton(rest.."group_selection", nameable)
+	enableButton(rest.."unparent", editable and self.selectedCount > 0, "icon")
+	enableButton(rest.."set_parent", several, "icon")
 end
 
 -- The rows of a layer or a builder group, LayerLines on a page; i is the layer's first object or the group's pivot. A
@@ -3288,20 +3612,39 @@ function WorldBuilder:turnLayer(i, step)
 	end)
 end
 
--- a tree row: the anchor of the last selected object, the selection mark, the name and its eye or actions
-function WorldBuilder:rowHtml(i, label, right)
+-- a tree row: the anchor of the last selected object, the selection mark, the name and its eye or actions. again: one
+-- more row of an object that has its own, which keeps the anchor.
+function WorldBuilder:rowHtml(i, label, right, again)
 	local key = objectKey(self.objects[i])
-	return treeRow(label, self.selected[key], right, key == self.lastSelected)
+	return treeRow(label, self.selected[key], right, key == self.lastSelected and not again, "object_"..i)
 end
 
 -- An object's row with its eye, or without one. What is not shown cannot be selected; a missing shape has no instance
 -- to hide.
-function WorldBuilder:objectRow(i, withEye)
+function WorldBuilder:objectRow(i, withEye, again)
 	local object = self.objects[i]
 	local name, title = self:objectName(object, self.sceneRow - (withEye and EyeSize or 0))
-	local action = (object.hidden or object.group_hidden) and "" or "WorldBuilder:selectObject("..i..")"
+	local hidden = object.hidden or object.group_hidden
+	local action = hidden and "" or "WorldBuilder:selectObject("..i..")"
 	return self:rowHtml(i, link(name, action, title),
-		withEye and not isMissing(object) and eye(not object.hidden, "WorldBuilder:setObjectVisible("..i..", "..tostring(object.hidden)..")") or "")
+		withEye and not isMissing(object) and eye(not hidden, "WorldBuilder:setObjectVisible("..i..", "..tostring(hidden)..")") or "", again)
+end
+
+function WorldBuilder:recentHtml()
+	local recent = {}
+	for i, object in ipairs(self.objects) do
+		if object.recent > 0 then
+			recent[object.recent] = i
+		end
+	end
+	if next(recent) == nil then
+		return ""
+	end
+	local html = treeRow(self:foldArrow("recent")..colored(T("uiWbRecentChanges"), Label))
+	for _, place in ipairs(self:isFolded("recent") and {} or self.sortedKeys(recent)) do
+		html = html..self:objectRow(recent[place], true, true)
+	end
+	return html
 end
 
 -- Each builder group with its listed members; unchanged decor is listed only while selected or hidden.
@@ -3321,12 +3664,20 @@ function WorldBuilder:builderGroupsHtml()
 				table.insert(actions, {string.format(T("uiWbUnlinkMissing"), object.missing), "WorldBuilder:editBuilderGroup("..i..", 'unlink_missing')",
 					T("uittWbUnlinkMissing"), warns = true})
 			end
+			local rows = members[object.group]
 			local right, width = chips(actions)
-			local name = cutName(object.group, self.sceneRow - width - textWidth(self.ColorField), not object.hidden and "WorldBuilder:selectObject("..i..")")
+			width = width + (rows and textWidth(self.FoldArrow) or 0) + textWidth(self.ColorField)
+			local name = cutName(object.group, self.sceneRow - width, not object.hidden and "WorldBuilder:selectObject("..i..")")
+			local folded = self:isFolded("object", i)
 			html = html..self:tinted(object.color, function()
-				return self:rowHtml(i, self:builderGroupField(i)..(object.hidden and grey(name) or name), right)
+				local label = (rows and self:foldArrow("object", i) or "")..self:builderGroupField(i)..(object.hidden and grey(name) or name)
+				if folded and not self.selected[objectKey(object)] then
+					local holds, last = self:selectionIn(object)
+					return treeRow(label, holds, right, last, "object_"..i, false)
+				end
+				return self:rowHtml(i, label, right)
 			end, function()
-				return self:pagedRows(i, members[object.group] or {}, function(k)
+				return folded and "" or self:pagedRows(i, rows or {}, function(k)
 					return self:objectRow(k, false)
 				end)
 			end)
@@ -3347,8 +3698,8 @@ function WorldBuilder:layers()
 				table.insert(order, key)
 			end
 			local layer = layers[key]
-			-- a scene layer can be selected while one of its shapes is loaded
-			if object.type == "scene" and object.shape_id >= 0 then
+			-- a scene layer can be selected while one of its shapes is loaded and shown
+			if object.type == "decor" or object.shape_id >= 0 and not object.hidden then
 				layer.loaded = true
 			end
 			-- decor without a shape stands for its layer, hidden as a whole (CWorldBuilder::getObjects)
@@ -3402,16 +3753,17 @@ end
 -- the layer is, for its colour; the decor has none.
 function WorldBuilder:layerHtml(layer, size, actions, group)
 	-- what is hidden cannot be selected (objectRow)
-	if not layer.hidden and (layer.type == "decor" or layer.loaded) then
+	if not layer.hidden and layer.loaded then
 		table.insert(actions, 1, {T("uiWbSelectGroup"), "WorldBuilder:selectLayer("..layer.first..")"})
 	end
 	local eyeHtml = eye(not layer.hidden, "WorldBuilder:setLayerVisible("..layer.first..", "..tostring(layer.hidden)..")")
+	local kind, place = group and "ark" or "decor", group or layer.first
 	return self:tinted(group and self:arkGroupColor(group), function()
-		return headRow(group and self:arkGroupField(group) or "", layer.group, size, actions, eyeHtml)
+		return headRow(self, kind, place, layer.group, size, actions, eyeHtml, self.objects[layer.first])
 	end, function()
-		return (group and self:changesHtml(layer.group) or "")..self:pagedRows(layer.first, layer.rows, function(i)
+		return (group and self:changesHtml(layer.group) or "")..(self:isFolded(kind, place) and "" or self:pagedRows(layer.first, layer.rows, function(i)
 			return self:objectRow(i, true)
-		end)
+		end))
 	end)
 end
 
@@ -3464,15 +3816,12 @@ function WorldBuilder:openGuildIsland(i)
 	end
 end
 
--- What Ark said and what waits for the player, above the groups: Ark's page is not shown (SceneEditor:get_html)
+-- What waits for the player, above the groups: Ark's page is not shown (SceneEditor:get_html)
 function WorldBuilder:arkHintHtml(editGroup, unsaved, conflicts)
 	if not self:hasArk() then
 		return ""
 	end
 	local html = ""
-	if self.arkMessage then
-		html = html..treeRow(grey(escape(self.arkMessage)))
-	end
 	-- while a save is pending only the ways out: Save again with the same save_id, Reload; a group a refused save
 	-- found gone (GONE_GROUP) or a save left without reload leaves Discard. A save too large to post again offers no
 	-- Save again: Drop, or Reload for one Ark may have stored. Reload loads nothing outside the window scene
@@ -3580,7 +3929,8 @@ function WorldBuilder:groupActions(i, name, props, unsaved, conflicts)
 		return actions
 	end
 	local function offer(label, param, icon)
-		table.insert(actions, {T(label), "WorldBuilder:arkGroupAction("..i..", '"..param.."')", param = param, icon = icon})
+		table.insert(actions, {T(label), "WorldBuilder:arkGroupAction("..i..", '"..param.."')", param = param, icon = icon,
+			marked = param == "edit_group" and self.step == "edit"})
 	end
 	-- the group in edit loads again with Hide or another group's Edit, which would drop its conflicts too. While a
 	-- reload is out (ReloadAsked) a Hide of the group in edit, or of the group whose Edit is out, would queue behind it.
@@ -3605,7 +3955,26 @@ function WorldBuilder:groupActions(i, name, props, unsaved, conflicts)
 	return actions
 end
 
--- Ark groups first, the group in edit open with its shapes, then the builder groups and the fixed decor.
+-- The one next step on the way to the first shape: a scene, its first group, a group in edit, a shape in it; nil from
+-- then on and while an answer of Ark is awaited. placed: the group in edit has shapes.
+function WorldBuilder:nextStep(editGroup, unsaved, placed)
+	if unsaved or SceneEditor.ReloadAsked or self.adding or self:isQueued("adding") then
+		return nil
+	elseif not (self:hasArk() and SceneEditor:isWindowScene()) then
+		return self:isArkShown() and "ark" or "open"
+	elseif getUI(Window.."new_group:naming").active or (self.refused and self.refused.open == SceneEditor.openId) then
+		return "name"
+	elseif next(SceneEditor.Groups) == nil then
+		-- Ark's list of the groups may still come
+		return SceneEditor.GroupIdsReply and "add" or nil
+	elseif editGroup == nil then
+		return "edit"
+	end
+	return not placed and "place" or nil
+end
+
+-- The next step, the recent changes, the Ark groups, the group in edit with its shapes, then the builder groups and the
+-- fixed decor.
 function WorldBuilder:sceneTreeHtml()
 	local layers, order = self:layers()
 	local editGroup = self:editGroup()
@@ -3617,10 +3986,22 @@ function WorldBuilder:sceneTreeHtml()
 	self.sceneRow = rowWidth("ui:interface:world_builder", "scene")
 	-- until onDraw did it, also over another refresh
 	self.pickScroll = self.pickScroll or self.picked
-	local html = ListTable..self:arkHintHtml(editGroup, unsaved, conflicts)
+	local hint = self:arkHintHtml(editGroup, unsaved, conflicts)
+	-- what waits for the player comes first
+	self.step = hint == "" and self:nextStep(editGroup, unsaved, editGroup and layers["scene|"..editGroup] ~= nil) or nil
+	-- a shape in hand has its hint in the status bar
+	if self.step and not (self.step == "place" and self.placing) then
+		-- only the text of the empty group names it
+		hint = treeRow(colored(escape(string.format(T(StepTexts[self.step]), editGroup)), StepSentence))
+	end
+	if self.arkMessage and self:hasArk() then
+		hint = treeRow(grey(escape(self.arkMessage)))..hint
+	end
+	local html = ListTable..hint
 	if self:hasArk() and self.guildPicker and worldBuilderAllows("OpenAnyIsland") then
 		html = html..self:guildPickerHtml(unsaved or self:hasWaitingConflicts())
 	end
+	html = html..self:recentHtml()
 	self.arkGroups = {}
 	for name, group in pairsByKeys(SceneEditor.Groups) do
 		table.insert(self.arkGroups, name)
@@ -3632,15 +4013,11 @@ function WorldBuilder:sceneTreeHtml()
 		else
 			-- also the group in edit with every shape deleted
 			html = html..self:tinted(self:arkGroupColor(i), function()
-				return headRow(self:arkGroupField(i), name, sizeText(group.props), actions)
+				return headRow(self, "ark", i, name, sizeText(group.props), actions)
 			end, function()
 				return self:changesHtml(name)
 			end)
 		end
-	end
-	-- after Leave scene Ark's url stays, but no group can go into edit
-	if SceneEditor:isWindowScene() and editGroup == nil then
-		html = html..treeRow(T("uiWbNoEditGroup"))
 	end
 	local builderGroups = self:builderGroupsHtml()
 	if builderGroups ~= "" then
@@ -4127,6 +4504,7 @@ function WorldBuilder:refresh()
 		return
 	end
 	local selection = getWorldBuilderObjects(true)
+	self.selection = selection
 	self.selected = {}
 	local keys = {}
 	for _, object in ipairs(selection) do
@@ -4137,6 +4515,7 @@ function WorldBuilder:refresh()
 	local selectionKey = table.concat(keys, ";")
 	self.lastSelected = #selection > 0 and objectKey(selection[#selection]) or nil
 	self.selectedCount = #selection
+	self:showShapes()
 	-- the number fields change several objects as one, and a builder group is several
 	self.several = #selection > 1 or (#selection == 1 and selection[1].type == "pivot")
 	self:showSelectedGroup(#selection == 1 and selection[1].type == "pivot" and selection[1].group or nil)
@@ -4207,12 +4586,6 @@ function WorldBuilder:refresh()
 	end
 end
 
--- greyed while it has nothing to do
-local function enableButton(path, enabled)
-	getUI(path..":button").frozen = not enabled
-	getUI(path..":text").alpha = enabled and 255 or 96
-end
-
 -- a button of the scene panel
 local function showButton(id, shown, enabled)
 	getUI(Window.."actions:"..id).active = shown
@@ -4226,16 +4599,29 @@ function WorldBuilder:showSaveButtons(canSave)
 	getUI(Window.."actions:edit:save:on").active = canSave
 end
 
--- Add group under the panel head while Ark has the window's scene open and no save is pending. Under the list from
+-- Add group under the panel head while Ark has the window's scene open, grey while a save is pending. Under the list from
 -- the bottom up: the scene's row (Show all, Leave scene or Open Ark), the scenes' (Reload scene, Guild islands) and,
 -- while a group is in edit, Save and Cancel; the list ends above the rows shown.
 function WorldBuilder:showSceneTools()
 	local open = self:hasArk() and SceneEditor:isWindowScene()
 	local pending = SceneEditor.PendingSave ~= nil
-	local adding = open and not pending
-	getUI(Window.."scene_tools").active = adding
-	if self.newGroupOpen and not adding then
-		self:showNewGroup(false)
+	-- a name typed is for the opening it was typed in
+	if not open or pending or self.namingOpen ~= SceneEditor.openId then
+		self:closeNaming("new_group")
+	end
+	-- one Ark refused comes back once no save is pending
+	local refused = self.refused
+	if refused and not pending then
+		self.refused = nil
+		if open and refused.open == SceneEditor.openId and getUI(namePath("new_group")).input_string == "" then
+			self:openNaming("new_group", refused.name, true)
+		end
+	end
+	getUI(Window.."new_group").active = open
+	enableButton(Window.."new_group:rest:add_group", not pending)
+	for step, path in pairs(StepButtons) do
+		getUI(path..":on").active = self.step == step
+		getUI(path..":text").active = self.step ~= step
 	end
 	local editing = open and arkEditGroup() ~= nil
 	self:showSaveButtons(self:canSaveTyping(self.editing))
@@ -4269,22 +4655,19 @@ function WorldBuilder:showSceneTools()
 	self:placeSceneList()
 end
 
--- hasPos: the menu's ray hit the world, where "Set pivot here" puts the pivot
-function WorldBuilder:contextMenu(hasPos)
-	local menu = getUI("ui:interface:world_builder_menu")
-	menu:setMinW(160)
-	menu:updateCoords()
-	menu = menu:getRootMenu()
-	menu:reset()
+-- hasPos: the menu's ray hit the world, where "Set pivot here" puts the pivot; ofGroup: it opened on the row of a builder
+-- group, which has no layer to select
+function WorldBuilder:contextMenu(hasPos, ofGroup)
+	local menu = emptyMenu(160)
 	for i, entry in ipairs(Edits) do
-		-- focus moves the free camera only, and one builder group is no more to group
-		if (entry[1] ~= "uiWbFocus" or freeCamera()) and (entry[1] ~= "uiWbCreateGroup" or not self.selectedGroup) then
+		-- a single object or builder group is none to group
+		if entry[1] ~= "uiWbCreateGroup" or self.selectedCount > 1 then
 			menu:addLine(i18n.get(entry[1]), "lua", entry[2], "wb_"..i)
 		end
 	end
 	menu:addSeparator()
 	for i, entry in ipairs(PivotEdits) do
-		if entry[1] ~= "uiWbSetPivot" or hasPos then
+		if (entry[1] ~= "uiWbSetPivot" or hasPos) and (entry[1] ~= "uiWbSelectGroup" or not ofGroup) then
 			menu:addLine(i18n.get(entry[1]), "lua", entry[2], "wb_pivot_"..i)
 		end
 	end
@@ -4509,7 +4892,7 @@ end
 -- Read on the first open: the Lua state starts again for each character. A damaged record is left out.
 function WorldBuilder:loadShapeData()
 	local data = {categories = {}, own = {}, favourites = {}, recent = {}, tags = {}, order = {}, groupColors = {}}
-	local records = readWorldBuilderShapes()
+	local records = readWorldBuilderShapes(false)
 	-- a file that is there but cannot be read is kept: saving now would replace it with this session's changes only
 	local unreadable = records == false
 	records = records or {}
@@ -4564,6 +4947,55 @@ function WorldBuilder:loadShapeData()
 		message("uiWbShapesFileUnreadable")
 	end
 	self.shapeData = data
+	self:loadView()
+end
+
+-- What the lists show has a file of its own: the groups folded in the scene list, and whether the order of the categories
+-- was put right. A client without them takes a record it does not know in the shape list's file for one a save would cut,
+-- and saves nothing to it.
+function WorldBuilder:loadView()
+	local records = readWorldBuilderShapes(true)
+	-- a damaged file does not tell that the order was put right already
+	self.folded, self.orderMoved = {}, records == false
+	for _, record in ipairs(records or {}) do
+		if record.node == "order_moved" then
+			self.orderMoved = true
+		elseif record.group then
+			self.folded[record.scene.."|"..record.group] = true
+		end
+	end
+	-- without a file to save the order to, the next login puts it right
+	if self.orderMoved or self.shapeFileUnreadable then
+		return
+	end
+	-- an order saved before Favourites and Recent stood first, once
+	local data = self.shapeData
+	if #data.order > 0 then
+		local order = {Favourites, Recent}
+		for _, key in ipairs(data.order) do
+			if key ~= Favourites and key ~= Recent and key ~= AllShapes and key ~= ClientFiles then
+				table.insert(order, key)
+			end
+		end
+		table.insert(order, AllShapes)
+		table.insert(order, ClientFiles)
+		data.order = order
+		self:saveShapeData()
+	end
+	self.orderMoved = true
+	self:saveView()
+end
+
+function WorldBuilder:saveView()
+	local records = {}
+	if self.orderMoved then
+		table.insert(records, {node = "order_moved"})
+	end
+	for key in pairs(self.folded) do
+		local scene, group = key:match("^(%d+)|(.*)$")
+		table.insert(records, {node = "folded", scene = scene, group = group})
+	end
+	saveWorldBuilderShapes(records, true)
 end
 
 local function flag(on)
@@ -4608,7 +5040,7 @@ function WorldBuilder:saveShapeData()
 	for row, group in pairs(data.groupColors) do
 		table.insert(records, {node = "group_color", scene = tostring(group.scene), row = tostring(row), color = tostring(group.color)})
 	end
-	saveWorldBuilderShapes(records)
+	saveWorldBuilderShapes(records, false)
 end
 
 -- the record of a category; a default or special one without changes gets an empty one
@@ -4706,7 +5138,7 @@ function WorldBuilder:defaultCategories()
 		table.insert(list, {id = "*user", name = T("uiWbUserShapes"), files = self.userFiles.shapes})
 		table.insert(list, {id = "*user_fx", name = T("uiWbUserFx"), files = self.userFiles.fx})
 		if worldBuilderAllows("ShowAllFiles") then
-			table.insert(list, {id = "*client", name = T("uiWbAllClientFiles"), files = self.shapeFiles})
+			table.insert(list, {id = ClientFiles, name = T("uiWbAllClientFiles"), files = self.shapeFiles})
 		end
 	end
 	return list
@@ -4720,40 +5152,31 @@ local function placeOf(keys, key)
 	end
 end
 
--- The categories' keys in the character's order (world_builder_sort.lua). One it does not name comes last, as a section new
--- in Ark; an order that names none of Ark's sections was made without them, so they come first, and so does All shapes with
--- an order made in Ark, where it is not.
+-- The categories' keys in the character's order (world_builder_sort.lua). One it does not name, as a section new in Ark or
+-- all of them with an order made outside its scenes, comes after the one before it in list.
 local function orderedKeys(list, order)
-	local keys, placed, named = {}, {}, false
-	local function place(key)
-		if not placed[key] then
-			placed[key] = true
+	local keys = {}
+	for _, key in ipairs(order) do
+		if not placeOf(keys, key) then
 			table.insert(keys, key)
 		end
 	end
-	if list[1].key == AllShapes and not placeOf(order, AllShapes) then
-		place(AllShapes)
-	end
-	for _, key in ipairs(order) do
-		named = named or not key:find("^%*") and not key:find("^own:")
-	end
-	for _, category in ipairs(named and {} or list) do
-		if category.kind == "default" then
-			place(category.key)
-		end
-	end
-	for _, key in ipairs(order) do
-		place(key)
-	end
+	local before = 0
 	for _, category in ipairs(list) do
-		place(category.key)
+		local place = placeOf(keys, category.key)
+		if place == nil then
+			place = before + 1
+			table.insert(keys, place, category.key)
+		end
+		before = place
 	end
 	return keys
 end
 
--- The tree's categories in the character's order, without one Ark's sections (All shapes outside an Ark scene), Favourites,
--- Recent, the character's own. Each is {key, name, lower, files, kind ("special", "default", "own"), own (its number),
--- default (its files as a set), deleted}. Deleted defaults go to self.hiddenCategories.
+-- The tree's categories in the character's order, without one Favourites, Recent, Ark's sections, the character's own and
+-- last all client files, which are All shapes outside an Ark scene. Each is {key, name, lower, files, kind ("special",
+-- "default", "own"), own (its number), default (its files as a set), deleted}. Deleted defaults go to
+-- self.hiddenCategories.
 function WorldBuilder:categories()
 	if self.categoryList then
 		return self.categoryList
@@ -4764,9 +5187,8 @@ function WorldBuilder:categories()
 	end
 	local data = self.shapeData
 	local list = {}
-	if SceneEditor.openId == nil then
-		table.insert(list, {key = AllShapes, name = T("uiWbAllShapes"), files = self.shapeFiles, kind = "special"})
-	end
+	table.insert(list, {key = Favourites, name = T("uiWbFavourites"), files = sortedKeys(data.favourites), kind = "special"})
+	table.insert(list, {key = Recent, name = T("uiWbRecent"), files = data.recent, kind = "special"})
 	local defaults = self:defaultCategories()
 	for _, default in ipairs(defaults or {}) do
 		local record = data.categories[default.id] or {added = {}, removed = {}}
@@ -4790,12 +5212,15 @@ function WorldBuilder:categories()
 		table.insert(list, {key = default.id, name = record.name or default.name, files = files, kind = "default", default = set,
 			changed = record.name ~= nil or next(record.added) ~= nil or next(record.removed) ~= nil, deleted = record.deleted})
 	end
-	table.insert(list, {key = Favourites, name = T("uiWbFavourites"), files = sortedKeys(data.favourites), kind = "special"})
-	table.insert(list, {key = Recent, name = T("uiWbRecent"), files = data.recent, kind = "special"})
+	local everything = list[#list].key == ClientFiles and table.remove(list) or nil
 	for _, n in ipairs(sortedKeys(data.own)) do
 		local record = data.own[n]
 		table.insert(list, {key = "own:"..n, own = n, name = record.name, files = sortedKeys(record.added), kind = "own"})
 	end
+	if SceneEditor.openId == nil then
+		everything = {key = AllShapes, name = T("uiWbAllShapes"), files = self.shapeFiles, kind = "special"}
+	end
+	table.insert(list, everything)
 	local byKey = {}
 	for _, category in ipairs(list) do
 		category.lower = toLowerUtf8(category.name)
@@ -4859,11 +5284,7 @@ function WorldBuilder:categoryMenu()
 		end
 		table.insert(entries, {"uiWbDeleteCategory", "deleteCategory()"})
 	end
-	local menu = getUI("ui:interface:world_builder_menu")
-	menu:setMinW(180)
-	menu:updateCoords()
-	menu = menu:getRootMenu()
-	menu:reset()
+	local menu = emptyMenu(180)
 	for i, entry in ipairs(entries) do
 		menu:addLine(i18n.get(entry[1]), "lua", "WorldBuilder:"..entry[2], "wb_category_"..i)
 	end
@@ -4891,9 +5312,10 @@ function WorldBuilder:categoryOf(key)
 	end
 end
 
--- the category the menu was opened for, by its key: Ark's catalogue may have changed the list meanwhile
+-- the category the menu was opened for, by its key: Ark's catalogue may have changed the list meanwhile. nil once the
+-- shapes' window went under the menu.
 function WorldBuilder:chosenCategory()
-	return self:categoryOf(self.menuCategory)
+	return getUI("ui:interface:world_builder_shapes").active and self:categoryOf(self.menuCategory) or nil
 end
 
 -- it takes the marked shapes
@@ -4909,12 +5331,6 @@ function WorldBuilder:newCategory()
 		end
 		self.shapeData.own[n] = {name = name, open = true, added = added}
 		self.current = "own:"..n
-		-- last now, but before a section that is new in Ark later
-		if next(self.shapeData.order) then
-			self.categoryList = nil
-			self:categories()
-			self.shapeData.order = self.categoryKeys
-		end
 		self:dataChanged()
 	end)
 end
@@ -5044,7 +5460,7 @@ function WorldBuilder:deleteCategory()
 	self:confirm(string.format(T("uiWbConfirmDelete"), category.name), function()
 		if category.own then
 			self.shapeData.own[category.own] = nil
-			-- a new one may get its number, and comes last
+			-- a new one may get its number
 			local place = placeOf(self.shapeData.order, category.key)
 			if place then
 				table.remove(self.shapeData.order, place)
@@ -5253,6 +5669,10 @@ function WorldBuilder:showPage(step)
 end
 
 function WorldBuilder:showPalette()
+	-- fillShapes draws it once it is shown, with its width
+	if not getUI("ui:interface:world_builder_shapes").active then
+		return
+	end
 	-- the client files come with ShowAllFiles, which changes with Ark's catalogue and the scene shown
 	local allFiles = worldBuilderAllows("ShowAllFiles")
 	if self.shapeFiles == nil or self.shapeFilesAll ~= allFiles then
@@ -5263,9 +5683,6 @@ function WorldBuilder:showPalette()
 	if self.paletteOpen ~= SceneEditor.openId then
 		self.paletteOpen = SceneEditor.openId
 		self.categoryList = nil
-	end
-	if self.shapeData == nil then
-		self:loadShapeData()
 	end
 	-- a lost catalogue request shows its Retry
 	self:requestLost()
@@ -5582,6 +5999,10 @@ function WorldBuilder:setPlacing(file)
 		message("uiWbShapeFailed")
 	end
 	self:showStatusMessage()
+	-- its sentence goes with a shape in hand and comes back without
+	if self.step == "place" then
+		self.redraw = true
+	end
 end
 
 function WorldBuilder:clickPlace(keep)
@@ -5614,7 +6035,7 @@ function WorldBuilder:updateRights()
 	-- the script loads before its window (world_builder.xml), so the call at the end of this file finds none
 	local window = getUI("ui:interface:world_builder", false)
 	if window and window.active then
-		showRights(self)
+		self:showTeamTools()
 	end
 end
 
@@ -5623,6 +6044,7 @@ WorldBuilder.text, WorldBuilder.isEffect, WorldBuilder.shownFile, WorldBuilder.c
 	WorldBuilder.option, WorldBuilder.enableButton = T, isEffect, shownFile, clamp, sortedKeys, groupSize, option, enableButton
 WorldBuilder.AllShapes, WorldBuilder.Favourites, WorldBuilder.Recent, WorldBuilder.placeOf, WorldBuilder.link, WorldBuilder.colored =
 	AllShapes, Favourites, Recent, placeOf, link, colored
+WorldBuilder.layerKey, WorldBuilder.emptyMenu = layerKey, emptyMenu
 
 -- the script runs again on every interface reload; the login interface, which loads it too, has no milko menu
 if getUI("ui:interface:milko_menu", false) then
