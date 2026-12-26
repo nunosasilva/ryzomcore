@@ -27,6 +27,7 @@
 #include <numeric>
 
 #include <nel/misc/time_nl.h>
+#include <nel/misc/atomic.h>
 #include <nel/misc/stream.h>
 #include <nel/misc/singleton.h>
 #include <nel/sound/u_audio_mixer.h>
@@ -39,10 +40,16 @@
 #include "nel/sound/sound.h"
 #include "nel/sound/music_channel_fader.h"
 #include "nel/sound/group_controller_root.h"
+#include "nel/sound/clustered_sound.h"
 
 // Current version is 2, Ryzom Live uses 1
 // Provided to allow compatibility with old binary files
 #define NLSOUND_SHEET_VERSION_BUILT 1
+
+namespace NLMISC {
+	class IThread;
+	class IRunnable;
+}
 
 namespace NLLIGO {
 	class CLigoConfig;
@@ -55,7 +62,7 @@ namespace NLSOUND {
 	class CSampleBankManager;
 	class CSoundBank;
 	class CSourceCommon;
-	class CClusteredSound;
+	class CStreamFileSource;
 	class CBackgroundSoundManager;
 	class CMusicSoundManager;
 	class IReverbEffect;
@@ -85,6 +92,19 @@ namespace NLSOUND {
 class CAudioMixerUser : public UAudioMixer, public ISoundDriver::IStringMapperProvider, public NLMISC::CManualSingleton<CAudioMixerUser>
 {
 public:
+
+	/// Where a sample that is not loaded can come from
+	enum TSampleState
+	{
+		/// a bank that holds it is loading
+		SampleComing,
+		/// the banks that hold it are not loading, or their load failed
+		SampleNotComing,
+		/// no bank holds it
+		SampleNever,
+		/// a creation failure with another cause
+		SampleOther
+	};
 
 	/// Constructor
 	CAudioMixerUser();
@@ -120,14 +140,26 @@ public:
 	virtual void		getDevices(std::vector<std::string> &devices) NL_OVERRIDE;
 	/// Initialize the selected device on the currently initialized driver. Leave deviceName empty to select the default device.
 	virtual void		initDevice(const std::string &deviceName, const CInitInfo &initInfo, NLMISC::IProgressCallback *progressCallback = nullptr) NL_OVERRIDE;
+	/// Without a sound thread the device opens at once
+	virtual void		startInit(const std::string &driverName, const std::string &deviceName, const CInitInfo &initInfo) NL_OVERRIDE;
+	virtual bool		isStarting() NL_OVERRIDE { return false; }
+	/// The part of initDevice that opens the device and makes the tracks: it calls only the driver.
+	void				initOutput(const std::string &deviceName, const CInitInfo &initInfo);
+	/// The part of initDevice that reads the sound data through CPath and preloads the sample banks.
+	/// With preloadBanks, the sample banks to preload are listed there instead of loaded
+	void				initBanks(NLMISC::IProgressCallback *progressCallback, std::vector<std::string> *preloadBanks = nullptr);
+	/// The init info of the deprecated init().
+	static CInitInfo	makeInitInfo(uint maxTrack, bool useEax, bool useADPCM, bool autoLoadSample, bool forceSoftware, bool manualRolloff);
 	/// The driver that initDriver made, NumDrivers without one.
 	virtual TDriver		getCurrentDriver() const NL_OVERRIDE;
 	/// The device that initDevice opened, by its name of getDevices(), if the driver tells.
 	virtual std::string	getCurrentDeviceName() const NL_OVERRIDE;
+	virtual bool		isDeviceChosen() const NL_OVERRIDE;
 
-	
-	virtual void		initClusteredSound(NL3D::UScene *uscene, float minGain, float maxDistance, float portalInterpolate) NL_OVERRIDE;
-	virtual void		initClusteredSound(NL3D::CScene *scene, float minGain, float maxDistance, float portalInterpolate) NL_OVERRIDE;
+
+	/// Never called: the clustered sound reads the scene, so it lives in the front on the caller
+	virtual void		initClusteredSound(NL3D::UScene *uscene, float minGain, float maxDistance, float portalInterpolate) NL_OVERRIDE { nlunreferenced(uscene); nlunreferenced(minGain); nlunreferenced(maxDistance); nlunreferenced(portalInterpolate); }
+	virtual void		initClusteredSound(NL3D::CScene *scene, float minGain, float maxDistance, float portalInterpolate) NL_OVERRIDE { nlunreferenced(scene); nlunreferenced(minGain); nlunreferenced(maxDistance); nlunreferenced(portalInterpolate); }
 
 	/** Set the priority channel reserve.
 	 *	Each priority channel can be assign a restrictive reserve value.
@@ -160,8 +192,6 @@ public:
 
 	/// Resets the audio system (deletes all the sources, include envsounds)
 	virtual void				reset() NL_OVERRIDE;
-	/// Disables or reenables the sound
-	virtual void				enable( bool b ) NL_OVERRIDE;
 	/// Load environmental effects
 //	virtual void				loadEnvEffects( const char *filename );
 
@@ -176,6 +206,8 @@ public:
 	*/
 	virtual bool				unloadSampleBank( const std::string &name) NL_OVERRIDE;
 	virtual void				reloadSampleBanks(bool async) NL_OVERRIDE;
+	/// The sample bank file the caller found in its search paths, empty when it found none; true when it changed
+	bool						setSampleBankPath(const std::string &name, const std::string &path);
 	virtual uint32				getLoadedSampleSize() NL_OVERRIDE;
 	virtual void				getLoadedSampleBankInfo(std::vector<std::pair<std::string, uint> > &result) NL_OVERRIDE;
 
@@ -224,8 +256,6 @@ public:
 	virtual UListener			*getListener() NL_OVERRIDE	{ return &_Listener; }
 
 
-	/// Choose the environmental effect(s) corresponding to tag
-	virtual void				selectEnvEffects( const std::string &tag ) NL_OVERRIDE;
 	/// Update audio mixer (call evenly)
 	virtual void				update() NL_OVERRIDE;
 
@@ -277,6 +307,8 @@ public:
 	CBackgroundSoundManager		*getBackgroundSoundManager()				{ return _BackgroundSoundManager; }
 	/// Write profiling information about the mixer to the output stream.
 	virtual void				writeProfile(std::string& out) NL_OVERRIDE;
+	/// Write the tracks and the sources they play, one line each
+	void						writeTrackInfo(std::string &out);
 
 	virtual void				setBackgroundFlagName(uint flagIndex, const std::string &flagName) NL_OVERRIDE;
 	virtual void				setBackgroundFlagShortName(uint flagIndex, const std::string &flagShortName) NL_OVERRIDE;
@@ -290,7 +322,20 @@ public:
 	virtual void				playBackgroundSound () NL_OVERRIDE;
 	virtual void				stopBackgroundSound () NL_OVERRIDE;
 
-	CClusteredSound				*getClusteredSound()	{ return _ClusteredSound; }
+	/// The audible clusters of the caller's last traversal, NULL for a cluster that is not audible
+	const CClusteredSound::CClusterSoundStatus *getClusterSoundStatus(NL3D::CCluster *cluster) const;
+	/// The root cluster of the scene in use, NULL without one
+	NL3D::CCluster				*getRootCluster() const	{ return m_RootCluster; }
+	/// Take the caller's audible clusters; a NULL root cluster detaches
+	void						setClusterStatus(CClusteredSound::TClusterStatusMap &status, NL3D::CCluster *rootCluster);
+	/// The listener position the cluster status was computed for
+	void						setClusterListenPos(const NLMISC::CVector &pos)	{ m_ClusterListenPos = pos; }
+	const NLMISC::CVector		&getClusterListenPos() const	{ return m_ClusterListenPos; }
+	/// Set the position, gain and filters a cluster status gives a source's track
+	void						applyClusterStatus(CSourceCommon &source, ISource &isource);
+	/// The background zones chose an environment fx for the root cluster; the caller writes it into the scene
+	void						setRootEnvironmentFx(NL3D::CCluster *rootCluster, NLMISC::TStringId fx)	{ m_RootEnvironmentCluster = rootCluster; m_RootEnvironmentFx = fx; }
+	NLMISC::TStringId			getRootEnvironmentFx(NL3D::CCluster *&rootCluster) const	{ rootCluster = m_RootEnvironmentCluster; return m_RootEnvironmentFx; }
 
 //	virtual void				setBackgroundSoundDayNightRatio (float ratio) { CBackgroundSoundManager::setDayNightRatio(ratio); }
 
@@ -299,10 +344,15 @@ public:
 	inline CSoundBank			*getSoundBank() { return _SoundBank; }
 	inline CSampleBankManager	*getSampleBankManager() { return _SampleBankManager; }
 
-	void						registerBufferAssoc(CSound *sound, IBuffer *buffer);
-	void						unregisterBufferAssoc(CSound *sound, IBuffer *buffer);
 
 	void						bufferUnloaded(IBuffer *buffer);
+	/// A sample bank loaded, failed or unloaded: the sources that wait for one are retried at the next update
+	void						sampleBanksChanged()		{ _SampleBanksChanged = true; }
+	/// Why the last createSource gave no source
+	TSampleState				getCreateFailure() const	{ return _CreateFailure; }
+	/// createSource for the game: a simple sound whose sample is in a sample bank gets a source while the bank is not
+	/// loaded, and its play decides
+	USource						*createGameSource(TSoundId id, bool spawn, TSpawnEndCallback cb, void *cbUserParam, NL3D::CCluster *cluster, CSoundContext *context, UGroupController *groupController);
 
 	void						setBackgroundFlags(const TBackgroundFlags &backgroundFlags) NL_OVERRIDE;
 	void						setBackgroundFilterFades(const TBackgroundFilterFades &backgroundFilterFades) NL_OVERRIDE;
@@ -317,6 +367,9 @@ public:
 	CTrack *getFreeTrack(CSourceCommon *source);
 	/// Free a track.
 	void freeTrack(CTrack *track);
+	/// A track of the music channels, none when all are in use
+	CTrack *getFreeMusicTrack(CSourceCommon *source);
+	void freeMusicTrack(CTrack *track);
 
 	///// Get a free track without a source! Steal one if if you want when no tracks are available! Used by music channel, etc.
 	//CTrack *getFreeTrackWithoutSource(bool steal);
@@ -334,12 +387,8 @@ public:
 	// music
 	virtual bool	playMusic(const std::string &fileName, uint xFadeTime= 0, bool async= true, bool loop=true) NL_OVERRIDE;
 	virtual void	stopMusic(uint xFadeTime= 0) NL_OVERRIDE;
-	virtual void	pauseMusic() NL_OVERRIDE;
-	virtual void	resumeMusic() NL_OVERRIDE;
 	virtual bool	isMusicEnded() NL_OVERRIDE;
 	virtual void	setMusicVolume(float gain) NL_OVERRIDE;
-	virtual float	getMusicLength() NL_OVERRIDE;
-	virtual bool	getSongTitle(const std::string &filename, std::string &result, float &length) NL_OVERRIDE;
 	virtual void	enableBackgroundMusic(bool enable) NL_OVERRIDE;
 	virtual void	enableBackgroundMusicTimeConstraint(bool enable) NL_OVERRIDE;
 	CMusicSoundManager *getBackgroundMusicManager() const {return _BackgroundMusicManager;}
@@ -348,6 +397,27 @@ public:
 	virtual void	stopEventMusic(uint xFadeTime= 0) NL_OVERRIDE;
 	virtual void	setEventMusicVolume(float gain) NL_OVERRIDE;
 	virtual bool	isEventMusicEnded() NL_OVERRIDE;
+	// User music
+	virtual bool	playUserMusic(const std::string &fileName, bool loop, uint32 startPosition = 0, bool paused = false) NL_OVERRIDE;
+	virtual void	stopUserMusic() NL_OVERRIDE;
+	virtual void	pauseUserMusic() NL_OVERRIDE;
+	virtual void	resumeUserMusic() NL_OVERRIDE;
+	virtual bool	isUserMusicEnded() NL_OVERRIDE;
+	virtual void	setUserMusicVolume(float gain) NL_OVERRIDE;
+	virtual uint32	getUserMusicPosition() NL_OVERRIDE;
+	virtual bool	hasUserMusicPlayed() NL_OVERRIDE;
+	// Game fade
+	virtual uint32	fadeGameSound(float musicTarget, UGroupController *group, float groupTarget, uint timeMs) NL_OVERRIDE;
+	virtual uint32	getGameFade(float &music, float &group) NL_OVERRIDE;
+	/// The fade request with the id the front chose
+	void			setGameFade(float musicTarget, UGroupController *group, float groupTarget, uint timeMs, uint32 id);
+	/// The front answers it; UAudioMixer declares it pure
+	virtual bool	isRestartDue() NL_OVERRIDE { return false; }
+	/// Without a sound thread nothing closes beside the caller
+	virtual void	setCloseInBackground(bool closeInBackground) NL_OVERRIDE { nlunreferenced(closeInBackground); }
+	/// Count one step of work, after each pass and in long loads; the front's watchdog reads it from the caller
+	void			markProgress() { m_Progress.fetchAdd(1); }
+	uint32			getProgress() const { return (uint32)m_Progress.load(); }
 	/// Get audio/container extensions that are currently supported by nel or the used driver implementation.
 	virtual void getMusicExtensions(std::vector<std::string> &extensions) NL_OVERRIDE;
 
@@ -373,9 +443,13 @@ private:
 	enum	TMusicChannel
 	{
 		GeneralMusicChannel= 0,
-		EventMusicChannel= 1
+		EventMusicChannel= 1,
+		UserMusicChannel= 2
 	};
-	bool	playMusicChannel(TMusicChannel chan, const std::string &fileName, uint xFadeTime, bool async, bool loop);
+	bool	playMusicChannel(TMusicChannel chan, const std::string &fileName, uint xFadeTime, bool async, bool loop, uint32 startPosition = 0);
+	/// Advance the game fade and the ducks of the general and the event music channel, and apply them
+	void	updateMusicVolumes();
+	void	applyMusicVolumes();
 
 
 public:
@@ -415,6 +489,11 @@ public:
 	/// Add a source for play as possible (for non discadable sound)
 	void						addSourceWaitingForPlay(CSourceCommon *source);
 	void						removeSourceWaitingForPlay(CSourceCommon *source);
+	/// File streams, which the update moves from their decoders to the driver
+	void						addStreamFileSource(CStreamFileSource *source);
+	void						removeStreamFileSource(CStreamFileSource *source);
+	/// A decoder thread told to stop: deleted with its runnable once it has ended, never waited for while it runs
+	void						retireThread(NLMISC::IThread *thread, NLMISC::IRunnable *runnable);
 
 	/// Read all user controled var sheets
 	void						initUserVar();
@@ -432,7 +511,6 @@ private:
 	bool tryToLoadSampleBank(const std::string &sampleName);
 
 	typedef CHashSet<IMixerUpdate*, THashPtr<IMixerUpdate*> >						TMixerUpdateContainer;
-	typedef CHashMap<IBuffer*, std::vector<class CSound*>, THashPtr<IBuffer*> >	TBufferToSourceContainer;
 //	typedef std::multimap<NLMISC::TTime, IMixerEvent*>									TTimedEventContainer;
 	typedef std::multimap<NLMISC::TTime, NLMISC::CDbgPtr<IMixerEvent> >					TTimedEventContainer;
 	typedef std::multimap<IMixerEvent*, TTimedEventContainer::iterator>					TEventContainer;
@@ -476,8 +554,6 @@ protected:
 	TEventContainer									_Events;
 	/// List of update for the event list.
 	std::list<std::pair<NLMISC::TTime, IMixerEvent*> >	_EventListUpdate;
-	/// Returns nb available tracks (or NULL)
-	void						getFreeTracks( uint nb, CTrack **tracks );
 	/// Fill a vector of position and mute flag for all playing sound source.
 	virtual void				getPlayingSoundsPos(bool virtualPos, std::vector<std::pair<bool, NLMISC::CVector> > &pos) NL_OVERRIDE;
 
@@ -488,6 +564,15 @@ protected:
 private:
 	/// flag for automatic sample bank loading.
 	bool						_AutoLoadSample;
+	/// The sounds createSource warned about
+	std::set<NLMISC::TStringId>	_WarnedSounds;
+	TSampleState				_CreateFailure;
+	bool						_SampleBanksChanged;
+	/// Retry the playing sources that wait for a sample bank
+	void						retryWaitingSources();
+	/// waitForBank: a simple sound whose sample is in a sample bank gets a source while the bank is not loaded; set
+	/// only while the caller waits, so with autoLoadSample a missing bank is loaded then
+	USource						*createSource(TSoundId id, bool spawn, TSpawnEndCallback cb, void *cbUserParam, NL3D::CCluster *cluster, CSoundContext *context, UGroupController *groupController, bool waitForBank);
 	/// flag for usage of ADPCM mixing
 	bool						_UseADPCM;
 	/// flag for usage of eax
@@ -496,9 +581,17 @@ private:
 
 	/// The vector of curently free tracks.
 	std::vector<CTrack *>		_FreeTracks;
+	/// The tracks of the music channels, two per fader for the cross fade: a looping sound or changeMaxTrack cannot take them, and they have no reverb
+	std::vector<CTrack *>		_MusicTracks;
+	std::vector<CTrack *>		_FreeMusicTracks;
 
 	/// The list of non discardable sound to play as soon as possible in order of arrival.
 	std::list<CSourceCommon *>	_SourceWaitingForPlay;
+	std::vector<CStreamFileSource *>	_StreamFileSources;
+	/// Stopped decoder threads and their runnables
+	std::vector<std::pair<NLMISC::IThread *, NLMISC::IRunnable *> >	_RetiredThreads;
+	/// Delete the retired threads that have ended, or wait for all of them
+	void						deleteRetiredThreads(bool wait);
 
 	/// Table of track reserve for each priority
 	uint32						_PriorityReserve[NbSoundPriorities];
@@ -511,6 +604,10 @@ private:
 	ISoundDriver				*_SoundDriver;
 	/// What names the sound driver in a message: its library file, or the name of its type when it is linked in
 	std::string					m_SoundDriverName;
+	/// The driver was asked as DriverAuto: initDevice may take another one when it cannot open a device
+	bool						m_AutoDriver;
+	/// initDevice replaces a failed OpenAL with XAudio2: initDriver takes no other driver then
+	bool						m_DriverFallback;
 
 	/// The sound bank used, contains georges sound sheets
 	CSoundBank					*_SoundBank;
@@ -518,10 +615,35 @@ private:
 	CSampleBankManager			*_SampleBankManager;
 
 	/// The number of music fading channels
-	static const uint			_NbMusicChannelFaders = 2;
+	static const uint			_NbMusicChannelFaders = 3;
 
 	/// Music channel faders
 	CMusicChannelFader			_MusicChannelFaders[_NbMusicChannelFaders];
+
+	/// Volume the caller set for the general and the event music channel, before the fade and the ducks
+	float						_MusicVolume;
+	float						_EventMusicVolume;
+	/// Game fade of the general music channel and of its group, current value and target
+	float						_GameMusicFade;
+	float						_GameMusicFadeTarget;
+	float						_GameGroupFade;
+	float						_GameGroupFadeTarget;
+	UGroupController			*_GameFadeGroup;
+	/// Fade speed per ms
+	float						_GameFadeRate;
+	/// Id of the last fade request applied
+	uint32						_GameFadeId;
+	/// Duck of the general channel while an event music is wanted and while the user music plays
+	float						_EventMusicDuck;
+	float						_UserMusicDuck;
+	bool						_EventMusicWanted;
+	bool						_UserMusicPaused;
+	/// A song that played before the mixer was made again keeps the duck while its decoder starts
+	bool						_UserMusicRestored;
+	/// Time of the last volume ramp step
+	NLMISC::TTime				_MusicVolumeTime;
+	/// Steps of work done, see markProgress()
+	NLMISC::CAtomicInt			m_Progress;
 
 	/// Intance of the background sound manager.
 	CBackgroundSoundManager		*_BackgroundSoundManager;
@@ -530,8 +652,12 @@ private:
 	/// Array of filter short names
 	std::string					_BackgroundFilterShortNames[TBackgroundFlags::NB_BACKGROUND_FLAGS];
 
-	/// Instance of the clustered sound system
-	CClusteredSound				*_ClusteredSound;
+	/// Copy of the caller's audible clusters, the cluster pointers are keys only
+	CClusteredSound::TClusterStatusMap	m_ClusterStatus;
+	NL3D::CCluster				*m_RootCluster;
+	NLMISC::CVector				m_ClusterListenPos;
+	NL3D::CCluster				*m_RootEnvironmentCluster;
+	NLMISC::TStringId			m_RootEnvironmentFx;
 
 	/// The listener instance
 	CListenerUser				_Listener;
@@ -557,8 +683,6 @@ private:
 	/// A flag to update or not the packed sheet
 	bool						_UpdatePackedSheet;
 
-	/// Assoc between buffer and source. Used when buffers are unloaded.
-	TBufferToSourceContainer	_BufferToSources;
 
 	// For debug purpose only (not called)
 	void		debugLogEvent(const char *reason);

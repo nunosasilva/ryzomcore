@@ -91,17 +91,15 @@ const char *getPriorityStr( TSoundPriority p )
 
 // ******************************************************************
 
-UAudioMixer	*UAudioMixer::createAudioMixer()
-{
-	return new CAudioMixerUser();
-}
-
-
 // ******************************************************************
 
 CAudioMixerUser::CAudioMixerUser() : _AutoLoadSample(false),
+									 _CreateFailure(SampleOther),
+									 _SampleBanksChanged(false),
 									 _UseADPCM(true),
-									 _SoundDriver(nullptr)
+									 _SoundDriver(nullptr),
+									 m_AutoDriver(false),
+									 m_DriverFallback(false)
     ,
 									 _SoundBank(nullptr)
     ,
@@ -109,7 +107,10 @@ CAudioMixerUser::CAudioMixerUser() : _AutoLoadSample(false),
     ,
 									 _BackgroundSoundManager(nullptr)
     ,
-									 _ClusteredSound(nullptr),
+									 m_RootCluster(nullptr),
+									 m_ClusterListenPos(CVector::Null),
+									 m_RootEnvironmentCluster(nullptr),
+									 m_RootEnvironmentFx(CStringMapper::emptyId()),
 									 _ReverbEffect(nullptr)
     ,
 									 _ListenPosition(CVector::Null),
@@ -117,7 +118,23 @@ CAudioMixerUser::CAudioMixerUser() : _AutoLoadSample(false),
     ,
 									 _PlayingSources(0),
 									 _PlayingSourcesMuted(0),
-									 _Leaving(false)
+									 _Leaving(false),
+									 _MusicVolume(1.f),
+									 _EventMusicVolume(1.f),
+									 _GameMusicFade(1.f),
+									 _GameMusicFadeTarget(1.f),
+									 _GameGroupFade(1.f),
+									 _GameGroupFadeTarget(1.f),
+									 _GameFadeGroup(nullptr),
+									 _GameFadeRate(0.f),
+									 _GameFadeId(0),
+									 _EventMusicDuck(1.f),
+									 _UserMusicDuck(1.f),
+									 _EventMusicWanted(false),
+									 _UserMusicPaused(false),
+									 _UserMusicRestored(false),
+									 _MusicVolumeTime(0),
+									 m_Progress(0)
 {
 #if NL_PROFILE_MIXER
 		_UpdateTime = 0.0;
@@ -177,11 +194,11 @@ CAudioMixerUser::~CAudioMixerUser()
 {
 	//nldebug( "AM: Releasing..." );
 
-	delete _ClusteredSound; _ClusteredSound = nullptr;
+	// before the managers: a music source left by a stalled front tells the music manager it goes
+	reset();
+
 	delete _BackgroundSoundManager; _BackgroundSoundManager = nullptr;
 	delete _BackgroundMusicManager; _BackgroundMusicManager = nullptr;
-
-	reset();
 
 	_Leaving = true;
 
@@ -200,9 +217,16 @@ CAudioMixerUser::~CAudioMixerUser()
 		delete _Tracks[i];
 		_Tracks[i] = nullptr;
 	}
+	for (uint i = 0; i < _MusicTracks.size(); ++i)
+		delete _MusicTracks[i];
+	_MusicTracks.clear();
+	_FreeMusicTracks.clear();
 
 	// Reverb effect
 	delete _ReverbEffect; _ReverbEffect = nullptr;
+
+	// The listener belongs to the driver
+	_Listener.release();
 
 	// Sound driver
 	delete _SoundDriver; _SoundDriver = nullptr;
@@ -211,19 +235,85 @@ CAudioMixerUser::~CAudioMixerUser()
 }
 
 
-void CAudioMixerUser::initClusteredSound(NL3D::UScene *uscene, float minGain, float maxDistance, float portalInterpolate)
+const CClusteredSound::CClusterSoundStatus *CAudioMixerUser::getClusterSoundStatus(NL3D::CCluster *cluster) const
 {
-	NL3D::CScene *scene = nullptr;
-	if (uscene) scene = &(static_cast<NL3D::CSceneUser*>(uscene)->getScene());
-
-	initClusteredSound(scene, minGain, maxDistance, portalInterpolate);
+	CClusteredSound::TClusterStatusMap::const_iterator it(m_ClusterStatus.find(cluster));
+	if (it == m_ClusterStatus.end())
+		return nullptr;
+	return &(it->second);
 }
 
-void CAudioMixerUser::initClusteredSound(NL3D::CScene *scene, float minGain, float maxDistance, float portalInterpolate = 20.0f)
+void CAudioMixerUser::setClusterStatus(CClusteredSound::TClusterStatusMap &status, NL3D::CCluster *rootCluster)
 {
-	if (!_ClusteredSound) _ClusteredSound = new CClusteredSound();
+	bool detached = m_RootCluster != nullptr && rootCluster == nullptr;
+	m_ClusterStatus.swap(status);
+	m_RootCluster = rootCluster;
+	if (!detached)
+		return;
 
-	_ClusteredSound->init(scene, portalInterpolate, maxDistance, minGain, m_EnableOcclusionObstruction, m_EnableReverb);
+	// the zone fx belongs to the scene that went
+	m_RootEnvironmentCluster = nullptr;
+	m_RootEnvironmentFx = CStringMapper::emptyId();
+	// the update no longer sets the tracks: the clustered ones play from their own place again, without filters
+	for (uint i = 0; i < _Tracks.size(); ++i)
+	{
+		CSourceCommon *source = _Tracks[i]->getLogicalSource();
+		if (!_Tracks[i]->isPlaying() || source == nullptr)
+			continue;
+		ISource *isource = _Tracks[i]->getPhysicalSource();
+		if (source->getCluster() != nullptr)
+		{
+			isource->setPos(source->getPos());
+			isource->setGain(source->getFinalGain());
+		}
+		applyClusterStatus(*source, *isource);
+	}
+}
+
+void CAudioMixerUser::applyClusterStatus(CSourceCommon &source, ISource &isource)
+{
+	const CClusteredSound::CClusterSoundStatus *css = source.getCluster() != nullptr ? getClusterSoundStatus(source.getCluster()) : nullptr;
+	if (css == nullptr || !m_EnableOcclusionObstruction)
+	{
+		if (m_EnableOcclusionObstruction)
+		{
+			// a track keeps the gains a clustered source gave it with the filters
+			isource.setDirectGain(1.0f);
+			isource.setEffectGain(1.0f);
+		}
+		isource.enableDirectFilter(false);
+		isource.enableEffectFilter(false);
+	}
+	if (css == nullptr)
+		return;
+
+	// there is some data here, update the virtual position of the sound.
+	float dist = (css->Position - source.getPos()).norm();
+	CVector vpos(m_ClusterListenPos + css->Direction * (css->Dist + dist));
+	isource.setPos(source.getPos() * (1-css->PosAlpha) + vpos*(css->PosAlpha));
+	// update the relative gain
+	isource.setGain(source.getFinalGain() * css->Gain);
+	if (m_EnableOcclusionObstruction)
+	{
+		H_AUTO(NLSOUND_SetEaxProperties)
+
+		CFilterParameters params(css->Occlusion, css->OcclusionLFFactor, css->OcclusionRoomRatio, css->Obstruction);
+
+		isource.setDirectGain(params.DirectGain);
+		isource.setDirectFilter(ISource::TFilter::FilterLowPass, css->DirectCutoffFrequency, css->DirectCutoffFrequency, params.DirectGainPass);
+		isource.enableDirectFilter(true);
+
+		if (m_EnableReverb)
+		{
+			isource.setEffectGain(params.EffectGain);
+			isource.setEffectFilter(ISource::TFilter::FilterLowPass, css->EffectCutoffFrequency, css->EffectCutoffFrequency, params.EffectGainPass);
+			isource.enableEffectFilter(true);
+		}
+		else
+		{
+			isource.enableEffectFilter(false);
+		}
+	}
 }
 
 
@@ -296,17 +386,62 @@ void CAudioMixerUser::writeProfile(std::string& out)
 
 void CAudioMixerUser::addSourceWaitingForPlay(CSourceCommon *source)
 {
+	// a source waits once, at its first place
+	if (source->_QueuedForPlay)
+		return;
 	_SourceWaitingForPlay.push_back(source);
+	source->_QueuedForPlay = true;
 }
 
 // ******************************************************************
 
 void CAudioMixerUser::removeSourceWaitingForPlay(CSourceCommon *source)
 {
+	if (!source->_QueuedForPlay)
+		return;
 	std::list<CSourceCommon *>::iterator it = find(_SourceWaitingForPlay.begin(), _SourceWaitingForPlay.end(), source);
-	if (it != _SourceWaitingForPlay.end())
+	nlassert(it != _SourceWaitingForPlay.end());
+	_SourceWaitingForPlay.erase(it);
+	source->_QueuedForPlay = false;
+}
+
+// ******************************************************************
+
+void CAudioMixerUser::addStreamFileSource(CStreamFileSource *source)
+{
+	_StreamFileSources.push_back(source);
+}
+
+void CAudioMixerUser::removeStreamFileSource(CStreamFileSource *source)
+{
+	std::vector<CStreamFileSource *>::iterator it = std::find(_StreamFileSources.begin(), _StreamFileSources.end(), source);
+	if (it != _StreamFileSources.end())
+		_StreamFileSources.erase(it);
+}
+
+void CAudioMixerUser::retireThread(NLMISC::IThread *thread, NLMISC::IRunnable *runnable)
+{
+	_RetiredThreads.push_back(std::make_pair(thread, runnable));
+}
+
+void CAudioMixerUser::deleteRetiredThreads(bool wait)
+{
+	for (uint i = 0; i < _RetiredThreads.size();)
 	{
-		_SourceWaitingForPlay.erase(it);
+		NLMISC::IThread *thread = _RetiredThreads[i].first;
+		if (wait || !thread->isRunning())
+		{
+			// wait() on an ended thread returns at once and closes its handle
+			thread->wait();
+			delete thread;
+			delete _RetiredThreads[i].second;
+			_RetiredThreads[i] = _RetiredThreads.back();
+			_RetiredThreads.pop_back();
+		}
+		else
+		{
+			++i;
+		}
 	}
 }
 
@@ -316,8 +451,16 @@ void CAudioMixerUser::reset()
 {
 	_Leaving = true;
 
+	// the layer sources belong to the background manager: deleted below, they would be deleted again by its unload
+	if (_BackgroundSoundManager)
+		_BackgroundSoundManager->unload();
+
+	// a source still marked queued would never be queued again by a later play
+	std::list<CSourceCommon *>::iterator waiting(_SourceWaitingForPlay.begin()), lastWaiting(_SourceWaitingForPlay.end());
+	for (; waiting != lastWaiting; ++waiting)
+		(*waiting)->_QueuedForPlay = false;
 	_SourceWaitingForPlay.clear();
-	
+
 	for (uint i = 0; i < _NbMusicChannelFaders; ++i)
 		_MusicChannelFaders[i].reset();
 
@@ -367,6 +510,9 @@ void CAudioMixerUser::reset()
 			delete source;
 	}
 
+	// told to stop, the decoders end within one block; the stream file sources deleted above retired theirs too
+	deleteRetiredThreads(true);
+
 	_Leaving = false;
 }
 
@@ -396,15 +542,20 @@ void CAudioMixerUser::init(uint maxTrack, bool useEax, bool useADPCM, IProgressC
 {
 	nlctassert(NumDrivers == UAudioMixer::TDriver(ISoundDriver::NumDrivers));
 	initDriver(NLSOUND::ISoundDriver::getDriverName((ISoundDriver::TDriver)driverType));
+	initDevice("", makeInitInfo(maxTrack, useEax, useADPCM, autoLoadSample, forceSoftwareBuffer, manualRolloff), progressCallBack);
+}
+
+UAudioMixer::CInitInfo CAudioMixerUser::makeInitInfo(uint maxTrack, bool useEax, bool useADPCM, bool autoLoadSample, bool forceSoftware, bool manualRolloff)
+{
 	CInitInfo initInfo;
 	initInfo.MaxTrack = maxTrack;
 	initInfo.EnableReverb = useEax; // :)
 	initInfo.EnableOcclusionObstruction = useEax; // :)
 	initInfo.UseADPCM = useADPCM;
-	initInfo.ForceSoftware = forceSoftwareBuffer;
+	initInfo.ForceSoftware = forceSoftware;
 	initInfo.ManualRolloff = manualRolloff;
 	initInfo.AutoLoadSample = autoLoadSample;
-	initDevice("", initInfo, progressCallBack);
+	return initInfo;
 }
 
 /// Initialize the NeL Sound Driver with given driverName.
@@ -455,6 +606,7 @@ void CAudioMixerUser::initDriver(const std::string &driverName)
 	{
 		// create the wanted driver
 		nlctassert(NumDrivers == UAudioMixer::TDriver(ISoundDriver::NumDrivers));
+		m_AutoDriver = driverType == ISoundDriver::DriverAuto;
 		_SoundDriver = ISoundDriver::createDriver(this, driverType);
 		nlassert(_SoundDriver);
 		m_SoundDriverName = _SoundDriver->getDllName();
@@ -465,7 +617,13 @@ void CAudioMixerUser::initDriver(const std::string &driverName)
 	{
 		nlwarning("%s", e.what());
 		delete _SoundDriver; _SoundDriver = nullptr;
-		throw;
+		// the driver that was asked for by name: OpenAL plays where XAudio2 2.9 is missing
+		std::vector<ISoundDriver::TDriver> drivers = ISoundDriver::getAvailableDrivers();
+		if (driverType != ISoundDriver::DriverXAudio2 || m_DriverFallback
+			|| std::find(drivers.begin(), drivers.end(), ISoundDriver::DriverOpenAl) == drivers.end())
+			throw;
+		nlwarning("AM: Falling back to OpenAL");
+		initDriver("OpenAL");
 	}
 	catch (...)
 	{
@@ -518,8 +676,25 @@ std::string CAudioMixerUser::getCurrentDeviceName() const
 	return _SoundDriver->getDeviceName();
 }
 
+bool CAudioMixerUser::isDeviceChosen() const
+{
+	return _SoundDriver && _SoundDriver->isDeviceChosen();
+}
+
 /// Initialize the selected device on the currently initialized driver. Leave deviceName empty to select the default device.
 void CAudioMixerUser::initDevice(const std::string &deviceName, const CInitInfo &initInfo, NLMISC::IProgressCallback *progressCallback)
+{
+	initOutput(deviceName, initInfo);
+	initBanks(progressCallback);
+}
+
+void CAudioMixerUser::startInit(const std::string &driverName, const std::string &deviceName, const CInitInfo &initInfo)
+{
+	initDriver(driverName);
+	initDevice(deviceName, initInfo);
+}
+
+void CAudioMixerUser::initOutput(const std::string &deviceName, const CInitInfo &initInfo)
 {
 	if (!_SoundDriver)
 	{
@@ -537,6 +712,7 @@ void CAudioMixerUser::initDevice(const std::string &deviceName, const CInitInfo 
 	_AutoLoadSample = initInfo.AutoLoadSample;
 	bool manualRolloff = initInfo.ManualRolloff;
 	bool forceSoftware = initInfo.ForceSoftware;
+	bool hrtf = initInfo.Hrtf;
 	uint maxTrack = initInfo.MaxTrack;
 
 	// Init sound driver
@@ -552,14 +728,16 @@ void CAudioMixerUser::initDevice(const std::string &deviceName, const CInitInfo 
 		if (forceSoftware) driverOptions |= ISoundDriver::OptionSoftwareBuffer;
 		if (manualRolloff) driverOptions |= ISoundDriver::OptionManualRolloff;
 		if (_AutoLoadSample) driverOptions |= ISoundDriver::OptionLocalBufferCopy;
+		if (hrtf) driverOptions |= ISoundDriver::OptionHrtf;
 
-		// A device asked by name must be one the driver lists. The drivers open the default device for a
-		// name they do not know: that is refused here, the caller asked for another device.
-		if (!deviceName.empty())
+		// A device asked by name that the driver does not list is not there: the default device opens, and the
+		// caller sees from isDeviceChosen() that the device it asked for is not in use.
+		std::string device = deviceName;
+		if (!device.empty())
 		{
 			std::vector<std::string> devices;
 			_SoundDriver->getDevices(devices);
-			if (std::find(devices.begin(), devices.end(), deviceName) == devices.end())
+			if (std::find(devices.begin(), devices.end(), device) == devices.end())
 			{
 				std::string available;
 				for (uint i = 0; i < devices.size(); ++i)
@@ -570,17 +748,45 @@ void CAudioMixerUser::initDevice(const std::string &deviceName, const CInitInfo 
 						available += ", ";
 					available += "'" + devices[i] + "'";
 				}
-				std::string reason = "AM: The sound driver '" + m_SoundDriverName + "' has no device named '" + deviceName + "'. ";
+				std::string reason = "AM: The sound driver '" + m_SoundDriverName + "' has no device named '" + device + "', the default device opens. ";
 				if (available.empty())
-					reason += "It lists no device by name: it only opens its default device, with an empty device name";
+					reason += "It lists no device by name";
 				else
 					reason += "Its devices are: " + available;
-				throw ESoundDriverDeviceNotFound(reason);
+				nlwarning("%s", reason.c_str());
+				device.clear();
 			}
 		}
 
 		// init the driver with selected device and needed options
-		_SoundDriver->initDevice(deviceName, (ISoundDriver::TSoundOptions)driverOptions);
+		try
+		{
+			_SoundDriver->initDevice(device, (ISoundDriver::TSoundOptions)driverOptions);
+		}
+		catch (const ESoundDriver &e)
+		{
+			// A linked-in OpenAL driver is always made, it fails only here when it cannot open a device: Auto then
+			// takes XAudio2 like createDriver does for a missing OpenAL library. XAudio2 names devices otherwise,
+			// it opens its default one.
+			std::vector<ISoundDriver::TDriver> drivers = ISoundDriver::getAvailableDrivers();
+			if (!m_AutoDriver || _SoundDriver->getDriverType() != ISoundDriver::DriverOpenAl
+				|| std::find(drivers.begin(), drivers.end(), ISoundDriver::DriverXAudio2) == drivers.end())
+				throw;
+			nlwarning("AM: %s, falling back to XAudio2", e.what());
+			delete _SoundDriver; _SoundDriver = nullptr;
+			m_DriverFallback = true;
+			try
+			{
+				initDriver("XAudio2");
+			}
+			catch (...)
+			{
+				m_DriverFallback = false;
+				throw;
+			}
+			m_DriverFallback = false;
+			_SoundDriver->initDevice(std::string(), (ISoundDriver::TSoundOptions)driverOptions);
+		}
 
 		// verify the options, OptionHasBufferStreaming not checked
 		if (m_EnableReverb && !_SoundDriver->getOption(ISoundDriver::OptionReverbEffect))
@@ -613,6 +819,10 @@ void CAudioMixerUser::initDevice(const std::string &deviceName, const CInitInfo 
 			nlwarning("AM: OptionManualRolloff not available, manualRolloff = false");
 			manualRolloff = false; // not really needed, but set anyway in case this is still used later in this function
 		}
+		if (hrtf && !_SoundDriver->getOption(ISoundDriver::OptionHrtf))
+		{
+			nlwarning("AM: OptionHrtf not available, hrtf = false");
+		}
 	}
 	catch (const ESoundDriver &e)
 	{
@@ -636,7 +846,15 @@ void CAudioMixerUser::initDevice(const std::string &deviceName, const CInitInfo 
 	}
 
 	// Init listener
-	_Listener.init(_SoundDriver);
+	try
+	{
+		_Listener.init(_SoundDriver);
+	}
+	catch (...)
+	{
+		delete _SoundDriver; _SoundDriver = nullptr;
+		throw;
+	}
 
 	// Init environment reverb effects
 	if (m_EnableReverb)
@@ -694,7 +912,24 @@ void CAudioMixerUser::initDevice(const std::string &deviceName, const CInitInfo 
 		}
 	}
 
-	// Init tracks (physical sources)
+	// Init tracks (physical sources), the music tracks first: the others are what the driver has left
+	for (i = 0; i < 2 * _NbMusicChannelFaders; ++i)
+	{
+		CTrack *track = new CTrack();
+		try
+		{
+			track->init(_SoundDriver);
+		}
+		catch (const ESoundDriver &)
+		{
+			// a fader without its tracks plays nothing
+			delete track;
+			nlwarning("AM: Failed to create the music tracks, %u of %u", (uint32)i, (uint32)(2 * _NbMusicChannelFaders));
+			break;
+		}
+		_MusicTracks.push_back(track);
+		_FreeMusicTracks.push_back(track);
+	}
 	changeMaxTrack(maxTrack);
 
 	// Init the reserve stuff.
@@ -707,15 +942,22 @@ void CAudioMixerUser::initDevice(const std::string &deviceName, const CInitInfo 
 
 	_StartTime = CTime::getLocalTime();
 
+	// Init music channels
+	for (i = 0; i < _NbMusicChannelFaders; ++i)
+		_MusicChannelFaders[i].init(_SoundDriver);
+}
+
+void CAudioMixerUser::initBanks(NLMISC::IProgressCallback *progressCallback, std::vector<std::string> *preloadBanks)
+{
+	// no device opened: there is nothing to load the sounds for
+	if (!_SoundDriver)
+		return;
+
 	// if needed (update == true), build the sample bank list
 	if (_UpdatePackedSheet)
 	{
 		buildSampleBankList();
 	}
-	
-	// Init music channels
-	for (i = 0; i < _NbMusicChannelFaders; ++i)
-		_MusicChannelFaders[i].init(_SoundDriver);
 
 	// Create the background sound manager.
 	_BackgroundSoundManager = new CBackgroundSoundManager();
@@ -736,6 +978,14 @@ void CAudioMixerUser::initDevice(const std::string &deviceName, const CInitInfo 
 	// Init the sample bank manager
 	CSampleBankManager *sampleBankManager = new CSampleBankManager(this);
 	_SampleBankManager = sampleBankManager;
+	sampleBankManager->findSampleBanks();
+	// tell a sample that is not loaded yet from one that never loads; the tools that load samples from their wave
+	// files have no sample bank for them
+	if (!_AutoLoadSample)
+	{
+		sampleBankManager->indexSampleBanks();
+		soundBank->markNeverSounds(*sampleBankManager);
+	}
 
 	// try to load default configuration from george sheet
 
@@ -790,6 +1040,13 @@ void CAudioMixerUser::initDevice(const std::string &deviceName, const CInitInfo 
 				{
 					std::string name;
 					sampleBanks->getArrayValue(name, i);
+
+					if (preloadBanks)
+					{
+						if (!name.empty())
+							preloadBanks->push_back(name);
+						continue;
+					}
 
 					if (!name.empty())
 						loadSampleBank(false, name);
@@ -1443,35 +1700,6 @@ void CAudioMixerUser::bufferUnloaded(IBuffer *buffer)
 
 // ******************************************************************
 
-void CAudioMixerUser::enable( bool /* b */ )
-{
-	// TODO :  rewrite this method
-
-	nlassert(false);
-/*	if ( b )
-	{
-		// Reenable
-		_NbTracks = _MaxNbTracks;
-	}
-	else
-	{
-		// Disable
-		uint i;
-		for ( i=0; i!=_NbTracks; i++ )
-		{
-			if ( _Tracks[i] && ! _Tracks[i]->isAvailable() )
-			{
-				_Tracks[i]->getSource()->leaveTrack();
-//				nlassert(_PlayingSources.find(_Tracks[i]->getSource()) != _PlayingSources.end());
-//				_PlayingSources.erase(_Tracks[i]->getSource());
-			}
-		}
-		_NbTracks = 0;
-	}
-*/
-}
-
-// ******************************************************************
 
 ISoundDriver* CAudioMixerUser::getSoundDriver()
 {
@@ -1480,17 +1708,6 @@ ISoundDriver* CAudioMixerUser::getSoundDriver()
 
 // ******************************************************************
 
-void				CAudioMixerUser::getFreeTracks( uint nb, CTrack **tracks )
-{
-	std::vector<CTrack*>::iterator first(_FreeTracks.begin()), last(_FreeTracks.end());
-	for (nb =0; first != last; ++first, ++nb)
-	{
-		tracks[nb] = *first;
-	}
-}
-
-
-// ******************************************************************
 
 void				CAudioMixerUser::applyListenerMove( const NLMISC::CVector& listenerpos )
 {
@@ -1512,12 +1729,33 @@ void				CAudioMixerUser::applyListenerMove( const NLMISC::CVector& listenerpos )
 
 // ******************************************************************
 
+bool				CAudioMixerUser::setSampleBankPath(const std::string &name, const std::string &path)
+{
+	if (!_SampleBankManager || !_SampleBankManager->setSampleBankPath(name, path))
+		return false;
+	// the samples of a bank found or gone are never sounds no more, or now
+	if (!_AutoLoadSample)
+	{
+		_SampleBankManager->indexSampleBanks();
+		_SoundBank->markNeverSounds(*_SampleBankManager);
+	}
+	return true;
+}
+
 void				CAudioMixerUser::reloadSampleBanks(bool async)
 {
 	CPath::addSearchPath(_SampleBankPath, true, false);
 	if (_UpdatePackedSheet)
 		buildSampleBankList();
+	// before the reload: the banks load with these files
+	_SampleBankManager->findSampleBanks();
 	_SampleBankManager->reload(async);
+	// a rebuilt bank can hold samples it had not before
+	if (!_AutoLoadSample)
+	{
+		_SampleBankManager->indexSampleBanks();
+		_SoundBank->markNeverSounds(*_SampleBankManager);
+	}
 }
 
 // ******************************************************************
@@ -1626,6 +1864,28 @@ CTrack *CAudioMixerUser::getFreeTrack(CSourceCommon *source)
 	}
 
 	return nullptr;
+}
+
+// ******************************************************************
+
+CTrack *CAudioMixerUser::getFreeMusicTrack(CSourceCommon *source)
+{
+	if (_FreeMusicTracks.empty())
+	{
+		nlwarning("AM: No free music track");
+		return nullptr;
+	}
+	CTrack *track = _FreeMusicTracks.back();
+	_FreeMusicTracks.pop_back();
+	track->setLogicalSource(source);
+	return track;
+}
+
+void CAudioMixerUser::freeMusicTrack(CTrack *track)
+{
+	nlassert(track != nullptr);
+	track->setLogicalSource(nullptr);
+	_FreeMusicTracks.push_back(track);
 }
 
 // ******************************************************************
@@ -1754,6 +2014,7 @@ void				CAudioMixerUser::update()
 		}
 		// 2nd, do the update
 		{
+			_SampleBankManager->startLoadSlice();
 			TMixerUpdateContainer::iterator first(_UpdateList.begin()), last(_UpdateList.end());
 			for (; first != last; ++first)
 			{
@@ -1763,12 +2024,15 @@ void				CAudioMixerUser::update()
 				}
 				else
 				{
-					// call the update method.
-					const IMixerUpdate	*update = *first;
-					const_cast<IMixerUpdate*>(update)->onUpdate();
+					// an update that an earlier one in this walk removed, or deleted, is not called again
+					IMixerUpdate *update = const_cast<IMixerUpdate*>(*first);
+					if (std::find(_UpdateEventList.begin(), _UpdateEventList.end(), std::make_pair(update, false)) == _UpdateEventList.end())
+						update->onUpdate();
 				}
 			}
 		}
+		// 3rd, the sources that wait for a sample bank that loaded, failed or unloaded in it
+		retryWaitingSources();
 	}
 	// send the event.
 	{
@@ -1828,10 +2092,23 @@ void				CAudioMixerUser::update()
 	// update the background music
 	_BackgroundMusicManager->update();
 
+	updateMusicVolumes();
+
 	uint i;
 	// update music channels
 	for (i = 0; i < _NbMusicChannelFaders; ++i)
 		_MusicChannelFaders[i].update();
+
+	// A file stream that ends deletes itself when spawned, and its spawn callback can delete other streams too: the
+	// walk starts again then, a second move of the same stream in one update does nothing
+	for (uint s = 0; s < _StreamFileSources.size();)
+	{
+		if (_StreamFileSources[s]->updateStream())
+			++s;
+		else
+			s = 0;
+	}
+	deleteRetiredThreads(false);
 
 	// Check all playing track and stop any terminated buffer.
 	std::list<CSourceCommon *>::size_type nbWaitingSources = _Sources.size();
@@ -1847,98 +2124,24 @@ void				CAudioMixerUser::update()
 			// try to play any waiting source.
 			if (!_SourceWaitingForPlay.empty() && nbWaitingSources)
 			{
-				// check if the source still exist before trying to play it
-				if (_Sources.find(_SourceWaitingForPlay.front()) != _Sources.end())
-					_SourceWaitingForPlay.front()->play();
-//				nldebug("Before POP Sources waiting : %u", _SourceWaitingForPlay.size());
+				// out of the list first: a play that finds no track queues the source again, at the end
+				CSourceCommon *waiting = _SourceWaitingForPlay.front();
 				_SourceWaitingForPlay.pop_front();
+				waiting->_QueuedForPlay = false;
+				waiting->play();
 				--nbWaitingSources;
-//				nldebug("After POP Sources waiting : %u", _SourceWaitingForPlay.size());
 			}
 		}
 	}
 
-	if (_ClusteredSound)
+	if (m_RootCluster != nullptr)
 	{
 		H_AUTO(NLSOUND_UpdateClusteredSound)
-		// update the clustered sound...
-		CVector view, up;
-		_Listener.getOrientation(view, up);
-		_ClusteredSound->update(_ListenPosition, view, up);
-
 		// update all playng track according to there cluster status
 		for (i=0; i<_Tracks.size(); ++i)
 		{
-			if (_Tracks[i]->isPlaying())
-			{
-				if (_Tracks[i]->getLogicalSource() != nullptr)
-				{
-					CSourceCommon *source = _Tracks[i]->getLogicalSource();
-					ISource *isource = _Tracks[i]->getPhysicalSource();
-					if (source->getCluster() != nullptr)
-					{
-						// need to check the cluster status
-						const CClusteredSound::CClusterSoundStatus *css = _ClusteredSound->getClusterSoundStatus(source->getCluster());
-						if (css != nullptr)
-						{
-							// there is some data here, update the virtual position of the sound.
-							float dist = (css->Position - source->getPos()).norm();
-							CVector vpos(_ListenPosition + css->Direction * (css->Dist + dist));
-//							_Tracks[i]->DrvSource->setPos(source->getPos() * (1-css->PosAlpha) + css->Position*(css->PosAlpha));
-							isource->setPos(source->getPos() * (1-css->PosAlpha) + vpos*(css->PosAlpha));
-							// update the relative gain
-							isource->setGain(source->getFinalGain() * css->Gain);
-#if 0
-							if (_UseEax)
-							{
-								H_AUTO(NLSOUND_SetEaxProperties)
-									// update the occlusion parameters
-									_Tracks[i]->getPhysicalSource()->setEAXProperty(DSPROPERTY_EAXBUFFER_OCCLUSION, (void*)&css->Occlusion, sizeof(css->Occlusion));
-								_Tracks[i]->getPhysicalSource()->setEAXProperty(DSPROPERTY_EAXBUFFER_OCCLUSIONLFRATIO, (void*)&css->OcclusionLFFactor, sizeof(css->OcclusionLFFactor));
-								_Tracks[i]->getPhysicalSource()->setEAXProperty(DSPROPERTY_EAXBUFFER_OCCLUSIONROOMRATIO, (void*)&css->OcclusionRoomRatio, sizeof(css->OcclusionRoomRatio));
-								_Tracks[i]->getPhysicalSource()->setEAXProperty(DSPROPERTY_EAXBUFFER_OBSTRUCTION, (void*)&css->Obstruction, sizeof(css->Obstruction));
-							}
-#endif
-							if (m_EnableOcclusionObstruction)
-							{
-								H_AUTO(NLSOUND_SetEaxProperties)
-
-								CFilterParameters params(css->Occlusion, css->OcclusionLFFactor, css->OcclusionRoomRatio, css->Obstruction);
-
-								isource->setDirectGain(params.DirectGain);
-								isource->setDirectFilter(ISource::TFilter::FilterLowPass, css->DirectCutoffFrequency, css->DirectCutoffFrequency, params.DirectGainPass);
-								isource->enableDirectFilter(true);
-
-								if (m_EnableReverb)
-								{
-									isource->setEffectGain(params.EffectGain);
-									isource->setEffectFilter(ISource::TFilter::FilterLowPass, css->EffectCutoffFrequency, css->EffectCutoffFrequency, params.EffectGainPass);
-									isource->enableEffectFilter(true);
-								}
-								else
-								{
-									isource->enableEffectFilter(false);
-								}
-							}
-							else
-							{
-								isource->enableDirectFilter(false);
-								isource->enableEffectFilter(false);
-							}
-						}
-						else
-						{
-							isource->enableDirectFilter(false);
-							isource->enableEffectFilter(false);
-						}
-					}
-					else
-					{
-						isource->enableDirectFilter(false);
-						isource->enableEffectFilter(false);
-					}
-				}
-			}
+			if (_Tracks[i]->isPlaying() && _Tracks[i]->getLogicalSource() != nullptr)
+				applyClusterStatus(*_Tracks[i]->getLogicalSource(), *_Tracks[i]->getPhysicalSource());
 		}
 	}
 
@@ -2045,8 +2248,8 @@ bool CAudioMixerUser::tryToLoadSampleBank(const std::string &sampleName)
 		explode(path, string("/"), rep, true);
 
 		loadSampleBank(false, rep.back());
-
-		return true;
+		// only a bank that now holds the sample is worth a retry: one already loaded without it would loop for ever
+		return _SampleBankManager->get(CStringMapper::map(CFile::getFilenameWithoutExtension(sampleName))) != nullptr;
 	}
 	else
 	{
@@ -2064,6 +2267,20 @@ UGroupController *CAudioMixerUser::getGroupController(const std::string &path)
 
 USource				*CAudioMixerUser::createSource( TSoundId id, bool spawn, TSpawnEndCallback cb, void *userParam, NL3D::CCluster *cluster, CSoundContext *context, UGroupController *groupController )
 {
+	return createSource(id, spawn, cb, userParam, cluster, context, groupController, false);
+}
+
+// ******************************************************************
+
+USource				*CAudioMixerUser::createGameSource(TSoundId id, bool spawn, TSpawnEndCallback cb, void *userParam, NL3D::CCluster *cluster, CSoundContext *context, UGroupController *groupController)
+{
+	return createSource(id, spawn, cb, userParam, cluster, context, groupController, true);
+}
+
+// ******************************************************************
+
+USource				*CAudioMixerUser::createSource(TSoundId id, bool spawn, TSpawnEndCallback cb, void *userParam, NL3D::CCluster *cluster, CSoundContext *context, UGroupController *groupController, bool waitForBank)
+{
 #if NL_PROFILE_MIXER
 	TTicks start = CTime::getPerformanceTime();
 #endif
@@ -2072,16 +2289,29 @@ USource				*CAudioMixerUser::createSource( TSoundId id, bool spawn, TSpawnEndCal
 	_profile(( "AM: CREATESOURCE: SOUND=%p, NAME=%s, TIME=%d", id, id->getName().c_str(), curTime() ));
 	_profile(( "AM: SOURCES: %d, PLAYING: %d, TRACKS: %d", getSourcesNumber(), getPlayingSourcesNumber(), getNumberAvailableTracks() ));
 
+	_CreateFailure = SampleOther;
 	if ( id == nullptr)
 	{
 		_profile(("AM: FAILED CREATESOURCE"));
 //		nldebug( "AM: Sound not created: invalid sound id" );
+		_CreateFailure = SampleNever;
+		return nullptr;
+	}
+
+	if (id->isNever())
+	{
+		if (_WarnedSounds.insert(id->getName()).second)
+			nlwarning("AM: The sound '%s' can never play: no sample bank holds its samples", CStringMapper::unmap(id->getName()).c_str());
+		_CreateFailure = SampleNever;
 		return nullptr;
 	}
 
 	USource *ret = nullptr;
 
-	if (_AutoLoadSample)
+	// the bank of a missing sample is looked up in the search paths, which CPath reads without a lock: only while
+	// the caller waits for this creation, not for the children an engine update makes, whose banks the first
+	// creation of their sound loaded
+	if (_AutoLoadSample && waitForBank)
 	{
 		if (id->getSoundType() == CSound::SOUND_SIMPLE)
 		{
@@ -2136,15 +2366,15 @@ retrySound:
 			// This is a simple sound
 			if (simpleSound->getBuffer() == nullptr)
 			{
-				static std::set<std::string> warned;
-
-				const std::string &name = CStringMapper::unmap(simpleSound->getBuffername());
-				if (warned.find(name) == warned.end())
+				_CreateFailure = _SampleBankManager->getSampleState(simpleSound->getBuffername());
+				// its play decides, after the commands before it: the bank may be loading by then
+				if (!waitForBank || _CreateFailure == SampleNever)
 				{
-					nlwarning ("Can't create the sound '%s'", name.c_str());
-					warned.insert(name);
+					// a sample whose bank is loading is no failure: the callers try again once it is there
+					if (_CreateFailure != SampleComing && _WarnedSounds.insert(id->getName()).second)
+						nlwarning ("Can't create the sound '%s'", CStringMapper::unmap(simpleSound->getBuffername()).c_str());
+					return nullptr;
 				}
-				return nullptr;
 			}
 
 			// Create source
@@ -2214,7 +2444,7 @@ retrySound:
 			CSound *sound = ctxSound->getContextSound(*context);
 			if (sound != nullptr)
 			{
-				ret = createSource(sound, spawn, cb, userParam, cluster, nullptr, static_cast<CGroupController *>(groupController));
+				ret = createSource(sound, spawn, cb, userParam, cluster, nullptr, static_cast<CGroupController *>(groupController), waitForBank);
 				// Set the volume of the source according to the context volume
 				if (ret != nullptr)
 				{
@@ -2255,6 +2485,40 @@ USource				*CAudioMixerUser::createSource( const NLMISC::TStringId &name, bool s
 
 // ******************************************************************
 
+void				CAudioMixerUser::retryWaitingSources()
+{
+	if (!_SampleBanksChanged)
+		return;
+	_SampleBanksChanged = false;
+	_SoundBank->invalidateDurations();
+
+	// A retry creates and deletes sources, so it walks a copy. A parent retried before its inner composite is retried
+	// again in a new pass once a wait ended; a retry that waits again is no change, so the passes end.
+	std::vector<CSourceCommon *> waiting;
+	bool changed = true;
+	while (changed)
+	{
+		changed = false;
+		waiting.clear();
+		for (TSourceContainer::iterator it(_Sources.begin()); it != _Sources.end(); ++it)
+		{
+			if ((*it)->isWaitingForBank())
+				waiting.push_back(*it);
+		}
+		for (uint i = 0; i < waiting.size(); ++i)
+		{
+			CSourceCommon *source = waiting[i];
+			if (_Sources.find(source) == _Sources.end() || !source->isWaitingForBank())
+				continue;
+			source->retryWaiting();
+			if (_Sources.find(source) == _Sources.end() || !source->isWaitingForBank())
+				changed = true;
+		}
+	}
+}
+
+// ******************************************************************
+
 void				CAudioMixerUser::removeSource( CSourceCommon *source )
 {
 	nlassert( source != NULL );
@@ -2266,27 +2530,6 @@ void				CAudioMixerUser::removeSource( CSourceCommon *source )
 
 // ******************************************************************
 
-void				CAudioMixerUser::selectEnvEffects( const std::string & tag)
-{
-	// for testing purposes only
-	_ReverbEffect->setEnvironment(_Environments[CStringMapper::map(tag)]);
-	//nlassertex(false, ("Not implemented yet"));
-/*	// Select Env
-	vector<CEnvEffect*>::iterator ipe;
-	for ( ipe=_EnvEffects.begin(); ipe!=_EnvEffects.end(); ++ipe )
-	{
-		(*ipe)->selectEnv( tag );
-	}
-
-	// Compute
-	CVector pos;
-	_Listener.getPos( pos );
-	computeEnvEffect( pos, true );
-*/
-}
-
-
-// ******************************************************************
 
 /*
 void				CAudioMixerUser::loadEnvEffects( const char *filename )
@@ -2534,40 +2777,28 @@ void CAudioMixerUser::setListenerPos (const NLMISC::CVector &pos)
 	_BackgroundSoundManager->setListenerPosition(pos);
 }
 
-NLMISC_CATEGORISED_COMMAND(nel, displaySoundInfo, "Display information about the audio mixer", "")
+void CAudioMixerUser::writeTrackInfo(std::string &out)
 {
-	nlunreferenced(rawCommandString);
-	nlunreferenced(quiet);
-	nlunreferenced(human);
+	out += toString("%d tracks, MAX_TRACKS = %d, contains:\n", _Tracks.size(), getSoundDriver()->countMaxSources());
 
-	if(args.size() != 0) return false;
-
-	if (CAudioMixerUser::instance() == nullptr)
+	for (uint i = 0; i < _Tracks.size(); i++)
 	{
-		log.displayNL ("No audio mixer available");
-		return true;
-	}
-
-	log.displayNL ("%d tracks, MAX_TRACKS = %d, contains:", CAudioMixerUser::instance()->_Tracks.size(), CAudioMixerUser::instance()->getSoundDriver()->countMaxSources());
-
-	for (uint i = 0; i < CAudioMixerUser::instance()->_Tracks.size(); i++)
-	{
-		if (CAudioMixerUser::instance()->_Tracks[i] == nullptr)
+		if (_Tracks[i] == nullptr)
 		{
-			log.displayNL ("Track %d is NULL", i);
+			out += toString("Track %d is NULL\n", i);
 		}
 		else
 		{
-			log.displayNL ("Track %d %s available and %s playing.", i, (CAudioMixerUser::instance()->_Tracks[i]->isAvailable()?"is":"is not"), (CAudioMixerUser::instance()->_Tracks[i]->isPlaying()?"is":"is not"));
-			if (CAudioMixerUser::instance()->_Tracks[i]->getLogicalSource() == nullptr)
+			out += toString("Track %d %s available and %s playing.\n", i, (_Tracks[i]->isAvailable()?"is":"is not"), (_Tracks[i]->isPlaying()?"is":"is not"));
+			if (_Tracks[i]->getLogicalSource() == nullptr)
 			{
-				log.displayNL ("    CSourceCommon is NULL");
+				out += "    CSourceCommon is NULL\n";
 			}
 			else
 			{
-				const CVector &pos = CAudioMixerUser::instance()->_Tracks[i]->getLogicalSource()->getPos();
+				const CVector &pos = _Tracks[i]->getLogicalSource()->getPos();
 				string bufname;
-				CSourceCommon *src = CAudioMixerUser::instance()->_Tracks[i]->getLogicalSource();
+				CSourceCommon *src = _Tracks[i]->getLogicalSource();
 				switch (src->getType())
 				{
 				case CSourceCommon::SOURCE_SIMPLE:
@@ -2575,38 +2806,13 @@ NLMISC_CATEGORISED_COMMAND(nel, displaySoundInfo, "Display information about the
 						CSimpleSource *simpleSrc = static_cast<CSimpleSource *>(src);
 						if (simpleSrc->getBuffer())
 							bufname = CStringMapper::unmap(simpleSrc->getBuffer()->getName());
-						log.displayNL("    CSourceCommon is CSimpleSource is id %d buffer name '%s' pos %f %f %f", simpleSrc->getSound(), bufname.c_str(), pos.x, pos.y, pos.z);
+						out += toString("    CSourceCommon is CSimpleSource is id %d buffer name '%s' pos %f %f %f\n", simpleSrc->getSound(), bufname.c_str(), pos.x, pos.y, pos.z);
 					}
 					break;
 				default:
-					log.displayNL("    CSourceCommon is id %d pos %f %f %f", src->getSound(), pos.x, pos.y, pos.z);
+					out += toString("    CSourceCommon is id %d pos %f %f %f\n", src->getSound(), pos.x, pos.y, pos.z);
 					break;
 				}
-			}
-		}
-	}
-
-	return true;
-}
-
-void CAudioMixerUser::registerBufferAssoc(CSound *sound, IBuffer *buffer)
-{
-	_BufferToSources[buffer].push_back(sound);
-}
-
-void CAudioMixerUser::unregisterBufferAssoc(CSound *sound, IBuffer *buffer)
-{
-	TBufferToSourceContainer::iterator it(_BufferToSources.find(buffer));
-	if (it != _BufferToSources.end())
-	{
-		std::vector<CSound*>::iterator first(it->second.begin()), last(it->second.end());
-
-		for (; first != last; ++first)
-		{
-			if (*first == sound)
-			{
-				it->second.erase(first);
-				break;
 			}
 		}
 	}
@@ -2732,7 +2938,7 @@ void CAudioMixerUser::displayDriverBench(CLog *log)
 void CAudioMixerUser::changeMaxTrack(uint maxTrack)
 {
 	uint max_track_old = maxTrack;
-	maxTrack = min(maxTrack, _SoundDriver->countMaxSources());
+	maxTrack = min(maxTrack, _SoundDriver->countMaxSources() - (uint)_MusicTracks.size());
 	if (maxTrack != max_track_old) nlwarning("AM: MaxTrack limited from %u to %u", (uint32)max_track_old, (uint32)maxTrack);
 
 	// if same, no op
@@ -2838,10 +3044,10 @@ void CAudioMixerUser::debugLogEvent(const char *reason)
 
 
 // ***************************************************************************
-bool	CAudioMixerUser::playMusicChannel(TMusicChannel chan, const std::string &fileName, uint xFadeTime, bool async, bool loop)
+bool	CAudioMixerUser::playMusicChannel(TMusicChannel chan, const std::string &fileName, uint xFadeTime, bool async, bool loop, uint32 startPosition)
 {
 	if (_MusicChannelFaders[chan].isInitOk())
-		return _MusicChannelFaders[chan].play(fileName, xFadeTime, async, loop);
+		return _MusicChannelFaders[chan].play(fileName, xFadeTime, async, loop, startPosition);
 	return false;
 }
 
@@ -2859,20 +3065,6 @@ void	CAudioMixerUser::stopMusic(uint xFadeTime)
 }
 
 // ***************************************************************************
-void	CAudioMixerUser::pauseMusic()
-{
-	if (_MusicChannelFaders[GeneralMusicChannel].isInitOk())
-		_MusicChannelFaders[GeneralMusicChannel].pause();
-}
-
-// ***************************************************************************
-void	CAudioMixerUser::resumeMusic()
-{
-	if (_MusicChannelFaders[GeneralMusicChannel].isInitOk())
-		_MusicChannelFaders[GeneralMusicChannel].resume();
-}
-
-// ***************************************************************************
 bool	CAudioMixerUser::isMusicEnded()
 {
 	if (_MusicChannelFaders[GeneralMusicChannel].isInitOk())
@@ -2883,52 +3075,181 @@ bool	CAudioMixerUser::isMusicEnded()
 // ***************************************************************************
 void	CAudioMixerUser::setMusicVolume(float gain)
 {
-	if (_MusicChannelFaders[GeneralMusicChannel].isInitOk())
-		 _MusicChannelFaders[GeneralMusicChannel].setVolume(gain);
+	_MusicVolume = gain;
+	applyMusicVolumes();
 }
 
 // ***************************************************************************
-float	CAudioMixerUser::getMusicLength()
+void	CAudioMixerUser::applyMusicVolumes()
 {
+	// The user's song wins over game and event music, as when the player stopped both before
 	if (_MusicChannelFaders[GeneralMusicChannel].isInitOk())
-		return _MusicChannelFaders[GeneralMusicChannel].getLength();
-	return 0.0f;
+		 _MusicChannelFaders[GeneralMusicChannel].setVolume(_MusicVolume * _GameMusicFade * _EventMusicDuck * _UserMusicDuck);
+	if (_MusicChannelFaders[EventMusicChannel].isInitOk())
+		_MusicChannelFaders[EventMusicChannel].setVolume(_EventMusicVolume * _UserMusicDuck);
 }
 
 // ***************************************************************************
-bool	CAudioMixerUser::getSongTitle(const std::string &filename, std::string &result, float &length)
+namespace {
+
+/// Move value towards target by at most step
+void rampTowards(float &value, float target, float step)
 {
-	if (_SoundDriver)
+	if (value < target)
+		value = std::min(value + step, target);
+	else if (value > target)
+		value = std::max(value - step, target);
+}
+
+/// The general channel ducks under an event music over this time, as the client did per frame before
+const float EventMusicDuckTime = 500.f;
+/// The general channel ducks under the user music over this time, so a song start fades game music out
+const float UserMusicDuckTime = 3000.f;
+
+} // anonymous namespace
+
+void	CAudioMixerUser::updateMusicVolumes()
+{
+	TTime now = CTime::getLocalTime();
+	// a clock that went back (timeGetTime wraps where there is no performance counter) moves no fade backwards
+	float dt = _MusicVolumeTime && now > _MusicVolumeTime ? (float)(now - _MusicVolumeTime) : 0.f;
+	_MusicVolumeTime = now;
+
+	// The end of the event music, also when its start failed, gives the general channel back
+	if (_EventMusicWanted && isEventMusicEnded())
+		_EventMusicWanted = false;
+	// a song whose decoder still starts, and may fail, does not duck the game music yet, unless it played before
+	if (_UserMusicRestored && (isUserMusicEnded() || hasUserMusicPlayed()))
+		_UserMusicRestored = false;
+	bool userMusicPlays = !_UserMusicPaused && !isUserMusicEnded() && (hasUserMusicPlayed() || _UserMusicRestored);
+
+	rampTowards(_GameMusicFade, _GameMusicFadeTarget, _GameFadeRate * dt);
+	float groupFade = _GameGroupFade;
+	rampTowards(_GameGroupFade, _GameGroupFadeTarget, _GameFadeRate * dt);
+	rampTowards(_EventMusicDuck, _EventMusicWanted ? 0.f : 1.f, dt / EventMusicDuckTime);
+	rampTowards(_UserMusicDuck, userMusicPlays ? 0.f : 1.f, dt / UserMusicDuckTime);
+
+	applyMusicVolumes();
+	if (_GameFadeGroup && _GameGroupFade != groupFade)
+		_GameFadeGroup->setGain(_GameGroupFade);
+}
+
+// ***************************************************************************
+void	CAudioMixerUser::setGameFade(float musicTarget, UGroupController *group, float groupTarget, uint timeMs, uint32 id)
+{
+	// the fades run up to now first: the time since the last update belongs to them, not to the new fade
+	updateMusicVolumes();
+	_GameMusicFadeTarget = musicTarget;
+	_GameGroupFadeTarget = groupTarget;
+	_GameFadeGroup = group;
+	_GameFadeId = id;
+	if (timeMs == 0)
 	{
-		std::string artist;
-		std::string title;
-
-		if (!_SoundDriver->getMusicInfo(filename, artist, title, length))
-		{
-			// use 3rd party libraries supported formats
-			IAudioDecoder::getInfo(filename, artist, title, length);
-		}
-
-		if (!title.empty())
-		{
-			if (!artist.empty()) result = artist + " - " + title;
-			else result = title;
-		}
-		else if (!artist.empty())
-		{
-			result = artist + " - " + CFile::getFilename(filename);
-		}
-		else
-		{
-			result = CFile::getFilename(filename);
-		}
-
-		return true;
+		_GameMusicFade = musicTarget;
+		_GameGroupFade = groupTarget;
+		_GameFadeRate = 0.f;
+		applyMusicVolumes();
+		if (_GameFadeGroup)
+			_GameFadeGroup->setGain(_GameGroupFade);
 	}
+	else
+	{
+		_GameFadeRate = 1.f / (float)timeMs;
+		// the group may be another one than the fade before, or set since: its fade starts where it is
+		if (_GameFadeGroup)
+			_GameGroupFade = _GameFadeGroup->getGain();
+	}
+}
 
-	result = "???";
-	length = 0;
+// ***************************************************************************
+uint32	CAudioMixerUser::fadeGameSound(float musicTarget, UGroupController *group, float groupTarget, uint timeMs)
+{
+	setGameFade(musicTarget, group, groupTarget, timeMs, _GameFadeId + 1);
+	return _GameFadeId;
+}
+
+// ***************************************************************************
+uint32	CAudioMixerUser::getGameFade(float &music, float &group)
+{
+	music = _GameMusicFade;
+	group = _GameGroupFade;
+	return _GameFadeId;
+}
+
+// ***************************************************************************
+bool	CAudioMixerUser::playUserMusic(const std::string &fileName, bool loop, uint32 startPosition, bool paused)
+{
+	_UserMusicPaused = paused;
+	// the song played before the mixer was made again: the game music is not heard before it
+	_UserMusicRestored = startPosition && !paused;
+	if (_UserMusicRestored)
+	{
+		_UserMusicDuck = 0.f;
+		applyMusicVolumes();
+	}
+	if (!playMusicChannel(UserMusicChannel, fileName, 0, true, loop, startPosition))
+	{
+		_UserMusicRestored = false;
+		return false;
+	}
+	if (paused)
+		_MusicChannelFaders[UserMusicChannel].pause();
+	return true;
+}
+
+// ***************************************************************************
+bool	CAudioMixerUser::hasUserMusicPlayed()
+{
+	if (_MusicChannelFaders[UserMusicChannel].isInitOk())
+		return _MusicChannelFaders[UserMusicChannel].hasPlayed();
 	return false;
+}
+
+// ***************************************************************************
+uint32	CAudioMixerUser::getUserMusicPosition()
+{
+	if (_MusicChannelFaders[UserMusicChannel].isInitOk())
+		return _MusicChannelFaders[UserMusicChannel].getPosition();
+	return 0;
+}
+
+// ***************************************************************************
+void	CAudioMixerUser::stopUserMusic()
+{
+	_UserMusicPaused = false;
+	if (_MusicChannelFaders[UserMusicChannel].isInitOk())
+		_MusicChannelFaders[UserMusicChannel].stop(0);
+}
+
+// ***************************************************************************
+void	CAudioMixerUser::pauseUserMusic()
+{
+	_UserMusicPaused = true;
+	if (_MusicChannelFaders[UserMusicChannel].isInitOk())
+		_MusicChannelFaders[UserMusicChannel].pause();
+}
+
+// ***************************************************************************
+void	CAudioMixerUser::resumeUserMusic()
+{
+	_UserMusicPaused = false;
+	if (_MusicChannelFaders[UserMusicChannel].isInitOk())
+		_MusicChannelFaders[UserMusicChannel].resume();
+}
+
+// ***************************************************************************
+bool	CAudioMixerUser::isUserMusicEnded()
+{
+	if (_MusicChannelFaders[UserMusicChannel].isInitOk())
+		return _MusicChannelFaders[UserMusicChannel].isEnded();
+	return true;
+}
+
+// ***************************************************************************
+void	CAudioMixerUser::setUserMusicVolume(float gain)
+{
+	if (_MusicChannelFaders[UserMusicChannel].isInitOk())
+		_MusicChannelFaders[UserMusicChannel].setVolume(gain);
 }
 
 // ***************************************************************************
@@ -2946,12 +3267,15 @@ void	CAudioMixerUser::enableBackgroundMusicTimeConstraint(bool enable)
 // ***************************************************************************
 bool	CAudioMixerUser::playEventMusic(const std::string &fileName, uint xFadeTime, bool async, bool loop)
 {
-	return playMusicChannel(EventMusicChannel, fileName, xFadeTime, async, loop);
+	_EventMusicWanted = playMusicChannel(EventMusicChannel, fileName, xFadeTime, async, loop);
+	return _EventMusicWanted;
 }
 
 // ***************************************************************************
 void	CAudioMixerUser::stopEventMusic(uint xFadeTime)
 {
+	// The general channel rises while the event music fades out
+	_EventMusicWanted = false;
 	if (_MusicChannelFaders[EventMusicChannel].isInitOk())
 		_MusicChannelFaders[EventMusicChannel].stop(xFadeTime);
 }
@@ -2959,8 +3283,8 @@ void	CAudioMixerUser::stopEventMusic(uint xFadeTime)
 // ***************************************************************************
 void	CAudioMixerUser::setEventMusicVolume(float gain)
 {
-	if (_MusicChannelFaders[EventMusicChannel].isInitOk())
-		_MusicChannelFaders[EventMusicChannel].setVolume(gain);
+	_EventMusicVolume = gain;
+	applyMusicVolumes();
 }
 
 // ***************************************************************************
@@ -3018,27 +3342,6 @@ const IReverbEffect::CEnvironment &CAudioMixerUser::getEnvironment(NLMISC::TStri
 	}
 	return it->second;
 }
-
-#if !FINAL_VERSION
-
-NLMISC_CATEGORISED_COMMAND(nel, displaySoundProfile, "Display information on sound driver", "")
-{
-	nlunreferenced(rawCommandString);
-	nlunreferenced(args);
-	nlunreferenced(quiet);
-	nlunreferenced(human);
-
-	string performance;
-	CAudioMixerUser::getInstance()->writeProfile(performance);
-	vector<string> pv;
-	explode<string>(performance, "\n", pv, true);
-	vector<string>::iterator it(pv.begin()), end(pv.end());
-	for (; it != end; ++it) log.displayNL("%s", (*it).c_str());
-	return true;
-}
-
-#endif /* !FINAL_VERSION */
-
 
 } // NLSOUND
 

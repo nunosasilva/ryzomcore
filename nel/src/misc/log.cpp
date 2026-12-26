@@ -131,9 +131,10 @@ void swapDisplayInfo(CLog::TDisplayInfo &a, CLog::TDisplayInfo &b)
 
 bool CLog::setPosition(sint line, const char *fileName, const char *funcName, CPosition &previous)
 {
+	// the displayers are tested with the mutex held: another thread may add or remove one meanwhile
+	_Mutex.enter();
 	if ( !noDisplayer() )
 	{
-		_Mutex.enter();
 		_PosSet++;
 		// a message logged while the arguments of another one are evaluated comes here with that one's position,
 		// and maybe a line it began: that line waits until this message is done
@@ -164,6 +165,7 @@ bool CLog::setPosition(sint line, const char *fileName, const char *funcName, CP
 		_FuncName = funcName;
 		return true;
 	}
+	_Mutex.leave();
 	return false;
 }
 

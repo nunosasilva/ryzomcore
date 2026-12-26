@@ -176,6 +176,7 @@ void CDriverD3D::addCursor(const std::string &name, const NLMISC::CBitmap &curso
 	}
 	//
 	CCursor &curs = _Cursors[name];
+	curs.reset();
 	curs = CCursor(); // erase possible previous cursor
 
 	//// blit at top left corner

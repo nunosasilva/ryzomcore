@@ -27,6 +27,7 @@
 #include "nel/sound/mixing_track.h"
 #include "nel/sound/simple_sound.h"
 #include "nel/sound/clustered_sound.h"
+#include "nel/sound/sample_bank_manager.h"
 
 using namespace NLMISC;
 
@@ -48,8 +49,8 @@ CSimpleSource::CSimpleSource(CSimpleSound *simpleSound, bool spawn, TSpawnEndCal
 
 CSimpleSource::~CSimpleSource()
 {
-	if (_Playing)
-		stop();
+	// the one who deletes the source knows that it ends: no spawn end
+	stopInt();
 	// Yoyo: security. with prec stop(), should not be needed, but a crash still raise
 	// in "currentEvent->onEvent();" in audio_mixer_user.cpp
 	// [KAETEMI TODO: Take a look at previous comment.]
@@ -109,12 +110,12 @@ CVector CSimpleSource::getVirtualPos() const
 	if (getCluster() != nullptr)
 	{
 		// need to check the cluster status
-		const CClusteredSound::CClusterSoundStatus *css = CAudioMixerUser::instance()->getClusteredSound()->getClusterSoundStatus(getCluster());
+		const CClusteredSound::CClusterSoundStatus *css = CAudioMixerUser::instance()->getClusterSoundStatus(getCluster());
 		if (css != nullptr)
 		{
 			// there is some data here, update the virtual position of the sound.
 			float dist = (css->Position - getPos()).norm();
-			CVector vpos(CAudioMixerUser::instance()->getListenPosVector() + css->Direction * (css->Dist + dist));
+			CVector vpos(CAudioMixerUser::instance()->getClusterListenPos() + css->Direction * (css->Dist + dist));
 			vpos = _Position * (1-css->PosAlpha) + vpos*(css->PosAlpha);
 			return vpos;
 		}
@@ -129,8 +130,28 @@ void CSimpleSource::play()
 	// nldebug("CSimpleSource %p : play", this);
 
 	CAudioMixerUser *mixer = CAudioMixerUser::instance();
+	// a play outside the mixer's waiting pass that waits again is queued again below
+	mixer->removeSourceWaitingForPlay(this);
+	_WaitingForPlay = false;
+	// a play again decides anew: the bank wait and the muted period of the play before would start or end this one
+	_BankWait = BankWaitNone;
+	if (_PlayMuted)
+	{
+		mixer->removeEvents(this);
+		mixer->decPlayingSourceMuted();
+		_PlayMuted = false;
+	}
 
 	// -- Some test to check if we can play the source
+
+	if (_SimpleSound->getBuffer() == nullptr
+		&& mixer->getSampleBankManager()->getSampleState(_SimpleSound->getBuffername()) == CAudioMixerUser::SampleComing)
+	{
+		// the bank of the sample loads: the source plays once it is there
+		_BankWait = BankWaitComing;
+		CSourceCommon::play();
+		return;
+	}
 
 	// Check if sample buffer is available and if the sound source is not too far
 	if (_SimpleSound->getBuffer() == nullptr
@@ -139,14 +160,13 @@ void CSimpleSource::play()
 		|| (_RelativeMode ? getPos().sqrnorm() : (mixer->getListenPosVector() - getPos()).sqrnorm()) > _SimpleSound->getMaxDistance() * _SimpleSound->getMaxDistance())
 	{
 		// The sample buffer is not available, don't play (we don't know the length)
-		_WaitingForPlay = false;
-		if (_Spawn)
+		if (_Playing)
 		{
-			if (_SpawnEndCb != nullptr)
-				_SpawnEndCb(this, _CbUserParam);
-			
-			delete this;
+			// the next period of a muted looping play: the sound was unloaded or went out of range, the play ends
+			stop();
+			return;
 		}
+		endSpawn();
 		// nldebug("CSimpleSource %p : play FAILED !", (CAudioMixerUser::IMixerEvent*)this);
 		return;
 	}
@@ -178,16 +198,22 @@ void CSimpleSource::play()
 		pSource->setLooping(_Looping);
 		pSource->setPitch(_Pitch);
 		pSource->setAlpha(_Alpha);
-		
-		// and play the sound
-		bool play = pSource->play();		
+		// the first samples already have the cluster's gain and filters, and none a former owner of the track left
+		mixer->applyClusterStatus(*this, *pSource);
 
-#ifdef NL_DEBUG
-		nlassert(play);
-#else
+		// and play the sound
+		bool play = pSource->play();
+
 		if (!play)
+		{
+			// the driver could not start it (no voice, a refused buffer): the source ends at once, as stop()
+			// ends a played one, which frees the track and calls the spawn callback
 			nlwarning("Failed to play physical sound source. This is a serious error");
-#endif
+			CSourceCommon::play();
+			_WaitingForPlay = false;
+			stop();
+			return;
+		}
 
 		// nldebug("CSimpleSource %p : REAL play done", (CAudioMixerUser::IMixerEvent*)this);
 	}
@@ -201,7 +227,7 @@ void CSimpleSource::play()
 			return;
 		}
 		// there is no available track, just do a 'muted' play
-		mixer->addEvent(this, CTime::getLocalTime() + _SimpleSound->getDuration());
+		mixer->addEvent(this, CTime::getLocalTime() + _SimpleSound->getPlayedDuration(_Pitch));
 		_PlayMuted = true;
 		mixer->incPlayingSourceMuted();
 		// nldebug("CSimpleSource %p : MUTED play done", (CAudioMixerUser::IMixerEvent*)this);
@@ -209,6 +235,12 @@ void CSimpleSource::play()
 
 	CSourceCommon::play();
 	_WaitingForPlay = false;
+}
+
+void CSimpleSource::retryWaiting()
+{
+	_BankWait = BankWaitNone;
+	play();
 }
 
 /// Mixer event call when doing muted play
@@ -226,24 +258,32 @@ void CSimpleSource::onEvent()
 	_PlayMuted = false;
 	CAudioMixerUser::instance()->decPlayingSourceMuted();
 	
-	stop();
+	// a looping sound plays on: on a track if one is free now, else for another muted period
+	if (_Looping)
+		play();
+	else
+		stop();
 }
 
 /// Stop playing
 void CSimpleSource::stop()
 {
 	// nldebug("CSimpleSource %p : stop", (CAudioMixerUser::IMixerEvent*)this);
-	// nlassert(_Playing);
+	if (!stopInt())
+		return;
 
-	if (_WaitingForPlay)
-	{
-		nlassert(!_Playing); // cannot already be playing if waiting for play
-		CAudioMixerUser *mixer = CAudioMixerUser::instance();
-		mixer->removeSourceWaitingForPlay(this);
-	}
+	endSpawn();
+}
+
+bool CSimpleSource::stopInt()
+{
+	CAudioMixerUser::instance()->removeSourceWaitingForPlay(this);
+	// a source that waits for a track was played without _Playing: it ends too, a spawned one with its callback
+	bool waited = _WaitingForPlay;
+	_WaitingForPlay = false;
 
 	if (!_Playing)
-		return;
+		return waited;
 
 	if (hasPhysicalSource())
 	{
@@ -255,19 +295,11 @@ void CSimpleSource::stop()
 		// clear the registered event because of a stop before normal end of play
 		mixer->decPlayingSourceMuted();
 		mixer->removeEvents(this);
+		_PlayMuted = false;
 	}
 	
 	CSourceCommon::stop();
-
-	if (_Spawn)
-	{
-		if (_SpawnEndCb != nullptr)
-		{
-			_SpawnEndCb(this, _CbUserParam);
-		}
-
-		delete this;
-	}
+	return true;
 }
 
 /* Set the position vector (default: (0,0,0)).
@@ -315,20 +347,14 @@ void CSimpleSource::setDirection(const NLMISC::CVector& dir)
 	{
 		if (!_SimpleSound->getBuffer()->isStereo())
 		{
-			static bool coneset = false;
 			if (dir.isNull()) // workaround
 			{
 				getPhysicalSource()->setCone(float(Pi * 2), float(Pi * 2), 1.0f); // because the direction with 0 is not enough for a non-directional source!
 				getPhysicalSource()->setDirection(CVector::I);  // Don't send a 0 vector, DSound will complain. Send (1,0,0), it's omnidirectional anyway.
-				coneset = false;
 			}
 			else
 			{
-//				if (!coneset)
-				{
-					getPhysicalSource()->setCone(_SimpleSound->getConeInnerAngle(), _SimpleSound->getConeOuterAngle(), _SimpleSound->getConeOuterGain());
-					coneset = true;
-				}
+				getPhysicalSource()->setCone(_SimpleSound->getConeInnerAngle(), _SimpleSound->getConeOuterAngle(), _SimpleSound->getConeOuterGain());
 				getPhysicalSource()->setDirection(dir);
 			}
 		}

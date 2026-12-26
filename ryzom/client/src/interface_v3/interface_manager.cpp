@@ -140,10 +140,12 @@ using namespace NLGUI;
 #include "../bg_downloader_access.h"
 
 #include "parser_modules.h"
+#include "api_parser.h"
 
 #include "../global.h"
 #include "user_agent.h"
 #include "../item_group_manager.h"
+#include "../world_builder.h"
 
 #include "group_html_webig.h"
 
@@ -508,6 +510,8 @@ CInterfaceManager::CInterfaceManager()
 	parser->addModule( "key", new CKeyParser() );
 	parser->addModule( "macro", new CMacroParser() );
 	parser->addModule( "landmarks", new CLandmarkParser() );
+	parser->addModule( "api", new CApiParser() );
+	parser->addModule( "links", new CLinksParser() );
 	parser->setCacheUIParsing( ClientCfg.CacheUIParsing );
 
 	CViewRenderer::setDriver( Driver );
@@ -688,11 +692,18 @@ void CInterfaceManager::destroy ()
 // Script errors are shown in the system info window, with a button to open the script at the failing line when
 // ClientCfg.LuaDebugInfoGotoButtonEnabled is set, or with the script lines around the error when the error text
 // does not name a file. The same text goes to the log.
+// A script that runs every tick or frame reports the same error each time: while it keeps coming, only its 1st,
+// 10th, 100th ... report is shown, with the count.
 class CLuaScriptErrorReporterRyzom : public CLuaManager::IScriptErrorReporter
 {
 public:
 	virtual void onScriptError(const std::string &error, const std::string &luaScript) NL_OVERRIDE
 	{
+		// the same error text can come from different scripts
+		const uint32 count = countReport(error + luaScript);
+		if (count == 0)
+			return;
+
 		std::string msg = error;
 		char filename[MAX_PATH];
 		char exceptionName[MAX_PATH];
@@ -720,8 +731,43 @@ public:
 					msg = errorParts[0]+": \n>>>"+contextList[line-1]+"\nError:"+errorParts[2]+": "+errorParts[3];
 			}
 		}
+		if (count > 1)
+			msg += toString(" (x%u)", count);
 		nlwarning("%s", LuaHelperStuff::formatLuaErrorNlWarn(msg).c_str());
 		CInterfaceManager::getInstance()->displaySystemInfo(LuaHelperStuff::formatLuaErrorSysInfo(msg));
+	}
+
+private:
+	struct CRepeatedError
+	{
+		uint32 Count;
+		uint32 NextShown;
+		TTime LastTime;
+	};
+	std::map<std::string, CRepeatedError> _RepeatedErrors;
+
+	// an error that did not come back for this time (ms) is shown again as a new one
+	static const TTime RepeatDelay = 1000;
+
+	// return the number of reports of this error in a row, 0 if this one is not to be shown
+	uint32 countReport(const std::string &errorAndScript)
+	{
+		const TTime now = CTime::getLocalTime();
+		for (std::map<std::string, CRepeatedError>::iterator it = _RepeatedErrors.begin(); it != _RepeatedErrors.end();)
+		{
+			if (now - it->second.LastTime > RepeatDelay)
+				_RepeatedErrors.erase(it++);
+			else
+				++it;
+		}
+
+		CRepeatedError &repeated = _RepeatedErrors[errorAndScript];
+		repeated.LastTime = now;
+		++repeated.Count;
+		if (repeated.Count < repeated.NextShown)
+			return 0;
+		repeated.NextShown = repeated.Count * 10;
+		return repeated.Count;
 	}
 };
 static CLuaScriptErrorReporterRyzom LuaScriptErrorReporterRyzom;
@@ -989,6 +1035,7 @@ void badXMLParseMessageBox()
 		ClientCtrl::setExitReason("the interface XML did not load, and the user chose to quit");
 		extern void quitCrashReport ();
 		quitCrashReport ();
+		NLSOUND::UAudioMixer::stopAudioThreads();
 		exit (EXIT_FAILURE);
 	}
 }
@@ -1101,10 +1148,10 @@ void CInterfaceManager::initInGame()
 	{
 		// Before loadInterfaceConfig(), CViewRenderer needs to know correct scale, because CWidgetManager asks it.
 		// Usually set in CInterfaceManager::drawViews(), but then its too late for loadInterfaceConfig()
-		if (ClientCfg.InterfaceScaleAuto)
-			CViewRenderer::getInstance()->setInterfaceScale(1.0f, 1024, 768);
-		else
-			CViewRenderer::getInstance()->setInterfaceScale(ClientCfg.InterfaceScale);
+		// It must be the scale of the game: another one until the first drawViews() moves all windows to a wrong screen
+		// size and back, and they do not come back to where they were.
+		setInterfaceScale(ClientCfg.InterfaceScale, ClientCfg.InterfaceScaleAuto);
+		applyInterfaceScale();
 	}
 
 	{
@@ -1428,6 +1475,9 @@ void CInterfaceManager::loadInterfaceConfig()
 // ------------------------------------------------------------------------------------------------
 void CInterfaceManager::uninitInGame0 ()
 {
+	// The world builder gives back the windows it put away, so they are saved as the player had them
+	WorldBuilder.close();
+
 	// Autosave of the keys
 	if (_KeysLoaded)
 	{
@@ -1811,6 +1861,10 @@ void CInterfaceManager::loadTextures (const string &textFileName, const string &
 // ------------------------------------------------------------------------------------------------
 bool CInterfaceManager::loadConfig (const string &filename)
 {
+	// the world builder would show the windows it put away again on close (/loadIntCfg)
+	if (WorldBuilder.refusesInterfaceReset())
+		return false;
+
 	// reset the interface
 	vector<string> v;
 	if (ClientCfg.R2EDEnabled)
@@ -1821,6 +1875,9 @@ bool CInterfaceManager::loadConfig (const string &filename)
 	{
 		CWidgetManager::getInstance()->runProcedure ("proc_reset_interface", nullptr, v);
 	}
+
+	// not the desktops of the character played before
+	resetAllModes();
 
 	// By default, consider the reset interface has been set with the current resolution
 	{
@@ -1863,7 +1920,7 @@ bool CInterfaceManager::loadConfig (const string &filename)
 		f.serialCheck(NELID("GFCI"));
 		f.serial(nNbMode);
 		f.serial(_CurrentMode);
-		if (_CurrentMode > nNbMode)
+		if (_CurrentMode >= nNbMode)
 		{
 			_CurrentMode = 0;
 		}
@@ -1969,6 +2026,18 @@ bool CInterfaceManager::loadConfig (const string &filename)
 			{
 				nlwarning("Bad user dyn chat saving");
 			}
+			else if (!f.eof())
+			{
+				// Without the homes the windows are placed from their saved position
+				try
+				{
+					serialWindowHomes(f);
+				}
+				catch (const NLMISC::EStream &e)
+				{
+					nlwarning("The places of the windows on other screen sizes are not loaded: %s", e.what());
+				}
+			}
 		}
 	}
 	catch(const NLMISC::EStream &)
@@ -1983,6 +2052,12 @@ bool CInterfaceManager::loadConfig (const string &filename)
 		{
 			CWidgetManager::getInstance()->runProcedure ("proc_reset_interface", nullptr, v);
 		}
+		// not the desktops and the size read from the bad file
+		resetAllModes();
+		uint32	w,h;
+		CViewRenderer::getInstance()->getScreenSize(w, h);
+		_LastInGameScreenW= w;
+		_LastInGameScreenH= h;
 		return false;
 	}
 	f.close();
@@ -2032,14 +2107,13 @@ bool CInterfaceManager::loadConfig (const string &filename)
 		// Use the screen size of the config file. Don't update current UI, just _Modes
 		//
 		uint32 width, height;
-		// get non-scaled width/height
-		Driver->getWindowSize(width, height);
-		// convert to (auto)scaled width/height for ui
-		float scale = CViewRenderer::getInstance()->getInterfaceScale();
-		sint32 scaledW = width / scale;
-		sint32 scaledH = height / scale;
-		CWidgetManager::getInstance()->moveAllWindowsToNewScreenSize(scaledW, scaledH, false);
-		updateDesktops(scaledW, scaledH);
+		// (auto)scaled width/height for ui, not 0 when the game is minimized
+		CViewRenderer::getInstance()->getScreenSize(width, height);
+		// calls updateDesktops()
+		CWidgetManager::getInstance()->moveAllWindowsToNewScreenSize(width, height, false);
+		// not updated when the saved size is 0 (saved by a client that was minimized while loading)
+		_LastInGameScreenW = width;
+		_LastInGameScreenH = height;
 	}
 
 	// *** apply the current mode
@@ -2171,15 +2245,10 @@ bool CInterfaceManager::saveConfig (bool verbose)
 
 	if (!ClientCfg.R2EDEnabled)
 	{
-		uint8 currMode = getMode();
-
 		string filename = getSaveFileName("interface", "icfg");
 
 		if (verbose) CInterfaceManager::getInstance()->displaySystemInfo("Saving " + filename);
 		ret = saveConfig(filename);
-
-		if (currMode != getMode())
-			setMode(currMode);
 	}
 
 	return ret;
@@ -2210,6 +2279,7 @@ bool CInterfaceManager::saveConfig (const string &filename)
 
 
 	// cleanup all desktops
+	const uint8 currentMode = _CurrentMode;
 	for(uint k = 0; k < _Modes.size(); ++k)
 	{
 		quitVisitor.Desktop = k;
@@ -2217,8 +2287,10 @@ bool CInterfaceManager::saveConfig (const string &filename)
 		visit(&quitVisitor);
 		CWidgetManager::getInstance()->checkCoords();
 	}
-	setMode(0);
-	setMode(_CurrentMode);
+	// setMode() does nothing while a modal window is open: the current desktop is saved then too
+	if (!WorldBuilder.isActive())
+		storeMode();
+	setMode(currentMode);
 
 	if (quitVisitor.BadWindowFound)
 	{
@@ -2311,6 +2383,9 @@ bool CInterfaceManager::saveConfig (const string &filename)
 			return false;
 		}
 
+		// At the end and without a new ICFG_STREAM_VERSION: an older client loads the file and does not read them
+		serialWindowHomes(f);
+
 		f.close();
 	}
 	catch (const NLMISC::EStream &e)
@@ -2322,6 +2397,19 @@ bool CInterfaceManager::saveConfig (const string &filename)
 	ContinentMngr.serialFOWMaps();
 
 	return true;
+}
+
+// ------------------------------------------------------------------------------------------------
+void CInterfaceManager::applyInterfaceScale()
+{
+	if (!_InterfaceScaleAuto)
+		CViewRenderer::getInstance()->setInterfaceScale(_InterfaceScale);
+	else if (_InterfaceScale768)
+		CViewRenderer::getInstance()->setInterfaceScale(1.0f, 1024, 768);
+	else
+		CViewRenderer::getInstance()->setInterfaceScale(1.0f, 1920, 1080, true);
+
+	_InterfaceScaleChanged = false;
 }
 
 // ------------------------------------------------------------------------------------------------
@@ -2347,24 +2435,7 @@ void CInterfaceManager::drawViews(NL3D::UCamera camera)
 
 	// scale must be updated right before widget manager checks it
 	if (_InterfaceScaleChanged)
-	{
-		if (_InterfaceScaleAuto)
-		{
-			uint32	w,h;
-			CViewRenderer::getInstance()->getScreenSize(w, h);
-
-			if (_InterfaceScale768)
-			CViewRenderer::getInstance()->setInterfaceScale(1.0f, 1024, 768);
-			else if (w < 1920 || h < 1080)
-				CViewRenderer::getInstance()->setInterfaceScale(1.0f);
-			else
-				CViewRenderer::getInstance()->setInterfaceScale(1.0f, 1920, 1080);
-		}
-		else
-			CViewRenderer::getInstance()->setInterfaceScale(_InterfaceScale);
-
-		_InterfaceScaleChanged = false;
-	}
+		applyInterfaceScale();
 
 	CWidgetManager::getInstance()->drawViews( camera );
 
@@ -2408,6 +2479,17 @@ bool CInterfaceManager::handleEvent (const NLGUI::CEventDescriptor& event)
 	return handled;
 }
 
+void CInterfaceManager::serialWindowHomes(NLMISC::IStream &f)
+{
+	f.serialVersion(0);
+	for (uint md = 0; md < _Modes.size(); ++md)
+	{
+		std::vector<CInterfaceConfig::SCont>	&containers = _Modes[md].GCImages;
+		for (uint gc = 0; gc < containers.size(); ++gc)
+			f.serial(containers[gc].Home);
+	}
+}
+
 void CInterfaceManager::updateDesktops( uint32 newScreenW, uint32 newScreenH )
 {
 	// *** Do it for All Backuped Desktops
@@ -2418,8 +2500,22 @@ void CInterfaceManager::updateDesktops( uint32 newScreenW, uint32 newScreenH )
 		for(uint gc=0;gc<mode.GCImages.size();gc++)
 		{
 			CInterfaceConfig::SCont	&gcCont= mode.GCImages[gc];
+			if (gcCont.ContainerMode != 0)
+				continue; // has no position
+			// A chat that moved up for the lines being typed is placed from where it goes back to
+			if (gcCont.BackupedPositionValid)
+			{
+				gcCont.Home.follow(gcCont.X, gcCont.Y, gcCont.BackupX, gcCont.BackupY);
+				gcCont.X = gcCont.BackupX;
+				gcCont.Y = gcCont.BackupY;
+			}
 			// Compute the new coordinate, directly in the X/Y fields of the structure
-			CWidgetManager::getInstance()->getNewWindowCoordToNewScreenSize(gcCont.X, gcCont.Y, gcCont.W, gcCont.H ,newScreenW, newScreenH);
+			CWidgetManager::getInstance()->getNewWindowCoordToNewScreenSize(gcCont.Home, gcCont.X, gcCont.Y, gcCont.W, gcCont.H ,newScreenW, newScreenH);
+			if (gcCont.BackupedPositionValid)
+			{
+				gcCont.BackupX = gcCont.X;
+				gcCont.BackupY = gcCont.Y;
+			}
 		}
 	}
 
@@ -2824,6 +2920,11 @@ void	CInterfaceManager::setMode(uint8 newMode)
 	if (newMode == _CurrentMode)
 		return;
 
+	// the builder has the game windows put away: the desktop would be saved without them; it kept the desktop of before
+	// (storeMode)
+	if (WorldBuilder.isActive())
+		return;
+
 	std::vector< CWidgetManager::SMasterGroup > &_MasterGroups = CWidgetManager::getInstance()->getAllMasterGroup();
 
 	// Check if we can change vdesk !
@@ -2886,6 +2987,20 @@ void	CInterfaceManager::resetMode(uint8 newMode)
 	if (newMode >= _Modes.size())
 		return;
 	NLMISC::contReset(_Modes[newMode]);
+}
+
+// ***************************************************************************
+void	CInterfaceManager::resetAllModes()
+{
+	_CurrentMode = 0;
+	for (uint i = 0; i < _Modes.size(); ++i)
+		NLMISC::contReset(_Modes[i]);
+}
+
+// ------------------------------------------------------------------------------------------------
+void	CInterfaceManager::storeMode()
+{
+	_Modes[_CurrentMode].fromCurrentDesktop();
 }
 
 

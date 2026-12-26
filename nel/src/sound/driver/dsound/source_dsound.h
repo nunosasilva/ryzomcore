@@ -103,7 +103,7 @@ public:
 	virtual IBuffer *getStaticBuffer();
 	/// Add a buffer to the streaming queue.  A buffer of 100ms length is optimal for streaming.
 	/// Should be called by a thread which checks countStreamingBuffers every 100ms.
-	virtual void submitStreamingBuffer(IBuffer *buffer);
+	virtual bool submitStreamingBuffer(IBuffer *buffer);
 	/// Return the amount of buffers in the queue (playing and waiting). 3 buffers is optimal.
 	virtual uint countStreamingBuffers() const;
 	//@}

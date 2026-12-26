@@ -171,7 +171,7 @@ void CAIService::init (void)
 		{
 			string cmd = sysCmds->asString(i);
 
-			nlinfo("Invoking system command '%s'...", cmd.c_str());
+			nlinfo("Invoking system command '%s'...", NLMISC::maskPasswords(cmd).c_str());
 			int ret = system(cmd.c_str());
 			nlinfo(" command returned %d", ret);
 		}

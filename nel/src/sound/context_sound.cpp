@@ -36,7 +36,9 @@ namespace NLSOUND {
 
 /// Constructor
 CContextSound::CContextSound()
-:	_ContextSounds(nullptr)
+:	_Random(0),
+	_InitDone(false),
+	_ContextSounds(nullptr)
 {
 }
 /// Destructor
@@ -55,6 +57,8 @@ void		CContextSound::serial(NLMISC::IStream &s)
 	{
 		if (_ContextSounds)
 			delete _ContextSounds;
+		_ContextSounds = nullptr;
+		_InitDone = false;
 	}
 }
 
@@ -86,14 +90,12 @@ bool		CContextSound::isDetailed() const
 
 float		CContextSound::getMaxDistance() const
 {
+	if (!_InitDone)
+		const_cast<CContextSound*>(this)->init();
 	if (_ContextSounds == nullptr)
 	{
-		const_cast<CContextSound*>(this)->init();
-		if (_ContextSounds == nullptr)
-		{
-			// invalid state
-			return 0;
-		}
+		// invalid state
+		return 0;
 	}
 	return _ContextSounds->getMaxDistance();;
 }
@@ -117,10 +119,8 @@ uint32		CContextSound::getDuration()
 /// Used by the george sound plugin to check sound recursion (ie sound 'toto' use sound 'titi' witch also use sound 'toto' ...).
 void		CContextSound::getSubSoundList(std::vector<std::pair<std::string, CSound*> > &subsounds) const
 {
-	if (_ContextSounds == nullptr)
-	{
+	if (!_InitDone)
 		const_cast<CContextSound*>(this)->init();
-	}
 
 	if (_ContextSounds)
 	{
@@ -130,14 +130,11 @@ void		CContextSound::getSubSoundList(std::vector<std::pair<std::string, CSound*>
 
 CSound	*CContextSound::getContextSound(CSoundContext &context)
 {
-	if (_ContextSounds == nullptr)
-	{
-		// need to init the sound container.
+	// need to init the sound container.
+	if (!_InitDone)
 		init();
-
-		if (_ContextSounds == nullptr)
-			return nullptr;
-	}
+	if (_ContextSounds == nullptr)
+		return nullptr;
 
 	if (_Random > 1)
 	{
@@ -165,6 +162,7 @@ void CContextSound::init()
 	bool	useRandom = false;
 	bool	parseArg = false;
 	_BaseName.clear();
+	_InitDone = true;
 
 	//nldebug("Init the context sound %s", _PatternName.c_str());
 

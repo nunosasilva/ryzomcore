@@ -18,6 +18,7 @@
 
 #include <string>
 
+#include <nel/misc/mem_displayer.h>
 #include <nel/misc/variable.h>
 
 using std::string;
@@ -48,4 +49,22 @@ TEST_F(CUTMiscVariableTest, declareVar)
 	}
 
 	EXPECT_FALSE(command_registry.execute("myLocalVar foo", (*NLMISC::InfoLog)));
+}
+
+TEST_F(CUTMiscVariableTest, passwordVariableIsNeverDisplayed)
+{
+	NLMISC::CLog log;
+	NLMISC::CMemDisplayer displayer;
+	log.addDisplayer(&displayer);
+
+	NLMISC::CVariable<string> myPassword("test", "utMyPassword", "no help", "SECRET");
+	ASSERT_TRUE(NLMISC::CCommandRegistry::getInstance().execute("utMyPassword", log));
+	ASSERT_TRUE(NLMISC::CCommandRegistry::getInstance().execute("utMyPassword", log, true));
+	EXPECT_EQ(myPassword.get(), string("SECRET"));
+
+	string logged;
+	displayer.write(logged);
+	log.removeDisplayer(&displayer);
+	EXPECT_EQ(logged.find("SECRET"), string::npos);
+	EXPECT_NE(logged.find("utMyPassword = ***"), string::npos);
 }

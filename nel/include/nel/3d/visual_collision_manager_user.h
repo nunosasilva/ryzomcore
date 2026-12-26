@@ -69,6 +69,11 @@ public:
 		_Manager.setPlayerInside(state);
 	}
 
+	virtual bool					isPlayerInside() const NL_OVERRIDE
+	{
+		return _Manager.isPlayerInside();
+	}
+
 	virtual float					getCameraCollision(const CVector &start, const CVector &end, float radius, bool cone) NL_OVERRIDE
 	{
 		return _Manager.getCameraCollision (start, end, radius, cone);

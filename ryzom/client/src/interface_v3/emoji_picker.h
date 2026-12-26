@@ -36,8 +36,9 @@ public:
 	static CEmojiPicker &getInstance();
 	static void releaseInstance();
 
-	// Show the picker for the chat input of the caller's window, or hide it.
-	void toggle(NLGUI::CCtrlBase *caller);
+	// Show the picker for the edit box "field" near the caller, or hide it.
+	// Without field: the chat input of the caller's window.
+	void toggle(NLGUI::CCtrlBase *caller, const std::string &field);
 	// Show the picker to react to a chat message instead of writing.
 	void openForReaction();
 	void hide();
@@ -46,7 +47,7 @@ public:
 	void updateGrid(sint32 gridWidth);
 	void setGroup(uint group);
 	void setFilter(const std::string &filter);
-	// Insert ":name:" into the chat input, or send it as reaction.
+	// Insert ":name:" into the edit box, or send it as reaction.
 	void pick(const std::string &name);
 
 private:

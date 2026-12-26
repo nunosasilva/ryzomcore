@@ -34,6 +34,7 @@
 #include "people_interraction.h"
 
 #include "../r2/editor.h"
+#include "../world_builder.h"
 
 using namespace std;
 using namespace NLMISC;
@@ -323,6 +324,8 @@ class CAHMilkoMenuResetInterface : public IActionHandler
 {
 	virtual void execute (CCtrlBase * /* pCaller */, const string &/* Params */) NL_OVERRIDE
 	{
+		if (WorldBuilder.refusesInterfaceReset())
+			return;
 		CInterfaceManager *pIM = CInterfaceManager::getInstance();
 		string sParam("mode=");
 		if(R2::getEditor().getMode() == R2::CEditor::TestMode)
@@ -338,6 +341,10 @@ class CAHMilkoMenuDoResetInterface : public IActionHandler
 {
 	virtual void execute (CCtrlBase * /* pCaller */, const string& Params) NL_OVERRIDE
 	{
+		// also run without the question (info_player.lua)
+		if (WorldBuilder.refusesInterfaceReset())
+			return;
+
 		// get param
 		string mode = getParam(Params, "mode");
 
@@ -393,10 +400,17 @@ class CAHResetInterface : public IActionHandler
 					// Can close ?
 					if (pGC->isOpenable()&&pGC->isOpen())
 						pGC->close();
+
+					// the window must not go back to where it was before the reset
+					pGC->clearBackup();
+					pGC->setHome(SWindowHome());
 				}
 			}
 
 			CWidgetManager::getInstance()->getMasterGroup((uint8)nMasterGroup).deactiveAllContainers();
+
+			// Open again the containers that are open by default
+			rMG.Group->launch();
 		}
 	}
 };

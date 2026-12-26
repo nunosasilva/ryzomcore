@@ -596,7 +596,11 @@ void CWaterReflectionManager::selectPasses()
 	// counted. It is not rendered, and its plane draws as a plane without a
 	// reflection pass.
 	if (m_PassesFixedSize)
-		planTiles(viewport, passWinW, passWinH);
+	{
+		uint32 winW, winH;
+		getPassWindowSize(drv, winW, winH);
+		planTiles(_Scene->getViewport(), winW, winH);
+	}
 }
 
 // ***************************************************************************

@@ -90,7 +90,8 @@ public:
 	/// Set looping state.
 	inline void setLooping(bool l) { m_Loop.store(l ? 1 : 0); }
 	/// Submit the next ADPCM buffer, only 1 buffer can be submitted at a time! Plays as soon as submitted (if sourcevoice is playing).
-	void submitSourceBuffer(CBufferXAudio2 *buffer);
+	/// False when the buffer is empty or the engine refused its first chunks.
+	bool submitSourceBuffer(CBufferXAudio2 *buffer);
 	/// Reset the decoder, clear the queued buffer. Call this before the voice is stopped and flushed: a chunk
 	/// that is submitted after a flush is not flushed.
 	void flushSourceBuffers();
@@ -104,8 +105,9 @@ private:
 	void enter();
 	/// (Internal) Forget the sample. The flag is held by the caller.
 	void clearSample();
-	/// (Internal) Decode into the buffers that are free and submit them. The flag is held by the caller.
-	void processBuffers();
+	/// (Internal) Decode into the buffers that are free and submit them, false when the engine refused one.
+	/// The flag is held by the caller.
+	bool processBuffers();
 	
 	// XAudio2 Callbacks
 	// Called just before this voice's processing pass begins.

@@ -526,7 +526,7 @@ NLMISC_COMMAND(sysCmd, "Run preprogrammed system command(s)","commands are in th
 		{
 			string cmd = sysCmds->asString(i);
 
-			log.displayNL("Invoking system command '%s'...", cmd.c_str());
+			log.displayNL("Invoking system command '%s'...", NLMISC::maskPasswords(cmd).c_str());
 			int ret = system(cmd.c_str());
 			log.displayNL(" command returned %d", ret);
 		}

@@ -29,6 +29,8 @@
 
 /// Compare ClientCfg and LastClientCfg to know what we must update
 void updateFromClientCfg();
+/// Make the sound again once the sound thread that hung has ended, as an option change does
+void restartSoundAfterStall();
 
 #endif // CL_MAIN_LOOP_UTILITIES_H
 

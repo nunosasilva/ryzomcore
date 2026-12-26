@@ -291,6 +291,7 @@ namespace NLGUI
 		bool	_CursorAtPreviousLineEnd   : 1; // force the cursor to be displayed at the end of the previous line end (if END has beeen pressed while in a string split accross 2 lines)
 		bool	_LooseFocusOnEnter         : 1;
 		bool    _ResetFocusOnHide          : 1;
+		bool	_SelectAllOnClick          : 1; // the click that brings the keyboard selects the whole text
 		bool	_BackupFatherContainerPos  : 1; // Backup father container position when characters are typed.
 												// If the edit box is at the bottom of the screen and if it expands on y
 												// because of multiline, thz parent container will be moved to top

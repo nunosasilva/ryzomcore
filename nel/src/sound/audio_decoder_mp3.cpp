@@ -47,7 +47,17 @@ static size_t drmp3_read(void* pUserData, void* pBufferOut, size_t bytesToRead)
 	if (bytesToRead > available)
 		bytesToRead = available;
 
-	stream->serialBuffer((uint8 *)pBufferOut, bytesToRead);
+	// an exception must not go through the decoder, a failed read ends the music, a looping one too
+	try
+	{
+		stream->serialBuffer((uint8 *)pBufferOut, bytesToRead);
+	}
+	catch (const NLMISC::EStream &e)
+	{
+		nlwarning("MP3: Cannot read '%s': %s", stream->getStreamName().c_str(), e.what());
+		decoder->setLooping(false);
+		return 0;
+	}
 	return bytesToRead;
 }
 
@@ -60,14 +70,17 @@ static drmp3_bool32 drmp3_seek(void* pUserData, int offset, drmp3_seek_origin or
 
 	NLMISC::IStream::TSeekOrigin seekOrigin;
 	if (origin == drmp3_seek_origin_start)
+	{
+		// the mp3 data can start inside the stream (a member of a big file)
 		seekOrigin = NLMISC::IStream::begin;
+		offset += decoder->getStreamOffset();
+	}
 	else if (origin == drmp3_seek_origin_current)
 		seekOrigin = NLMISC::IStream::current;
 	else
 		return false;
 
-	stream->seek((sint32) offset, seekOrigin);
-	return true;
+	return stream->seek((sint32) offset, seekOrigin);
 }
 
 // these should always be 44100Hz/16bit/2ch
@@ -82,6 +95,31 @@ CAudioDecoderMP3::CAudioDecoderMP3(NLMISC::IStream *stream, bool loop)
 	_StreamOffset = stream->getPos();
 	stream->seek(0, NLMISC::IStream::end);
 	_StreamSize = stream->getPos();
+
+	// The tags at the end are no audio: decoded, they make noise, and the last frame is lost in them.
+	// An ID3v1 tag is the last 128 bytes, an APEv2 tag ends with a 32 byte footer before it.
+	uint8 trailer[32];
+	if (_StreamSize - _StreamOffset >= 128)
+	{
+		stream->seek(_StreamSize - 128, NLMISC::IStream::begin);
+		stream->serialBuffer(trailer, 3);
+		if (trailer[0] == 'T' && trailer[1] == 'A' && trailer[2] == 'G')
+			_StreamSize -= 128;
+	}
+	if (_StreamSize - _StreamOffset >= 32)
+	{
+		stream->seek(_StreamSize - 32, NLMISC::IStream::begin);
+		stream->serialBuffer(trailer, 32);
+		if (memcmp(trailer, "APETAGEX", 8) == 0)
+		{
+			// the tag size counts the items and the footer, a header of 32 bytes comes on top when flag bit 31 is set
+			uint32 tagSize = trailer[12] | (trailer[13] << 8) | (trailer[14] << 16) | ((uint32)trailer[15] << 24);
+			if (trailer[23] & 0x80)
+				tagSize += 32;
+			if (tagSize <= _StreamSize - _StreamOffset)
+				_StreamSize -= tagSize;
+		}
+	}
 	stream->seek(_StreamOffset, NLMISC::IStream::begin);
 
 	drmp3_config config;
@@ -132,10 +170,10 @@ bool CAudioDecoderMP3::getInfo(NLMISC::IStream *stream, std::string &artist, std
 		{
 			uint i;
 			for(i = 0; i < 30; ++i) if (buf[3+i] == '\0') break;
-			artist.assign((char *)&buf[3], i);
+			title.assign((char *)&buf[3], i);
 
 			for(i = 0; i < 30; ++i) if (buf[33+i] == '\0') break;
-			title.assign((char *)&buf[33], i);
+			artist.assign((char *)&buf[33], i);
 		}
 	}
 
@@ -152,12 +190,11 @@ uint32 CAudioDecoderMP3::getNextBytes(uint8 *buffer, uint32 minimum, uint32 maxi
 	if (_IsMusicEnded) return 0;
 	nlassert(minimum <= maximum); // can't have this..
 
-	// TODO: CStreamFileSource::play() will stall when there is no frames on warmup
 	// supported can be set false if there is an issue creating converter
 	if (!_IsSupported)
 	{
 		_IsMusicEnded = true;
-		return 1;
+		return 0;
 	}
 
 	sint16 *pFrameBufferOut = (sint16 *)buffer;
@@ -165,6 +202,7 @@ uint32 CAudioDecoderMP3::getNextBytes(uint8 *buffer, uint32 minimum, uint32 maxi
 
 	uint32 totalFramesRead = 0;
 	uint32 framesToRead = minimum / bytesPerFrame;
+	bool rewound = false;
 	while(framesToRead > 0)
 	{
 		float tempBuffer[4096];
@@ -175,7 +213,19 @@ uint32 CAudioDecoderMP3::getNextBytes(uint8 *buffer, uint32 minimum, uint32 maxi
 
 		tempFrames = drmp3_read_pcm_frames_f32(&_Decoder, tempFrames, tempBuffer);
 		if (tempFrames == 0)
-			break;
+		{
+			// a failed rewind, or a file without frames, would read the end again forever
+			if (!_Loop || rewound)
+				break;
+			if (!drmp3_seek_to_pcm_frame(&_Decoder, 0))
+			{
+				nlwarning("MP3: Cannot rewind '%s' to loop it", _Stream->getStreamName().c_str());
+				break;
+			}
+			rewound = true;
+			continue;
+		}
+		rewound = false;
 
 		drmp3dec_f32_to_s16(tempBuffer, pFrameBufferOut, tempFrames * _Decoder.channels);
 		pFrameBufferOut += tempFrames * _Decoder.channels;

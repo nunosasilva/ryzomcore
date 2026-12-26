@@ -92,6 +92,14 @@ private:
 	static int	getPlayerName(CLuaState &ls);
 	static int	getPlayerTitleRaw(CLuaState &ls);
 	static int	getPlayerTitle(CLuaState &ls);
+	/// Name of a title in the language of the client: getTitleName(string titleId, boolean women)
+	static int	getTitleName(CLuaState &ls);
+	/// Emoji of a name without its colons, as the chat shows it: string character, string image = getEmoji(string name).
+	/// No image when the player chose the emoji of the font, nil for an unknown name or when he chose the names.
+	static int	getEmoji(CLuaState &ls);
+	/// The emoji of a text as ":name:": emojisToNames(string text, boolean all). Without all, only those that need a
+	/// character of four bytes.
+	static int	emojisToNames(CLuaState &ls);
 	static int	getPlayerTag(CLuaState &ls);
 	static int	getPlayerMode(CLuaState &ls);
 	static int	getPlayerPrivs(CLuaState &ls);
@@ -135,6 +143,7 @@ private:
 	static int moveShape(CLuaState &ls);
 	static int rotateShape(CLuaState &ls);
 	static int getShapePos(CLuaState &ls);
+	static int getShapeStamp(CLuaState &ls);
 	static int getShapeScale(CLuaState &ls);
 	static int getShapeRot(CLuaState &ls);
 	static int getShapeColPos(CLuaState &ls);
@@ -143,6 +152,59 @@ private:
 	static int deleteShape(CLuaState &ls);
 
 	static int loadTextures(CLuaState &ls);
+
+	static int worldBuilderAllows(CLuaState &ls);
+	static int canEditWorldBuilder(CLuaState &ls);
+	static int getWorldBuilderEditGroup(CLuaState &ls);
+	static int getWorldBuilderObjects(CLuaState &ls);
+	static int selectWorldBuilderObject(CLuaState &ls);
+	static int resetWorldBuilderObject(CLuaState &ls);
+	static int setWorldBuilderSnap(CLuaState &ls);
+	static int setWorldBuilderGroupVisible(CLuaState &ls);
+	static int setWorldBuilderObjectVisible(CLuaState &ls);
+	static int worldBuilderAddedShapes(CLuaState &ls);
+	static int getWorldBuilderPlacePos(CLuaState &ls);
+	static int getWorldBuilderTransform(CLuaState &ls);
+	static int setWorldBuilderTransform(CLuaState &ls);
+	static int changeWorldBuilderSelection(CLuaState &ls);
+	static int getWorldBuilderCollision(CLuaState &ls);
+	static int setWorldBuilderCollision(CLuaState &ls);
+	static int setWorldBuilderPlacing(CLuaState &ls);
+	static int setWorldBuilderBrush(CLuaState &ls);
+	static int setWorldBuilderKeep(CLuaState &ls);
+	static int poseWorldBuilderPlaced(CLuaState &ls);
+	static int getWorldBuilderShapeWidth(CLuaState &ls);
+	static int startWorldBuilderStroke(CLuaState &ls);
+	static int getWorldBuilderStroke(CLuaState &ls);
+	static int poseWorldBuilderStroke(CLuaState &ls);
+	static int hasWorldBuilderMergeBlockers(CLuaState &ls);
+	static int isWorldBuilderGroupStale(CLuaState &ls);
+	static int isWorldBuilderHeld(CLuaState &ls);
+	static int isWorldBuilderDragging(CLuaState &ls);
+	static int isWorldBuilderBrowsing(CLuaState &ls);
+	static int readWorldBuilderScene(CLuaState &ls);
+	static int removeWorldBuilderEditShapes(CLuaState &ls);
+	static int worldBuilderSaveMerged(CLuaState &ls);
+	static int worldBuilderOwnsSave(CLuaState &ls);
+	static int worldBuilderEditsLapsed(CLuaState &ls);
+	static int worldBuilderRowsStored(CLuaState &ls);
+	static int worldBuilderSavePosted(CLuaState &ls);
+	static int worldBuilderSaveDropped(CLuaState &ls);
+	static int worldBuilderRestoreAsked(CLuaState &ls);
+	static int worldBuilderGroupsListed(CLuaState &ls);
+	static int worldBuilderDecideConflicts(CLuaState &ls);
+	static int worldBuilderDropConflicts(CLuaState &ls);
+	static int worldBuilderSceneOpened(CLuaState &ls);
+	static int worldBuilderMergeReplyEnded(CLuaState &ls);
+	static int getWorldBuilderConflicts(CLuaState &ls);
+	static int resolveWorldBuilderConflict(CLuaState &ls);
+	static int getWorldBuilderShapeFiles(CLuaState &ls);
+	static int selectWorldBuilderGroup(CLuaState &ls);
+	static int editWorldBuilderGroup(CLuaState &ls);
+	static int setWorldBuilderGroupColor(CLuaState &ls);
+	static int readWorldBuilderShapes(CLuaState &ls);
+	static int saveWorldBuilderShapes(CLuaState &ls);
+	static int toLowerUtf8(CLuaState &ls);
 
 	///////////////////////////// Standard Lua stuff ends here //////////////////////////////////////////////
 
@@ -304,6 +366,7 @@ private:
 	static int getMouseDown(CLuaState &ls);
 	static int getMouseMiddleDown(CLuaState &ls);
 	static int getMouseRightDown(CLuaState &ls);
+	static int getPointerDown(CLuaState &ls);
 	static int getShapeIdAt(CLuaState &ls);
 	static int setupShape(CLuaState &ls);
 	static void setMouseCursor(const std::string &texture);

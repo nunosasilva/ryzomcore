@@ -781,3 +781,57 @@ TEST_F(CUTMiscStringCommonTest, utf8ToWideAndBack)
 	EXPECT_TRUE(NLMISC::utf8ToWide(std::string()).empty());
 	EXPECT_TRUE(NLMISC::wideToUtf8(std::wstring()).empty());
 }
+
+TEST_F(CUTMiscStringCommonTest, maskPasswordsPlainValue)
+{
+	EXPECT_EQ("user=arma password=*** base=x", NLMISC::maskPasswords("user=arma password=SECRET base=x"));
+	EXPECT_EQ("password=***", NLMISC::maskPasswords("password=SECRET"));
+	EXPECT_EQ("password=***", NLMISC::maskPasswords("password="));
+}
+
+TEST_F(CUTMiscStringCommonTest, maskPasswordsValueEnds)
+{
+	EXPECT_EQ("ring_db(host=db password=***) web(port=1)", NLMISC::maskPasswords("ring_db(host=db password=SECRET) web(port=1)"));
+	EXPECT_EQ("a(password=***,user=x)", NLMISC::maskPasswords("a(password=SECRET,user=x)"));
+	EXPECT_EQ("password=***\tx", NLMISC::maskPasswords("password=SECRET\tx"));
+}
+
+TEST_F(CUTMiscStringCommonTest, maskPasswordsQuotedValue)
+{
+	EXPECT_EQ("a(password=*** base=x)", NLMISC::maskPasswords("a(password=\"se cret, (x)\" base=x)"));
+	EXPECT_EQ("password=*** z", NLMISC::maskPasswords("password=\"a \\\" b\" z"));
+	// a quote that is never closed hides the rest of the string
+	EXPECT_EQ("password=***", NLMISC::maskPasswords("password=\"a b c"));
+	EXPECT_EQ("password=***", NLMISC::maskPasswords("password=\"\""));
+}
+
+TEST_F(CUTMiscStringCommonTest, maskPasswordsTwoPasswords)
+{
+	EXPECT_EQ("ring_db(password=***) nel_db(password=***)", NLMISC::maskPasswords("ring_db(password=A) nel_db(password=\"B C\")"));
+}
+
+TEST_F(CUTMiscStringCommonTest, maskPasswordsNoPasswordIsUnchanged)
+{
+	EXPECT_EQ("", NLMISC::maskPasswords(""));
+	EXPECT_EQ("host=db user=arma base=x password", NLMISC::maskPasswords("host=db user=arma base=x password"));
+	EXPECT_EQ("a password b", NLMISC::maskPasswords("a password b"));
+}
+
+TEST_F(CUTMiscStringCommonTest, maskPasswordsKeysAndCase)
+{
+	EXPECT_EQ("PassWord=***", NLMISC::maskPasswords("PassWord=x"));
+	EXPECT_EQ("pass=*** pwd=***", NLMISC::maskPasswords("pass=x pwd=y"));
+	// a key inside another word is masked too: masking too much is the safe side
+	EXPECT_EQ("mypassword=***", NLMISC::maskPasswords("mypassword=x"));
+	EXPECT_EQ("bypass=***", NLMISC::maskPasswords("bypass=1"));
+}
+
+TEST_F(CUTMiscStringCommonTest, maskPasswordValueByName)
+{
+	EXPECT_EQ("***", NLMISC::maskPasswordValue("DatabasePassword", "SECRET"));
+	EXPECT_EQ("***", NLMISC::maskPasswordValue("DBNelPass", "SECRET"));
+	EXPECT_EQ("x", NLMISC::maskPasswordValue("DatabaseName", "x"));
+	EXPECT_EQ("20", NLMISC::maskPasswordValue("CompassFrequency", "20"));
+	// another name: a password inside the value is masked
+	EXPECT_EQ("ring_db(password=***)", NLMISC::maskPasswordValue("StartCommands", "ring_db(password=SECRET)"));
+}

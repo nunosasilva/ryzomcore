@@ -222,7 +222,8 @@ public:
 	virtual IBuffer *getStaticBuffer() = 0;
 	///// Add a buffer to the streaming queue.  A buffer of 100ms length is optimal for streaming. Buffers between 50ms and 100ms are optimal for streaming.
 	///// Should be called by a thread which checks countStreamingBuffers every 50ms.Queue cleared on stop.
-	virtual void submitStreamingBuffer(IBuffer *buffer) = 0;
+	///// Returns false when the buffer was not queued: the caller keeps it and submits it again before any later buffer.
+	virtual bool submitStreamingBuffer(IBuffer *buffer) = 0;
 	/**
 	 * Returns the amount of buffers that are currently in the queue.
 	 * This includes buffers that are waiting to be played, as well as 
@@ -233,7 +234,7 @@ public:
 	 * streaming, to avoid sound stopping glitches.
 	 * If you need to know the total amount of buffers that were added 
 	 * into the queue, you should count them manually by increasing a 
-	 * value each time 'submitStreamingBuffer' is called.
+	 * value each time 'submitStreamingBuffer' returns true.
 	 * This function always returns 0 when the source is in static 
 	 * mode, when the source is stopped, or when no buffers have been
 	 * added yet into the queue.
@@ -372,6 +373,8 @@ public:
 	 * \return Returns the current playback time in milliseconds.
 	 */
 	virtual uint32 getTime() = 0;
+	/// Sample frames played since play() started the source, false when the driver does not tell.
+	virtual bool getPlayedFrames(uint64 &frames) const { frames = 0; return false; }
 	//@}
 	
 	/// \name Source properties

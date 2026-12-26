@@ -118,8 +118,6 @@ void CAnimation::computeAnimation(NL3D::UAnimationSet *animationSet, const std::
 		{
 			if(CAnimationMisc::getAnimationLength(animationSet, _Animation) == 0.0)
 				nlwarning("CAnimation::computeAnimation: Animation '%s' LENGTH IS 0.", animName.c_str());
-			// Must store name for reload (or if the sound is not currently enabled)
-			_SoundAnimName= animName;
 			// Sound Process.
 			CSoundAnimManager *sndMngr = CSoundAnimManager::instance();
 			if(sndMngr)
@@ -132,8 +130,6 @@ void CAnimation::computeAnimation(NL3D::UAnimationSet *animationSet, const std::
 	else
 	{
 		_Animation = id;
-		// Must store name for reload (or if the sound is not currently enabled)
-		_SoundAnimName= animName;
 		// Sound Process.
 		CSoundAnimManager *sndMngr = CSoundAnimManager::instance();
 		if(sndMngr)
@@ -201,36 +197,6 @@ sint8 CAnimation::getNextAnim(const vector<bool>	&animFilterStates) const
 	return -1;
 }// getNextAnim //
 
-
-//-----------------------------------------------
-// resetSoundAnim
-//-----------------------------------------------
-void	CAnimation::resetSoundAnim()
-{
-	_SoundAnim=CSoundAnimationNoId;
-}
-
-//-----------------------------------------------
-// reloadAnimation() with stored name
-//-----------------------------------------------
-void	CAnimation::reloadSoundAnim()
-{
-	CSoundAnimManager *sndMngr = CSoundAnimManager::instance();
-	// don't need to reload if already loaded
-	if(sndMngr && _SoundAnim==CSoundAnimationNoId)
-	{
-		// If some sound anim bound
-		if(!_SoundAnimName.empty())
-		{
-			std::string animNameNotConst = _SoundAnimName;
-			// if already exist, take
-			_SoundAnim = sndMngr->getAnimationFromName(animNameNotConst);
-			// else create
-			if(_SoundAnim==CSoundAnimationNoId)
-				_SoundAnim = sndMngr->loadAnimation(animNameNotConst);
-		}
-	}
-}
 
 //-----------------------------------------------
 // getNextAnimList

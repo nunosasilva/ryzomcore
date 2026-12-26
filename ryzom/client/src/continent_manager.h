@@ -107,6 +107,9 @@ public:
 	// Return a pointer on the current continent.
 	CContinent	*cur() {return _Current;}
 
+	/// The outdoor continent an indoor one keeps loaded, NULL outside an indoor one
+	CContinent	*hibernated() {return _Hibernated;}
+
 	// Return a pointer on the desired continent
 	CContinent	*get(const std::string &contName);
 

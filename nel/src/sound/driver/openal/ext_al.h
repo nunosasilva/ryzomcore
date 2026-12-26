@@ -80,6 +80,11 @@ extern bool AlSoftReopenDevice;
 typedef ALCboolean(ALC_APIENTRY *TAlcReopenDeviceSoft)(ALCdevice *device, const ALCchar *deviceName, const ALCint *attribs);
 extern TAlcReopenDeviceSoft AlcReopenDeviceSoft;
 
+// ALC_SOFT_HRTF
+#ifndef ALC_HRTF_SOFT
+#define ALC_HRTF_SOFT 0x1992
+#endif
+
 // ALC_SOFT_system_events
 extern bool AlSoftSystemEvents;
 #ifndef ALC_PLAYBACK_DEVICE_SOFT

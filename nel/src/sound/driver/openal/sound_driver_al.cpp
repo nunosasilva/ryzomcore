@@ -84,13 +84,29 @@ void alTestWarning(const char *src)
 
 #define ROLLOFF_FACTOR_DEFAULT 1.0f
 
-// Time between two attempts to reopen the output device, in ms
-static const NLMISC::TTime s_ReopenInterval = 1000;
-// Attempts to reopen a lost device that follow the loss and each device event of the library at that pace.
-// More than one, because a device that was just added may not open at once.
-static const uint s_ReopenAttempts = 5;
-// Time between two attempts after those, where the library tells device events, in ms
-static const NLMISC::TTime s_ReopenIdleInterval = 10000;
+// HRTF only when it is asked for. The OpenAL Soft built with the engine embeds HRTF data, which would turn
+// HRTF on by itself for some outputs; another library keeps the choice of its own configuration.
+static const ALCint *contextAttribs(ALCdevice *device, bool hrtf)
+{
+	static const ALCint withHrtf[] = { ALC_HRTF_SOFT, ALC_TRUE, 0 };
+	if (!alcIsExtensionPresent(device, "ALC_SOFT_HRTF")) return nullptr;
+	if (hrtf) return withHrtf;
+#ifdef AL_ALEXT_PROTOTYPES
+	static const ALCint noHrtf[] = { ALC_HRTF_SOFT, ALC_FALSE, 0 };
+	return noHrtf;
+#else
+	return nullptr;
+#endif
+}
+
+// HRTF needs a stereo output: the library leaves it off on another one, and the output may change on a reopen
+static void logHrtf(ALCdevice *device)
+{
+	ALCint hrtf = ALC_FALSE;
+	alcGetIntegerv(device, ALC_HRTF_SOFT, 1, &hrtf);
+	nlinfo("AL: HRTF: %s", hrtf ? "On" : "Off, the output is not stereo");
+}
+
 // The events of ALC_SOFT_system_events that the driver asks for
 static const ALCenum s_DeviceEvents[] = { ALC_EVENT_TYPE_DEFAULT_DEVICE_CHANGED_SOFT, ALC_EVENT_TYPE_DEVICE_ADDED_SOFT };
 
@@ -204,7 +220,9 @@ CSoundDriverAL::CSoundDriverAL(ISoundDriver::IStringMapperProvider *stringMapper
     , m_EventCallback(false)
     , m_DeviceEvents(false)
     , m_ReopenAttempts(0)
+    , m_DefaultDevicePending(false)
     , m_ReopenTime(0)
+    , m_DefaultDeviceTime(0)
     , m_DefaultDeviceChanged(0)
     , m_DeviceAdded(0)
     , 
@@ -263,7 +281,7 @@ void CSoundDriverAL::getDevices(std::vector<std::string> &devices)
 	{	
 		const ALchar* deviceNames = alcGetString(nullptr, ALC_ALL_DEVICES_SPECIFIER);
 		// const ALchar* defaultDevice = NULL;
-		if(!strlen(deviceNames))
+		if (!deviceNames || !*deviceNames)
 		{
 			nldebug("AL: No audio devices");
 		}
@@ -290,7 +308,7 @@ static const ALchar *getDeviceInternal(const std::string &device)
 	if (AlEnumerateAllExt)
 	{	
 		const ALchar* deviceNames = alcGetString(nullptr, ALC_ALL_DEVICES_SPECIFIER);
-		if(!strlen(deviceNames))
+		if (!deviceNames || !*deviceNames)
 		{
 			nldebug("AL: No audio devices");
 		}
@@ -338,7 +356,8 @@ void CSoundDriverAL::initDevice(const std::string &device, ISoundDriver::TSoundO
 		| OptionLocalBufferCopy
 		| OptionHasBufferStreaming
 		| OptionReverbEffect
-		| OptionFilterEffect;
+		| OptionFilterEffect
+		| OptionHrtf;
 
 	// list of forced options in this driver
 	const sint forcedOptions = 0;
@@ -350,7 +369,7 @@ void CSoundDriverAL::initDevice(const std::string &device, ISoundDriver::TSoundO
 
 	// OpenAL initialization
 	const ALchar *dev = getDeviceInternal(device);
-	// A device that is asked by a name of the driver stays the output, also when it is lost. Without a name,
+	// A device that is asked by a name of the driver stays the output while it is there. Without a name,
 	// and with one the driver does not know, the default device is opened, and the output follows it.
 	m_ChosenDevice = dev ? device : std::string();
 	if (!dev) dev = alcGetString(nullptr, ALC_DEFAULT_DEVICE_SPECIFIER);
@@ -362,10 +381,16 @@ void CSoundDriverAL::initDevice(const std::string &device, ISoundDriver::TSoundO
 	//                   ALC_MONO_SOURCES, 12, 
 	//                   ALC_STEREO_SOURCES, 4, 
 	//                   ALC_INVALID };
-	_AlContext = alcCreateContext(_AlDevice, nullptr); // attrlist);
+	if (getOption(OptionHrtf) && !alcIsExtensionPresent(_AlDevice, "ALC_SOFT_HRTF"))
+	{
+		nlwarning("AL: ALC_SOFT_HRTF is required, HRTF disabled");
+		_Options = (TSoundOptions)((uint)_Options & ~OptionHrtf);
+	}
+	_AlContext = alcCreateContext(_AlDevice, contextAttribs(_AlDevice, getOption(OptionHrtf))); // attrlist);
 	if (!_AlContext) { alcCloseDevice(_AlDevice); _AlDevice = nullptr; throw ESoundDriver("AL: Failed to create context"); }
 	alcMakeContextCurrent(_AlContext);
 	alTestError();
+	if (getOption(OptionHrtf)) logHrtf(_AlDevice);
 
 	// Display version information
 	const ALchar *alversion, *alrenderer, *alvendor, *alext;
@@ -418,14 +443,15 @@ void CSoundDriverAL::initDevice(const std::string &device, ISoundDriver::TSoundO
 
 	nldebug("AL: Max. sources: %u, Max. effects: %u", (uint32)countMaxSources(), (uint32)countMaxEffects());
 
-	if (getOption(OptionReverbEffect)) 
+	// the sources make their filters with EFX calls (source_al.cpp), as the reverb makes its effect
+	if (!AlExtEfx && (getOption(OptionReverbEffect) || getOption(OptionFilterEffect)))
 	{
-		if (!AlExtEfx)
-		{
-			nlwarning("AL: ALC_EXT_EFX is required, environment effects disabled");
-			_Options = (TSoundOptions)((uint)_Options & ~OptionReverbEffect);
-		}
-		else if (!countMaxEffects())
+		nlwarning("AL: ALC_EXT_EFX is required, environment effects and filters disabled");
+		_Options = (TSoundOptions)((uint)_Options & ~(OptionReverbEffect | OptionFilterEffect));
+	}
+	else if (getOption(OptionReverbEffect))
+	{
+		if (!countMaxEffects())
 		{		
 			nlwarning("AL: No effects available, environment effects disabled");
 			_Options = (TSoundOptions)((uint)_Options & ~OptionReverbEffect);
@@ -685,7 +711,8 @@ uint CSoundDriverAL::compactAliveNames( vector<ALuint>& names, TTestFunctionAL a
 	{
 		// iball is incremented every iteration
 		// ibcompacted is not incremented if a buffer is not valid anymore
-		if ( altestfunc( *iball ) )
+		// deleteItem() leaves AL_NONE, which alIsBuffer() takes for the valid null buffer
+		if ( *iball != AL_NONE && altestfunc( *iball ) )
 		{
 			*ibcompacted = *iball;
 			++ibcompacted;
@@ -756,42 +783,59 @@ void CSoundDriverAL::updateDevice()
 		else if (m_ChosenDevice.empty())
 			nlwarning("AL: The output device '%s' is lost. There is no sound until a default device can be opened", name.c_str());
 		else
-			nlwarning("AL: The output device '%s' is lost. It was chosen by name: there is no sound until it is available again", name.c_str());
+			nlwarning("AL: The output device '%s' is lost. It was chosen by name: the output follows the default device from now on", name.c_str());
+		// the choice ends with the loss: no later attempt opens the lost device by name, also when every device was gone,
+		// until another device is chosen in the options
+		m_ChosenDevice.clear();
 		// The first attempt is made at once: the default device may be another one already, and a device
 		// that changed its format is lost while it is still there
-		m_ReopenAttempts = s_ReopenAttempts;
+		m_ReopenAttempts = DeviceReopenAttempts;
 		m_ReopenTime = 0;
+		m_DefaultDevicePending = false;
 	}
 
 	if (!AlSoftReopenDevice)
 		return;
 
-	NLMISC::TTime interval = s_ReopenInterval;
+	NLMISC::TTime interval = DeviceReopenInterval;
 	if (m_DeviceLost)
 	{
 		// An added device may be the one that was lost, a new default device is one to open
 		if (defaultDeviceChanged || deviceAdded)
-			m_ReopenAttempts = s_ReopenAttempts;
+			m_ReopenAttempts = DeviceReopenAttempts;
 		// After these attempts a library that tells device events is left to tell the next one. The device
 		// is still tried now and then: one that is there and cannot be opened, because another program has
 		// it for itself, can be opened again without any event. Without events every second is an attempt.
 		if (!m_ReopenAttempts && m_DeviceEvents)
-			interval = s_ReopenIdleInterval;
+			interval = DeviceReopenIdleInterval;
 	}
 	else
 	{
 		// The output follows the default device. A device chosen by name stays where it is.
 		if (defaultDeviceChanged && m_ChosenDevice.empty())
-			m_ReopenAttempts = 1;
-		if (!m_ReopenAttempts)
+		{
+			m_DefaultDevicePending = true;
+			m_DefaultDeviceTime = NLMISC::CTime::getLocalTime();
+			m_ReopenTime = 0;
+		}
+		if (!m_DefaultDevicePending)
 			return;
+		NLMISC::TTime settleNow = NLMISC::CTime::getLocalTime();
+		// a clock that went back (timeGetTime wraps, without a performance counter) starts the wait again
+		if (settleNow < m_DefaultDeviceTime)
+			m_DefaultDeviceTime = settleNow;
+		if (settleNow - m_DefaultDeviceTime < DefaultDeviceSettleTime)
+			return;
+		// A new default device that another program holds for itself frees without an event: it is tried again
+		// until the output is on it
+		interval = DeviceReopenIdleInterval;
 	}
 
 	NLMISC::TTime now = NLMISC::CTime::getLocalTime();
 	if (m_ReopenTime && now >= m_ReopenTime && (now - m_ReopenTime) < interval)
 		return;
+	bool firstAttempt = m_DeviceLost ? m_ReopenAttempts == DeviceReopenAttempts : !m_ReopenTime;
 	m_ReopenTime = now;
-	bool firstAttempt = (m_ReopenAttempts == s_ReopenAttempts) || !m_DeviceLost;
 	if (m_ReopenAttempts)
 		--m_ReopenAttempts;
 	reopenDevice(firstAttempt);
@@ -802,25 +846,27 @@ void CSoundDriverAL::reopenDevice(bool logFailure)
 {
 	bool wasLost = m_DeviceLost;
 
-	// A name is looked up by the library among the devices that are there now, and the attempt fails when it is
-	// not one of them: no other device is opened for a device that was chosen. Without a name the library opens
-	// the default device of this moment. The attributes are those the context was made with.
-	const ALCchar *name = m_ChosenDevice.empty() ? nullptr : m_ChosenDevice.c_str();
-	bool reopened = AlcReopenDeviceSoft(_AlDevice, name, nullptr) == ALC_TRUE;
+	// Without a name the library opens the default device of this moment. The attributes are those the context was made with.
+	bool reopened = AlcReopenDeviceSoft(_AlDevice, nullptr, contextAttribs(_AlDevice, getOption(OptionHrtf))) == ALC_TRUE;
 	ALCenum error = alcGetError(_AlDevice);
 
 	// The library also tells success for a device that it opened and could not start, which is lost at once
 	if (!reopened || isDeviceLost())
 	{
 		if (!wasLost)
-			nlwarning("AL: Failed to move the output to the new default device (ALC error 0x%x), the device is '%s'", (uint)error, getDeviceName().c_str());
+		{
+			if (logFailure)
+				nlwarning("AL: Failed to move the output to the new default device (ALC error 0x%x), the device is '%s'", (uint)error, getDeviceName().c_str());
+		}
 		else if (logFailure)
 			nlinfo("AL: The output device cannot be opened yet (ALC error 0x%x)", (uint)error);
 		return;
 	}
 
 	m_ReopenAttempts = 0;
+	m_DefaultDevicePending = false;
 	std::string deviceName = getDeviceName();
+	if (getOption(OptionHrtf)) logHrtf(_AlDevice);
 	if (!wasLost)
 	{
 		// The library kept the playing sources over the change
@@ -829,10 +875,7 @@ void CSoundDriverAL::reopenDevice(bool logFailure)
 	}
 
 	m_DeviceLost = false;
-	if (m_ChosenDevice.empty())
-		nlinfo("AL: The output is back, on the default device: '%s'", deviceName.c_str());
-	else
-		nlinfo("AL: The output device is back: '%s'", deviceName.c_str());
+	nlinfo("AL: The output is back, on the default device: '%s'", deviceName.c_str());
 
 	// The library stopped every source when the device was lost
 	for (std::set<CSourceAL *>::iterator it(_Sources.begin()), end(_Sources.end()); it != end; ++it)

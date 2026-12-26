@@ -153,8 +153,6 @@ private:
 		std::string::size_type from, std::string::size_type to,
 		NLMISC::CRGBA col, bool justified, const char *id = NULL);
 
-	// NULL when the atlas has no tile for it.
-	NLGUI::CViewBase *createEmojiView(const std::string &texture, const std::string &name);
 	// Rebuild the reaction row below a chat line.
 	void updateReactionViews(CChatMessageParagraph *paragraph);
 	void addMsgText(NLGUI::CGroupParagraph *paragraph, const std::string &msg, NLMISC::CRGBA col, bool justified,

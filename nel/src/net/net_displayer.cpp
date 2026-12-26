@@ -130,7 +130,9 @@ void CNetDisplayer::doDisplay ( const CLog::TDisplayInfo& args, const char *mess
 
 		if (args.Date != 0)
 		{
-			str += dateToHumanString(args.Date);
+			char date[25];
+			dateToHumanString(args.Date, date, 25);
+			str += date;
 			needSpace = true;
 		}
 

@@ -134,7 +134,7 @@ LogDate < 3 weeks and {string} like "timeout"
 
 Combine several conditions with explicit grouping:
 ```
-LogDate > 2026-07-01 and (LogName = "Item_Create" or LogName = "Item_Destroy")
+LogDate > 2026-07-01 and (LogName = "Item_Create" or LogName = "Item_Delete")
 ```
 
 ### Running a query and getting the result

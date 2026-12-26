@@ -30,12 +30,11 @@ using namespace NLMISC;
 namespace NLSOUND {
 
 CListenerXAudio2::CListenerXAudio2(CSoundDriverXAudio2 *soundDriver)
-: _DryVoice(NULL), _FilterVoice(NULL), _ListenerOk(false), _SoundDriver(soundDriver), 
+: _DryVoice(NULL), _FilterVoice(NULL), m_PreparedDryVoice(NULL), m_PreparedFilterVoice(NULL), _ListenerOk(false), _SoundDriver(soundDriver),
 _DopplerScaler(1.0f), _Pos(0.0f, 0.0f, 0.0f), _RolloffScaler(1.0f)
 {
 	nlwarning(NLSOUND_XAUDIO2_PREFIX "Initializing CListenerXAudio2");
 
-	HRESULT hr;
 	memset(&_Listener, 0, sizeof(_Listener));
 
 	_Listener.OrientFront.x = 0.0f;
@@ -51,22 +50,9 @@ _DopplerScaler(1.0f), _Pos(0.0f, 0.0f, 0.0f), _RolloffScaler(1.0f)
 	_Listener.Velocity.y = 0.0f;
 	_Listener.Velocity.z = 0.0f;
 
-	XAUDIO2_VOICE_DETAILS voice_details;
-	soundDriver->getMasteringVoice()->GetVoiceDetails(&voice_details);
-
-	if (FAILED(hr = soundDriver->getXAudio2()->CreateSubmixVoice(&_DryVoice, voice_details.InputChannels, voice_details.InputSampleRate, 0, 9010, NULL, NULL)))
-		{ release(); _SoundDriver = NULL; throw ESoundDriver(NLSOUND_XAUDIO2_PREFIX "FAILED CreateSubmixVoice _DryVoice!"); return; }
-
-	if (FAILED(hr = soundDriver->getXAudio2()->CreateSubmixVoice(&_FilterVoice, voice_details.InputChannels, voice_details.InputSampleRate, 0, 9000, NULL, NULL)))
-		{ release(); _SoundDriver = NULL; throw ESoundDriver(NLSOUND_XAUDIO2_PREFIX "FAILED CreateSubmixVoice _FilterVoice!"); return; }
-
-	XAUDIO2_VOICE_SENDS voiceSends;
-	XAUDIO2_SEND_DESCRIPTOR sendDescriptor;
-	voiceSends.pSends = &sendDescriptor;
-	voiceSends.SendCount = 1;
-	sendDescriptor.Flags = 0;
-	sendDescriptor.pOutputVoice = _DryVoice;
-	_FilterVoice->SetOutputVoices(&voiceSends);
+	if (!prepareVoices(soundDriver->getXAudio2(), soundDriver->getMasteringVoice()))
+		{ release(); _SoundDriver = NULL; throw ESoundDriver(NLSOUND_XAUDIO2_PREFIX "FAILED CreateSubmixVoice!"); return; }
+	swapVoices();
 	
 	_ListenerOk = true;
 }
@@ -86,8 +72,65 @@ void CListenerXAudio2::release()
 {
 	NLSOUND_XAUDIO2_RELEASE_EX(_FilterVoice, _FilterVoice->DestroyVoice())
 	NLSOUND_XAUDIO2_RELEASE_EX(_DryVoice, _DryVoice->DestroyVoice())
+	releasePreparedVoices();
 	_SoundDriver = NULL;
 	_ListenerOk = false;
+}
+
+/// (Internal) Make the voices of the listener on an engine, kept aside until swapVoices().
+bool CListenerXAudio2::prepareVoices(IXAudio2 *xaudio2, IXAudio2MasteringVoice *masteringVoice)
+{
+	HRESULT hr;
+	XAUDIO2_VOICE_DETAILS voice_details;
+	masteringVoice->GetVoiceDetails(&voice_details);
+
+	if (FAILED(hr = xaudio2->CreateSubmixVoice(&m_PreparedDryVoice, voice_details.InputChannels, voice_details.InputSampleRate, 0, 9010, NULL, NULL)))
+	{
+		nlwarning(NLSOUND_XAUDIO2_PREFIX "FAILED CreateSubmixVoice _DryVoice (0x%08x)", (uint32)hr);
+		m_PreparedDryVoice = NULL;
+		return false;
+	}
+
+	if (FAILED(hr = xaudio2->CreateSubmixVoice(&m_PreparedFilterVoice, voice_details.InputChannels, voice_details.InputSampleRate, 0, 9000, NULL, NULL)))
+	{
+		nlwarning(NLSOUND_XAUDIO2_PREFIX "FAILED CreateSubmixVoice _FilterVoice (0x%08x)", (uint32)hr);
+		m_PreparedFilterVoice = NULL;
+		releasePreparedVoices();
+		return false;
+	}
+
+	XAUDIO2_VOICE_SENDS voiceSends;
+	XAUDIO2_SEND_DESCRIPTOR sendDescriptor;
+	voiceSends.pSends = &sendDescriptor;
+	voiceSends.SendCount = 1;
+	sendDescriptor.Flags = 0;
+	sendDescriptor.pOutputVoice = m_PreparedDryVoice;
+	if (FAILED(hr = m_PreparedFilterVoice->SetOutputVoices(&voiceSends)))
+	{
+		nlwarning(NLSOUND_XAUDIO2_PREFIX "FAILED SetOutputVoices _FilterVoice (0x%08x)", (uint32)hr);
+		releasePreparedVoices();
+		return false;
+	}
+	return true;
+}
+
+/// (Internal) Use the prepared voices, the ones in use become the prepared ones.
+void CListenerXAudio2::swapVoices()
+{
+	// the gain is the volume of the dry voice, which a voice of a dead engine still tells
+	float gain = 1.0f;
+	if (_DryVoice) _DryVoice->GetVolume(&gain);
+	std::swap(_DryVoice, m_PreparedDryVoice);
+	std::swap(_FilterVoice, m_PreparedFilterVoice);
+	_DryVoice->SetVolume(gain);
+}
+
+/// (Internal) Destroy the prepared voices.
+void CListenerXAudio2::releasePreparedVoices()
+{
+	// the filter voice sends to the dry voice
+	if (m_PreparedFilterVoice) { m_PreparedFilterVoice->DestroyVoice(); m_PreparedFilterVoice = NULL; }
+	if (m_PreparedDryVoice) { m_PreparedDryVoice->DestroyVoice(); m_PreparedDryVoice = NULL; }
 }
 
 /// \name Listener properties

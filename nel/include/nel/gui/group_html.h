@@ -33,7 +33,7 @@
 #include "nel/gui/css_background_renderer.h"
 
 // The bnp download of trusted web pages (<object type="application/ryzom-data">, installed in user/) is unmaintained
-// and no longer supported, and no web app uses it. The Lua addSearchPathUser stays (the Scene Editor uses it).
+// and no longer supported, and no web app uses it. The Lua addSearchPathUser stays (the World Builder uses it).
 // Set it to 1 here, or define it for nel and the client alike, to build it: it changes the layout of CGroupHTML.
 #ifndef RYZOM_WEB_BNP_DOWNLOAD
 #define RYZOM_WEB_BNP_DOWNLOAD 0
@@ -161,8 +161,8 @@ namespace NLGUI
 		// Refresh
 		void refresh();
 
-		// submit form
-		void submitForm(uint button, sint32 x, sint32 y);
+		// submit form; a script's submit made after a render it queued is for the page that render shows
+		void submitForm(uint button, sint32 x, sint32 y, bool scripted);
 
 		// Browse error
 		void browseError (const char *msg);
@@ -182,10 +182,13 @@ namespace NLGUI
 		void endParagraph();
 
 		// add image download (used by view_bitmap.cpp to load web images)
+		// placeholder: shown until the image is there, and when it cannot be: a texture, or the url of another image
 		ICurlDownloadCB *addImageDownload(const std::string &url, CViewBase *img, const CStyleParams &style = CStyleParams(), const TImageType type = NormalImage, const std::string &placeholder = "web_del.tga");
 		ICurlDownloadCB *addTextureDownload(const std::string &url, sint32 &texId, CViewBase *view);
 		void removeImageDownload(ICurlDownloadCB *handle, CViewBase *img);
 		std::string localImageName(const std::string &url);
+		/// The texture of a placeholder: a web one is used only once it is in the cache
+		std::string placeholderFile(const std::string &placeholder);
 		/// A file of the download cache (images, textures, stylesheets): it is not trusted, see SWebOptions::imageMaxSize
 		static bool isCacheFile(const std::string &path);
 
@@ -418,6 +421,8 @@ namespace NLGUI
 		bool			_RenderNextTime;
 		// true if renderer is waiting for css files to finish downloading (link rel=stylesheet)
 		bool			_WaitingForStylesheet;
+		// renders started (renderHtmlString); a script's queued submit belongs to one of them (_PostFormRender)
+		uint			_RenderCount;
 		// list of css file urls that are queued up for download
 		std::vector<CHtmlParser::StyleLink> _StylesheetQueue;
 		// <style> and downloaded <link rel=stylesheet> elements
@@ -463,6 +468,12 @@ namespace NLGUI
 		// page (_URL), which the refresh loads
 		std::string		m_BaseUrl;
 
+		// XML attribute "trusted", true by default. When false, no page of this group is ever trusted, whatever its url
+		// is and even when Lua renders it: for the text of a player. There is no Lua property for it.
+		bool			m_TrustAllowed;
+		// XML attribute "link_target": id of the CGroupHTML that opens the links of the page, this group when empty
+		std::string		m_LinkTarget;
+
 		// Title prefix
 		std::string		_TitlePrefix;
 
@@ -472,13 +483,21 @@ namespace NLGUI
 		// Need to browse next update coords..
 		bool			_BrowseNextTime;
 		bool			_PostNextTime;
-		uint			_PostFormId;
+		// the button, action attribute and fields of the submit were taken; not for a script's submit while a render
+		// was queued or a stylesheet awaited, which has only the button's index (_PostFormSubmitIndex) until the page
+		// of render _PostFormRender is built
+		bool			_PostFieldsTaken;
+		// the render whose page a queued submit waits for
+		uint			_PostFormRender;
+		std::string		_PostFormUrl;
+		SFormFields		_PostFormFields;
 		std::string		_PostFormAction;
 		std::string		_PostFormSubmitType;
 		std::string		_PostFormSubmitButton;
 		std::string		_PostFormSubmitValue;
 		sint32			_PostFormSubmitX;
 		sint32			_PostFormSubmitY;
+		uint			_PostFormSubmitIndex;
 
 		// Browsing..
 		bool			_Browsing;
@@ -888,6 +907,9 @@ namespace NLGUI
 		void	doBrowse(const char *url, bool fromUntrustedPage, bool force = false);
 		// _TrustedDomain of a load whose url is trusted (trustedUrl): not when a page that is not trusted started it
 		bool	isTrustedLoad(bool trustedUrl, const std::string &url);
+
+		// Parameters of the action handler "browse" for a link of the page
+		std::string	getBrowseParams(const std::string &url) const;
 		void	doBrowseAnchor(const std::string &anchor);
 		void	updateUndoRedoButtons();
 		void	updateRefreshButton();
@@ -909,6 +931,10 @@ namespace NLGUI
 
 		// initialize formfields list from form elements on page
 		void buildHTTPPostParams (SFormFields &formfields);
+		// the entries of form and the submit button
+		void addFormFields(const CForm &form, SFormFields &formfields);
+		// the submit of a button of the page shown; false without that button or its form
+		bool takeSubmit(uint button);
 
 	private:
 		friend class CHtmlParser;
@@ -965,26 +991,27 @@ namespace NLGUI
 		public:
 			struct SImageInfo
 			{
-				SImageInfo(CViewBase *img, const CStyleParams &style, TImageType type)
-				: Image(img), Style(style), Type(type)
+				SImageInfo(CViewBase *img, const CStyleParams &style, TImageType type, const std::string &placeholder)
+				: Image(img), Style(style), Type(type), Placeholder(placeholder)
 				{}
 
 				/// a weak reference: the view can be deleted (the page is rendered again) while the download is pending
 				NLMISC::CRefPtr<CViewBase> Image;
 				CStyleParams Style;
 				TImageType Type;
+				std::string Placeholder;
 			};
 
-			ImageDownloadCB(const std::string &url, const std::string &dest, CViewBase *img, const CStyleParams &style, TImageType type, CGroupHTML *parent)
+			ImageDownloadCB(const std::string &url, const std::string &dest, CViewBase *img, const CStyleParams &style, TImageType type, const std::string &placeholder, CGroupHTML *parent)
 			: CDataDownload(url, dest, options.imageMaxBytes), Parent(parent)
 			{
-				addImage(img, style, type);
+				addImage(img, style, type, placeholder);
 			}
 
 			virtual void finish() NL_OVERRIDE;
 			virtual void abortDownload() NL_OVERRIDE;
 
-			void addImage(CViewBase *img, const CStyleParams &style, TImageType type);
+			void addImage(CViewBase *img, const CStyleParams &style, TImageType type, const std::string &placeholder);
 			void removeImage(CViewBase *img);
 
 		private:

@@ -57,6 +57,8 @@ public:
 
 	/// Return the filename
 	NLMISC::TStringId	getFileName() const					{ return _FileName; }
+	/// Return the path of the file, looked up when the sheet was loaded, empty when the file does not exist
+	const std::string	&getFilePath() const				{ return _FilePath; }
 	sint32				getFadeInLength() const {return _FadeInLength;}
 	sint32				getFadeOutLength() const {return _FadeOutLength;}
 	sint32				getMinimumPlayTime() const {return _MinimumPlayTime;}
@@ -70,6 +72,9 @@ public:
 private:
 	// Music FileName
 	NLMISC::TStringId	_FileName;
+	// The mixer plays it on its own thread, where CPath is not used
+	std::string			_FilePath;
+	void				lookupFilePath();
 	// time in ms
 	sint32			_FadeInLength;
 	sint32			_FadeOutLength;

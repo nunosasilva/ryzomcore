@@ -1,0 +1,19 @@
+<interface_config>
+
+	<root id="interface" x="0" y="0" w="800" h="600" active="true" />
+
+	<!-- the hidden page that calls the API (ryzom_api.lua) -->
+	<group id="ryzom_api" active="true" x="0" y="0" w="1" h="1" posref="TL TL">
+		<instance template="webig_html" />
+	</group>
+	<tree node="ryzom_api" />
+
+	<lua file="ryzom_api.lua" />
+	<link expr="depends(@UI:VARIABLES:CURRENT_SERVER_TICK)" action="lua" params="RyzomApi:loop()" />
+
+	<!-- the tag <api>, and the attributes "api" and "links" of any element -->
+	<lua file="bbcode.lua" />
+	<lua file="ui_links.lua" />
+	<lua file="api_binding.lua" />
+
+</interface_config>

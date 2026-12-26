@@ -77,6 +77,9 @@ public:
 		const NLMISC::CMatrix *WorldMatrix;
 		const NLMISC::CAABBox *WorldBBox;
 		uint ID;
+		// see addMeshInstanceCollision for those special flags
+		bool AvoidCollisionWhenPlayerInside;
+		bool AvoidCollisionWhenPlayerOutside;
 	};
 
 	/// Constructor
@@ -121,6 +124,7 @@ public:
 	 *	It is used at getCameraCollision(), and receiveShadowMap() time
 	 */
 	void						setPlayerInside(bool state);
+	bool						isPlayerInside() const {return _PlayerInside;}
 
 
 	/** Get Typical Camera 3rd person collision.

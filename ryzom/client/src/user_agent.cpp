@@ -47,6 +47,14 @@
 #define RYZOM_SYSTEM "unknown"
 #endif
 
+// A Steam client gets its updates from Steam, at the time of Steam: the web services must tell it
+// from the clients of the patch server (e.g. to not tell it that a new client is out there)
+#ifdef RZ_USE_STEAM
+#define RYZOM_DISTRIBUTION "-steam"
+#else
+#define RYZOM_DISTRIBUTION ""
+#endif
+
 #ifndef RYZOM_CLIENT_ICON
 #define RYZOM_CLIENT_ICON "ryzom_client"
 #endif
@@ -71,7 +79,7 @@ std::string getUserAgentVersion()
 
 	if (s_userAgent.empty())
 	{
-		s_userAgent = NLMISC::toString("%s-%s-%s", RYZOM_VERSION, RYZOM_SYSTEM, RYZOM_ARCH);
+		s_userAgent = NLMISC::toString("%s-%s-%s%s", RYZOM_VERSION, RYZOM_SYSTEM, RYZOM_ARCH, RYZOM_DISTRIBUTION);
 	}
 
 	return s_userAgent;
