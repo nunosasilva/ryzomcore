@@ -1294,6 +1294,12 @@ bool CDriverVulkan::bindMegaDescriptors(VkCommandBuffer cmd, CVertexBuffer &vb, 
 	bool descInsert = false;
 	if (cacheable)
 	{
+		// Bounded open-addressed probe. Slots from an older generation and
+		// slots whose set was freed by purgeMegaDescCacheView() are reusable,
+		// but they are holes, not the end of the chain: remember the first
+		// reusable slot and keep probing so a matching key farther along a
+		// collision chain (including across table wraparound) is still found
+		// instead of being duplicated.
 		const size_t mask = _MegaDescSetCache.size() - 1;
 		size_t idx = (size_t)descHash & mask;
 		for (uint probe = 0; probe < 16; ++probe, idx = (idx + 1) & mask)
@@ -1301,9 +1307,12 @@ bool CDriverVulkan::bindMegaDescriptors(VkCommandBuffer cmd, CVertexBuffer &vb, 
 			SMegaDescCacheEntry &e = _MegaDescSetCache[idx];
 			if (e.Generation != _MegaDescCacheGeneration || e.Set == VK_NULL_HANDLE)
 			{
-				descInsertSlot = idx;
-				descInsert = true;
-				break;
+				if (!descInsert)
+				{
+					descInsertSlot = idx;
+					descInsert = true;
+				}
+				continue;
 			}
 			if (e.Hash == descHash && e.Key == descKey)
 			{
