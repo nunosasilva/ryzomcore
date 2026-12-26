@@ -20,6 +20,8 @@
 #ifndef NL_SOURCE_AL_H
 #define NL_SOURCE_AL_H
 
+#include "nel/misc/atomic.h"
+
 #include "nel/sound/driver/source.h"
 
 namespace NLSOUND {
@@ -58,8 +60,8 @@ private:
 	ALuint _Source;
 	ALuint _DirectFilter, _EffectFilter;
 	
-	/// Playing status
-	bool _IsPlaying;
+	/// Playing status, a streaming source that ran out of buffers is started again by the next buffer submitted
+	NLMISC::CAtomicBool _IsPlaying;
 	bool _IsPaused;
 	NLMISC::TTime _StartTime;
 
@@ -86,6 +88,10 @@ private:
 
 	/// Streaming: the library stopped the source because the output device is lost, so the next start is no underrun
 	mutable bool m_StoppedByLostDevice;
+	/// Where in its queue a paused stream was paused: a source the library stopped with a lost device tells no offset
+	mutable ALint m_PausedOffset;
+	/// Streaming: sample frames of the buffers that left the queue since play() started the source
+	mutable uint64 m_UnqueuedFrames;
 
 	/// A looping sound that plays for the caller while OpenAL tells it stopped, because the output device is lost
 	bool isHeldForLostDevice() const;
@@ -110,6 +116,10 @@ public:
 	void setupEffectFilter();
 	/// (Internal) Update the manual rolloff, only called when using manual rolloff.
 	void updateManualRolloff();
+	/// (Internal) Start the library source of a streaming source with buffers queued, false when it refuses.
+	bool startStreaming();
+	/// (Internal) Buffers in the queue of the library source
+	ALint countQueuedBuffers() const;
 	/// (Internal) Called by the driver when a lost output device is back: a looping sound that was held plays again.
 	void restoreAfterDeviceLoss();
 	
@@ -126,7 +136,7 @@ public:
 	virtual IBuffer *getStaticBuffer();
 	/// Add a buffer to the streaming queue.  A buffer of 100ms length is optimal for streaming.
 	/// Should be called by a thread which checks countStreamingBuffers every 100ms.
-	virtual void submitStreamingBuffer(IBuffer *buffer);
+	virtual bool submitStreamingBuffer(IBuffer *buffer);
 	/// Return the amount of buffers in the queue (playing and waiting). 3 buffers is optimal.
 	virtual uint countStreamingBuffers() const;
 	//@}
@@ -154,6 +164,8 @@ public:
 	virtual bool isPaused() const;
 	/// Returns the number of milliseconds the source has been playing
 	virtual uint32 getTime();
+	/// Sample frames a stream played since play() started it, false for a static source
+	virtual bool getPlayedFrames(uint64 &frames) const;
 	//@}
 	
 	/// \name Source properties

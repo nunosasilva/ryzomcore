@@ -62,8 +62,7 @@ IAudioDecoder *IAudioDecoder::createAudioDecoder(const std::string &filepath, bo
 	std::string type = CFile::getExtension(filepath);
 
 	CIFile *ifile = new CIFile();
-	// a big file member read from disk uses the big file handle of the opening thread, and a paused
-	// stream resumes in another thread; music files are small, load them
+	// a big file member read from disk uses the big file handle of the opening thread; music files are small, load them
 	ifile->setCacheFileOnOpen(!async || filepath.find('@') != std::string::npos);
 	ifile->allowBNPCacheFileOnOpen(!async);
 	if (!ifile->open(filepath))
@@ -72,7 +71,17 @@ IAudioDecoder *IAudioDecoder::createAudioDecoder(const std::string &filepath, bo
 		return NULL;
 	}
 
-	IAudioDecoder *mb = createAudioDecoder(type, ifile, loop);
+	IAudioDecoder *mb;
+	try
+	{
+		mb = createAudioDecoder(type, ifile, loop);
+	}
+	catch (...)
+	{
+		// the stream belongs to the decoder only once it exists: a read in the constructor can throw
+		delete ifile;
+		throw;
+	}
 
 	if (mb) mb->_InternalStream = ifile;
 	else delete ifile;
@@ -113,7 +122,13 @@ IAudioDecoder *IAudioDecoder::createAudioDecoder(const std::string &type, NLMISC
 #if !defined(NL_OS_WINDOWS) || (NL_COMP_VC_VERSION > 90) /* VS2008 does not have stdint.h */
 	else if (type_lower == "mp3")
 	{
-		return new CAudioDecoderMP3(stream, loop);
+		CAudioDecoderMP3 *decoder = new CAudioDecoderMP3(stream, loop);
+		if (!decoder->isFormatSupported())
+		{
+			delete decoder;
+			return nullptr;
+		}
+		return decoder;
 	}
 #endif
 	else
@@ -193,16 +208,6 @@ void IAudioDecoder::getMusicExtensions(std::vector<std::string> &extensions)
 #endif
 
 	// extensions.push_back("wav"); // TODO: Easy.
-}
-
-/// Return if a music extension is supported by the nel sound library.
-bool IAudioDecoder::isMusicExtensionSupported(const std::string &extension)
-{
-#ifdef FFMPEG_ENABLED
-	return (extension == "ogg" || extension == "mp3" || extension == "flac" || extension == "aac");
-#else
-	return (extension == "ogg");
-#endif
 }
 
 } /* namespace NLSOUND */

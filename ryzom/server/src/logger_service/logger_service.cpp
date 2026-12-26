@@ -599,6 +599,7 @@ public:
 		}
 		// 3- cleanup logs from memory
 		_LogInfos.clear();
+		_LogInfosSize = 0;
 	}
 
 
@@ -615,7 +616,9 @@ public:
 		{
 			if (files[i].find("minutely") != string::npos && files[i].find(".binlog") == files[i].size()-7)
 			{
-				ls.loadLogs(files[i]);
+				CLogStorage fileLogs;
+				fileLogs.loadLogs(files[i]);
+				ls.mergeLogs(fileLogs);
 			}
 		}
 
@@ -647,10 +650,9 @@ public:
 		// check that the client use the correct log format
 		if (_LogDefs.empty() || _Clients.empty())
 		{
-			// clear any log still in memory
-			// TODO : finish close the current log file
-			_LogInfos.clear();
-			_LogInfosSize = 0;
+			// write the logs still in memory, with the definitions they were received with, and clear them:
+			// the next hourly process deletes the minutely files that hold them
+			doHourlyProcess();
 
 
 			// this is the first client, or no other client connected, it define the format

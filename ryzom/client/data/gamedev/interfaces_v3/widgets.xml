@@ -1182,6 +1182,24 @@
     <!-- Common Style for a Close Button.
 -->
     <style style="button_close" type="button" id="close" button_type="push_button" posref="TR TR" x="0" y="0" tx_normal="W_close_1.tga" tx_pushed="W_close_1.tga" tx_over="W_button_12_over.tga" global_color_normal="false" global_color_pushed="false" />
+    <!-- Look of a page made of boxes, the same in every window. The types are given by the elements:
+        - header: a box around the picture, the name (header_title) and what is under it (header_subtitle)
+        - note: a box around note_text, without any place when it is empty
+        - line_label, line_value: the two columns of a grid
+        - edit_button: opens what changes the text on its right
+-->
+    <style style="header" frame="header" margin="4" space="8" valign="middle" />
+    <style style="header_title" color="173 216 230 255" global_color="false" fontsize="16" fontweight="bold" shadow="true" />
+    <style style="header_subtitle" color="255 165 0 255" global_color="false" fontsize="12" shadow="true" />
+    <style style="note" bgcolor="223 210 176 255" margin="5" space="8" skip_empty="true" />
+    <style style="note_text" color="0 0 0 255" global_color="false" fontsize="12" />
+    <style style="line_label" color="173 216 230 255" global_color="false" fontsize="12" shadow="true" />
+    <style style="line_value" color="255 165 0 255" global_color="false" fontsize="12" shadow="true" />
+    <style style="edit_button" type="button" button_type="push_button" scale="true" w="16" h="16" tx_normal="r2_icon_scenario_small.tga" tx_pushed="r2_icon_scenario_small.tga" tx_over="r2_icon_scenario_small.tga" color="255 255 255 190" col_over="255 255 255 255" col_pushed="255 255 255 255" global_color_normal="false" global_color_over="false" global_color_pushed="false" />
+    <!-- Opens the emoji picker for the edit box "field", in the same box or in one around it -->
+    <template name="emoji_button" id="emoji" field="">
+        <ctrl type="button" button_type="push_button" id="#id" scale="true" w="18" h="18" tx_normal="emoji_u1f600.tga" tx_pushed="emoji_u1f600.tga" tx_over="emoji_u1f600.tga" color="255 255 255 170" col_over="255 255 255 255" col_pushed="255 255 255 255" global_color_normal="false" global_color_over="false" global_color_pushed="false" tooltip="uittEmojiPicker" onclick_l="emoji_picker_open" params_l="field=#field" />
+    </template>
     <!-- Common Style for a text Button. User should define:
         - id
         - hardtext

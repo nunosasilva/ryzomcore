@@ -80,6 +80,10 @@ TEST(Hardware, DriverTexts)
 	EXPECT_EQ(getDriver3DText(Driver3DAuto), "Auto");
 	EXPECT_EQ(getDriver3DText(Driver3DOpenGL3), "OpenGL 3");
 	EXPECT_EQ(getDriver3DText(Driver3DOpenGLES3), "OpenGL ES 3");
+	EXPECT_EQ(getDriver3DChoiceText(Driver3DAuto, Driver3DOpenGL3), "Auto (OpenGL 3)");
+	EXPECT_EQ(getDriver3DChoiceText(Driver3DAuto, Driver3DDirect3D), "Auto (Direct3D)");
+	EXPECT_EQ(getDriver3DChoiceText(Driver3DAuto, Driver3DAuto), "Auto");
+	EXPECT_EQ(getDriver3DChoiceText(Driver3DOpenGL, Driver3DOpenGL3), "OpenGL");
 	EXPECT_EQ(getSoundDriverText(SoundDriverAuto), "Auto");
 	EXPECT_EQ(getSoundDriverText(SoundDriverXAudio2), "XAudio2");
 }

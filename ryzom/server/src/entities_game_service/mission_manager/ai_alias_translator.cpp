@@ -117,15 +117,10 @@ void CAIAliasTranslator::buildBotTree(const NLLIGO::IPrimitive* prim)
 				nlwarning("<CAIAliasTranslator buildBotTree> errors : name='%s' alias='%s' in '%s'",name.c_str(),value.c_str(), buildPrimPath(prim).c_str());
 			}
 
-			//remove AI name parameters
-			string::size_type trash = name.find('$');
-			if ( trash != string::npos )
-			{
-				name.resize(trash);
-			}
-			// the name-to-alias tables are keyed by the lowercased name; the alias-to-name table keeps
-			// the primitive's spelling, it is what players get told (answerWhere) and what the logs show
-			std::string lowerName = NLMISC::toLower(name);
+			// The name-to-alias tables are keyed by the lowercased name, without the AI name parameters.
+			// The alias-to-name table keeps the full name of the primitive, "name$title$":
+			// CCharacter::getTargetInfos() reads the title after the '$', the other callers cut it.
+			std::string lowerName = NLMISC::toLower(name.substr(0, name.find('$')));
 			if (!error)
 			{
 				if ( !nlstricmp(aiClass.c_str(),"npc_bot") )
@@ -241,7 +236,8 @@ void CAIAliasTranslator::sendAliasToIOS() const
 	for (; first != last; ++first)
 	{
 		uint32 alias ((*first).first);
-		std::string name ((*first).second);
+		// the IOS gets the name alone, without the title kept after the '$'
+		std::string name ((*first).second.substr(0, (*first).second.find('$')));
 		msg.serial( alias );
 		msg.serial( name );
 	}

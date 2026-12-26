@@ -605,34 +605,34 @@ namespace
 		nlwarning("extractHairMeshData: unsupported hairstyle shape type (not CMesh or CMeshMRMSkinned)");
 		return false;
 	}
+}
 
-	// Only positions/triangles are needed for the hat (it's only ever used as the
-	// clipping volume, never rebuilt), so this stays independent of full attribute/skin
-	// extraction and supports the same two shape types.
-	bool extractPositionsAndTriangles(IShape *shape, vector<CVector> &verts, vector<uint32> &indices)
+// Only positions/triangles are needed for the hat (it's only ever used as the
+// clipping volume, never rebuilt) and for the World Builder's surfaces, so this stays
+// independent of full attribute/skin extraction and supports the same two shape types.
+bool extractPositionsAndTriangles(IShape *shape, vector<CVector> &verts, vector<uint32> &indices)
+{
+	if (CMesh *mesh = dynamic_cast<CMesh *>(shape))
+		return mesh->getMeshGeom().retrieveVertices(verts) && mesh->getMeshGeom().retrieveTriangles(indices);
+	if (CMeshMRMSkinned *mrm = dynamic_cast<CMeshMRMSkinned *>(shape))
 	{
-		if (CMesh *mesh = dynamic_cast<CMesh *>(shape))
-			return mesh->getMeshGeom().retrieveVertices(verts) && mesh->getMeshGeom().retrieveTriangles(indices);
-		if (CMeshMRMSkinned *mrm = dynamic_cast<CMeshMRMSkinned *>(shape))
+		SMeshData tmp;
+		if (!extractMeshMRMSkinned(mrm, tmp))
+			return false;
+		verts.resize(tmp.Verts.size());
+		for (uint i = 0; i < tmp.Verts.size(); ++i)
+			verts[i] = tmp.Verts[i].Pos;
+		indices.resize(tmp.Faces.size() * 3);
+		for (uint i = 0; i < tmp.Faces.size(); ++i)
 		{
-			SMeshData tmp;
-			if (!extractMeshMRMSkinned(mrm, tmp))
-				return false;
-			verts.resize(tmp.Verts.size());
-			for (uint i = 0; i < tmp.Verts.size(); ++i)
-				verts[i] = tmp.Verts[i].Pos;
-			indices.resize(tmp.Faces.size() * 3);
-			for (uint i = 0; i < tmp.Faces.size(); ++i)
-			{
-				indices[i * 3] = tmp.Faces[i].V[0];
-				indices[i * 3 + 1] = tmp.Faces[i].V[1];
-				indices[i * 3 + 2] = tmp.Faces[i].V[2];
-			}
-			return true;
+			indices[i * 3] = tmp.Faces[i].V[0];
+			indices[i * 3 + 1] = tmp.Faces[i].V[1];
+			indices[i * 3 + 2] = tmp.Faces[i].V[2];
 		}
-		nlwarning("extractPositionsAndTriangles: unsupported hat shape type (not CMesh or CMeshMRMSkinned)");
-		return false;
+		return true;
 	}
+	nlwarning("extractPositionsAndTriangles: unsupported shape type (not CMesh or CMeshMRMSkinned)");
+	return false;
 }
 
 // ---------------------------------------------------------------------

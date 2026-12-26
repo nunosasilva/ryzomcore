@@ -70,6 +70,7 @@ public:
 	virtual void					stop() NL_OVERRIDE;
 	/// Get playing state. Return false even if the source has stopped on its own.
 	virtual bool					isPlaying() NL_OVERRIDE;
+	virtual bool					isWaitingForTrack() const NL_OVERRIDE		{ return _WaitingForPlay; }
 	///
 	virtual NLMISC::TTicks			getPlayTime()								{ return getTime(); }
 	/// Returns the number of milliseconds the source has been playing
@@ -119,6 +120,11 @@ public:
 private:
 	// Mixer event call when doing muted play
 	virtual void					onEvent() NL_OVERRIDE;
+
+	/// Stop playing without the spawn end. Return false when the source was not playing.
+	bool							stopInt();
+	/// Play again: the bank of the sample loaded, failed or unloaded
+	virtual void					retryWaiting() NL_OVERRIDE;
 
 	TSOURCE_TYPE					getType() const NL_OVERRIDE								{ return SOURCE_SIMPLE; }
 	

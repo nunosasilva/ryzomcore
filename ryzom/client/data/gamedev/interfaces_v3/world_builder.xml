@@ -1,0 +1,570 @@
+<!-- ****************************************** -->
+<!-- *             world builder              * -->
+<!-- ****************************************** -->
+<interface_config>
+	<root id="interface" x="0" y="0" w="800" h="600" active="true" />
+
+	<!-- the tool buttons follow these leaves, which the client sets, also on a hotkey -->
+	<variable entry="UI:TEMP:WORLD_BUILDER:GIZMO_MODE" type="sint32" value="0" />
+	<variable entry="UI:TEMP:WORLD_BUILDER:LOCAL_SPACE" type="sint32" value="0" />
+	<variable entry="UI:TEMP:WORLD_BUILDER:PIVOT_MODE" type="sint32" value="0" />
+	<variable entry="UI:TEMP:WORLD_BUILDER:MOVE_PIVOT" type="sint32" value="0" />
+	<variable entry="UI:TEMP:WORLD_BUILDER:COLLISION" type="sint32" value="0" />
+	<variable entry="UI:TEMP:WORLD_BUILDER:PLAYER_SCENE" type="sint32" value="0" />
+	<!-- not saved: the fixed decor is edited only once it is switched on, until the builder closes -->
+	<variable entry="UI:TEMP:WORLD_BUILDER:EDIT_DECOR" type="sint32" value="0" />
+	<variable entry="UI:SAVE:WORLD_BUILDER:GRID" type="sint32" value="0" />
+	<variable entry="UI:SAVE:WORLD_BUILDER:FOLLOW_GROUND" type="sint32" value="0" />
+	<variable entry="UI:SAVE:WORLD_BUILDER:ALIGN_SLOPE" type="sint32" value="0" />
+	<variable entry="UI:SAVE:WORLD_BUILDER:SNAP_PIVOTS" type="sint32" value="0" />
+	<variable entry="UI:SAVE:WORLD_BUILDER:SNAP_VERTICES" type="sint32" value="0" />
+	<!-- declared with their default: a link alone would create a saved leaf at 0 -->
+	<variable entry="UI:SAVE:WORLD_BUILDER:FREE_CAMERA" type="sint32" value="1" />
+	<!-- 0: the panels look like the game's windows, 1: dark glass (world_builder_panel) -->
+	<variable entry="UI:SAVE:WORLD_BUILDER:WINDOW_STYLE" type="sint32" value="0" />
+	<!-- -1 until the head is clicked: folded on a short screen (WorldBuilder:teamToolsFolded) -->
+	<variable entry="UI:SAVE:WORLD_BUILDER:TEAM_FOLDED" type="sint32" value="-1" />
+	<!-- the columns' moves and widenings from their places below, and the height the properties were dragged to; 0 is
+	     the default (WorldBuilder:applyLayout) -->
+	<variable entry="UI:SAVE:WORLD_BUILDER:LAYOUT_LEFT_X" type="sint32" value="0" />
+	<variable entry="UI:SAVE:WORLD_BUILDER:LAYOUT_LEFT_Y" type="sint32" value="0" />
+	<variable entry="UI:SAVE:WORLD_BUILDER:LAYOUT_LEFT_W" type="sint32" value="0" />
+	<variable entry="UI:SAVE:WORLD_BUILDER:LAYOUT_RIGHT_X" type="sint32" value="0" />
+	<variable entry="UI:SAVE:WORLD_BUILDER:LAYOUT_RIGHT_Y" type="sint32" value="0" />
+	<variable entry="UI:SAVE:WORLD_BUILDER:LAYOUT_RIGHT_W" type="sint32" value="0" />
+	<variable entry="UI:SAVE:WORLD_BUILDER:LAYOUT_PROPERTIES_H" type="sint32" value="0" />
+	<!-- the brush's values (world_builder_brush.lua): centimeters, percent and degrees; -1 is the automatic spacing and width -->
+	<variable entry="UI:SAVE:WORLD_BUILDER:BRUSH_SPACING" type="sint32" value="-1" />
+	<variable entry="UI:SAVE:WORLD_BUILDER:BRUSH_WIDTH" type="sint32" value="-1" />
+	<variable entry="UI:SAVE:WORLD_BUILDER:BRUSH_SIZE_FROM" type="sint32" value="80" />
+	<variable entry="UI:SAVE:WORLD_BUILDER:BRUSH_SIZE_TO" type="sint32" value="120" />
+	<variable entry="UI:SAVE:WORLD_BUILDER:BRUSH_TURN_FROM" type="sint32" value="0" />
+	<variable entry="UI:SAVE:WORLD_BUILDER:BRUSH_TURN_TO" type="sint32" value="360" />
+	<variable entry="UI:SAVE:WORLD_BUILDER:BRUSH_TILTS" type="sint32" value="0" />
+	<variable entry="UI:SAVE:WORLD_BUILDER:KEEP_SIZE" type="sint32" value="0" />
+	<variable entry="UI:SAVE:WORLD_BUILDER:KEEP_ROTATION" type="sint32" value="0" />
+	<variable entry="UI:SAVE:WORLD_BUILDER:SCALE_PERCENT" type="sint32" value="0" />
+
+	<!-- the columns of the number fields; the link fields span the three -->
+	<define id="wb_axis_x" value="72" />
+	<define id="wb_axis_y" value="150" />
+	<define id="wb_axis_z" value="228" />
+	<define id="wb_axis_w" value="74" />
+	<define id="wb_axes_w" value="230" />
+	<define id="wb_axis_reset" value="308" />
+
+	<!-- seconds an Ark page waits for its reply: the builder's requests wait in line behind it, so it is the
+	     interface's usual 60 s (ring_window.xml) instead of the html template's 0, which waits for ever -->
+	<define id="wb_ark_timeout" value="60" />
+
+	<!-- before the panels: their links call it when they are created -->
+	<lua file="world_builder.lua" />
+	<lua file="world_builder_brush.lua" />
+	<lua file="world_builder_collisions.lua" />
+	<lua file="world_builder_colors.lua" />
+	<lua file="world_builder_help.lua" />
+	<lua file="world_builder_sort.lua" />
+
+	<!-- The editor is four panels on the screen edges around the free 3D view. They are separate windows: the
+	     interface takes every click inside a window's rectangle, so one window over the whole screen would take the
+	     clicks on the world. -->
+
+	<!-- a panel's dark glass with a thin light border -->
+	<template name="world_builder_frame" id="frame" color="14 20 26 219" border="255 255 255 20">
+		<group id="#id" posref="TL TL" sizeref="wh" w="0" h="0">
+			<view type="bitmap" id="bg" posref="TL TL" sizeref="wh" w="0" h="0" scale="true" texture="blank.tga" color="#color" global_color="false" />
+			<view type="bitmap" id="t" posref="TL TL" sizeref="w" w="0" h="1" scale="true" texture="blank.tga" color="#border" global_color="false" />
+			<view type="bitmap" id="b" posref="BL BL" sizeref="w" w="0" h="1" scale="true" texture="blank.tga" color="#border" global_color="false" />
+			<view type="bitmap" id="l" posref="TL TL" sizeref="h" w="1" h="0" scale="true" texture="blank.tga" color="#border" global_color="false" />
+			<view type="bitmap" id="r" posref="TR TR" sizeref="h" w="1" h="0" scale="true" texture="blank.tga" color="#border" global_color="false" />
+		</group>
+	</template>
+
+	<!-- A panel in the style of UI:SAVE:WORLD_BUILDER:WINDOW_STYLE: a game window (layer0 of config.xml) in the player's
+	     colour and opacity, or the dark glass. header: the colour of the title bar, for a panel with a title.
+	     The skin begins with transparent pixels, so it is larger than the panel; top and more: how much of that above it
+	     and in height, nothing above a title, which stands in its bar as in the game's windows. -->
+	<template name="world_builder_panel" id="frame" border="255 255 255 20" titled="false" header="@UI:SAVE:WIN:COLORS:COM" top="3" more="6">
+		<group id="#id" posref="TL TL" sizeref="wh" w="0" h="0">
+			<group type="frame" id="ryzom" posref="TL TL" x="-3" y="#top" sizeref="wh" w="6" h="#more" options="layer0">
+				<!-- the skin's grey is too light for the builder's grey labels -->
+				<view type="bitmap" id="shade" posref="TL TL" x="6" y="-6" sizeref="wh" w="-12" h="-12" scale="true" texture="blank.tga" color="0 0 0 40" global_color="false" />
+				<!-- its right end is the left one mirrored, as skin_header_R.tga has the socket of a close button -->
+				<group id="header" posref="TL TL" sizeref="w" w="0" h="32" active="#titled">
+					<view type="bitmap" id="l" posref="TL TL" texture="skin_header_L.tga" global_color="false" />
+					<view type="bitmap" id="m" posref="TL TL" x="12" sizeref="w" w="-24" h="32" scale="true" tile="true" texture="skin_header_M.tga" global_color="false" />
+					<view type="bitmap" id="r" posref="TR TR" flip="true" texture="skin_header_L.tga" global_color="false" />
+				</group>
+			</group>
+			<instance template="world_builder_frame" id="modern" border="#border" />
+			<link expr="not(@UI:SAVE:WORLD_BUILDER:WINDOW_STYLE)" target="ryzom:active" />
+			<link expr="@UI:SAVE:WORLD_BUILDER:WINDOW_STYLE" target="modern:active" />
+			<link expr="makeRGB(255, 255, 255, @UI:SAVE:CONTAINER_ALPHA)" target="ryzom:color" />
+			<link expr="makeRGB(getRed(#header), getGreen(#header), getBlue(#header), @UI:SAVE:CONTENT_ALPHA)" target="ryzom:header:l:color_rgba,ryzom:header:m:color_rgba,ryzom:header:r:color_rgba" />
+		</group>
+	</template>
+
+	<!-- a panel's title row: the name and a line under it -->
+	<template name="world_builder_head" id="" posparent="parent" hardtext="" color="255 255 255 255">
+		<view type="text" id="#id" posparent="#posparent" posref="TL TL" x="10" y="-7" fontsize="12" fontweight="bold" shadow="true" color="#color" global_color="false" hardtext="#hardtext" />
+		<view type="bitmap" id="#id_line" posparent="#posparent" posref="TL TL" y="-26" sizeref="w" w="0" h="1" scale="true" texture="blank.tga" color="255 255 255 18" global_color="false" />
+	</template>
+
+	<!-- a title row with a grey note on the right, which Lua writes -->
+	<template name="world_builder_head_note" id="" posparent="parent" hardtext="" note_id="">
+		<instance template="world_builder_head" id="#id" posparent="#posparent" hardtext="#hardtext" />
+		<view type="text" id="#note_id" posparent="#posparent" posref="TR TR" x="-10" y="-9" fontsize="10" color="143 154 163 255" global_color="false" shadow="true" hardtext="" />
+		<!-- grey is not readable on the ornaments of the game's title bar -->
+		<link expr="ifthenelse(eq(@UI:SAVE:WORLD_BUILDER:WINDOW_STYLE, 0), makeRGB(223, 229, 234), makeRGB(143, 154, 163))" target="#note_id:color_rgba" />
+	</template>
+
+	<!-- the line and title over a block of the properties -->
+	<template name="world_builder_block_title" hardtext="">
+		<view type="bitmap" id="line" posref="TL TL" x="8" y="0" sizeref="w" w="-16" h="1" scale="true" texture="blank.tga" color="255 255 255 18" global_color="false" />
+		<view type="text" id="title" posref="TL TL" x="10" y="-8" fontsize="11" fontweight="bold" color="223 229 234 255" global_color="false" hardtext="#hardtext" />
+	</template>
+
+	<!-- a flat area to click or to drag (WorldBuilder:followDrag), lit under the pointer -->
+	<template name="world_builder_grip" id="" posparent="parent" posref="TL TL" x="0" sizeref="" w="0" h="0" col_pushed="255 255 255 31" tooltip="" onclick_l="" params_l="">
+		<ctrl type="button" id="#id" posparent="#posparent" posref="#posref" x="#x" y="0" sizeref="#sizeref" w="#w" h="#h" scale="true" button_type="push_button" tx_normal="blank.tga" tx_pushed="blank.tga" tx_over="blank.tga" color="0 0 0 0" col_over="255 255 255 15" col_pushed="#col_pushed" global_color_normal="false" global_color_over="false" global_color_pushed="false" tooltip="#tooltip" onclick_l="#onclick_l" params_l="#params_l" />
+	</template>
+
+	<!-- over a name in one line, for the whole of a cut one at the pointer; Lua writes the tooltip (showName) -->
+	<template name="world_builder_whole" id="">
+		<ctrl type="button" id="#id_whole" posparent="#id" sizeparent="#id" posref="MM MM" sizeref="wh" w="0" h="0" scale="true" button_type="push_button" tx_normal="blank.tga" tx_pushed="blank.tga" tx_over="blank.tga" color="0 0 0 0" col_over="0 0 0 0" col_pushed="0 0 0 0" global_color_normal="false" global_color_over="false" global_color_pushed="false" tooltip="" />
+	</template>
+
+	<!-- the amber mark of an active tool, shown by a link on the tool's leaf; on: always shown -->
+	<template name="world_builder_on" on="false">
+		<group id="on" posref="TL TL" sizeref="wh" w="0" h="0" active="#on">
+			<instance template="world_builder_frame" id="mark" color="232 163 58 46" border="232 163 58 153" />
+		</group>
+	</template>
+
+	<!-- a toolbar icon tool, 30x30, with its key in the corner -->
+	<template name="world_builder_tool" id="" posparent="" posref="MR ML" x="4" icon="" key="" tooltip="" onclick_l="" params_l="">
+		<group id="#id" posparent="#posparent" posref="#posref" x="#x" y="0" w="30" h="30">
+			<instance template="world_builder_on" />
+			<instance template="world_builder_grip" id="button" sizeref="wh" col_pushed="255 255 255 15" tooltip="#tooltip" onclick_l="#onclick_l" params_l="#params_l" />
+			<view type="bitmap" id="icon" posref="MM MM" x="-1" y="1" w="18" h="18" scale="true" texture="#icon.tga" color="223 229 234 255" global_color="false" />
+			<view type="text" id="key" posref="BR BR" x="-2" y="1" fontsize="8" color="143 154 163 255" global_color="false" hardtext="#key" />
+		</group>
+	</template>
+
+	<!-- a toolbar text tool, as wide as its text -->
+	<template name="world_builder_toggle" id="" posparent="" posref="MR ML" x="4" hardtext="" key="" tooltip="" onclick_l="" params_l="" active="true" on="false" color="223 229 234 255">
+		<group id="#id" posparent="#posparent" posref="#posref" x="#x" y="0" h="30" child_resize_w="true" child_resize_wmargin="14" active="#active">
+			<instance template="world_builder_on" on="#on" />
+			<instance template="world_builder_grip" id="button" sizeref="wh" col_pushed="255 255 255 15" tooltip="#tooltip" onclick_l="#onclick_l" params_l="#params_l" />
+			<view type="text" id="text" posref="ML ML" x="7" y="0" fontsize="11" color="#color" global_color="false" hardtext="#hardtext" />
+			<view type="text" id="key" posparent="text" posref="BR BL" x="3" y="0" fontsize="8" color="143 154 163 255" global_color="false" hardtext="#key" />
+		</group>
+	</template>
+
+	<template name="world_builder_separator" id="" posparent="">
+		<view type="bitmap" id="#id" posparent="#posparent" posref="MR ML" x="4" y="0" w="1" h="24" scale="true" texture="blank.tga" color="255 255 255 31" global_color="false" />
+	</template>
+
+	<!-- a flat drop-down list -->
+	<template name="world_builder_combo" id="" posparent="" posref="MR ML" x="4" w="100" tooltip="" on_change="">
+		<group type="combo_box" id="#id" posparent="#posparent" posref="#posref" x="#x" y="0" w="#w" h="24" linked_to_db="false" on_change="lua" on_change_params="#on_change">
+			<instance template="world_builder_frame" id="back" color="255 255 255 15" border="255 255 255 31" />
+			<view type="bitmap" id="arrow" posref="MR MR" x="-4" texture="W_arrow_down_2.tga" global_color="false" />
+			<view type="text" id="text" posref="ML ML" x="6" fontsize="11" color="223 229 234 255" global_color="false" />
+			<ctrl type="button" id="select" button_type="push_button" posref="TL TL" sizeref="wh" w="0" h="0" scale="true" tx_normal="blank.tga" tx_over="blank.tga" tx_pushed="blank.tga" color="0 0 0 0" col_over="255 255 255 15" col_pushed="255 255 255 15" global_color_normal="false" global_color_over="false" global_color_pushed="false" tooltip="#tooltip" />
+		</group>
+	</template>
+
+	<!-- a flat text field -->
+	<template name="world_builder_field" id="" posparent="parent" posref="TL TL" x="0" y="0" w="0" sizeref="w" active="true" text_x="6" text_w="-12" tooltip="" onenter="" onchange="" continuous_text_update="false" max_num_chars="255" select_all="true">
+		<group id="#id" posparent="#posparent" posref="#posref" x="#x" y="#y" sizeref="#sizeref" w="#w" h="24" active="#active">
+			<instance template="world_builder_frame" id="back" color="255 255 255 15" border="255 255 255 31" />
+			<group type="edit_box" id="eb" posref="ML ML" x="#text_x" y="0" select_all_on_click="#select_all" sizeref="w" w="#text_w" child_resize_h="true" onenter="lua" params="#onenter" onchange="lua" onchange_params="#onchange" max_num_chars="#max_num_chars" prompt="" enter_loose_focus="true" enter_recover_focus="false" entry_type="text" reset_focus_on_hide="true" max_historic="0" tooltip="#tooltip">
+				<view id="edit_text" type="text" continuous_update="#continuous_text_update" posref="BL BL" fontsize="11" color="255 255 255 255" shadow="false" hardtext="" global_color="false" />
+			</group>
+		</group>
+	</template>
+
+	<!-- one of the brush's numbers; Enter or the keyboard leaving the field applies it. hint: the automatic value of an empty one -->
+	<template name="world_builder_brush_value" id="" x="0" y="0" tooltip="">
+		<group id="#id" posref="TL TL" x="#x" y="#y" w="74" h="24">
+			<group id="field" posref="BL BL" sizeref="w" w="0" h="24">
+				<instance template="world_builder_frame" id="back" color="255 255 255 15" border="255 255 255 31" />
+				<group type="edit_box" id="eb" posref="ML ML" x="6" y="0" sizeref="w" w="-12" child_resize_h="true" select_all_on_click="true" onenter="lua" params="WorldBuilder:applyBrushField('#id')" on_focus_lost="lua" on_focus_lost_params="WorldBuilder:applyBrushField('#id')" onchange="lua" onchange_params="WorldBuilder:showBrushHint('#id')" max_num_chars="10" prompt="" enter_loose_focus="true" enter_recover_focus="false" entry_type="text" reset_focus_on_hide="true" max_historic="0" tooltip="#tooltip">
+					<view id="edit_text" type="text" continuous_update="true" posref="BL BL" fontsize="11" color="255 255 255 255" shadow="false" hardtext="" global_color="false" />
+				</group>
+			</group>
+			<view type="text" id="hint" posparent="field" posref="ML ML" x="6" y="0" fontsize="11" color="143 154 163 255" global_color="false" localize="false" />
+		</group>
+	</template>
+
+	<!-- one value of a transform row, with the colour of its axis on the left; Enter or the keyboard leaving the row applies the row -->
+	<template name="world_builder_axis" id="" x="0" w="%wb_axis_w" color="" part="">
+		<group id="#id" posref="ML ML" x="#x" y="0" w="#w" h="22">
+			<instance template="world_builder_frame" id="back" color="255 255 255 15" border="255 255 255 25" />
+			<view type="bitmap" id="bar" posref="TL TL" sizeref="h" w="2" h="0" scale="true" texture="blank.tga" color="#color" global_color="false" />
+			<group type="edit_box" id="eb" posref="ML ML" x="5" y="0" sizeref="w" w="-8" child_resize_h="true" select_all_on_click="true" onenter="lua" params="WorldBuilder:applyTransform('#part')" on_focus="lua" on_focus_params="WorldBuilder:editTransform('#part')" on_focus_lost="lua" on_focus_lost_params="WorldBuilder:leaveRow('#part')" onchange="lua" onchange_params="WorldBuilder:onTyping('#part', '#id')" max_num_chars="12" prompt="" enter_loose_focus="true" enter_recover_focus="false" entry_type="text" reset_focus_on_hide="true" max_historic="0">
+				<view id="edit_text" type="text" continuous_update="false" posref="BL BL" fontsize="11" color="223 229 234 255" shadow="false" hardtext="" global_color="false" />
+			</group>
+		</group>
+	</template>
+
+	<!-- a transform row of the properties: its name, the three axes and the reset to the starting value; layoutTransform
+	     names the row and gives its fields their tooltip -->
+	<template name="world_builder_axes" id="" y="0" hardtext="" part="" z_w="%wb_axis_w">
+		<group id="#id" posref="TL TL" x="0" y="#y" sizeref="w" w="0" h="24">
+			<view type="text" id="label" posref="ML ML" x="10" y="0" fontsize="11" color="143 154 163 255" global_color="false" hardtext="#hardtext" />
+			<instance template="world_builder_axis" id="x" x="%wb_axis_x" color="224 85 85 255" part="#part" />
+			<instance template="world_builder_axis" id="y" x="%wb_axis_y" color="89 194 100 255" part="#part" />
+			<instance template="world_builder_axis" id="z" x="%wb_axis_z" w="#z_w" color="79 142 247 255" part="#part" />
+			<ctrl type="button" id="reset" posref="ML ML" x="%wb_axis_reset" y="0" w="18" h="18" scale="true" button_type="push_button" tx_normal="r2ed_tool_undo.tga" tx_pushed="r2ed_tool_undo.tga" tx_over="r2ed_tool_undo.tga" color="143 154 163 255" col_over="223 229 234 255" col_pushed="223 229 234 255" global_color_normal="false" global_color_over="false" global_color_pushed="false" tooltip="uittWbResetPart" onclick_l="lua" params_l="WorldBuilder:resetPart('#part')" />
+		</group>
+	</template>
+
+	<!-- a flat button over a panel's width (sizeref w5: half of it); its amber mark shows a switched-on option -->
+	<template name="world_builder_wide" id="" posref="TL TL" x="8" y="0" sizeref="w" w="-16" hardtext="" tooltip="" onclick_l="" params_l="" color="223 229 234 255">
+		<group id="#id" posref="#posref" x="#x" y="#y" sizeref="#sizeref" w="#w" h="24">
+			<instance template="world_builder_frame" id="back" color="255 255 255 15" border="255 255 255 31" />
+			<instance template="world_builder_on" />
+			<instance template="world_builder_grip" id="button" sizeref="wh" col_pushed="255 255 255 15" tooltip="#tooltip" onclick_l="#onclick_l" params_l="#params_l" />
+			<view type="text" id="text" posref="MM MM" fontsize="11" fontweight="bold" color="#color" global_color="false" hardtext="#hardtext" />
+		</group>
+	</template>
+
+	<!-- a list rendered from Lua, on the panel's glass -->
+	<template name="world_builder_list" id="" posparent="parent" sizeparent="parent" sizeref="w" x="0" y="0" w="0" h="0" html_type="html" active="true" timeout="0">
+		<group type="#html_type" id="#id" active="#active" posparent="#posparent" sizeparent="#sizeparent" posref="TL TL" url="" home="" sizeref="#sizeref" x="#x" y="#y" w="#w" h="#h" background_color="0 0 0 0" error_color="255 240 48 255" link_color="223 229 234 255" text_color="223 229 234 255" h1_color="255 255 255 255" h2_color="255 255 255 255" h3_color="255 255 255 255" h4_color="255 255 255 255" h5_color="255 255 255 255" h6_color="255 255 255 255" text_font_size="11" h1_font_size="14" h2_font_size="12" h3_font_size="11" h4_font_size="11" h5_font_size="10" h6_font_size="10" paragraph_begin_space="0" multi_line_space_factor="0.25" td_begin_space="0" li_begin_space="2" ul_begin_space="6" li_indent="-10" ul_indent="20" checkbox_bitmap_normal="w_slot_on.tga" checkbox_bitmap_pushed="w_opacity_on.tga" checkbox_bitmap_over="" background_bitmap_view="" browse_next_time="false" timeout="#timeout" form_text_area_group="edit_box_widget_multiline">
+			<group id="black" posref="BR BR" sizeref="hw" w="-10" h="0" inherit_gc_alpha="true" />
+			<group type="list" id="text_list" fontsize="9" posref="TL TL" posparent="black" x="2" y="0" space="0" sizeref="hw" w="-4" h="0" maxelements="2000" />
+			<ctrl style="skin_scroll" id="scroll_bar" />
+		</group>
+	</template>
+
+	<group type="menu" id="world_builder_menu" extends="base_menu" mouse_pos="true">
+	</group>
+
+	<!-- toolbar, centred at the top, as wide as its tools -->
+	<group id="world_builder_toolbar" posref="TM TM" x="0" y="-10" h="40" child_resize_w="true" child_resize_wmargin="10" active="false" savable="false">
+		<instance template="world_builder_panel" />
+		<group id="content" posref="TL TL" x="5" y="-5" h="30" child_resize_w="true">
+			<group id="modes" posref="TL TL" x="0" y="0" h="30" child_resize_w="true">
+				<instance template="world_builder_tool" id="select" posparent="parent" posref="TL TL" x="0" icon="curs_default" key="0" tooltip="uittWbSelect" onclick_l="world_builder_gizmo" params_l="mode=select" />
+				<instance template="world_builder_tool" id="move" posparent="select" icon="r2ed_tool_select_move_small" key="1" tooltip="uittWbMove" onclick_l="world_builder_gizmo" params_l="mode=move" />
+				<instance template="world_builder_tool" id="rotate" posparent="move" icon="r2ed_tool_rotate_small" key="2" tooltip="uittWbRotate" onclick_l="world_builder_gizmo" params_l="mode=rotate" />
+				<instance template="world_builder_tool" id="scale" posparent="rotate" icon="ark_scale" key="3" tooltip="uittWbScale" onclick_l="world_builder_gizmo" params_l="mode=scale" />
+				<instance template="world_builder_toggle" id="collision" posparent="scale" hardtext="uiWbCollision" key="4" tooltip="uittWbCollision" onclick_l="world_builder_gizmo" params_l="collision=toggle" />
+				<link expr="eq(@UI:TEMP:WORLD_BUILDER:COLLISION, 1)" target="collision:on:active" />
+				<link expr="eq(@UI:TEMP:WORLD_BUILDER:GIZMO_MODE, 0)" target="move:on:active" />
+				<link expr="eq(@UI:TEMP:WORLD_BUILDER:GIZMO_MODE, 1)" target="rotate:on:active" />
+				<link expr="eq(@UI:TEMP:WORLD_BUILDER:GIZMO_MODE, 2)" target="scale:on:active" />
+				<link expr="eq(@UI:TEMP:WORLD_BUILDER:GIZMO_MODE, 3)" target="select:on:active" />
+				<!-- a player's scene leaves these keys to the game while nothing is selected -->
+				<link expr="not(@UI:TEMP:WORLD_BUILDER:PLAYER_SCENE)" target="select:key:active,move:key:active,rotate:key:active,scale:key:active,collision:key:active" />
+			</group>
+			<instance template="world_builder_separator" id="sep_modes" posparent="modes" />
+
+			<!-- one tool names the space in use; a click switches to the other -->
+			<group id="spaces" posparent="sep_modes" posref="MR ML" x="4" y="0" h="30" child_resize_w="true">
+				<instance template="world_builder_toggle" id="world" posparent="parent" posref="TL TL" x="0" hardtext="uiWbWorld" tooltip="uittWbWorld" onclick_l="world_builder_gizmo" params_l="space=local" on="true" color="255 215 154 255" />
+				<instance template="world_builder_toggle" id="local" posparent="parent" posref="TL TL" x="0" hardtext="uiWbLocal" tooltip="uittWbLocal" onclick_l="world_builder_gizmo" params_l="space=world" on="true" color="255 215 154 255" />
+				<link expr="eq(@UI:TEMP:WORLD_BUILDER:LOCAL_SPACE, 0)" target="world:active" />
+				<link expr="eq(@UI:TEMP:WORLD_BUILDER:LOCAL_SPACE, 1)" target="local:active" />
+			</group>
+
+			<!-- the point rotate and scale turn around -->
+			<group id="pivots" posparent="spaces" posref="MR ML" x="4" y="0" h="30" child_resize_w="true">
+				<instance template="world_builder_combo" id="pivot" posparent="parent" posref="ML ML" x="0" w="150" tooltip="uittWbPivot" on_change="WorldBuilder:setPivot()" />
+				<instance template="world_builder_tool" id="move_pivot" posparent="pivot" icon="ark_move_xy" tooltip="uittWbMovePivot" onclick_l="world_builder_edit" params_l="move_pivot" />
+				<link expr="@UI:TEMP:WORLD_BUILDER:PIVOT_MODE" target="pivot:selection" />
+				<!-- a group's own hinge moves in every mode, from the context menu: the tool shows that and ends it -->
+				<link expr="or(eq(@UI:TEMP:WORLD_BUILDER:PIVOT_MODE, 2), eq(@UI:TEMP:WORLD_BUILDER:MOVE_PIVOT, 1))" target="move_pivot:active" />
+				<link expr="eq(@UI:TEMP:WORLD_BUILDER:MOVE_PIVOT, 1)" target="move_pivot:on:active" />
+			</group>
+			<instance template="world_builder_separator" id="sep_pivots" posparent="pivots" />
+
+			<!-- grid and snapping -->
+			<instance template="world_builder_toggle" id="grid" posparent="sep_pivots" hardtext="uiWbGrid" key="G" tooltip="uittWbGrid" onclick_l="set" params_l="dblink=UI:SAVE:WORLD_BUILDER:GRID|value=not(@UI:SAVE:WORLD_BUILDER:GRID)" />
+			<instance template="world_builder_combo" id="move_step" posparent="grid" w="70" tooltip="uittWbMoveStep" on_change="WorldBuilder:setSteps()" />
+			<instance template="world_builder_combo" id="rotate_step" posparent="move_step" w="87" tooltip="uittWbRotateStep" on_change="WorldBuilder:setSteps()" />
+			<instance template="world_builder_toggle" id="follow_ground" posparent="rotate_step" x="8" hardtext="uiWbSnapGroundShort" tooltip="uittWbFollowGround" onclick_l="set" params_l="dblink=UI:SAVE:WORLD_BUILDER:FOLLOW_GROUND|value=not(@UI:SAVE:WORLD_BUILDER:FOLLOW_GROUND)" />
+			<instance template="world_builder_toggle" id="align_slope" posparent="follow_ground" hardtext="uiWbSlopeShort" tooltip="uittWbAlignSlope" onclick_l="set" params_l="dblink=UI:SAVE:WORLD_BUILDER:ALIGN_SLOPE|value=not(@UI:SAVE:WORLD_BUILDER:ALIGN_SLOPE)" />
+			<instance template="world_builder_toggle" id="snap_pivots" posparent="align_slope" hardtext="uiWbSnapPivotsShort" tooltip="uittWbSnapPivots" onclick_l="set" params_l="dblink=UI:SAVE:WORLD_BUILDER:SNAP_PIVOTS|value=not(@UI:SAVE:WORLD_BUILDER:SNAP_PIVOTS)" />
+			<instance template="world_builder_toggle" id="snap_vertices" posparent="snap_pivots" hardtext="uiWbSnapVerticesShort" tooltip="uittWbSnapVertices" onclick_l="set" params_l="dblink=UI:SAVE:WORLD_BUILDER:SNAP_VERTICES|value=not(@UI:SAVE:WORLD_BUILDER:SNAP_VERTICES)" />
+			<link expr="@UI:SAVE:WORLD_BUILDER:GRID" target="grid:on:active" />
+			<link expr="@UI:SAVE:WORLD_BUILDER:FOLLOW_GROUND" target="follow_ground:on:active" />
+			<link expr="@UI:SAVE:WORLD_BUILDER:ALIGN_SLOPE" target="align_slope:on:active" />
+			<link expr="@UI:SAVE:WORLD_BUILDER:SNAP_PIVOTS" target="snap_pivots:on:active" />
+			<link expr="@UI:SAVE:WORLD_BUILDER:SNAP_VERTICES" target="snap_vertices:on:active" />
+			<link expr="depends(@UI:SAVE:WORLD_BUILDER:GRID, @UI:SAVE:WORLD_BUILDER:FOLLOW_GROUND, @UI:SAVE:WORLD_BUILDER:ALIGN_SLOPE, @UI:SAVE:WORLD_BUILDER:SNAP_PIVOTS, @UI:SAVE:WORLD_BUILDER:SNAP_VERTICES)" action="lua" params="WorldBuilder:applySnap()" />
+			<!-- align to slope works only on the ground the free move follows -->
+			<link expr="@UI:SAVE:WORLD_BUILDER:FOLLOW_GROUND" target="align_slope:active" />
+			<instance template="world_builder_separator" id="sep_snaps" posparent="snap_vertices" />
+
+			<group id="edits" posparent="sep_snaps" posref="MR ML" x="4" y="0" h="30" child_resize_w="true">
+				<instance template="world_builder_tool" id="undo" posparent="parent" posref="TL TL" x="0" icon="r2ed_tool_undo" tooltip="uittWbUndo" onclick_l="world_builder_edit" params_l="undo" />
+				<instance template="world_builder_tool" id="redo" posparent="undo" icon="r2ed_tool_redo" tooltip="uittWbRedo" onclick_l="world_builder_edit" params_l="redo" />
+				<instance template="world_builder_tool" id="duplicate" posparent="redo" icon="r2ed_tool_copy" tooltip="uittWbDuplicate" onclick_l="lua" params_l="WorldBuilder:duplicate()" />
+				<instance template="world_builder_tool" id="delete" posparent="duplicate" icon="r2_toolbar_delete_small" key="uiWbKeyDel" tooltip="uittWbDelete" onclick_l="world_builder_edit" params_l="delete" />
+				<instance template="world_builder_toggle" id="focus" posparent="delete" hardtext="uiWbFocusShort" key="F" tooltip="uittWbFocus" onclick_l="world_builder_edit" params_l="focus" />
+				<!-- the focus moves the free camera only -->
+				<link expr="eq(@UI:SAVE:WORLD_BUILDER:FREE_CAMERA, 0)" target="focus:button:frozen" />
+				<link expr="not(@UI:TEMP:WORLD_BUILDER:PLAYER_SCENE)" target="focus:key:active" />
+				<instance template="world_builder_tool" id="free_camera" posparent="focus" icon="r2_icon_far" tooltip="uittWbFreeCamera" onclick_l="set" params_l="dblink=UI:SAVE:WORLD_BUILDER:FREE_CAMERA|value=not(@UI:SAVE:WORLD_BUILDER:FREE_CAMERA)" />
+				<link expr="@UI:SAVE:WORLD_BUILDER:FREE_CAMERA" target="free_camera:on:active" />
+				<link expr="@UI:SAVE:WORLD_BUILDER:FREE_CAMERA" action="world_builder_edit" params="camera" />
+				<instance template="world_builder_toggle" id="collisions" posparent="free_camera" hardtext="uiWbCollisionsShort" tooltip="uittWbCollisions" onclick_l="lua" params_l="WorldBuilder:showCollisions(not WorldBuilder.collisionsShown)" />
+			</group>
+
+			<!-- shown by Lua while the group in edit has changes Ark can save; the Save link of Ark's scene panel -->
+			<instance template="world_builder_toggle" id="save_ark" posparent="edits" x="8" hardtext="uiSaveUI" tooltip="uittWbSaveArk" onclick_l="lua" params_l="SceneEditor:saveMerge()" color="255 215 154 255" active="false" on="true" />
+			<instance template="world_builder_tool" id="reset_layout" posparent="save_ark" x="8" icon="r2_icon_resetwindows" tooltip="uittWbResetLayout" onclick_l="lua" params_l="WorldBuilder:resetLayout()" />
+			<instance template="world_builder_tool" id="help" posparent="reset_layout" icon="w_help_1" tooltip="uittWbHelp" onclick_l="lua" params_l="WorldBuilder:toggleHelp()" />
+			<instance template="world_builder_tool" id="close" posparent="help" icon="w_close_0" tooltip="uittWbClose" onclick_l="lua" params_l="WorldBuilder:close()" />
+		</group>
+	</group>
+
+	<!-- shapes, docked on the left between toolbar and status bar -->
+	<group id="world_builder_shapes" posref="TL TL" x="10" y="-56" w="336" sizeref="h" h="-96" active="false" savable="false" group_onclick_r="lua" group_params_r="WorldBuilder:categoryMenu()">
+		<instance template="world_builder_panel" titled="true" top="0" more="3" />
+		<group id="content" posref="TL TL" sizeref="wh" w="0" h="0">
+			<instance template="world_builder_head_note" id="shapes_title" hardtext="uiWbShapes" note_id="shapes_count" />
+			<!-- the column's grips (WorldBuilder:gripAt): its inner edge and its head -->
+			<instance template="world_builder_grip" id="width_grip" posref="TR TR" sizeref="h" w="6" tooltip="uittWbColumnWidth" />
+			<instance template="world_builder_grip" id="move_grip" sizeref="w" w="-6" h="26" tooltip="uittWbMoveColumn" />
+			<instance template="world_builder_field" id="search" x="8" y="-32" w="-16" text_x="24" text_w="-30" tooltip="uittWbSearch" onenter="WorldBuilder:onSearch()" onchange="WorldBuilder:onSearch()" continuous_text_update="true" />
+			<view type="bitmap" id="search_icon" posparent="search" posref="ML ML" x="5" y="0" w="14" h="14" scale="true" texture="w_zoom_in.tga" color="143 154 163 255" global_color="false" />
+			<!-- shown while the box is empty (WorldBuilder:showPalette) -->
+			<view type="text" id="search_hint" posparent="search" posref="ML ML" x="24" y="0" fontsize="11" color="143 154 163 255" global_color="false" hardtext="uiWbSearchHint" />
+			<!-- the name of the shape clicked last -->
+			<view type="text" id="preview_name" posref="TL TL" x="14" y="-62" fontsize="10" color="143 154 163 255" global_color="false" localize="false" />
+			<instance template="world_builder_whole" id="preview_name" />
+			<!-- the previewed shape's tags, two whole rows of them; the field adds one on Enter -->
+			<instance template="world_builder_list" id="tags" x="8" y="-82" w="-160" h="32" />
+			<!-- wide enough for uiWbTagHint in every language, with its inset on both sides -->
+			<instance template="world_builder_field" id="tag_text" posref="TR TR" x="-8" y="-82" sizeref="" w="140" tooltip="uittWbTagText" onenter="WorldBuilder:addTag()" onchange="WorldBuilder:showTagHint()" continuous_text_update="true" />
+			<view type="text" id="tag_hint" posparent="tag_text" posref="ML ML" x="6" y="0" fontsize="11" color="143 154 163 255" global_color="false" hardtext="uiWbTagHint" />
+			<!-- Ark's flags of the previewed file, for every scene; shown by Lua with the right and the catalogue -->
+			<group id="flags" posref="TL TL" x="8" y="-122" sizeref="w" w="-16" h="44" active="false">
+				<view type="text" id="label" posref="TL TL" x="2" y="-2" fontsize="9" color="143 154 163 255" global_color="false" hardtext="uiWbShapeFileFlags" />
+				<instance template="world_builder_toggle" id="active" posparent="parent" posref="BL BL" x="0" hardtext="uiWbFlagActive" tooltip="uittWbFlagActive" onclick_l="lua" params_l="WorldBuilder:askShapeFlag('a')" />
+				<instance template="world_builder_toggle" id="gi" posparent="active" hardtext="uiWbFlagGi" tooltip="uittWbFlagGi" onclick_l="lua" params_l="WorldBuilder:askShapeFlag('gi')" />
+			</group>
+			<!-- the brush: its switch, beside it what a single shape keeps of the last one, and, while it is on, the shapes it mixes, its numbers and
+			     what still fits (world_builder_brush.lua) -->
+			<group id="brush" posref="TL TL" x="8" y="-122" sizeref="w" w="-16" h="34">
+				<group id="switch" posref="TL TL" sizeref="w" w="0" h="34">
+					<instance template="world_builder_toggle" id="toggle" posparent="parent" posref="TL TL" x="0" hardtext="uiWbBrush" tooltip="uittWbBrush" onclick_l="lua" params_l="WorldBuilder:toggleBrush()" />
+					<instance template="world_builder_toggle" id="keep_size" posparent="toggle" hardtext="uiWbKeepSize" tooltip="uittWbKeepSize" onclick_l="lua" params_l="WorldBuilder:toggleKeep('keep_size')" />
+					<instance template="world_builder_toggle" id="keep_rotation" posparent="keep_size" hardtext="uiWbKeepRotation" tooltip="uittWbKeepRotation" onclick_l="lua" params_l="WorldBuilder:toggleKeep('keep_rotation')" />
+				</group>
+				<group id="values" posref="TL TL" y="-34" sizeref="w" w="0" h="134" active="false">
+					<view type="text" id="mix" posref="TL TL" x="2" y="-2" fontsize="9" auto_clamp="true" color="143 154 163 255" global_color="false" localize="false" />
+					<!-- over the names, for all of them at the pointer; Lua writes the tooltip -->
+					<ctrl type="button" id="names" posref="TL TL" sizeref="w" w="0" h="16" scale="true" button_type="push_button" tx_normal="blank.tga" tx_pushed="blank.tga" tx_over="blank.tga" color="0 0 0 0" col_over="0 0 0 0" col_pushed="0 0 0 0" global_color_normal="false" global_color_over="false" global_color_pushed="false" tooltip="" />
+					<view type="text" id="spacing_label" posref="TL TL" x="2" y="-22" fontsize="9" color="143 154 163 255" global_color="false" hardtext="uiWbBrushSpacing" />
+					<instance template="world_builder_brush_value" id="spacing" y="-35" tooltip="uittWbBrushSpacing" />
+					<view type="text" id="width_label" posref="TL TL" x="80" y="-22" fontsize="9" color="143 154 163 255" global_color="false" hardtext="uiWbBrushWidth" />
+					<instance template="world_builder_brush_value" id="width" x="78" y="-35" tooltip="uittWbBrushWidth" />
+					<view type="text" id="size_label" posref="TL TL" x="166" y="-22" fontsize="9" color="143 154 163 255" global_color="false" hardtext="uiWbBrushSize" />
+					<instance template="world_builder_brush_value" id="size_from" x="164" y="-35" tooltip="uittWbBrushSizeFrom" />
+					<instance template="world_builder_brush_value" id="size_to" x="242" y="-35" tooltip="uittWbBrushSizeTo" />
+					<view type="text" id="turn_label" posref="TL TL" x="2" y="-65" fontsize="9" color="143 154 163 255" global_color="false" hardtext="uiWbBrushTurn" />
+					<instance template="world_builder_brush_value" id="turn_from" y="-78" tooltip="uittWbBrushTurnFrom" />
+					<instance template="world_builder_brush_value" id="turn_to" x="78" y="-78" tooltip="uittWbBrushTurnTo" />
+					<group id="tilts" posref="TL TL" x="164" y="-75" w="152" h="30">
+						<instance template="world_builder_toggle" id="toggle" posparent="parent" posref="TL TL" x="0" hardtext="uiWbBrushTilts" tooltip="uittWbBrushTilts" onclick_l="lua" params_l="WorldBuilder:toggleBrushTilts()" />
+					</group>
+					<view type="text" id="room" posref="TL TL" x="2" y="-108" fontsize="9" multi_line="true" line_maxw="308" multi_line_space="0" multi_max_line="2" color="143 154 163 255" global_color="false" localize="false" />
+				</group>
+			</group>
+			<!-- in its place while the list is sorted: what to do and the way out (world_builder_sort.lua) -->
+			<group id="sort" posref="TL TL" x="8" y="-122" sizeref="w" w="-16" h="48" active="false">
+				<view type="bitmap" id="light" posref="TL TL" sizeref="wh" w="0" h="-4" scale="true" texture="blank.tga" color="232 163 58 46" global_color="false" />
+				<view type="text" id="text" posref="TL TL" x="7" y="-6" fontsize="11" multi_line="true" line_maxw="306" multi_line_maxw_only="true" multi_line_space="1" color="255 215 154 255" global_color="false" hardtext="uiWbSortHint" />
+				<instance template="world_builder_toggle" id="done" posparent="text" posref="BL TL" x="-4" y="-4" on="true" hardtext="uiWbSortDone" onclick_l="lua" params_l="WorldBuilder:endSorting()" />
+			</group>
+			<!-- the palette tree fills the rest; showShapeFlags moves it under the flags and the brush -->
+			<instance template="world_builder_list" id="shape_list" x="8" y="-122" sizeref="wh" w="-16" h="-130" />
+			<!-- while the sort mode drags: the category that takes the shapes, the line where a category goes, what is dragged -->
+			<view type="bitmap" id="sort_target" posref="TL TL" w="0" h="0" render_layer="3" scale="true" texture="blank.tga" color="232 163 58 140" global_color="false" active="false" />
+			<view type="bitmap" id="sort_line" posref="TL TL" w="0" h="2" render_layer="3" scale="true" texture="blank.tga" color="232 163 58 255" global_color="false" active="false" />
+			<group id="sort_label" posref="TL TL" h="20" child_resize_w="true" child_resize_wmargin="16" active="false">
+				<instance template="world_builder_frame" color="14 20 26 240" border="232 163 58 153" />
+				<view type="text" id="text" posref="ML ML" x="8" fontsize="11" color="255 215 154 255" global_color="false" localize="false" />
+			</group>
+			<!-- the shape list, guild list, flags and links (WorldBuilder:sendArkRequest): a WebIG group adds the parameters Ark checks. A transfer still running
+			     keeps its request (WorldBuilder:requestLost) until the timeout ends it. -->
+			<instance template="world_builder_list" id="ark_request" html_type="webig_html" active="false" timeout="%wb_ark_timeout" />
+		</group>
+	</group>
+
+	<!-- scene tree, properties and team tools, docked on the right -->
+	<group id="world_builder" posref="TR TR" x="-10" y="-56" w="336" sizeref="h" h="-96" active="false" savable="false">
+		<group id="content" posref="TL TL" sizeref="wh" w="0" h="0">
+			<!-- never shown: Lua measures the lists' texts in it, in their font (textWidth) -->
+			<group id="measure" posref="TL TL" w="0" h="0" active="false">
+				<view type="text" id="text" posref="TL TL" fontsize="11" localize="false" />
+			</group>
+			<!-- the scene panel takes what properties and team tools leave; WorldBuilder:layoutColumn sets its height -->
+			<group id="scene_panel" posref="TL TL" sizeref="wh" w="0" h="-526">
+				<instance template="world_builder_panel" titled="true" top="0" more="3" />
+			</group>
+			<instance template="world_builder_head" id="tree_title" posparent="scene_panel" hardtext="uiWbSceneTree" />
+			<!-- the column's grips (WorldBuilder:gripAt): its inner edge, its head and the edge over the properties -->
+			<instance template="world_builder_grip" id="width_grip" sizeref="h" w="6" tooltip="uittWbColumnWidth" />
+			<instance template="world_builder_grip" id="move_grip" posparent="scene_panel" x="6" sizeref="w" w="-6" h="26" tooltip="uittWbMoveColumn" />
+			<!-- Ark's scene: shown by showSceneTools while Ark has a scene open; it opens the name field under the head -->
+			<group id="scene_tools" posparent="scene_panel" posref="TR TR" x="0" y="-1" h="26" child_resize_w="true" active="false">
+				<instance template="world_builder_toggle" id="add_group" posparent="parent" posref="TR TR" x="0" hardtext="uiWbAddGroup" tooltip="uittWbAddGroup" onclick_l="lua" params_l="WorldBuilder:showNewGroup(not WorldBuilder.newGroupOpen)" />
+			</group>
+			<!-- the name of a new Ark group, opened by Add group; the scene list moves under it -->
+			<group id="new_group" posparent="scene_panel" posref="TL TL" x="8" y="-30" sizeref="w" w="-16" h="24" active="false">
+				<instance template="world_builder_field" id="name" tooltip="uittWbNewGroupName" onenter="WorldBuilder:addGroup()" />
+			</group>
+			<instance template="world_builder_list" id="scene" posparent="scene_panel" sizeparent="scene_panel" y="-30" sizeref="wh" h="-64" />
+			<!-- the scene's buttons over the place row, two to a row; showSceneTools stacks the rows shown -->
+			<group id="actions" posparent="scene_panel" posref="BL BL" x="8" y="34" sizeref="w" w="-16" h="0">
+				<group id="edit" posref="BL BL" x="0" y="0" sizeref="w" w="0" h="24" active="false">
+					<instance template="world_builder_wide" id="save" x="0" sizeref="w5" w="-2" hardtext="uiSaveUI" tooltip="uittWbSaveArk" onclick_l="lua" params_l="SceneEditor:saveMerge()" color="255 215 154 255" />
+					<instance template="world_builder_wide" id="cancel" posref="TR TR" x="0" sizeref="w5" w="-2" hardtext="uiWbCancel" tooltip="uittWbCancelEdit" onclick_l="lua" params_l="WorldBuilder:cancelEdit()" />
+				</group>
+				<group id="scenes" posref="BL BL" x="0" y="0" sizeref="w" w="0" h="24" active="false">
+					<instance template="world_builder_wide" id="reload_scene" x="0" sizeref="w5" w="-2" hardtext="uiWbReloadScene" tooltip="uittWbReloadScene" onclick_l="lua" params_l="WorldBuilder:reloadScene()" />
+					<instance template="world_builder_wide" id="guild_islands" posref="TR TR" x="0" sizeref="w5" w="-2" hardtext="uiWbGuildIslands" tooltip="uittWbGuildIslands" onclick_l="lua" params_l="WorldBuilder:toggleGuildPicker()" />
+				</group>
+				<group id="scene" posref="BL BL" x="0" y="0" sizeref="w" w="0" h="24">
+					<instance template="world_builder_wide" id="show_all" x="0" sizeref="w5" w="-2" hardtext="uiWbShowAll" tooltip="uittWbShowAll" onclick_l="world_builder_edit" params_l="show_all" />
+					<instance template="world_builder_wide" id="leave_scene" posref="TR TR" x="0" sizeref="w5" w="-2" hardtext="uiWbLeaveScene" tooltip="uittWbLeaveScene" onclick_l="lua" params_l="WorldBuilder:leaveScene()" />
+					<instance template="world_builder_wide" id="open_ark" posref="TR TR" x="0" sizeref="w5" w="-2" hardtext="uiWbOpenArk" tooltip="uittWbOpenArk" onclick_l="lua" params_l="WorldBuilder:openArk()" />
+				</group>
+			</group>
+			<group id="place" posparent="scene_panel" posref="BL BL" x="8" y="6" sizeref="w" w="-16" h="24">
+				<instance template="world_builder_field" id="group_name" sizeref="" w="128" tooltip="uittWbGroupName" onenter="WorldBuilder:groupSelection()" />
+				<instance template="world_builder_toggle" id="group_selection" posparent="group_name" hardtext="uiWbCreateGroup" tooltip="uittWbGroupSelection" onclick_l="lua" params_l="WorldBuilder:groupSelection()" on="true" color="255 215 154 255" />
+				<instance template="world_builder_tool" id="unparent" posparent="group_selection" x="2" icon="r2_toolbar_ungroup_small" tooltip="uittWbUnparent" onclick_l="world_builder_edit" params_l="unparent" />
+				<instance template="world_builder_tool" id="set_parent" posparent="unparent" x="2" icon="r2_toolbar_group_small" tooltip="uittWbParent" onclick_l="world_builder_edit" params_l="parent" />
+			</group>
+
+			<!-- Ark's scene page (SceneEditor.HtmlId), never shown: Ark's replies and the save go through it, the scene
+			     panel shows what they say. The second one asks for a group's rows and a spawn again. They take one
+			     request at a time between them (WorldBuilder:queueBrowse): a reply that never comes ends at the timeout,
+			     so the others go on. -->
+			<instance template="world_builder_list" id="ark" html_type="webig_html" active="false" timeout="%wb_ark_timeout" />
+			<instance template="world_builder_list" id="ark_refresh" html_type="webig_html" active="false" timeout="%wb_ark_timeout" />
+
+			<!-- properties of the selection -->
+			<group id="properties_panel" posref="BL BL" x="0" y="150" sizeref="w" w="0" h="200">
+				<instance template="world_builder_panel" titled="true" top="0" more="3" />
+			</group>
+			<instance template="world_builder_head_note" id="properties_title" posparent="properties_panel" hardtext="uiWbProperties" note_id="properties_note" />
+			<instance template="world_builder_whole" id="properties_note" />
+			<!-- the blocks under the head, stacked by layoutProperties; on a short screen the panel is lower than they
+			     are and they scroll -->
+			<group id="properties_body" posparent="properties_panel" posref="TL TL" x="0" y="-30" sizeref="w" w="0" h="0" max_sizeparent="properties_panel" max_sizeref="h" max_h="-36">
+				<!-- the selection, shown by showTransform -->
+				<group id="transform" posref="TL TL" x="0" y="0" sizeref="w" w="0" h="76" active="false">
+					<instance template="world_builder_axes" id="pos" hardtext="uiWbPosition" part="pos" />
+					<instance template="world_builder_axes" id="rot" y="-26" hardtext="uiWbRotation" part="rot" />
+					<instance template="world_builder_axes" id="scale" y="-52" hardtext="uiWbScale" part="scale" z_w="54" />
+					<!-- in the room its last field leaves: the scale of one object as one number and a percentage instead of a number for each axis -->
+					<group id="percent" posref="TL TL" x="286" y="-55" w="18" h="18">
+						<instance template="world_builder_on" />
+						<instance template="world_builder_grip" id="button" sizeref="wh" col_pushed="255 255 255 15" tooltip="uittWbScalePercent" onclick_l="lua" params_l="WorldBuilder:toggleScalePercent()" />
+						<view type="text" id="text" posref="MM MM" fontsize="11" color="223 229 234 255" global_color="false" hardtext="%" />
+					</group>
+					<!-- the collision of the selection under its own title, shown by layoutTransform when it has
+					     one; the heading row has the z field only -->
+					<group id="collision" posref="TL TL" x="0" y="-86" sizeref="w" w="0" h="134" active="false">
+						<instance template="world_builder_block_title" hardtext="uiWbCollision" />
+						<instance template="world_builder_axes" id="col_pos" y="-26" hardtext="uiWbOffset" part="col_pos" />
+						<instance template="world_builder_axes" id="col_size" y="-52" hardtext="uiWbSize" part="col_size" />
+						<instance template="world_builder_axes" id="col_rot" y="-78" hardtext="uiWbHeading" part="col_rot" />
+						<view type="text" id="off" posref="TL TL" x="10" y="-32" fontsize="11" color="143 154 163 255" global_color="false" hardtext="uiWbCollisionOff" />
+						<group id="buttons" posref="TL TL" x="6" y="-104" h="30" child_resize_w="true">
+							<instance template="world_builder_toggle" id="toggle" posparent="parent" posref="TL TL" x="0" hardtext="uiWbColOn" tooltip="uittWbCollisionToggle" onclick_l="world_builder_edit" params_l="collision_toggle" />
+							<instance template="world_builder_toggle" id="to_shape" posparent="toggle" hardtext="uiWbColToShape" tooltip="uittWbCollisionToShape" onclick_l="world_builder_edit" params_l="collision_to_shape" />
+							<instance template="world_builder_toggle" id="fit" posparent="to_shape" hardtext="uiWbColFit" tooltip="uittWbCollisionFit" onclick_l="world_builder_edit" params_l="collision_fit" />
+						</group>
+					</group>
+				</group>
+				<!-- Ark's link of a stored scene shape, shown by showLinks; the fields span the three number fields. askLink posts
+				     them, so the url is not held to the length of a request line -->
+				<group id="links" posref="TL TL" x="0" y="0" sizeref="w" w="0" h="76" active="false">
+					<instance template="world_builder_block_title" hardtext="uiWbLink" />
+					<view type="text" id="context_label" posref="TL TL" x="10" y="-32" fontsize="11" color="143 154 163 255" global_color="false" hardtext="uiWbLinkText" />
+					<instance template="world_builder_field" id="context" x="%wb_axis_x" y="-26" sizeref="" w="%wb_axes_w" tooltip="uittWbLinkText" onenter="WorldBuilder:askLink()" select_all="false" />
+					<view type="text" id="url_label" posref="TL TL" x="10" y="-58" fontsize="11" color="143 154 163 255" global_color="false" hardtext="uiWbLinkUrl" />
+					<instance template="world_builder_field" id="url" x="%wb_axis_x" y="-52" sizeref="" w="%wb_axes_w" tooltip="uittWbLinkUrl" onenter="WorldBuilder:askLink()" max_num_chars="1024" select_all="false" />
+				</group>
+				<!-- the selection's other values and objects; layoutProperties makes the list as high as its rows -->
+				<group id="info" posref="TL TL" x="0" y="0" sizeref="w" w="0" h="0">
+					<instance template="world_builder_block_title" />
+					<instance template="world_builder_list" id="list" y="-6" />
+				</group>
+			</group>
+			<ctrl style="skin_scroll" id="properties_scroll" align="T" target="properties_body" posparent="properties_body" posref="TR TR" x="-3" y="0" />
+			<instance template="world_builder_grip" id="properties_grip" posparent="properties_panel" posref="TL BL" sizeref="w" h="8" tooltip="uittWbPanelHeight" />
+
+			<!-- team tools, each shown with its action; a click on the head folds them to it -->
+			<group id="team" posref="BL BL" x="0" y="0" sizeref="w" w="0" h="142">
+				<instance template="world_builder_panel" titled="true" top="0" more="3" border="232 163 58 89" header="makeRGB(232, 163, 58)" />
+				<instance template="world_builder_head" id="team_title" hardtext="uiWbTeamTools" color="255 215 154 255" />
+				<view type="bitmap" id="team_fold" posparent="team_title" posref="MR ML" x="4" y="0" texture="W_arrow_down_2.tga" global_color="false" />
+				<instance template="world_builder_grip" id="team_head" sizeref="w" h="26" tooltip="uittWbFoldTeamTools" onclick_l="lua" params_l="WorldBuilder:foldTeamTools(not WorldBuilder:teamToolsFolded())" />
+				<instance template="world_builder_wide" id="move_character" y="-32" hardtext="uiWbMoveCharacter" tooltip="uittWbMoveCharacter" onclick_l="world_builder_edit" params_l="move_character" />
+				<instance template="world_builder_wide" id="edit_decor" y="-58" hardtext="uiWbEditDecor" tooltip="uittWbEditDecor" onclick_l="set" params_l="dblink=UI:TEMP:WORLD_BUILDER:EDIT_DECOR|value=not(@UI:TEMP:WORLD_BUILDER:EDIT_DECOR)" />
+				<instance template="world_builder_wide" id="export_decor" y="-84" hardtext="uiWbExport" tooltip="uittWbExport" onclick_l="world_builder_edit" params_l="export" />
+				<instance template="world_builder_wide" id="clear_decor" y="-110" hardtext="uiWbClearDecor" tooltip="uittWbClearDecor" onclick_l="lua" params_l="WorldBuilder:clearDecor()" />
+				<link expr="@UI:TEMP:WORLD_BUILDER:EDIT_DECOR" target="edit_decor:on:active" />
+			</group>
+			<link expr="depends(@UI:TEMP:WORLD_BUILDER:EDIT_DECOR)" action="world_builder_edit" params="edit_decor" />
+			<!-- the lists that fill their panel stay inside the border of a game window -->
+			<link expr="ifthenelse(eq(@UI:SAVE:WORLD_BUILDER:WINDOW_STYLE, 0), 4, 0)" target="scene:x" />
+			<link expr="ifthenelse(eq(@UI:SAVE:WORLD_BUILDER:WINDOW_STYLE, 0), -8, 0)" target="scene:w" />
+			<link expr="ifthenelse(eq(@UI:SAVE:WORLD_BUILDER:WINDOW_STYLE, 0), -4, 0)" target="properties_body:info:list:w" />
+			<link expr="depends(@UI:SAVE:WORLD_BUILDER:WINDOW_STYLE)" action="lua" params="WorldBuilder:onWindowStyle()" />
+		</group>
+	</group>
+
+	<!-- status bar along the bottom -->
+	<group id="world_builder_status" posref="BL BL" x="10" y="8" sizeref="w" w="-20" h="26" active="false" savable="false">
+		<instance template="world_builder_panel" />
+		<group id="content" posref="TL TL" sizeref="wh" w="0" h="0">
+			<view type="text" id="status_info" posref="ML ML" x="10" y="0" fontsize="11" color="143 154 163 255" global_color="false" hardtext="" />
+			<view type="text" id="status_cursor" posparent="status_info" posref="MR ML" x="16" y="0" fontsize="11" color="143 154 163 255" global_color="false" hardtext="" />
+			<view type="text" id="speed" posparent="status_cursor" posref="MR ML" x="16" y="0" fontsize="11" color="143 154 163 255" global_color="false" hardtext="" />
+			<link expr="@UI:SAVE:WORLD_BUILDER:FREE_CAMERA" target="speed:active" />
+			<!-- on a narrow screen cut at the bar's end and whole at the pointer -->
+			<view type="text" id="status_group" posparent="speed" posref="MR ML" x="16" y="0" fontsize="11" color="143 154 163 255" global_color="false" hardtext="" auto_clamp="true" auto_clamp_offset="10" over_extend_view_text="true" />
+			<view type="text" id="status_message" posparent="status_group" posref="MR ML" x="16" y="0" fontsize="11" color="143 154 163 255" global_color="false" localize="false" auto_clamp="true" auto_clamp_offset="10" over_extend_view_text="true" />
+			<link expr="depends(@UI:TEMP:WORLD_BUILDER:GIZMO_MODE, @UI:TEMP:WORLD_BUILDER:COLLISION, @UI:SAVE:WORLD_BUILDER:GRID)" action="lua" params="WorldBuilder:showStatus()" />
+		</group>
+	</group>
+
+	<!-- the help, over the panels (world_builder_help.lua); Escape closes it before it puts an armed shape away -->
+	<group id="world_builder_help" posref="MM MM" w="520" h="700" active="false" savable="false">
+		<instance template="world_builder_panel" titled="true" top="0" more="3" />
+		<group id="content" posref="TL TL" sizeref="wh" w="0" h="0">
+			<instance template="world_builder_head" id="title" hardtext="uiHelp" />
+			<instance template="world_builder_grip" id="move_grip" sizeref="w" w="-30" h="26" />
+			<instance template="world_builder_tool" id="close" posparent="parent" posref="TR TR" x="0" icon="w_close_0" tooltip="uiClose" onclick_l="lua" params_l="WorldBuilder:toggleHelp()" />
+			<instance template="world_builder_list" id="text" x="8" y="-30" sizeref="wh" w="-16" h="-38" />
+		</group>
+	</group>
+
+	<!-- the builder's questions, as valid_message_box, but in the middle of the screen; Escape, a click outside, another
+	     modal and the builder's close leave that one without its cancel, and any close of this one cancels a question
+	     not answered -->
+	<group type="modal" id="world_builder_question" mouse_pos="false" exit_click_out="true" posref="MM MM" w="306" child_resize_h="true" child_resize_hmargin="46" on_enter="lua" on_enter_params="WorldBuilder:runConfirmed()" on_deactive="lua" on_deactive_params="WorldBuilder:cancelConfirmed()" options="skin_modal">
+		<view type="text" id="text" posref="TL TL" line_maxw="270" x="18" y="-12" w="0" h="0" color="255 255 255 255" fontsize="12" shadow="true" multi_line_space="0" multi_line="true" case_mode="%case_normal" />
+		<!-- a category's name (WorldBuilder:askCategoryName) -->
+		<instance template="world_builder_field" id="name" posparent="text" posref="BL TL" y="-8" sizeref="" w="270" active="false" onenter="WorldBuilder:runConfirmed()" />
+		<instance template="button_ok_cancel" posref="BM BM" x="0" y="8" onclick_ok="lua" onclick_ok_param="WorldBuilder:runConfirmed()" onclick_cancel="leave_modal" onclick_cancel_param="" avoid_resize_parent="true" />
+	</group>
+
+	<tree node="world_builder_toolbar" />
+	<tree node="world_builder_shapes" />
+	<tree node="world_builder" />
+	<tree node="world_builder_status" />
+	<tree node="world_builder_help" />
+</interface_config>

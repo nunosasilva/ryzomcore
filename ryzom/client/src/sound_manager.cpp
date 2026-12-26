@@ -35,6 +35,8 @@
 #include "time_client.h"
 #include "weather.h"
 #include "global.h"
+#include "continent_manager.h"
+#include "world_database_manager.h"
 #include "interface_v3/interface_manager.h"
 // misc
 #include "nel/misc/i18n.h"
@@ -52,7 +54,7 @@
 #if defined(DEBUG_SOUND_IN_GAME)
 //sound
 # include "nel/sound/clustered_sound.h"
-# include "nel/sound/audio_mixer_user.h"
+# include "nel/sound/audio_mixer_front.h"
 // 3d
 # include "nel/3d/cluster.h"
 # include "nel/3d/portal.h"
@@ -81,6 +83,13 @@ using namespace NLSOUND;
 using namespace std;
 using namespace NL3D;
 
+void updateDriversInUseConfigUI(); // from action_handler_game.cpp
+
+// A device still opening after this long is told to the player as the sound being off
+static const TTime SoundOpenTellTime = 15000;
+// The ms a game fade may take longer than asked before the game goes on without its end
+static const TTime SoundFadeOverrun = 100;
+
 
 extern NL3D::UScene		*Scene;
 
@@ -89,6 +98,9 @@ const float PORTAL_INTERPOLATE = 1.0f;
 
 // The value of 'SoundDevice' the player was last told is not a device of the sound driver (CSoundManager::init)
 static std::string s_SoundDeviceNotFoundTold;
+
+bool CSoundManager::DeviceChoiceLost= false;
+bool CSoundManager::DeviceChoiceChanged= false;
 
 // Filter mapping
 enum TFilterMapping
@@ -120,6 +132,14 @@ enum TFilterMapping
 };
 
 //-----------------------------------------------
+void CSoundManager::keepDeviceChoiceLost()
+{
+	// a mixer that opened no device lost none; one whose thread hung tells what was in use before
+	if (!DeviceChoiceChanged && _DeviceOpenedTime != 0)
+		DeviceChoiceLost= DeviceChoiceLost || !_AudioMixer->isDeviceChosen();
+}
+
+//-----------------------------------------------
 // constructor
 //-----------------------------------------------
 CSoundManager::CSoundManager(IProgressCallback * /* progressCallBack */)
@@ -131,8 +151,6 @@ CSoundManager::CSoundManager(IProgressCallback * /* progressCallBack */)
     ,
 	_EnvSoundRoot(nullptr)
     ,
-	_Sources(nullptr)
-    ,
 	_UserEntitySoundLevel(1.0f)
 {
 	_EnableBackgroundMusicAtTime= 0;
@@ -140,10 +158,20 @@ CSoundManager::CSoundManager(IProgressCallback * /* progressCallBack */)
 	_UserMusicVolume= 1.f;
 	_FadeGameMusicVolume= 1.f;
 	_FadeSFXVolume= 1.f;
-	_UseGameMusicVolume= true;
+	_UserMusicLoop= false;
+	_UserMusicPaused= false;
+	_UserMusicActive= false;
+	_UserMusicPosition= 0;
+	_Starting= false;
+	_StartingSince= 0;
+	_StartingTold= false;
+	_DeviceOpenedTime= 0;
+	_BackgroundSoundPlaying= false;
+	_ListenerPosSet= false;
+	_ListenerOrientationSet= false;
 	_EventMusicEnabled= true;
 	_EventMusicLoop= false;
-	_FadeGameMusicVolumeDueToEvent= 1.f;
+	_EventMusicFailed= false;
 //	init(progressCallBack);
 } // CSoundManager
 
@@ -155,46 +183,35 @@ CSoundManager::CSoundManager(IProgressCallback * /* progressCallBack */)
 //-----------------------------------------------
 CSoundManager::~CSoundManager()
 {
-	_Sources.clear();
-
-	_AttachedSources.clear(); // attached sources already deleted (they are also in the _Sources map)
-
 	// detach the sound from the particule system
 	NL3D::UParticleSystemSound::setPSSound(nullptr);
 
 	_GroupControllerEffects = nullptr;
 	_GroupControllerEffectsGame = nullptr;
 
+	if (_AudioMixer)
+		keepDeviceChoiceLost();
+
+	// the sound animations stay loaded for the next sound manager
+	if (CSoundAnimManager::instance())
+		CSoundAnimManager::instance()->setMixer(nullptr);
+
 	// free the audio mixer (and delete all sources)
 	delete _AudioMixer;
 	_AudioMixer = nullptr;
 
-	// release sound anim properly
-	releaseSoundAnim();
-
 } // ~CSoundManager //
-
-
-// ***************************************************************************
-void	CSoundManager::releaseSoundAnim()
-{
-	// Parse all Entities to reset their current sound id
-	EntitiesMngr.resetAllSoundAnimId();
-
-	// Parse all animation to reset their Id
-	if(EAM)
-		EAM->resetAllSoundAnimId();
-
-	// Delete the sound anim Singleton
-	CSoundAnimManager::release();
-}
-
 
 
 // ***************************************************************************
 void CSoundManager::drawSounds(float camHeight)
 {
 #if defined(DEBUG_SOUND_IN_GAME)
+	CClusteredSound *cs = static_cast<CAudioMixerFront*>(_AudioMixer)->getClusteredSound();
+	// no scene was given to the sound yet
+	if (cs == nullptr)
+		return;
+
 	// prepare the cameras for cluster display
 	// draw the cluster bounding box on screen
 
@@ -238,7 +255,6 @@ void CSoundManager::drawSounds(float camHeight)
 //	UAudioMixer *amu = UAudioMixer::instance();
 
 	IDriver *idriver = static_cast<CDriverUser*>(Driver)->getDriver();
-	CClusteredSound *cs = static_cast<CAudioMixerUser*>(_AudioMixer)->getClusteredSound();
 	// Draw the audible clusters
 	{
 		CMaterial	mat;
@@ -407,12 +423,6 @@ UAudioMixer *CSoundManager::getMixer()
 }
 
 
-void CSoundManager::switchSoundState ()
-{
-	_PlaySound = !_PlaySound;
-	_AudioMixer->enable(_PlaySound);
-}
-
 void CSoundManager::loadContinent(const string &name, const NLMISC::CVector& pos)
 {
 	if (!_AudioMixer)
@@ -429,20 +439,58 @@ void CSoundManager::reset ()
 	if (!_AudioMixer)
 		return;
 
+	// the user song goes on in the new mixer where it is, an ended one is not played again: the player takes its end
+	// the position first: a song that ends between the two reads is then not played again from its end. A mixer that
+	// still opens its device plays nothing: the song waits where it was.
+	if (!_Starting)
+	{
+		_UserMusicPosition= _UserMusicActive ? _AudioMixer->getUserMusicPosition() : 0;
+		_UserMusicActive= _UserMusicActive && !_AudioMixer->isUserMusicEnded();
+	}
+
 	NL3D::UParticleSystemSound::setPSSound(nullptr);
 
 	_GroupControllerEffects = nullptr;
 	_GroupControllerEffectsGame = nullptr;
 
+	keepDeviceChoiceLost();
+
+	// the old device closes beside the game, the new mixer opens its own after it
+	_AudioMixer->setCloseInBackground(true);
+	if (CSoundAnimManager::instance())
+		CSoundAnimManager::instance()->setMixer(nullptr);
 	delete _AudioMixer;
 	_AudioMixer = nullptr;
 
-	// release sound anim properly
-	releaseSoundAnim();
-
-	init();
+	// a device can take seconds to open: the game does not wait for it
+	init(nullptr, true);
 
 //	_AudioMixer->reset ();
+}
+
+//-----------------------------------------------
+void CSoundManager::replayMusic()
+{
+	if (_UserMusicActive)
+		playUserMusic(_UserMusicFile, _UserMusicLoop, _UserMusicPosition, _UserMusicPaused);
+	// a looping event music (the death music) is asked for once only: it plays on too
+	// a mixer without driver plays nothing, also while a hung sound thread keeps the sound off: that is no failure of
+	// the music, which comes back with the next mixer
+	if (!_EventMusicPlayed.empty() && _EventMusicLoop && !_EventMusicFailed)
+		_EventMusicFailed= !_AudioMixer->playEventMusic(_EventMusicPlayed, 0, true, true) && _AudioMixer->getCurrentDriver() != UAudioMixer::NumDrivers;
+}
+
+//-----------------------------------------------
+void CSoundManager::reloadGameSounds()
+{
+	// the interface loads its sample bank once, at its init: the one of the game, or of the character selection
+	_AudioMixer->loadSampleBank(true, UserEntity ? "ui_ingame" : "ui_outgame");
+	// the background sounds, their filters and the listener come back as at the arrival on the continent
+	if (ContinentMngr.cur() && !ContinentMngr.cur()->Indoor && UserEntity)
+		loadContinent(ContinentMngr.getCurrentContinentSelectName(), UserEntity->pos());
+	// a new engine plays no background sound until asked, which the game does once at the end of a load
+	if (_BackgroundSoundPlaying)
+		_AudioMixer->playBackgroundSound();
 }
 
 
@@ -450,10 +498,9 @@ void CSoundManager::reset ()
 // init :
 // Initialize the audio mixer, load the sound banks
 //---------------------------------------------------
-void CSoundManager::init(IProgressCallback *progressCallBack)
+void CSoundManager::init(IProgressCallback *progressCallBack, bool openInBackground)
 {
 	_EnvSoundRoot = nullptr;
-	_PlaySound = true;
 
 	_UserEntitySoundLevel = ClientCfg.UserEntitySoundLevel;
 
@@ -491,27 +538,10 @@ void CSoundManager::init(IProgressCallback *progressCallBack)
 			driverName= "DSound";
 		else if(ClientCfg.DriverSound==CClientConfig::SoundDrvXAudio2)
 			driverName= "XAudio2";
-		_AudioMixer->initDriver(driverName);
 
-		// The devices of the driver go to the log: the SoundDevice key takes one of these names
-		std::vector<std::string>	devices;
-		_AudioMixer->getDevices(devices);
-		uint	numNamedDevices= 0;
-		for(uint i=0; i<devices.size(); i++)
-		{
-			if(!devices[i].empty())
-			{
-				nlinfo("SND: sound device '%s'", devices[i].c_str());
-				numNamedDevices++;
-			}
-		}
-		if(numNamedDevices==0)
-			nlinfo("SND: the sound driver lists no device by name, it only opens its default device ('SoundDevice' must be empty)");
-		if(!ClientCfg.SoundDevice.empty())
-			nlinfo("SND: the sound device asked by 'SoundDevice' is '%s'", ClientCfg.SoundDevice.c_str());
-
-		// Open the device: the default one when SoundDevice is empty. The mixer throws when the driver
-		// does not list the name (the default device is not taken in its place).
+		// Open the device: the default one when SoundDevice is empty, or when the device it names was not there
+		// once. Then the output follows the default device until another device is chosen in the options.
+		const string &deviceName= DeviceChoiceLost ? string() : ClientCfg.SoundDevice;
 		UAudioMixer::CInitInfo	initInfo;
 		initInfo.MaxTrack= ClientCfg.MaxTrack;
 		initInfo.EnableReverb= ClientCfg.UseEax;
@@ -519,81 +549,21 @@ void CSoundManager::init(IProgressCallback *progressCallBack)
 		initInfo.UseADPCM= ClientCfg.UseADPCM;
 		initInfo.ForceSoftware= ClientCfg.SoundForceSoftwareBuffer;
 		initInfo.ManualRolloff= true;
+		initInfo.Hrtf= ClientCfg.UseHrtf;
 		initInfo.AutoLoadSample= false;
-		try
+		if(openInBackground)
 		{
-			_AudioMixer->initDevice(ClientCfg.SoundDevice, initInfo, progressCallBack);
+			_DeviceOpenedTime= 0;
+			_AudioMixer->startInit(driverName, deviceName, initInfo);
+			_Starting= true;
+			_StartingSince= CTime::getLocalTime();
+			_StartingTold= false;
+			return;
 		}
-		catch(const ESoundDriverDeviceNotFound &)
-		{
-			// The sound does not start (the caller logs the reason and deletes the manager): the player is
-			// told why in the interface, once for a name. The start of the client tries twice.
-			if(s_SoundDeviceNotFoundTold!=ClientCfg.SoundDevice)
-			{
-				s_SoundDeviceNotFoundTold= ClientCfg.SoundDevice;
-				string	text= CI18N::get("uiSoundDeviceNotFound");
-				strFindReplace(text, "%device", ClientCfg.SoundDevice);
-				// the system info window shows it, at once in game and else when the game interface starts
-				CInterfaceManager::getInstance()->displaySystemInfo(text, "SYS");
-			}
-			throw;
-		}
-		// the device is open: a later failure with the same name is told again
-		s_SoundDeviceNotFoundTold.clear();
-/*		int nbVoice = _AudioMixer->getPolyphony();
-		_AudioMixer->setPriorityReserve(HighPri, max(1, nbVoice /2));
-		nbVoice -= nbVoice /2;
-		_AudioMixer->setPriorityReserve(MidPri, max(1, nbVoice /2));
-		nbVoice -= nbVoice /2;
-		_AudioMixer->setPriorityReserve(LowPri, max(1, nbVoice /2));
-*/
-		// when they are only 1 track available, enter in limiting mode.
-		_AudioMixer->setLowWaterMark(1);
-
-		/*
-		 * Create the CSoundAnimManager. The CSoundAnimManager is a singleton.
-		 * Access the singleton with CSoundAnimManager::instance().
-		 */
-		new CSoundAnimManager(_AudioMixer);
-
-		// get the controller group for effects
-		_GroupControllerEffects = _AudioMixer->getGroupController("sound:effects");
-		_GroupControllerEffectsGame = _AudioMixer->getGroupController("sound:effects:game");
-
-		// restore the volume
-		SoundMngr->setSFXVolume(ClientCfg.SoundSFXVolume);
-		SoundMngr->setGameMusicVolume(ClientCfg.SoundGameMusicVolume);
-
-		// Init clustered sound system
-		_AudioMixer->initClusteredSound(Scene, 0.01f, 100.0f, PORTAL_INTERPOLATE);
-
-		// Init the background flags;
-		for (uint i=0; i<NLSOUND::UAudioMixer::TBackgroundFlags::NB_BACKGROUND_FLAGS; ++i)
-			_BackgroundFlags.Flags[i] = false;
-		_AudioMixer->setBackgroundFlags(_BackgroundFlags);
-
-		/*
-		 * Initialize listener's position
-		 */
-		CVector initpos ( 0.0f, 0.0f, 0.0f );
-		//_AudioMixer->getListener()->setPos( initpos );
-		_AudioMixer->setListenerPos(initpos);
-
-		/*
-		 * Init the particule sound system
-		 */
-		// attach the sound from the particule system
-		NL3D::UParticleSystemSound::setPSSound(_AudioMixer);
-
-		//loadPositionedSounds();
-
-		// reload Sound Animation (if EAM already init)
-		if(EAM)
-			EAM->reloadAllSoundAnim();
-
-		// Special option for DEV (easier to test when disabled)
-		_AudioMixer->enableBackgroundMusicTimeConstraint(ClientCfg.EnableBackgroundMusicTimeConstraint);
-
+		_AudioMixer->initDriver(driverName);
+		logDevices();
+		_AudioMixer->initDevice(deviceName, initInfo, progressCallBack);
+		finishInit(deviceName);
 /*	}
 	catch(const Exception &e)
 	{
@@ -601,6 +571,104 @@ void CSoundManager::init(IProgressCallback *progressCallBack)
 	}
 */
 } // init //
+
+//---------------------------------------------------
+void CSoundManager::logDevices()
+{
+	std::vector<std::string>	devices;
+	_AudioMixer->getDevices(devices);
+	uint	numNamedDevices= 0;
+	for(uint i=0; i<devices.size(); i++)
+	{
+		if(!devices[i].empty())
+		{
+			nlinfo("SND: sound device '%s'", devices[i].c_str());
+			numNamedDevices++;
+		}
+	}
+	if(numNamedDevices==0)
+		nlinfo("SND: the sound driver lists no device by name, it only opens its default device ('SoundDevice' must be empty)");
+	if(!ClientCfg.SoundDevice.empty())
+		nlinfo("SND: the sound device asked by 'SoundDevice' is '%s'", ClientCfg.SoundDevice.c_str());
+}
+
+//---------------------------------------------------
+void CSoundManager::finishInit(const std::string &deviceName)
+{
+	// get the controller group for effects, first: a volume change needs them also when the rest throws
+	_GroupControllerEffects = _AudioMixer->getGroupController("sound:effects");
+	_GroupControllerEffectsGame = _AudioMixer->getGroupController("sound:effects:game");
+
+	DeviceChoiceChanged= false;
+	_DeviceOpenedTime= _AudioMixer->getCurrentDriver() != UAudioMixer::NumDrivers ? CTime::getLocalTime() : 0;
+	// a device that did not open in the background left no driver: it was not replaced by the default one
+	if(!deviceName.empty() && _AudioMixer->getCurrentDriver() != UAudioMixer::NumDrivers && !_AudioMixer->isDeviceChosen())
+	{
+		DeviceChoiceLost= true;
+		// the player is told once for a name that the default device plays in its place. The start of the client tries twice.
+		if(s_SoundDeviceNotFoundTold!=deviceName)
+		{
+			s_SoundDeviceNotFoundTold= deviceName;
+			string	text= CI18N::get("uiSoundDeviceDefaultUsed");
+			strFindReplace(text, "%device", deviceName);
+			// the system info window shows it, at once in game and else when the game interface starts
+			CInterfaceManager::getInstance()->displaySystemInfo(text, "SYS");
+		}
+	}
+	else if(!deviceName.empty())
+	{
+		// the device is open: a later failure with the same name is told again
+		s_SoundDeviceNotFoundTold.clear();
+	}
+/*	int nbVoice = _AudioMixer->getPolyphony();
+	_AudioMixer->setPriorityReserve(HighPri, max(1, nbVoice /2));
+	nbVoice -= nbVoice /2;
+	_AudioMixer->setPriorityReserve(MidPri, max(1, nbVoice /2));
+	nbVoice -= nbVoice /2;
+	_AudioMixer->setPriorityReserve(LowPri, max(1, nbVoice /2));
+*/
+	// when they are only 1 track available, enter in limiting mode.
+	_AudioMixer->setLowWaterMark(1);
+
+	// the sound animations play with this mixer; before the first load of the game there are none
+	if (CSoundAnimManager::instance())
+		CSoundAnimManager::instance()->setMixer(_AudioMixer);
+
+	// restore the volume
+	SoundMngr->setSFXVolume(ClientCfg.SoundSFXVolume);
+	SoundMngr->setGameMusicVolume(ClientCfg.SoundGameMusicVolume);
+	// a new mixer starts unfaded: give it the fade the game is in
+	_AudioMixer->fadeGameSound(_FadeGameMusicVolume, _GroupControllerEffectsGame, _FadeSFXVolume, 0);
+
+	// Init clustered sound system
+	_AudioMixer->initClusteredSound(Scene, 0.01f, 100.0f, PORTAL_INTERPOLATE);
+
+	// Init the background flags;
+	for (uint i=0; i<NLSOUND::UAudioMixer::TBackgroundFlags::NB_BACKGROUND_FLAGS; ++i)
+		_BackgroundFlags.Flags[i] = false;
+	_AudioMixer->setBackgroundFlags(_BackgroundFlags);
+
+	/*
+	 * Initialize listener's position
+	 */
+	CVector initpos ( 0.0f, 0.0f, 0.0f );
+	//_AudioMixer->getListener()->setPos( initpos );
+	_AudioMixer->setListenerPos(initpos);
+	// the next listener update is given to the new mixer, also one dropped while its device opened
+	_ListenerPosSet = false;
+	_ListenerOrientationSet = false;
+
+	/*
+	 * Init the particule sound system
+	 */
+	// attach the sound from the particule system
+	NL3D::UParticleSystemSound::setPSSound(_AudioMixer);
+
+	//loadPositionedSounds();
+
+	// Special option for DEV (easier to test when disabled)
+	_AudioMixer->enableBackgroundMusicTimeConstraint(ClientCfg.EnableBackgroundMusicTimeConstraint);
+}
 
 //---------------------------------------------------
 // getSoundName:
@@ -691,92 +759,11 @@ void CSoundManager::init(IProgressCallback *progressCallBack)
 */
 
 //-----------------------------------------------
-// addSource :
-// add a new source to the world, attached to the specified entity
-// return 0 if creation failed, sound id if creation was successful
-//-----------------------------------------------
-CSoundManager::TSourceId CSoundManager::addSource(const NLMISC::TStringId &soundName, const NLMISC::CVector &position, bool play, bool loop,  const CEntityId &id)
-{
-	uint32	retValue = 0;
-
-	// Create a source
-	USource *pSource = _AudioMixer->createSource(soundName);
-
-	// If the source is valid.
-	if(pSource == nullptr)
-	{
-		nlwarning("Sound '%s' not found !", CStringMapper::unmap(soundName).c_str());
-		return retValue;
-	}
-
-	// Load the properties for this sound.
-// REMOVED because the pitch and the gain are now in the .nss (don't need .sdf anymore)
-//	loadProperties(soundName, pSource);
-
-	// Set the source position.
-	pSource->setPos( position );
-
-	// Is the source looping ?
-	pSource->setLooping( loop );
-
-	// Play the sound immedialty if asked.
-	if(play)
-	{
-		pSource->play();
-	}
-
-	TSourceId sourceId = _Sources.insert(pSource);
-
-	// attach the source to the entity, if specified
-	if (id != CEntityId::Unknown )
-	{
-		_AttachedSources.insert( TMultiMapEntityToSource::value_type( id, sourceId ) );
-	}
-
-	// return the id of the source
-	return sourceId;
-
-} // addSource //
-
-
-//-----------------------------------------------
-// spawn a new source to the world
-// return false if creation failed, true if creation was successful
-//-----------------------------------------------
-bool CSoundManager::spawnSource(const NLMISC::TStringId &soundName, CSoundContext &context)
-{
-	if (!_PlaySound) return false;
-
-	// Create a source
-	// TODO : find the correct cluster
-	USource *pSource = _AudioMixer->createSource( soundName, true, nullptr, nullptr, nullptr, &context);
-
-	// If the source is valid.
-	if(pSource == nullptr)
-	{
-		nlwarning("Sound '%s' not found !", soundName);
-		return false;
-	}
-
-	// Set the source position.
-	pSource->setPos (context.Position);
-	pSource->play();
-
-////nlinfo ("%.3f spawn source %p", (float)ryzomGetLocalTime ()/1000.0f, pSource);
-
-	return true;
-
-} // addSource //
-
-
-//-----------------------------------------------
 // spawn a new source to the world
 // return false if creation failed, true if creation was successful
 //-----------------------------------------------
 bool CSoundManager::spawnSource(const NLMISC::TStringId &soundName, const NLMISC::CVector &position)
 {
-	if (!_PlaySound) return false;
-
 	// Create a source
 	USource *pSource = _AudioMixer->createSource( soundName, true);
 
@@ -799,45 +786,6 @@ bool CSoundManager::spawnSource(const NLMISC::TStringId &soundName, const NLMISC
 
 
 
-//---------------------------------------------------
-// removeSource:
-// remove a source
-//---------------------------------------------------
-void CSoundManager::removeSource(CSoundManager::TSourceId sourceId)
-{
-nldebug("remove the source : %d", sourceId);
-
-/// \todo Malkav : optimize speed
-nldebug("nb sources = %d", _Sources.size() );
-	USource *pSource = _Sources.get(sourceId);
-	if (pSource)
-	{
-		TMultiMapEntityToSource::iterator it = _AttachedSources.begin();//, itOld;
-
-		for ( ; it != _AttachedSources.end() ; ++it)
-		{
-			if ( (*it).second == sourceId )
-			{
-				(*it).second = 0;
-//				itOld = it;
-//				++it;
-
-				_AttachedSources.erase( it/*Old*/ );
-
-				break;
-
-//				if (it == _AttachedSources.end() )
-//					break;
-			}
-		}
-
-		// delete the source
-		delete pSource;
-		// i think there was something going on here
-		_Sources.erase(sourceId);
-	}
-} // removeSource //
-
 
 
 //---------------------------------------------------
@@ -852,137 +800,8 @@ nldebug("nb sources = %d", _Sources.size() );
 
 
 
-//---------------------------------------------------
-// updateEntityPos :
-// update the pos of all the sounds attached to that entity
-//---------------------------------------------------
-void CSoundManager::updateEntityPos( const CEntityId &id, const NLMISC::CVector &pos)
-{
-	TMultiMapEntityToSource::iterator it;
-	const std::pair<TMultiMapEntityToSource::iterator, TMultiMapEntityToSource::iterator> range = _AttachedSources.equal_range( id );
-
-	for ( it = range.first; it != range.second ; ++it)
-	{
-		_Sources.get((*it).second)->setPos( pos );
-	}
-} // updateEntityPos //
 
 
-//---------------------------------------------------
-// updateEntityVelocity :
-// update the velocity of all the sounds attached to that entity
-//---------------------------------------------------
-void CSoundManager::updateEntityVelocity( const CEntityId &id, const NLMISC::CVector &velocity)
-{
-	TMultiMapEntityToSource::iterator it;
-	const std::pair<TMultiMapEntityToSource::iterator, TMultiMapEntityToSource::iterator> range = _AttachedSources.equal_range( id );
-
-	for ( it = range.first; it != range.second ; ++it)
-	{
-		_Sources.get((*it).second)->setVelocity( velocity );
-	}
-
-} // updateEntityVelocity //
-
-
-//---------------------------------------------------
-// updateEntityDirection :
-// update the direction of all the sounds attached to that entity
-//---------------------------------------------------
-void CSoundManager::updateEntityDirection( const CEntityId &id, const NLMISC::CVector &dir )
-{
-	TMultiMapEntityToSource::iterator it;
-	const std::pair<TMultiMapEntityToSource::iterator, TMultiMapEntityToSource::iterator> range = _AttachedSources.equal_range( id );
-
-	for ( it = range.first; it != range.second ; ++it)
-	{
-		_Sources.get((*it).second)->setDirection( dir );
-	}
-} // updateEntityOrientation //
-
-
-//---------------------------------------------------
-// removeEntity :
-// remove an entity from the view : delete all the sources attached to that entity
-//---------------------------------------------------
-void CSoundManager::removeEntity( const CEntityId &id)
-{
-	/// \todo Malkav : optimize speed
-
-	TMultiMapEntityToSource::iterator it;
-	const std::pair<TMultiMapEntityToSource::iterator, TMultiMapEntityToSource::iterator> range = _AttachedSources.equal_range( id );
-	
-	for ( it = range.first; it != range.second ; ++it)
-	{
-		TSourceId sourceId = (*it).second;
-		if (sourceId)
-		{
-			USource *pSource = _Sources.get(sourceId);
-			delete pSource;
-			_Sources.erase(sourceId);
-		}
-	}
-
-	_AttachedSources.erase( range.first, range.second );
-} // removeEntity //
-
-
-
-
-//---------------------------------------------------
-// setSoundPosition :
-//---------------------------------------------------
-void CSoundManager::setSoundPosition(TSourceId sourceId, const NLMISC::CVector &position)
-{
-	if (!_PlaySound) return;
-
-	USource *pSource = _Sources.get(sourceId);
-	if (pSource) pSource->setPos(position);
-} // setSoundPosition //
-
-
-//---------------------------------------------------
-// loopSound :
-//---------------------------------------------------
-void CSoundManager::loopSound(TSourceId sourceId, bool loop)
-{
-	if (!_PlaySound) return;
-
-	USource *pSource = _Sources.get(sourceId);
-	if (pSource) pSource->setLooping(loop);
-} // loopSound //
-
-
-//---------------------------------------------------
-// playSound :
-// start or stop playing sound
-//---------------------------------------------------
-void CSoundManager::playSound(TSourceId sourceId, bool play)
-{
-	if (!_PlaySound) return;
-
-	USource *pSource = _Sources.get(sourceId);
-	if (pSource)
-	{
-		if (play)
-			pSource->play();
-		else
-			pSource->stop();
-	}
-} // loopSound //
-
-
-
-//---------------------------------------------------
-// isPlaying :
-// return true if the source is playing
-//---------------------------------------------------
-bool CSoundManager::isPlaying(TSourceId sourceId)
-{
-	USource *pSource = _Sources.get(sourceId);
-	if (pSource) return pSource->isPlaying();
-	return false;
-} // isPlaying //
 
 
 
@@ -1039,115 +858,6 @@ bool CSoundManager::setSoundForSource( uint32 sourceId, TSound sound, const CVec
 } // getSoundFromSource //
 */
 
-
-//---------------------------------------------------
-// setSourceGain :
-// set the gain of the specified source
-//---------------------------------------------------
-void CSoundManager::setSourceGain(TSourceId sourceId, float gain)
-{
-	USource *pSource = _Sources.get(sourceId);
-	if (pSource) pSource->setGain( gain );
-} // setSourceGain //
-
-
-//---------------------------------------------------
-// getSourceGain :
-// get the gain of the specified source (-1 if source not found)
-//---------------------------------------------------
-float CSoundManager::getSourceGain(TSourceId sourceId)
-{
-	USource *pSource = _Sources.get(sourceId);
-	if (pSource) return pSource->getGain();
-	return -1;
-} // getSourceGain //
-
-
-//---------------------------------------------------
-// setSourcePitch :
-// set the Pitch of the specified source
-//---------------------------------------------------
-void CSoundManager::setSourcePitch(TSourceId sourceId, float Pitch)
-{
-	USource *pSource = _Sources.get(sourceId);
-	if (pSource) pSource->setPitch(Pitch);
-} // setSourcePitch //
-
-
-//---------------------------------------------------
-// getSourcePitch :
-// get the Pitch of the specified source (-1 if source not found)
-//---------------------------------------------------
-float CSoundManager::getSourcePitch(TSourceId sourceId)
-{
-	USource *pSource = _Sources.get(sourceId);
-	if (pSource) return pSource->getPitch();
-	return -1;
-} // getSourcePitch //
-
-
-
-//---------------------------------------------------
-// loadProperties :
-// Load the properties for this sound and apply them.
-//---------------------------------------------------
-void CSoundManager::loadProperties(const string &soundName, USource *source)
-{
-	// If the source does not exist -> return nothing to do.
-	if(!source)
-		return;
-
-	// Search for the file.
-	string filePath = CPath::lookup(soundName+".sdf");
-
-	CIFile file;
-
-	// Try to open the file.
-	if (file.open(filePath))
-	{
-		char tmpBuff[260];
-		char delimiterBox[] = "\t ";
-		// While the end of the file is not reached.
-		while(!file.eof())
-		{
-			// Get a line (the line should not be more than _MAX_LINE_SIZE).
-			file.getline(tmpBuff, 260);
-			char *token = strtok(tmpBuff, delimiterBox);
-			while(token != nullptr)
-			{
-				// Get the pitch.
-				if(strcmp(token, "Pitch:") == 0)
-				{
-					token = strtok(nullptr, delimiterBox);
-					if(token)
-					{
-						float pitch;
-						fromString(token, pitch);
-						nlinfo("Pitch: %f", pitch);
-						source->setPitch(pitch);
-					}
-				}
-				// Get the Gain.
-				else if(strcmp(token, "Gain:") == 0)
-				{
-					token = strtok(nullptr, delimiterBox);
-					if(token)
-					{
-						float gain;
-						fromString(token, gain);
-						nlinfo("Gain: %f", gain);
-						source->setGain(gain);
-					}
-				}
-
-				// Next property.
-				token = strtok(nullptr, delimiterBox);
-			}
-		}
-		// Close the file.
-		file.close();
-	}
-}// loadProperties //
 
 
 
@@ -1213,52 +923,6 @@ void CSoundManager::loadProperties(const string &soundName, USource *source)
 */
 
 
-//---------------------------------------------------
-// playPositionedSounds :
-//
-//---------------------------------------------------
-void CSoundManager::playPositionedSounds( const CVector& /* pos */ )
-{
-	if (!_PlaySound) return;
-
-	list<uint32>::iterator itPSnd;
-	for( itPSnd = _PositionedSounds.begin(); itPSnd != _PositionedSounds.end(); ++itPSnd )
-	{
-		USource *pSource = _Sources.get(*itPSnd);
-		if (!pSource)
-		{
-			nlwarning("<CSoundManager::playPositionedSounds>  :  The source %d is unknown",*itPSnd);
-		}
-		else 
-		{
-			/*
-			if( (pos - (*itSrc).second.getPos()).norm() < ...)
-			{
-				if( (*itSrc).second.pSource->isPlaying() == false )
-				{
-					(*itSrc).second.pSource->play();
-				}
-			}
-			*/
-			if (!pSource->isPlaying())
-			{
-				pSource->play();
-			}
-		}
-	}
-
-} // playPositionedSounds //
-
-
-void CSoundManager::selectEnv( const std::string &/* tag */)
-{
-	// TODO : boris : temporarily removed.
-/*	if (_EnvSoundRoot==NULL)
-		return;
-
-	_EnvSoundRoot->selectEnv (tag.c_str(), true);
-*/
-}
 
 void CSoundManager::setFilterState(uint filterId, bool state)
 {
@@ -1273,6 +937,42 @@ void CSoundManager::setFilterState(uint filterId, bool state)
 // ***************************************************************************
 void CSoundManager::update ()
 {
+	if (_Starting)
+	{
+		if (_AudioMixer->isStarting())
+		{
+			// a device that does not open keeps the sound off without a stall: the player is told once
+			if (!_StartingTold && CTime::getLocalTime() - _StartingSince >= SoundOpenTellTime)
+			{
+				_StartingTold= true;
+				nlwarning("SND: the sound device did not open within %u ms", (uint32)SoundOpenTellTime);
+				CInterfaceManager::getInstance()->displaySystemInfo(CI18N::get("uiSoundDeviceNotResponding"), "SYS");
+			}
+			return;
+		}
+		_Starting= false;
+		// the setup of a mixer made in reset(), which caught what it throws
+		try
+		{
+			finishInit(DeviceChoiceLost ? string() : ClientCfg.SoundDevice);
+			logDevices();
+			// a MaxTrack changed while the device opened did not reach the mixer
+			_AudioMixer->changeMaxTrack(ClientCfg.MaxTrack);
+			// a mixer given up at the open is made again in the next frame: nothing loads into it
+			if (_AudioMixer->getCurrentDriver() != UAudioMixer::NumDrivers)
+			{
+				reloadGameSounds();
+				replayMusic();
+			}
+		}
+		catch(const std::exception &e)
+		{
+			nlwarning("SND: the sound did not start: %s", e.what());
+		}
+		// the configuration window told no driver while the device opened
+		updateDriversInUseConfigUI();
+	}
+
 	// Filters : day = 0, night = 1, morning = 2, Dusk = 3
 	// update the filter state for day/night management.
 	switch(LightCycleManager.getState())
@@ -1425,7 +1125,7 @@ void CSoundManager::update ()
 	// update background music enabling
 	if(_EnableBackgroundMusicAtTime && CTime::getLocalTime()>_EnableBackgroundMusicAtTime)
 	{
-		setGameMusicMode(true, true);
+		setGameMusicMode(true);
 	}
 
 	// Special option for DEV (easier to test when disabled)
@@ -1449,17 +1149,19 @@ void CSoundManager::updateAudioMixerOnly()
 // ***************************************************************************
 void CSoundManager::playBackgroundSound()
 {
+	_BackgroundSoundPlaying= true;
 	_AudioMixer->playBackgroundSound();
 }
 
 // ***************************************************************************
 void CSoundManager::stopBackgroundSound()
 {
+	_BackgroundSoundPlaying= false;
 	_AudioMixer->stopBackgroundSound();
 }
 
 // ***************************************************************************
-void		CSoundManager::playMusic(const string &fileName, uint xFadeTime, bool async, bool loop, bool forceGameMusicVolume)
+void		CSoundManager::playMusic(const string &fileName, uint xFadeTime, bool async, bool loop)
 {
 	if(fileName.empty())
 	{
@@ -1470,7 +1172,7 @@ void		CSoundManager::playMusic(const string &fileName, uint xFadeTime, bool asyn
 		if(_AudioMixer)
 		{
 			// disable before the background music (before is important else may have bug)
-			setGameMusicMode(false, forceGameMusicVolume);
+			setGameMusicMode(false);
 			// play
 			_AudioMixer->playMusic(fileName, xFadeTime, async, loop);
 		}
@@ -1493,7 +1195,7 @@ void		CSoundManager::stopMusic(uint xFadeTime)
 		else
 		{
 			// else enable now
-			setGameMusicMode(true, true);
+			setGameMusicMode(true);
 		}
 	}
 }
@@ -1513,11 +1215,14 @@ void		CSoundManager::playEventMusic(const string &fileName, uint xFadeTime, bool
 	{
 		if(_AudioMixer)
 		{
-			// if the music is not already currently playing (with same loop state)
-			if(_EventMusicPlayed.empty() || nlstricmp(fileName, _EventMusicPlayed)!=0 || loop!=_EventMusicLoop)
+			// if the music is not already currently playing (with same loop state), or could not be played
+			if(_EventMusicPlayed.empty() || nlstricmp(fileName, _EventMusicPlayed)!=0 || loop!=_EventMusicLoop || _EventMusicFailed)
 			{
 				// play
-				_AudioMixer->playEventMusic(fileName, xFadeTime, true, loop);
+				// a file that cannot be found fails at once, one that cannot be decoded once the fade out is over
+				// a looping one waits for the mixer that opens its device
+				// a mixer whose sound thread hung plays nothing: that is no failure of the music, the next one plays it
+				_EventMusicFailed= !_Starting && !_AudioMixer->playEventMusic(fileName, xFadeTime, true, loop) && _AudioMixer->getCurrentDriver() != UAudioMixer::NumDrivers;
 				_EventMusicPlayed= fileName;
 				_EventMusicLoop= loop;
 			}
@@ -1537,30 +1242,84 @@ void		CSoundManager::stopEventMusic(const string &fileName, uint xFadeTime)
 			_AudioMixer->stopEventMusic(xFadeTime);
 			// music no more played
 			_EventMusicPlayed.clear();
+			_EventMusicFailed= false;
 		}
 	}
 }
 
 // ***************************************************************************
-void		CSoundManager::pauseMusic()
+bool		CSoundManager::playUserMusic(const string &fileName, bool loop, uint32 startPosition, bool paused)
 {
-	if(_AudioMixer)
-		_AudioMixer->pauseMusic();
+	if(!_AudioMixer)
+		return false;
+	_UserMusicFile= fileName;
+	_UserMusicLoop= loop;
+	_UserMusicPaused= paused;
+	// the mixer that opens its device plays it once the device is open
+	if(_Starting)
+	{
+		_UserMusicPosition= startPosition;
+		_UserMusicActive= true;
+		return true;
+	}
+	_UserMusicActive= _AudioMixer->playUserMusic(fileName, loop, startPosition, paused);
+	return _UserMusicActive;
 }
 
 // ***************************************************************************
-void		CSoundManager::resumeMusic()
+void		CSoundManager::stopUserMusic()
 {
+	_UserMusicActive= false;
 	if(_AudioMixer)
-		_AudioMixer->resumeMusic();
+		_AudioMixer->stopUserMusic();
 }
 
 // ***************************************************************************
-bool		CSoundManager::isMusicEnded()
+void		CSoundManager::pauseUserMusic()
 {
+	_UserMusicPaused= true;
 	if(_AudioMixer)
-		return _AudioMixer->isMusicEnded();
-	return false;
+		_AudioMixer->pauseUserMusic();
+}
+
+// ***************************************************************************
+void		CSoundManager::resumeUserMusic()
+{
+	_UserMusicPaused= false;
+	if(_AudioMixer)
+		_AudioMixer->resumeUserMusic();
+}
+
+// ***************************************************************************
+bool		CSoundManager::hasUserMusicPlayed()
+{
+	// a song that ended before the mixer was made again had played
+	return _AudioMixer && (_Starting || _AudioMixer->hasUserMusicPlayed());
+}
+
+// ***************************************************************************
+bool		CSoundManager::getUserMusicPosition(uint32 &position)
+{
+	if (!_AudioMixer || !_UserMusicActive)
+		return false;
+	if (_Starting)
+	{
+		position= _UserMusicPosition;
+		return true;
+	}
+	// the position first: its query brings the end of a song that ended meanwhile
+	position= _AudioMixer->getUserMusicPosition();
+	return !_AudioMixer->isUserMusicEnded();
+}
+
+// ***************************************************************************
+bool		CSoundManager::isUserMusicEnded()
+{
+	if(_Starting)
+		return !_UserMusicActive;
+	if(_AudioMixer)
+		return _AudioMixer->isUserMusicEnded();
+	return true;
 }
 
 // ***************************************************************************
@@ -1588,12 +1347,11 @@ void		CSoundManager::setSFXVolume(float val)
 }
 
 // ***************************************************************************
-void		CSoundManager::setGameMusicMode(bool enableBackground, bool useGameMusicVolume)
+void		CSoundManager::setGameMusicMode(bool enableBackground)
 {
 	// update background music state
 	_EnableBackgroundMusicAtTime= 0;
 	_AudioMixer->enableBackgroundMusic(enableBackground);
-	_UseGameMusicVolume= useGameMusicVolume;
 	// event music enabled if the background music is also enabled
 	_EventMusicEnabled= enableBackground;
 	// stop any event music if disabled
@@ -1606,22 +1364,19 @@ void		CSoundManager::setGameMusicMode(bool enableBackground, bool useGameMusicVo
 // ***************************************************************************
 void		CSoundManager::updateVolume()
 {
-	if(_AudioMixer)
+	// a mixer that opens its device has no group controllers yet: the init gives it the volumes
+	if(_AudioMixer && !_Starting)
 	{
-		// update music volume
-		if(_UseGameMusicVolume)
-			// Game music (background music system)
-			_AudioMixer->setMusicVolume(_GameMusicVolume*_FadeGameMusicVolume*_FadeGameMusicVolumeDueToEvent);
-		else
-			// User music volume (mp3 player) is not affected by fadein/fadeout
-			_AudioMixer->setMusicVolume(_UserMusicVolume);
+		// The mixer applies the game fade and the ducks on top of these volumes
+		_AudioMixer->setMusicVolume(_GameMusicVolume);
+		// User music volume (mp3 player) is not affected by fadein/fadeout
+		_AudioMixer->setUserMusicVolume(_UserMusicVolume);
 
 		// The event music volume get the game music volume, but is not faded (want music during teleport)
 		_AudioMixer->setEventMusicVolume(_GameMusicVolume);
 
-		// update sfx volume
+		// update sfx volume; the game fade of "sound:effects:game" is the mixer's
 		_GroupControllerEffects->setGain(_SFXVolume);
-		_GroupControllerEffectsGame->setGain(_FadeSFXVolume);
 	}
 }
 
@@ -1648,26 +1403,33 @@ void		CSoundManager::fadeOutGameSound(sint32 timeFadeMs)
 // ***************************************************************************
 void		CSoundManager::fadeGameSound(bool fadeIn, sint32 timeFadeMs)
 {
-	// fade in
-	clamp(_FadeGameMusicVolume, 0.f, 1.f);
-	clamp(_FadeSFXVolume, 0.f, 1.f);
-	TTime	t0= CTime::getLocalTime();
-	float	dVolumeOverDt= 1.f / (timeFadeMs*0.001f);
-	if(!fadeIn)
-		dVolumeOverDt*= -1;
-	while(fadeIn?(_FadeGameMusicVolume<1.f || _FadeSFXVolume<1.f):(_FadeGameMusicVolume>0.f || _FadeSFXVolume>0.f))
+	// The mixer ramps the fade; the callers rely on it being done when this returns
+	float target= fadeIn ? 1.f : 0.f;
+	if(timeFadeMs < 0)
+		timeFadeMs= 0;
+	uint32 fadeId= _AudioMixer->fadeGameSound(target, _GroupControllerEffectsGame, target, (uint)timeFadeMs);
+	_FadeGameMusicVolume= target;
+	_FadeSFXVolume= target;
+	if(timeFadeMs == 0)
+		return;
+
+	// Bounded: a mixer that stopped ramping must not hold the caller
+	TTime	startTime= CTime::getLocalTime();
+	for(;;)
 	{
-		// update volume vars
-		TTime	t1= CTime::getLocalTime();
-		float	dt= (t1-t0)*0.001f;
-		t0= t1;
-		_FadeGameMusicVolume+= dVolumeOverDt*dt;
-		_FadeSFXVolume+= dVolumeOverDt*dt;
-		clamp(_FadeGameMusicVolume, 0.f, 1.f);
-		clamp(_FadeSFXVolume, 0.f, 1.f);
-		// update volume and sound
-		updateVolume();
 		update();
+		float music, sfx;
+		// a mixer that opened its device meanwhile got the fade again, under a later id
+		if(_AudioMixer->getGameFade(music, sfx) >= fadeId && music == target && sfx == target)
+			break;
+		// also a clock that went back ends the wait, as timeGetTime does once it wraps
+		TTime	now= CTime::getLocalTime();
+		if(now < startTime || now - startTime >= timeFadeMs + SoundFadeOverrun)
+		{
+			nlwarning("The game sound fade did not end in %d ms", timeFadeMs + (sint32)SoundFadeOverrun);
+			break;
+		}
+		nlSleep(1);
 	}
 }
 
@@ -1678,12 +1440,18 @@ void		CSoundManager::setupFadeSound(float sfxFade, float musicFade)
 	clamp(musicFade, 0.f, 1.f);
 	_FadeGameMusicVolume= musicFade;
 	_FadeSFXVolume= sfxFade;
-	updateVolume();
+	if(_AudioMixer)
+		_AudioMixer->fadeGameSound(musicFade, _GroupControllerEffectsGame, sfxFade, 0);
 }
 
 // ***************************************************************************
 void		CSoundManager::updateEventAndGameMusicVolume()
 {
+	// a looping event music only ends when it could not be played (missing or broken file)
+	if(!_EventMusicPlayed.empty() && _EventMusicLoop && !_EventMusicFailed && _AudioMixer && _AudioMixer->isEventMusicEnded()
+		&& _AudioMixer->getCurrentDriver() != UAudioMixer::NumDrivers)
+		_EventMusicFailed= true;
+
 	// update event music played state if not looping
 	if(!_EventMusicPlayed.empty() && !_EventMusicLoop)
 	{
@@ -1694,26 +1462,6 @@ void		CSoundManager::updateEventAndGameMusicVolume()
 			if(_AudioMixer->isEventMusicEnded())
 				_EventMusicPlayed.clear();
 		}
-	}
-
-	// Fade
-	const	sint32 timeFadeMs= 500;
-	static TTime	t0= CTime::getLocalTime();
-	TTime	t1= CTime::getLocalTime();
-	float	dVolume= (t1-t0) / (float)timeFadeMs;
-	t0= t1;
-
-	// if event music is played, music lower the music
-	if(!_EventMusicPlayed.empty())
-		dVolume*= -1;
-	float	f= _FadeGameMusicVolumeDueToEvent + dVolume;
-	clamp(f, 0.f, 1.f);
-
-	// if faded, update the volume
-	if(f!=_FadeGameMusicVolumeDueToEvent)
-	{
-		_FadeGameMusicVolumeDueToEvent= f;
-		updateVolume();
 	}
 }
 

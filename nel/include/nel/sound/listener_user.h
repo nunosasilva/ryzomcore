@@ -45,6 +45,8 @@ public:
 	CListenerUser()	: _DrvListener (nullptr) {}
 	/// Init
 	void			init( ISoundDriver *sd )					{  nlassert( sd ); _DrvListener = sd->createListener(); }
+	/// Delete the driver listener, before its driver
+	void			release()									{ delete _DrvListener; _DrvListener = nullptr; }
 	/// Destructor
 	virtual			~CListenerUser() NL_OVERRIDE							{ if ( _DrvListener != nullptr) delete _DrvListener; }
 

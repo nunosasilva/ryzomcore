@@ -379,6 +379,7 @@ void ExitClientError (const char *format, ...)
 	quitCrashReport ();
 	NLMISC::NL3D_BlockMemoryAssertOnPurge = false;	// at this point some object may remain allocated
 													// so don't want to fire an assert here
+	NLSOUND::UAudioMixer::stopAudioThreads();
 	exit (EXIT_FAILURE);
 }
 
@@ -563,10 +564,23 @@ string getSystemInformation()
 	return s;
 }
 
+// The thread that registered the crash callback, the one that owns the client, 3D and interface state
+static size_t CrashCallbackThread = 0;
+
 static string crashCallback()
 {
-	string s = getDebugInformation();
-	s += getSystemInformation();
+	string s;
+	if (getThreadId() == CrashCallbackThread)
+	{
+		s = getDebugInformation();
+		s += getSystemInformation();
+	}
+	else
+	{
+		// The sound and decoder threads crash here too: the client state, the sound manager included, changes or goes
+		// on the main thread meanwhile, and a sound call could wait for the crashed thread
+		s = "Crashed outside the main thread\n";
+	}
 
 	#ifdef NL_OS_WINDOWS
 		if (Driver)
@@ -575,8 +589,9 @@ static string crashCallback()
 			Driver->getCurrentScreenMode(mode);
 			if (!mode.Windowed)
 			{
+				// ShowWindow would wait for the window's thread, which may be the one that crashed or waits for it
 				HWND wnd = Driver->getDisplay();
-				ShowWindow(wnd, SW_MINIMIZE);
+				ShowWindowAsync(wnd, SW_MINIMIZE);
 			}
 		}
 	#endif
@@ -637,6 +652,7 @@ void checkDriverVersion()
 						ClientCtrl::setExitReason("the display driver is too old, and the user chose to update it");
 						extern void quitCrashReport ();
 						quitCrashReport ();
+						NLSOUND::UAudioMixer::stopAudioThreads();
 						exit (EXIT_FAILURE);
 					}
 				}
@@ -1191,6 +1207,7 @@ void prelogInit()
 
 		if (cpuMask) setCPUMask(cpuMask);
 
+		CrashCallbackThread = getThreadId();
 		setCrashCallback(crashCallback);
 
 		// Display Some Info On CPU
@@ -1593,6 +1610,7 @@ void prelogInit()
 					ClientCtrl::setExitReason("a known trouble of the graphics card, and the user chose to read about it");
 					extern void quitCrashReport ();
 					quitCrashReport ();
+					NLSOUND::UAudioMixer::stopAudioThreads();
 					exit (EXIT_FAILURE);
 				}
 			//}
@@ -1741,7 +1759,7 @@ void prelogInit()
 					SoundMngr->setGameMusicVolume(ClientCfg.SoundGameMusicVolume);
 
 					// Play the login screen music
-					SoundMngr->playMusic(ClientCfg.StartMusic, 0, true, true, true);
+					SoundMngr->playMusic(ClientCfg.StartMusic, 0, true, true);
 				}
 			}
 

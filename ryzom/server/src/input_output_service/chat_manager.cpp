@@ -635,10 +635,25 @@ bool CChatManager::resolveQuote(CChatMessage &message, const std::string &channe
 			return false;
 		CCharacterInfos *target = IOS->getCharInfos(ucstring::makeFromUtf8(receiver));
 		CCharacterInfos *author = IOS->getCharInfos(sender);
-		// A message from the bridge needs its receiver in game.
-		if (!author && !target)
+		// The author of a message from the bridge is the character of his name on the receiver's shard:
+		// in game, he gets the message as his own line (bridgeChat), with its quote.
+		CEntityId authorId = sender;
+		bool bridgeAuthorInGame = false;
+		if (sender == CEntityId::Unknown)
+		{
+			const std::string::size_type shard = receiver.find('(');
+			const CCharacterInfos *character = IOS->getCharInfos(ucstring::makeFromUtf8(message.SenderName.toUtf8() +
+				(shard == std::string::npos ? std::string() : receiver.substr(shard))));
+			if (character && _Clients.find(character->DataSetIndex) != _Clients.end())
+			{
+				authorId = character->EntityId;
+				bridgeAuthorInGame = true;
+			}
+		}
+		// A message from the bridge needs its receiver or its author in game.
+		if (!author && !target && !bridgeAuthorInGame)
 			return false;
-		if (!isTellParticipant(*original, sender, tellName(author ? author->ShortName.toUtf8() : message.SenderName.toUtf8(), receiver)) || !isTellParticipant(*original, target ? target->EntityId : CEntityId::Unknown, tellName(receiver, std::string())))
+		if (!isTellParticipant(*original, authorId, tellName(author ? author->ShortName.toUtf8() : message.SenderName.toUtf8(), receiver)) || !isTellParticipant(*original, target ? target->EntityId : CEntityId::Unknown, tellName(receiver, std::string())))
 			return false;
 	}
 	else if (original->Channel != channel && !(channel == "say" && original->Channel == "arround"))

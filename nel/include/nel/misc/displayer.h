@@ -23,6 +23,7 @@
 #include <string>
 
 #include "log.h"
+#include "tds.h"
 
 namespace NLMISC
 {
@@ -64,6 +65,9 @@ protected:
 	// Return the header string with date (for the first line of the log)
 	static const char *HeaderString ();
 
+	// Write the header string with date in the buffer of the caller: the displayers of every thread use it
+	static void HeaderString (char *buffer, uint size);
+
 public:
 
 	/// Convert log type to string
@@ -75,16 +79,25 @@ public:
 	/// Convert date to "2000/01/14 10:05:17" string
 	static const char *dateToHumanString (time_t date);
 
+	/// Convert date to "2000/01/14 10:05:17" string in the buffer of the caller: the displayers of every thread use it
+	static void dateToHumanString (time_t date, char *buffer, uint size);
+
 	/// Convert date to "784551148" string (time in second from 1975)
 	static const char *dateToComputerString (time_t date);
+
+protected:
+
+	/// The mutex doDisplay() runs under, for a displayer whose state other threads read; NULL on the thread that is
+	/// in doDisplay(), which holds it already (a crash report written from there)
+	CMutex *displayMutex();
 
 private:
 
 	CMutex	*_Mutex;
 
-	// the thread in doDisplay() (0 for none), written with _Mutex held: display() comes back on that thread when
+	// this displayer while the thread is in its doDisplay() (NULL otherwise): display() comes back on that thread when
 	// doDisplay() logs a message that reaches this displayer again, and the mutex would throw or block there
-	volatile size_t m_DisplayingThread;
+	CTDS	m_DisplayingThread;
 };
 
 

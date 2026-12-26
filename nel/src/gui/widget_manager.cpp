@@ -1969,7 +1969,7 @@ namespace NLGUI
 
 
 	// ------------------------------------------------------------------------------------------------
-	void CWidgetManager::getNewWindowCoordToNewScreenSize( sint32 &x, sint32 &y, sint32 w, sint32 h,
+	void CWidgetManager::getNewWindowCoordToNewScreenSize( SWindowHome &home, sint32 &x, sint32 &y, sint32 w, sint32 h,
 														sint32 newScreenW, sint32 newScreenH) const
 	{
 		// NB: x is relative to Left of the window (and Left of screen)
@@ -1983,11 +1983,26 @@ namespace NLGUI
 			and then just move the window according to this position
 		*/
 
+		// *** Always start from where the player put the window: a chain of screen sizes must not add up its errors
+		if(!home.isValidAt(x, y) || (home.ScreenW==(sint32)_ScreenW && home.ScreenH==(sint32)_ScreenH))
+		{
+			home.X= x;
+			home.Y= y;
+			home.W= std::min(w, (sint32)_ScreenW);
+			home.H= std::min(h, (sint32)_ScreenH);
+			home.ScreenW= _ScreenW;
+			home.ScreenH= _ScreenH;
+		}
+		x= home.X;
+		y= home.Y;
+		w= home.W;
+		h= home.H;
+
 		// *** First detect from which screen position the window is the more sticked (borders or center)
 		// In X: best hotspot is left, middle or right?
 		sint32	posXToLeft= x;
-		sint32	posXToMiddle= x+w/2-_ScreenW/2;
-		sint32	posXToRight= _ScreenW-(x+w);
+		sint32	posXToMiddle= x+w/2-home.ScreenW/2;
+		sint32	posXToRight= home.ScreenW-(x+w);
 		sint32	bestXHotSpot= Hotspot_xL;
 		sint32	bestXPosVal= posXToLeft;
 		if(abs(posXToMiddle) < bestXPosVal)
@@ -2004,8 +2019,8 @@ namespace NLGUI
 		// Same In Y: best hotspot is bottom, middle or top?
 		// remember here that y is the top of window (relative to bottom of screen)
 		sint32	posYToBottom= y-h;
-		sint32	posYToMiddle= y-h/2-_ScreenH/2;
-		sint32	posYToTop= _ScreenH-y;
+		sint32	posYToMiddle= y-h/2-home.ScreenH/2;
+		sint32	posYToTop= home.ScreenH-y;
 		sint32	bestYHotSpot= Hotspot_Bx;
 		sint32	bestYPosVal= posYToBottom;
 		const	sint32	middleYWeight= 6;		// Avoid default Mission/Team/Map/ContactList positions to be considered as "middle"
@@ -2031,6 +2046,9 @@ namespace NLGUI
 			y= newScreenH/2 + posYToMiddle + h/2;
 		else if(bestYHotSpot==Hotspot_Tx)
 			y= newScreenH - posYToTop;
+
+		home.AdaptedX= x;
+		home.AdaptedY= y;
 	}
 
 	// ------------------------------------------------------------------------------------------------
@@ -2074,6 +2092,11 @@ namespace NLGUI
 							if(gc->getParentPosRef()!=Hotspot_BL || gc->getPosRef()!=Hotspot_TL)
 								continue;
 
+							// A chat that moved up for the lines being typed is placed from where it goes back to
+							const bool	backuped= gc->isPositionBackuped();
+							if(backuped)
+								gc->restorePosition();
+
 							// Get current window coordinates
 							sint32	x= pIG->getX();				// x is relative to Left of the window
 							sint32	y= pIG->getY();				// y is relative to Top of the window
@@ -2081,11 +2104,13 @@ namespace NLGUI
 							sint32	h= pIG->getH(false);		// the window may be hid, still get the correct(or estimated) H
 
 							// Compute the new coordinate
-							getNewWindowCoordToNewScreenSize(x, y, w, h, newScreenW, newScreenH);
+							getNewWindowCoordToNewScreenSize(gc->getHome(), x, y, w, h, newScreenW, newScreenH);
 
 							// Change
 							pIG->setX(x);
 							pIG->setY(y);
+							if(backuped)
+								gc->backupPosition();
 						}
 					}
 				}
@@ -2136,6 +2161,19 @@ namespace NLGUI
 
 	// ------------------------------------------------------------------------------------------------
 	void CWidgetManager::updateAllLocalisedElements()
+	{
+		updateAllForNewScreenSize();
+
+		// Action by default (container opening
+		for (uint32 nMasterGroup = 0; nMasterGroup < _MasterGroups.size(); nMasterGroup++)
+		{
+			SMasterGroup &rMG = _MasterGroups[nMasterGroup];
+			rMG.Group->launch ();
+		}
+
+	}
+
+	void CWidgetManager::updateAllForNewScreenSize()
 	{
 
 		uint32 nMasterGroup;
@@ -2198,14 +2236,6 @@ namespace NLGUI
 
 		// update coords one
 		checkCoords();
-
-		// Action by default (container opening
-		for (nMasterGroup = 0; nMasterGroup < _MasterGroups.size(); nMasterGroup++)
-		{
-			SMasterGroup &rMG = _MasterGroups[nMasterGroup];
-			rMG.Group->launch ();
-		}
-
 	}
 
 	void CWidgetManager::drawViews( NL3D::UCamera camera )
@@ -2234,16 +2264,16 @@ namespace NLGUI
 		// The same for a modal window that follows its launching control (the list of a combo box)
 		closeModalsOfHiddenLaunchers();
 
-		// Check if screen size changed
+		// Check if screen size changed, or only the scale: the automatic one keeps the size of the interface
 		uint32 w, h;
 		CViewRenderer::getInstance()->checkNewScreenSize ();
 		CViewRenderer::getInstance()->getScreenSize (w, h);
-		if ((w != _ScreenW) || (h != _ScreenH))
+		if ((w != _ScreenW) || (h != _ScreenH) || (_InterfaceScale != CViewRenderer::getInstance()->getInterfaceScale()))
 		{
 			// No Op if screen minimized
 			if(w!=0 && h!=0 && !CViewRenderer::getInstance()->isMinimized())
 			{
-				updateAllLocalisedElements ();
+				updateAllForNewScreenSize ();
 				setScreenWH(w, h);
 			}
 		}

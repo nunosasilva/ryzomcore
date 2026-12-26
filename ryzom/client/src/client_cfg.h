@@ -444,6 +444,8 @@ struct CClientConfig
 	float			UserEntitySoundLevel;
 	/// A flag that indicated if we use EAX
 	bool			UseEax;
+	/// Spatialize with HRTF for headphones, where the sound driver has it and the output is stereo
+	bool			UseHrtf;
 	/// A flag the indicate we whant ADPCM sample (reduce memory by 1/4, but lower quality)
 	bool			UseADPCM;
 	/// The max number of track we want to use.

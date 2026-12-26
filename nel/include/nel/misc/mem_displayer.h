@@ -56,6 +56,9 @@ protected:
 	/// Put the string into the file.
     virtual void	doDisplay ( const CLog::TDisplayInfo& args, const char *message ) NL_OVERRIDE;
 
+	/// The lines, read while other threads log
+	void			copyStrings (std::deque<std::string> &strings);
+
 	bool						_NeedHeader;
 
 	uint32						_MaxStrings;	// number of string in the _Strings queue (default is 50)

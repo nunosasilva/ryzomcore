@@ -37,7 +37,7 @@ void cbVarChanged (CConfigFile::CVar &cvar)
 		{
 			IVariable *var = static_cast<IVariable*>(comm->second);
 			string val = cvar.asString();
-			nlinfo ("VAR: Setting variable '%s' with value '%s' from config file", cvar.Name.c_str(), val.c_str());
+			nlinfo ("VAR: Setting variable '%s' with value '%s' from config file", cvar.Name.c_str(), maskPasswordValue(cvar.Name, val).c_str());
 			var->fromString(val, true);
 		}
 	}

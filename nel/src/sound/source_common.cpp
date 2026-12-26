@@ -22,6 +22,7 @@
 
 #include "nel/sound/source_common.h"
 #include "nel/sound/audio_mixer_user.h"
+#include "nel/sound/simple_sound.h"
 
 
 using namespace NLMISC;
@@ -40,13 +41,17 @@ CSourceCommon::CSourceCommon(TSoundId id, bool spawn, TSpawnEndCallback cb, void
 	_Pitch(1.0f),
 	_RelativeMode(false),
 	_InitialGain(1.0f),
+	_RelativeGain(1.0f),
 	_PlayStart(0),
 	_Spawn(spawn),
 	_SpawnEndCb(cb),
 	_CbUserParam(cbUserParam),
 	_Cluster(cluster),
 	_UserVarControler(id->getUserVarControler()),
-	_GroupController(groupController ? groupController : id->getGroupController())
+	_GroupController(groupController ? groupController : id->getGroupController()),
+	_QueuedForPlay(false),
+	_BankWait(BankWaitNone),
+	_RootSpawn(spawn)
 {
 	CAudioMixerUser::instance()->addSource(this);
 	_GroupController->addSource(this);
@@ -61,6 +66,10 @@ CSourceCommon::CSourceCommon(TSoundId id, bool spawn, TSpawnEndCallback cb, void
 
 CSourceCommon::~CSourceCommon()
 {
+	// a subclass stops a playing source first, without its spawn end; a queued one is not playing
+	CAudioMixerUser::instance()->removeSourceWaitingForPlay(this);
+	if (_Playing && _UserVarControler != CStringMapper::emptyId())
+		CAudioMixerUser::instance()->removeUserControledSource(this, _UserVarControler);
 	_GroupController->removeSource(this);
 	CAudioMixerUser::instance()->removeSource(this);
 }
@@ -102,7 +111,9 @@ bool					CSourceCommon::getLooping() const
  */
 void					CSourceCommon::play()
 {
-	CAudioMixerUser::instance()->incPlayingSource();
+	// the count follows _Playing: a source played again while it plays, or stopped while it does not, counts once
+	if (!_Playing)
+		CAudioMixerUser::instance()->incPlayingSource();
 	_Playing = true;
 	_PlayStart = CTime::getLocalTime();
 
@@ -115,8 +126,10 @@ void					CSourceCommon::play()
  */
 void					CSourceCommon::stop()
 {
-	CAudioMixerUser::instance()->decPlayingSource();
+	if (_Playing)
+		CAudioMixerUser::instance()->decPlayingSource();
 	_Playing = false;
+	_BankWait = BankWaitNone;
 
 	if (_UserVarControler != CStringMapper::emptyId())
 		CAudioMixerUser::instance()->removeUserControledSource(this, _UserVarControler);
@@ -183,6 +196,7 @@ void					CSourceCommon::setGain( float gain )
 {
 	clamp(gain, 0.0f, 1.0f);
 	_InitialGain = _Gain = gain;
+	_RelativeGain = 1.0f;
 	updateFinalGain();
 }
 
@@ -192,6 +206,7 @@ void					CSourceCommon::setGain( float gain )
 void					CSourceCommon::setRelativeGain( float gain )
 {
 	clamp(gain, 0.0f, 1.0f);
+	_RelativeGain = gain;
 	_Gain = _InitialGain * gain;
 	updateFinalGain();
 }
@@ -201,10 +216,7 @@ void					CSourceCommon::setRelativeGain( float gain )
  */
 float					CSourceCommon::getRelativeGain() const
 {
-	if (_InitialGain == 0.0f)
-		return 0.0f;
-	else
-		return _Gain / _InitialGain;
+	return _RelativeGain;
 }
 
 /*
@@ -215,6 +227,21 @@ void					CSourceCommon::setSourceRelativeMode( bool mode )
 	_RelativeMode = mode;
 }
 
+
+void					CSourceCommon::endSpawn()
+{
+	if (!_Spawn)
+		return;
+	if (_SpawnEndCb != nullptr)
+		_SpawnEndCb(this, _CbUserParam);
+	delete this;
+}
+
+bool					CSourceCommon::isChildLoaded(USource *child)
+{
+	CSound *sound = child->getSound();
+	return sound->getSoundType() != CSound::SOUND_SIMPLE || static_cast<CSimpleSound *>(sound)->isBufferBound();
+}
 
 uint32					CSourceCommon::getTime()
 {

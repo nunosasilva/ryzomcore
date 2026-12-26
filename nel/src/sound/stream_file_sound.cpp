@@ -29,6 +29,7 @@
 
 // NeL includes
 // #include <nel/misc/debug.h>
+#include <nel/misc/path.h>
 #include <nel/sound/group_controller_root.h>
 
 // Project includes
@@ -58,6 +59,7 @@ void CStreamFileSound::importForm(const std::string &filename, NLGEORGES::UFormE
 
 	// FilePath
 	root.getValueByName(m_FilePath, ".SoundType.FilePath");
+	lookupFilePath();
 }
 
 void CStreamFileSound::serial(NLMISC::IStream &s)
@@ -66,6 +68,8 @@ void CStreamFileSound::serial(NLMISC::IStream &s)
 
 	s.serial(m_Async);
 	s.serial(m_FilePath);
+	if (s.isReading())
+		lookupFilePath();
 }
 
 void CStreamFileSound::setMusicFilePath(const std::string &filePath, bool async, bool loop)
@@ -86,8 +90,17 @@ void CStreamFileSound::setMusicFilePath(const std::string &filePath, bool async,
 	_MaxDist = 9000.0f;
 	_MinDist = 1000.0f;
 	m_Async = async;
+	// the music channel's caller looked it up
 	m_FilePath = filePath;
+	m_LookedUpPath = filePath;
 	_GroupController = CGroupControllerRoot::getInstance()->getGroupController(NLSOUND_SHEET_V1_DEFAULT_SOUND_MUSIC_GROUP_CONTROLLER);
+}
+
+void CStreamFileSound::lookupFilePath()
+{
+	m_LookedUpPath = NLMISC::CPath::lookup(m_FilePath, false, false);
+	if (m_LookedUpPath.empty())
+		nlwarning("Music file %s of the stream file sound %s does not exist", m_FilePath.c_str(), NLMISC::CStringMapper::unmap(getName()).c_str());
 }
 
 } /* namespace NLSOUND */

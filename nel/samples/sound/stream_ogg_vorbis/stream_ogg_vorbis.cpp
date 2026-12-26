@@ -148,7 +148,8 @@ static void runSample()
 	
 	printf("Change volume with - and +\n");
 	printf("Press ANY other key to exit\n");
-	while (!s_AudioDecoder->isMusicEnded())
+	// a stream the driver did not play keeps its blocks: this sample does not wait for it
+	while (!s_AudioDecoder->isMusicEnded() && s_StreamSource->isPlaying())
 	{
 #ifdef NL_OS_WINDOWS
 		if (_kbhit())
@@ -181,7 +182,7 @@ static void runSample()
 		nlSleep(s_StreamSource->getRecommendedSleepTime());
 	}
 	printf("Last buffer streamed\n");
-	while (s_StreamSource->hasFilledBuffersAvailable())
+	while (s_StreamSource->hasFilledBuffersAvailable() && s_StreamSource->isPlaying())
 	{
 		nlSleep(40);
 		s_AudioMixer->update();

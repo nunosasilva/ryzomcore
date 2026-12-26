@@ -33,6 +33,7 @@
 #include "entities.h"
 #include "time_client.h"
 #include "pacs_client.h"
+#include "world_builder.h"
 // 3d
 #include "nel/3d/u_visual_collision_manager.h"
 #include "nel/3d/u_instance_group.h"
@@ -185,6 +186,10 @@ float CView::mountCameraDistanceFactor() const
 //-----------------------------------------------
 CVector CView::currentViewPos() const
 {
+	// the world builder's free camera flies the eye itself
+	if (WorldBuilder.eyeAtViewPos() && UserControls.mode() == CUserControls::AIMode)
+		return _ViewPos;
+
 	// clamp to the collisioned camera distance
 	float	minCamDist= min(_CurrentCameraDist, _CollisionCameraDist);
 

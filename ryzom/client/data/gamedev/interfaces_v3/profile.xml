@@ -1,0 +1,118 @@
+<interface_config>
+
+	<root id="interface" x="0" y="0" w="800" h="600" active="true" />
+
+	<!-- *********************************************************************************** -->
+	<!-- * The profile of a player: the boxes place it, <api> fills and saves it, the      * -->
+	<!-- * links show the form or the page. What is left for Lua is in profile.lua         * -->
+	<!-- *********************************************************************************** -->
+
+	<lua file="profile.lua" />
+
+	<!-- one row of the page: hidden without a value -->
+	<template name="profile_line" id="" label="">
+		<view type="text" id="label_#id" style="line_label" hardtext="#label" />
+		<group type="emoji_text" id="#id" style="line_value" api="#id" />
+	</template>
+
+	<!-- one row of the form -->
+	<template name="profile_field" id="" label="" emoji="true">
+		<view type="text" id="label_#id" style="line_label" hardtext="#label" />
+		<group type="hbox" id="line_#id" space="4" expand="#id" valign="middle">
+			<instance template="edit_box_widget" id="#id" api="#id" prompt="" max_num_chars="1024"
+				enter_loose_focus="false" enter_recover_focus="false" />
+			<group type="hbox" id="buttons" active="#emoji">
+				<instance template="emoji_button" field="#id" />
+			</group>
+		</group>
+	</template>
+
+	<!-- player: empty for the one who is connected; own: he can change his profile and his title; title: function that
+	     writes the title; on_title: what a click on it runs -->
+	<template name="profile" id="" player="" own="true" title="Profile:getOwnTitle" on_title="Profile:openTitles()">
+		<api endpoint="/api/v1/profile" save="/app/v1/profile" params="player=#player" autostart="1"
+			links="waiting > view.show; missing > view.hide; loaded > form.hide; loaded > view.show; saved > form.hide; saved > view.show">
+			<group type="vbox" id="#id" h="100%" margin="8" space="8">
+				<view type="text" id="message" multi_line="true" justification="dont_clip_word" api="status" api_format="Profile:getProblemText" />
+
+				<group type="vbox" id="view" h="100%" space="8" expand="body" active="false">
+					<group type="hbox" id="head" style="header" expand="names">
+						<view type="bitmap" id="avatar" w="64" h="64" scale="true" global_color="false" api="avatar_url"
+							api_wait="https://app.ryzom.com/app_profile/favicon.png" />
+						<group type="grid" id="names" columns="2" expand="2" space="4" valign="middle">
+							<ctrl id="edit" style="edit_button" active="#own" tooltip="uiEdit" links="click > view.hide; click > form.show" />
+							<group type="emoji_text" id="name" style="header_title" api="fullname|player" api_wait="10" />
+							<ctrl id="edit_title" style="edit_button" active="#own" tooltip="uittIdentityTitle" onclick_l="lua" params_l="#on_title" />
+							<group type="hbox" id="titles" expand="title" group_onclick_l="lua" group_params_l="#on_title">
+								<view type="text" id="title" style="header_subtitle" auto_clamp="true" over_extend_view_text="true" api="title" api_format="#title" api_wait="15" />
+								<link expr="depends(@UI:VARIABLES:PLAYER_TITLE)" action="lua" params="ApiBinding:refresh(getUICaller().id)" />
+							</group>
+						</group>
+						<ctrl style="text_button_16" id="rewards" active="false" hardtext="uiProfileRewards" onclick_l="lua" params_l="Profile:openRewards()" />
+					</group>
+					<!-- what the player connected wrote about this one: private, so it is another address -->
+					<api endpoint="/ryzom/v1/profile/note" params="player=#player" autostart="1">
+						<group type="hbox" id="notes" style="note" expand="note">
+							<group type="emoji_text" id="note" style="note_text" api="note" />
+						</group>
+					</api>
+					<group type="vbox" id="body" frame="thin" margin="6" space="8" scroll="true">
+						<group type="grid" id="infos" columns="2" expand="2" space="6" skip_empty="true">
+							<instance template="profile_line" id="birthday" label="uiProfileBirthday" />
+							<instance template="profile_line" id="parents" label="uiProfileParents" />
+							<instance template="profile_line" id="marriedwith" label="uiProfileMarried" />
+							<instance template="profile_line" id="childrens" label="uiProfileChildren" />
+						</group>
+						<!-- written by a player: this page is never trusted (no Lua, no action handler, no identity in its
+						     links), and its links open in the web window -->
+						<group type="html" id="biography" trusted="false" link_target="ui:interface:webig:content:html" api="biography" api_format="bbcode"
+							api_wait="130" />
+					</group>
+				</group>
+
+				<group type="vbox" id="form" h="100%" space="8" expand="fields" active="false">
+					<group type="hbox" id="buttons" space="8" align="right">
+						<ctrl style="text_button_16" id="save" hardtext="uiSaveUI" links="click > api.save" />
+						<ctrl style="text_button_16" id="cancel" hardtext="uiR2EDCancelForm" links="click > api.load; click > form.hide; click > view.show" />
+					</group>
+					<group type="vbox" id="fields" frame="thin" margin="6" space="8" scroll="true">
+						<group type="grid" id="lines" columns="2" expand="2" space="4" valign="middle">
+							<instance template="profile_field" id="fullname" label="uiProfileFullname" />
+							<instance template="profile_field" id="avatar" label="uiProfileAvatar" emoji="false" />
+							<instance template="profile_field" id="birthday" label="uiProfileBirthday" />
+							<instance template="profile_field" id="parents" label="uiProfileParents" />
+							<instance template="profile_field" id="marriedwith" label="uiProfileMarried" />
+							<instance template="profile_field" id="childrens" label="uiProfileChildren" />
+						</group>
+						<group type="hbox" id="title_biography" space="4" expand="label" valign="middle">
+							<view type="text" id="label" style="line_label" hardtext="uiProfileBiography" />
+							<instance template="emoji_button" field="biography" />
+						</group>
+						<instance template="edit_box_widget_multiline" id="biography" api="biography" prompt="" multi_min_line="12"
+							max_num_chars="65535" max_num_return="65535" want_return="true" enter_loose_focus="false" enter_recover_focus="false" />
+					</group>
+				</group>
+			</group>
+		</api>
+	</template>
+
+	<!-- the profile of another player: one window, used again for each player (Profile:open) -->
+	<group type="container" id="profile_player" title="uiProfileTitle"
+		x="300" y="700" w="440" h="460"
+		pop_min_w="320" pop_max_w="900" pop_min_h="240" pop_max_h="1200"
+		header_color="UI:SAVE:WIN:COLORS:COM" global_color="false"
+		movable="true" resizer="true" openable="false" opened="true" lockable="true"
+		active="false" savable="true" active_savable="false" escapable="true" help_button="false">
+
+		<group id="header_closed" posref="TL TL" x="0" y="0" w="0" h="16" />
+		<group id="header_opened" posref="TL TL" x="0" y="0" w="0" h="16"
+			group_onclick_r="active_menu" group_params_r="menu=ui:interface:base_menu_with_color" />
+
+		<group id="content" posref="TL TL" x="0" y="0" w="0" h="0">
+			<instance template="profile" id="profile" own="false" title="Profile:getTitle" on_title="" />
+		</group>
+	</group>
+
+	<tree node="profile_player" />
+
+</interface_config>

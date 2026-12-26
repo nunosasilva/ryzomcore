@@ -648,7 +648,7 @@ void CServerPatchManager::executeCommandOnModules(NLNET::IModuleProxy *sender, c
 		log.addDisplayer(&stringDisplayer);
 
 		// execute the command
-		nlinfo("exec '%s': '%s'", sender->getModuleName().c_str(), commandline.c_str());
+		nlinfo("exec '%s': '%s'", sender->getModuleName().c_str(), NLMISC::maskPasswords(commandline).c_str());
 		ICommand::execute(getModuleName()+'.'+commandline.strip(),log);
 
 		// send a reply message to the originating service

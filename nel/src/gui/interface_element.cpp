@@ -428,6 +428,9 @@ namespace NLGUI
 		ptr= (char*) xmlGetProp (cur, (xmlChar*)"avoid_resize_parent");
 		if(ptr)		_AvoidResizeParent= convertBool(ptr);
 
+		if (parentGroup)
+			parentGroup->onChildParsed(this, cur);
+
 		return true;
 	}
 

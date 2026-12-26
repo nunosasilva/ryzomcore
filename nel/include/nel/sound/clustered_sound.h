@@ -24,6 +24,7 @@
 #include "nel/misc/string_mapper.h"
 #include <vector>
 #include <map>
+#include <set>
 
 namespace NLMISC
 {
@@ -41,6 +42,7 @@ namespace NLSOUND
 
 class USource;
 class CFilterMaterial;
+class CAudioMixerFront;
 
 /** This class will manage the clipping/positioning/occlusion of sound placed inside the
  *	cluster/portal system.
@@ -79,6 +81,15 @@ public:
 		float			DirectCutoffFrequency;
 		/// Occlusion low pass cutoff frequency
 		float			EffectCutoffFrequency;
+
+		bool operator == (const CClusterSoundStatus &other) const
+		{
+			return Gain == other.Gain && Dist == other.Dist && DistFactor == other.DistFactor && Position == other.Position
+				&& PosAlpha == other.PosAlpha && Direction == other.Direction && Occlusion == other.Occlusion
+				&& OcclusionLFFactor == other.OcclusionLFFactor && OcclusionRoomRatio == other.OcclusionRoomRatio
+				&& Obstruction == other.Obstruction && DirectCutoffFrequency == other.DirectCutoffFrequency
+				&& EffectCutoffFrequency == other.EffectCutoffFrequency;
+		}
 	};
 
 	/// Container for audible cluster status
@@ -127,6 +138,9 @@ public:
 				OcclusionLFFactor(1.0f),
 				OcclusionRoomRatio(1.0f),
 				Obstruction(0),
+				// the root cluster's values (clustered_sound.cpp): nothing on the way changes them yet
+				DirectCutoffFrequency(1000.0f),
+				EffectCutoffFrequency(1000.0f),
 				Dist(0),
 				FilterUnvisibleChild(filterUnvisibleChild),
 				FilterUnvisibleFather(filterUnvisibleFather),
@@ -148,6 +162,8 @@ public:
 			OcclusionLFFactor = other.OcclusionLFFactor;
 			OcclusionRoomRatio = other.OcclusionRoomRatio;
 			Obstruction = other.Obstruction;
+			DirectCutoffFrequency = other.DirectCutoffFrequency;
+			EffectCutoffFrequency = other.EffectCutoffFrequency;
 			Dist = other.Dist;
 			FilterUnvisibleChild = other.FilterUnvisibleChild;
 			FilterUnvisibleFather = other.FilterUnvisibleFather;
@@ -168,6 +184,39 @@ public:
 	{
 		USource		*Source;
 		float		Distance;
+		/// The nearest cluster of the group, the one the source takes its status from
+		NL3D::CCluster	*Cluster;
+	};
+
+	/// What one update sends to the mixer, applied by the engine in one step
+	struct CClusterUpdate
+	{
+		/// A group source whose winning cluster, place or gain changed
+		struct CMove
+		{
+			USource			*Source;
+			NL3D::CCluster	*Cluster;
+			NLMISC::CVector	Pos;
+			float			RelativeGain;
+		};
+
+		CClusterUpdate() : StatusChanged(false), RootCluster(nullptr), EnvironmentChanged(false),
+			Environment(NLMISC::CStringMapper::emptyId()), EnvironmentSize(0.0f) { }
+
+		bool				StatusChanged;
+		/// Only when StatusChanged
+		TClusterStatusMap	Status;
+		NL3D::CCluster		*RootCluster;
+		bool				EnvironmentChanged;
+		NLMISC::TStringId	Environment;
+		float				EnvironmentSize;
+		/// The listener position the traversal used
+		NLMISC::CVector		ListenerPos;
+		std::vector<CMove>	Moves;
+		/// Group sources that left: stopped by the engine, then deleted by the caller
+		std::vector<USource *>	Departures;
+		/// Playing group sources: a looping child stopped by a stolen track plays again, as the background layers do
+		std::vector<USource *>	Checkups;
 	};
 
 
@@ -177,23 +226,28 @@ public:
 
 	/// Constructor
 	CClusteredSound();
+	~CClusteredSound();
 
-	/** Initialize the class
-	 *	\param scene The scene of interest for cluster management.
+	/** Initialize the class, on the thread that owns the scene. Stops the group sources of the previous scene.
+	 *	\param mixer The mixer the group sources are created on and the updates are sent to.
+	 *	\param scene The scene of interest for cluster management, NULL to detach.
 	 *	\param portalInterpolate Ditance from listener to portal for interpolation.
 	 *	\param maxEarDist The maximum traversal distance to limit graph traversal.
 	 *	\param minGain The minimun gain to stop traversal.
+	 *	\param packedSheetPath Where the sound_group packed sheet is, loaded once a scene is set.
 	 */
-	void		init(NL3D::CScene *scene, float portalInterpolate, float maxEarDistance, float minGain, bool enableOcclusionObstruction, bool enableReverb);
+	void		init(CAudioMixerFront *mixer, NL3D::CScene *scene, float portalInterpolate, float maxEarDistance, float minGain, bool enableOcclusionObstruction, bool enableReverb, const std::string &packedSheetPath, bool packedSheetUpdate);
 
-	/** Update the cluster sound system.
+	/** Update the cluster sound system, on the thread that owns the scene.
 	 */
-	void		update(const NLMISC::CVector &listenerPos, const NLMISC::CVector &view, const NLMISC::CVector &up);
+	void		update(const NLMISC::CVector &listenerPos);
+	/// After a sample bank reload, which can bring the samples of a sound that had none
+	void		forgetFailedSoundGroups() { m_FailedSoundGroups.clear(); }
+
+	/// Delete the group sources
+	void		releaseSources();
 
 	NL3D::CCluster	*getRootCluster();
-
-
-	const CClusterSoundStatus *getClusterSoundStatus(NL3D::CCluster *cluster);
 
 	const TClusterStatusMap &getAudibleClusters() {return _AudibleClusters;}
 
@@ -273,6 +327,12 @@ private:
 
 	bool m_EnableOcclusionObstruction;
 	bool m_EnableReverb;
+
+	CAudioMixerFront *m_Mixer;
+	/// The audible clusters of the last update, which the mixer got
+	TClusterStatusMap m_SentClusters;
+	/// The sound groups whose sound could not be made: each try waits for the sound thread
+	std::set<NLMISC::TStringId> m_FailedSoundGroups;
 };
 
 } // NLSOUND

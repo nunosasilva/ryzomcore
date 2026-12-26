@@ -84,6 +84,14 @@ const char *getDriver3DTextKey(TDriver3D driver)
 	return s_Driver3DTextKeys[driver];
 }
 
+std::string getDriver3DChoiceText(TDriver3D driver, TDriver3D autoDriver)
+{
+	// autoDriver is Auto itself when the game does not start with it
+	if (driver != Driver3DAuto || autoDriver == Driver3DAuto)
+		return getDriver3DText(driver);
+	return getDriver3DText(driver) + " (" + getDriver3DText(autoDriver) + ")";
+}
+
 const char *getSoundDriverConfigName(TSoundDriver driver)
 {
 	nlassert(driver >= 0 && driver < SoundDriverCount);
@@ -260,25 +268,31 @@ bool CHardware::isDriver3DInstalled(TDriver3D driver) const
 	return driver >= 0 && driver < Driver3DCount && m_Driver3DInstalled[driver];
 }
 
-TDriver3D CHardware::getAutoDriver3D() const
+TDriver3D CHardware::getClientAutoDriver3D()
 {
-	// What the client makes of Auto is decided when it is built (init.cpp): OpenGL3 in a 64-bit build that has it,
-	// else Direct3D on Windows in a build that has it, else OpenGL. The tools are built with the client, from the
+	// What the client makes of Auto is decided when it is built (init.cpp): OpenGL3 in a 64-bit build that has it (not on
+	// macOS), else Direct3D on Windows in a build that has it, else OpenGL. The tools are built with the client, from the
 	// same options.
 	TDriver3D driver = Driver3DOpenGL;
 #if defined(NL_OS_WINDOWS) && defined(NL_DIRECT3D_AVAILABLE)
 	driver = Driver3DDirect3D;
 #endif
-#ifdef NL_OPENGL3_AVAILABLE
+#if defined(NL_OPENGL3_AVAILABLE) && !defined(NL_OS_MAC)
 	if (sizeof(void *) == 8)
 		driver = Driver3DOpenGL3;
 #endif
+	return driver;
+}
+
+TDriver3D CHardware::getAutoDriver3D() const
+{
+	const TDriver3D driver = getClientAutoDriver3D();
 	if (m_Driver3DInstalled[driver])
 		return driver;
 
-	// That driver is not beside the tool, so the client would not start with Auto. The tools then show for Auto
-	// what the next driver of that order that is installed has, so that they still have modes to show.
-	static const TDriver3D s_Order[] = { Driver3DOpenGL3, Driver3DDirect3D, Driver3DOpenGL, Driver3DOpenGLES3 };
+	// That driver is not beside the tool, so the client takes OpenGL in place of OpenGL3, or does not start with Auto.
+	// The tools then show for Auto what the next driver that is installed has, so that they still have modes to show.
+	static const TDriver3D s_Order[] = { Driver3DOpenGL, Driver3DOpenGL3, Driver3DDirect3D, Driver3DOpenGLES3 };
 	for (size_t i = 0; i < sizeof(s_Order) / sizeof(s_Order[0]); ++i)
 	{
 		if (m_Driver3DInstalled[s_Order[i]])

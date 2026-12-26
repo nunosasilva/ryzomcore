@@ -1,8 +1,73 @@
 # ryzom-core
 
+## 2026-12-24 — ✨ the profile of a player is a native window, made of boxes and of the answers of the API
+
+The tab "Info" of the identity window and the profile opened from the friend list or the target window are no web page any more: `profile.xml` and `profile.lua` read and save through ryzom-openapi (`GET /api/v1/profile`, `GET /ryzom/v1/profile/note`, `POST /app/v1/profile`). A profile already read is shown at once, and one small call checks its version at each opening. Before the first answer the page is drawn with signs that nobody can read in place of the texts. The title follows the game (`UI:VARIABLES:PLAYER_TITLE`). The rewards of the game masters stay on the web page, opened by a button. `docs/ui/profile-window.md`.
+
+What it is made of can be used by any window:
+
+- **Boxes** `vbox`, `hbox`, `grid` (`nel/src/gui/group_box.cpp`, `box_layout.cpp`, `box_widget.cpp`, `box_frame.cpp`): the children are placed by the box, no position is written; frames, scroll bar, separator, percents. Styles of a page in `widgets.xml` (`header`, `note`, `line_label`...). `docs/ui/boxes.md`.
+- **`<api>`**, and the attributes `api` and `links` of any element (`api_parser.cpp`, `api_binding.lua`, `ui_links.lua`, `ryzom_api.lua`): the XML names the address and the fields, without a script. `docs/ui/api.md`.
+- **Texts of the players**: `bbcode.lua` writes HTML from its own list of tags only; `trusted="false"` on a `html` group refuses Lua, action handlers, interface templates and the identity of the player, `link_target` opens its links in another group. Languages `[fr]` `[en]`... of a biography, English when the one of the client is missing.
+- **Emojis** outside the chat: element `emoji_text`, pictures in the bbCode, `emoji_button` opens the picker for any edit box (`emoji_picker_open` with `field`). Lua: `getEmoji`, `emojisToNames`, `getTitleName`.
+- **Pictures**: `keep_ratio` and `placeholder` of a `bitmap`.
+
+Fixed on the way:
+
+- A text typed in an edit box that starts with `ui` was shown as a translation key.
+- A web picture that cannot be downloaded always gave the red cross: its `placeholder` stays (red cross by default).
+- In a `html` page, a blank before the address of a link (` ah:...`) hid an action handler from the check of the trusted pages.
+- In a paragraph, what follows a text of several lines is on the same base line, and goes to the next line when there is no room left.
+
+[MEASURED] Lua tests (`ryzom/client/tests/lua/`): 78, 20409, 31, 93 and 36 checks. The layout is the same as the one of `pynel/interface` on 24000 windows made at random. The client was built four times (dev, Linux) and tested by User on the live server on 2026-12-24: own profile, 16 profiles of other players, saving, title, emojis, API cut, nine traps in a biography (none ran), pictures at a dead address; no Lua error. Once the game is loaded, a reading takes 113 to 167 ms, 13 bytes when nothing has changed; a save about 420 ms. The unit test `ut_gui_box_layout` was run with a reduced copy of gtest, not in the real `nel_unit_test`. Windows and macOS not built. The new textures `box_header_border` and `box_header_back` (ryzom-data) need a new atlas.
+
+## 2026-12-24 — 🐛 the title of an NPC is back in the target infos sent to the web apps
+
+The field 12 of `target_infos` (`CCharacter::getTargetInfos()`) was always empty for an NPC: since the merge `6d26fbf6ff` (2026-10-25) of core4, `CAIAliasTranslator::buildBotTree()` cut the name at the `$` before it stored it in the alias-to-name table, and the title is what follows that `$`. The table keeps the full name again, as in `ryzom/rtz`, with the spelling of the primitive. `setNameForNPCAliases()`, `removeNPCAlias()` and `sendAliasToIOS()` now cut the title themselves, so the alias removal and the names sent to the IOS do not change. `ai_alias_translator.cpp` and `creature.cpp` pass a syntax-only g++ check. EGS not built here, not tested on a shard. `docs/target-infos.md`.
+
+## 2026-12-23 — 🐛 the logger service shows the right number of logs in memory
+
+`doHourlyProcess()` (`logger_service.cpp`) cleared the logs in memory but not their counter `_LogInfosSize`: the number displayed by the service ("There are N log entry in memory", "Processing N logs still in memory...") grew without end. The counter is now reset with the logs. Display only, no log was lost. `logger_service.cpp` passes a syntax-only g++ check. LGS not built here, not tested on a shard.
+
+## 2026-12-23 — 🐛 the logger service keeps the logs in memory when its clients reconnect
+
+When a client registered and no other was connected (restart of the only connected service, network cut), `registerClient()` (`logger_service.cpp`) cleared the logs in memory without writing them. The next hourly process then deleted the `minutely_*` files that held them: every log received since the last `hourly_*` file was lost. The logs are now written in an `hourly_*` file with `doHourlyProcess()` before the definitions of the new client replace the old ones. Found and checked by reading the code; `logger_service.cpp` passes a syntax-only g++ check. LGS not built here, no test run, not tested on a shard. `docs/logger-binlogs.md`.
+
+## 2026-12-23 — 🐛 the logger service keeps all the minutely logs left by a crash
+
+At startup, `consolidatePreviousFiles()` (`logger_service.cpp`) loaded every `minutely_*.binlog` left by a crash or a kill in the same storage. `loadLogs()` replaces the content of the storage, so only the last file went in the rebuilt `hourly_*` file, and the others were deleted: up to an hour of logs lost. Each file is now loaded in its own storage, in the order of the dates of their names, and appended with the new `CLogStorage::mergeLogs()` (`log_storage.h`). [MEASURED] standalone program on `log_storage.h` with 4 files: the old way keeps 2 logs, the new one the 8, also after a save and a reload; two definitions with the same name and different params are both kept. `logger_service.cpp` passes a syntax-only g++ check. LGS not built here, not tested on a shard. `docs/logger-binlogs.md`.
+
+## 2026-12-23 — 📝 the XML/Lua interface, how to write a complete window
+
+New `docs/ui/`: a guide with a complete example window (XML and Lua) and its pitfalls (`README.md`), and the reference of the 79 types of views, ctrls and groups with their attributes and Lua properties (`elements.md`), the styles and the 400 templates (`widgets.md`), the 783 action handlers and the procedures (`action-handlers.md`), the expressions, links and database (`expressions.md`), the Lua functions (`lua.md`). The tables are extracted by a script from `nel/src/gui`, `ryzom/client/src/interface_v3` and the files of `interfaces_v3`. [MEASURED] the types and attributes written in the 6151 elements of `interfaces_v3` were compared with the ones extracted from the code; the examples of the guide were checked by a script (types, attributes, styles, templates, parameters, handlers, Lua syntax). The example window was not displayed in the client.
+
+## 2026-12-23 — 📝 what the game binlogs hold
+
+New `docs/logger-binlogs.md`: the events really written by the logger service, what is not logged (dappers, XP gains, stack size changes, outpost results, ...), and the retention: the `hourly_*.binlog` files are never deleted by the service. The query example of the logger service README used `Item_Destroy`, which is not an event: now `Item_Delete`. Read from the code, no real file analysed.
+
 ## 2026-12-23 — 🐛 the items with an old atys.ryzom.com/start url are fixed at login
 
 Character save version 30 (`CCharacterVersionAdapter::adaptToVersion30`): in the custom text of the items of every inventory of the character and of the player room, `http(s)://atys.ryzom.com/start/<app>.php` becomes `https://app.ryzom.com/<app>/index.php`, the query is kept. Guild chests and items on sale in the shops are not covered. [MEASURED] the url rewrite passes on sample texts in a standalone program, and `character_version_adapter.cpp` passes a syntax-only g++ check (libxml headers stubbed). EGS not built here, not tested in game. `docs/character-save-versions.md`.
+
+## 2026-12-22 — 🐛 the SQL password is masked in the "Execute command" line too
+
+The fix of 2026-12-20 missed one line: the commands of an object (macro `NLMISC_COMMAND_HANDLER_TABLE_BEGIN` of `nel/include/nel/misc/command.h`, used by `moduleManager.createModule`) log "Execute command: ..." with the raw command. [MEASURED] on arma, start of 2026-12-21 22:13: 7 lines with the password in clear (`session_browser_server.log`, `shard_unifier_service.log`). The macro now logs `NLMISC::maskPasswords(rawCommandString)` (`command.h` includes `string_common.h`); the command still gets the real value. Test: `ut_misc_command` (`objectCommandNeverLogsAPassword`).
+
+Same build, lines found by reading the code (not seen in the logs of arma): new `NLMISC::maskPasswordValue(name, value)` (`***` when the name ends with a password key) for `displayConfigFile` (`CConfigFile::display`), the display of a string variable (`variable.h`) and "Setting variable ... from config file" (`variable.cpp`); `maskPasswords` on the commands logged by `as_module.cpp`, `aes_module.cpp`, `spm_server_patch_manager.cpp`, `ss_service_comms_manager.cpp`, the `SystemCmd` lines of the IOS and the AIS, and the command `test` of the naming service. Tests: `ut_misc_string_common` (`maskPasswordValueByName`), `ut_misc_variable` (`passwordVariableIsNeverDisplayed`).
+
+[MEASURED] a standalone harness built with the real NeL sources (libxml headers stubbed): the old macro prints the password, the new one `***`, a password variable shows `***`; the other changed `.cpp` files only pass a compile or syntax check. nel_unit_test not built here (no gtest). Deployed on arma and the password changed the same day (the one in the old logs is dead); [MEASURED] after the start: the new password is in none of the 115 log files written since, 7 "Execute command" lines show `***`. `docs/log-password-masking.md`.
+
+## 2026-12-20 — 🐛 the SQL password of the shard database is no longer written in the service logs
+
+The `StartCommands` of the shard services (cfg_creator templates `shard_unifier_service_default.cfg`, `session_browser_server.cfg`: `moduleManager.createModule ... ring_db(host=.. user=.. password=SECRET ..)`) were logged in clear at every start: `CCommandRegistry::execute` ("Executing command : '...'") and `moduleManager.createModule` ("Creating module ... with params '...'") printed the whole line [read in the code]. New `NLMISC::maskPasswords` (`nel/src/misc/string_common.cpp`, `.h`) returns a copy of a string where the value of every `password=`, `pass=` or `pwd=` key (any case, also inside a word: `mypassword=`) is replaced by `***`; the value is quoted (backslash escape, an unclosed quote runs to the end) or ends at a space, tab, `)` or `,`. Used at the two sites and at the other leak sites of the same path: the two other "Executing command" lines of `command.cpp` (`executeParsed`, `executeArgs`), `ADMIN: Executing command from network` (`admin.cpp`), the parse warnings of `TParsedCommandLine::_parseParamList` and `TParsedCommandLine::toString` (`module_common.cpp`), which prints the `ring_db`/`nel_db` params in the "Failed to connect to database using ..." warnings and the `initModule with` debug lines of the shard unifier, session browser and simulation services. Only the logged text changes, the commands get the real value. Tests: `ut_misc_string_common` (`maskPasswords*`) and `ut_misc_command` (`executeNeverLogsAPasswordButPassesIt`). [MEASURED] the changed `.cpp` files pass a syntax-only g++ check (libxml headers stubbed) and the `maskPasswords*` cases pass in a standalone harness against `string_common.cpp`; nel_unit_test not built here (no gtest, no build dir): to be run by the next NeL build. Not tested in a running service: the fix needs a rebuild of NeL and of the shard services and their redeploy on arma; the existing logs still hold the password. The "thrown an exception" line of `ICommand::execute` is masked too. Documented in `docs/log-password-masking.md`.
+
+## 2026-12-20 — ✨ new EGS ark command resetInventory
+
+`resetInventory <uid> <inventory>` (`mission_manager/missions_commands.cpp`, next to `deleteInventoryItems`) deletes every item of the `bag`, `pet_animal1` .. `pet_animal7` or `player_room` inventory of an online character: it aborts the exchange, then unlocks and deletes every item, except the pet tickets (`PET_ANIMAL_TICKET`): a pet keeps a pointer on its ticket (`_PlayerPets[].ItemPtr`), so deleting it would leave the pet with a dead item. Any other inventory name prints `ERR: Invalid inventory`, a missing inventory `ERR: Inventory not found`, success `OK`. Documented in `docs/shard-admin-tools.md`. Not built here (EGS not buildable in the sandbox): to be checked by the next EGS build.
+
+## 2026-12-19 — 🗑️ send_characters_to_web removed
+
+`ryzom/server/tools/send_characters_to_web/` (`send_characters_to_web.sh`, `send_character_to_web.sh`) is removed: it copied the XML of the characters by scp to `app@app` of the old infrastructure. The RIBS service `sync_send` of kamitemple on arma replaces it (tick, guilds, outposts and characters as XML, pushed to a write-only rsync module of app and checked there; chantier `synchro-donnees-shard`, decision 16). No CMake target or other file referenced the folder (git grep).
 
 ## 2026-12-15 — 🐛 bnp_make unpacks a bnp with an empty entry
 

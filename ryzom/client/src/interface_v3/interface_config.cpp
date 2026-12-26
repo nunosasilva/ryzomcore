@@ -307,13 +307,15 @@ void CInterfaceConfig::SCont::setFrom (CGroupContainer *pGC)
 		Popuped = pGC->isPopuped();
 		Opened = pGC->isOpen();
 
-		ActiveSavable = pGC->isActiveSavable();
+		// a modal window that is open when the game is left must not open by itself at the next login
+		ActiveSavable = pGC->isActiveSavable() && !pGC->isModal() && !pGC->isModalSon();
 		Active = pGC->getActive();
 
 		X = pGC->getX();
 		Y = pGC->getY();
-		W = pGC->getW(false);
-		H = pGC->getH(false);
+		W = pGC->getGivenW();
+		H = pGC->getGivenH();
+		Home = pGC->getHome();
 		saveCompassBaseRect(pGC, X, Y, W, H);
 		//
 		BgAlpha = pGC->getContainerAlpha();
@@ -324,10 +326,10 @@ void CInterfaceConfig::SCont::setFrom (CGroupContainer *pGC)
 		//
 		if (Popuped)
 		{
-			PopupX = pGC->getX();
-			PopupY = pGC->getY();
-			PopupW = pGC->getW();
-			PopupH = pGC->getH();
+			PopupX = X;
+			PopupY = Y;
+			PopupW = W;
+			PopupH = H;
 		}
 		else
 		{
@@ -336,7 +338,7 @@ void CInterfaceConfig::SCont::setFrom (CGroupContainer *pGC)
 			PopupW = pGC->getPopupW();
 			PopupH = pGC->getPopupH();
 		}
-		PopupMaxH = pGC->getPopupMaxH();
+		PopupMaxH = pGC->getGivenPopupMaxH();
 		//
 		Locked = pGC->isLocked();
 		Movable = pGC->isMovable();
@@ -390,6 +392,7 @@ void CInterfaceConfig::SCont::setTo (CGroupContainer *pGC)
 		// Set the W and H only if resizer is enabled (else always take from scripts)
 		if(pGC->getEnabledResizer())
 		{
+			pGC->resetScreenLimits();
 			sint	w= W;
 			sint	h= H;
 			// use the Popup min and max, it it is not popable.... (yoyo: what a mess....)
@@ -436,6 +439,7 @@ void CInterfaceConfig::SCont::setTo (CGroupContainer *pGC)
 		if (pSB != nullptr) pSB->setTrackPos(ScrollPos);
 		//
 		pGC->touch(TouchFlag);
+		pGC->setHome(Home); // after touch(), which clears it
 		//
 		if (BackupedPositionValid)
 		{

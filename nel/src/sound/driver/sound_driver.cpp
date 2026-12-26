@@ -45,6 +45,7 @@
 #endif // NL_OS_WINDOWS
 
 #include <nel/misc/debug.h>
+#include <nel/misc/mutex.h>
 #ifndef NL_STATIC
 #	include <nel/misc/dynloadlib.h>
 #endif
@@ -54,10 +55,8 @@ using namespace NLMISC;
 namespace NLSOUND
 {
 
-/// Interface version, increase when any part of sound_lowlevel is changed.
-/// Put your name in comment to make sure you don't commit with
-/// the same interface version number as someone else.
-const uint32 ISoundDriver::InterfaceVersion = 0x18; // Kaetemi
+/// Interface version, increase when any part of sound_lowlevel is changed; the value is in sound_driver.h.
+const uint32 ISoundDriver::InterfaceVersion;
 
 #ifdef NL_STATIC
 
@@ -187,26 +186,24 @@ std::string ISoundDriver::getDriverFileName(TDriver driverType)
 	return "";
 }
 
-///
-std::vector<ISoundDriver::TDriver> ISoundDriver::getAvailableDrivers()
+/// The drivers that can be loaded, detected once: the client and the sound thread can ask at the same time
+static std::vector<ISoundDriver::TDriver> detectAvailableDrivers()
 {
-	static std::vector<TDriver> m_AvailableDrivers;
-
-	if (!m_AvailableDrivers.empty())
-		return m_AvailableDrivers;
+	typedef ISoundDriver::TDriver TDriver;
+	std::vector<TDriver> availableDrivers;
 
 #ifdef NL_STATIC
 #	ifdef NL_FMOD_AVAILABLE
-	m_AvailableDrivers.push_back(DriverFMod);
+	availableDrivers.push_back(ISoundDriver::DriverFMod);
 #	endif
 #	ifdef NL_OPENAL_AVAILABLE
-	m_AvailableDrivers.push_back(DriverOpenAl);
+	availableDrivers.push_back(ISoundDriver::DriverOpenAl);
 #	endif
 #	ifdef NL_DSOUND_AVAILABLE
-	m_AvailableDrivers.push_back(DriverDSound);
+	availableDrivers.push_back(ISoundDriver::DriverDSound);
 #	endif
 #	ifdef NL_XAUDIO2_AVAILABLE
-	m_AvailableDrivers.push_back(DriverXAudio2);
+	availableDrivers.push_back(ISoundDriver::DriverXAudio2);
 #	endif
 
 #else // NL_STATIC
@@ -215,9 +212,9 @@ std::vector<ISoundDriver::TDriver> ISoundDriver::getAvailableDrivers()
 	// if platform has dynamic driver name set, consider it as available
 	for(uint i = 0; i < vec.size(); i++)
 	{
-		std::string dllName = getDriverFileName(vec[i]);
+		std::string dllName = ISoundDriver::getDriverFileName(vec[i]);
 		if(!dllName.empty())
-			m_AvailableDrivers.push_back(vec[i]);
+			availableDrivers.push_back(vec[i]);
 	}
 #else
 	CLibrary driverLib;
@@ -225,15 +222,15 @@ std::vector<ISoundDriver::TDriver> ISoundDriver::getAvailableDrivers()
 	driverLib.addLibPath(NL_DRIVER_PREFIX);
 #endif
 	nlinfo("Detecting available sound drivers");
-	for(uint i = (uint)DriverAuto + 1; i < (uint)NumDrivers; i++)
+	for(uint i = (uint)ISoundDriver::DriverAuto + 1; i < (uint)ISoundDriver::NumDrivers; i++)
 	{
-		std::string dllName = getDriverFileName((TDriver)i);
+		std::string dllName = ISoundDriver::getDriverFileName((TDriver)i);
 		if(!dllName.empty())
 		{
 			// Load it (adding standard nel pre/suffix, looking in library path and taking ownership)
 			if (driverLib.loadLibrary(dllName, true, true, true))
 			{
-				m_AvailableDrivers.push_back((TDriver)i);
+				availableDrivers.push_back((TDriver)i);
 				driverLib.freeLibrary();
 			}
 		}
@@ -242,7 +239,24 @@ std::vector<ISoundDriver::TDriver> ISoundDriver::getAvailableDrivers()
 
 #endif
 
-	return m_AvailableDrivers;
+	return availableDrivers;
+}
+
+// detected once for the process: the sound thread and the caller may ask at the same time
+static CMutex AvailableDriversMutex;
+static std::vector<ISoundDriver::TDriver> AvailableDrivers;
+static bool AvailableDriversDetected = false;
+
+///
+std::vector<ISoundDriver::TDriver> ISoundDriver::getAvailableDrivers()
+{
+	CAutoMutex<CMutex> lock(AvailableDriversMutex);
+	if (!AvailableDriversDetected)
+	{
+		AvailableDrivers = detectAvailableDrivers();
+		AvailableDriversDetected = true;
+	}
+	return AvailableDrivers;
 }
 
 ///

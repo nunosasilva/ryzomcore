@@ -51,6 +51,7 @@
 #include "login_progress_post_thread.h"
 #include "interface_v3/action_handler_base.h"
 #include "item_group_manager.h"
+#include "world_builder.h"
 #include "nel/misc/cmd_args.h"
 #include "client_ctrl.h"
 
@@ -1283,7 +1284,7 @@ void CFarTP::disconnectFromPreviousShard()
 			// Loading Music Loop.ogg
 			LoadingMusic = ClientCfg.LoadingMusic;
 			// SoundMngr->playEventMusic(LoadingMusic, CSoundManager::LoadingMusicXFade, true);
-			SoundMngr->playMusic(LoadingMusic, 0, false, true, true);
+			SoundMngr->playMusic(LoadingMusic, 0, false, true);
 		}
 	}
 
@@ -1350,6 +1351,10 @@ void CFarTP::disconnectFromPreviousShard()
 	if (isIngame() && !isReselectingChar())
 	{
 		nlinfo("FarTP: calling EntitiesMngr.reinit()");
+		// the shard's position comes without CUserEntity::tp, and reinit removes every shape instance; the decor igs
+		// stay until the continent is unselected
+		WorldBuilder.teleported();
+		WorldBuilder.clearShapes(true);
 		EntitiesMngr.reinit();
 	}
 	LoginSM.pushEvent(CLoginStateMachine::ev_connect);
@@ -1413,6 +1418,7 @@ void CFarTP::selectCharAndEnter()
 	CSelectCharMsg	SelectCharMsg;
 	SelectCharMsg.c = (uint8)PlayerSelectedSlot; // PlayerSelectedSlot has not been reset
 	out.serial(SelectCharMsg);
+	WorldBuilder.characterSelected(SelectCharMsg.c);
 	NetMngr.push(out);
 	/*//Obsolete
 	CBitMemStream out2;
@@ -1529,6 +1535,7 @@ void CFarTP::sendReady()
 
 		// To reset the inputs.
 		CInputHandlerManager::getInstance()->pumpEventsNoIM();
+		WorldBuilder.farTPJoined();
 
 		if(BotChatPageAll && (! ClientCfg.R2EDEnabled))
 			BotChatPageAll->initAfterConnectionReady();
@@ -1588,6 +1595,7 @@ void CFarTP::exitIfFailed()
 	quitCrashReport();
 	NLMISC::NL3D_BlockMemoryAssertOnPurge = false;
 	ClientCtrl::setExitReason("a far teleport failed: " + m_FailureMessage);
+	NLSOUND::UAudioMixer::stopAudioThreads();
 	exit(EXIT_FAILURE);
 }
 

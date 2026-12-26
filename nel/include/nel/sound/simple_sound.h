@@ -55,6 +55,8 @@ public:
 
 	/// Return the buffer and the buffername if not null
 	IBuffer*			getBuffer();
+	/// True when the sample is loaded, without looking it up
+	bool				isBufferBound() const				{ return _Buffer != nullptr; }
 	/// Return true if distance and cone are meaningful
 	// bool				isDetailed() const					{ return _Detailed; } // not used?
 	/// Return the alpha attenuation value.

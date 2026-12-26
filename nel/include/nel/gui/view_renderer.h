@@ -187,8 +187,10 @@ namespace NLGUI
 
 		/*
 		 * UI scaling
+		 * width, height: the screen size on which the scale is meant, the interface grows and shrinks with the screen.
+		 * enlargeOnly: on a smaller screen the scale stays
 		 */
-		void setInterfaceScale(float scale, sint32 width = 0, sint32 height = 0);
+		void setInterfaceScale(float scale, sint32 width = 0, sint32 height = 0, bool enlargeOnly = false);
 		float getInterfaceScale() const { return _InterfaceScale; }
 		void setBilinearFiltering(bool b) { _Bilinear = b; }
 
@@ -335,6 +337,9 @@ namespace NLGUI
 		std::string getTextureNameFromId (sint32 TxID);
 		void getTextureSizeFromId (sint32 id, sint32 &width, sint32 &height);
 		float getTextureScaleFromId(sint32 id) const;
+
+		/// Scale the driver has to give a hardware cursor cut from a texture of the given scale
+		float getHwCursorScale(float textureScale) const;
 		NLMISC::CRGBA getTextureColor(sint32 id, sint32 x, sint32 y);
 
 
@@ -577,6 +582,7 @@ namespace NLGUI
 		float		_InterfaceScale;
 		float		_InterfaceUserScale;
 		sint32		_InterfaceBaseW, _InterfaceBaseH;
+		bool		_InterfaceEnlargeOnly;
 		sint32		_EffectiveScreenW, _EffectiveScreenH;
 		bool		_Bilinear;
 
