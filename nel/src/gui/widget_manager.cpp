@@ -2523,6 +2523,15 @@ namespace NLGUI
 			// If the  top window has Enter AH. A window that is not shown stays in the list of its priority (a modal
 			// that was closed, the release notes of the login screen that were never opened): it takes no key.
 			CInterfaceGroup	*tw= getTopWindow();
+			// A modal that handles Enter takes it before the top window of the normal priority: the modal may
+			// be registered at another priority (the quit dialog is at the highest), where getTopWindow() does
+			// not look, and Enter went to the chat instead.
+			if (hasModal())
+			{
+				CInterfaceGroup *modal = getModal().ModalWindow;
+				if (modal && modal->getActive() && !modal->getAHOnEnter().empty())
+					tw = modal;
+			}
 			if(tw && tw->getActive() && !tw->getAHOnEnter().empty())
 			{
 				// if the captured keyboard is in this Modal window, then must handle him in priority

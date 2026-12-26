@@ -184,6 +184,12 @@ public:
 	/// Configure the Quit dialog box
 	void configureQuitDialogBox();
 
+	/** A request to close the window (close button, Alt+F4) quits as the quit button of the quit dialog does,
+	 *  without showing the dialog, when the user chose so in the game configuration.
+	 *  \return false when the dialog has to be shown (option off, or the dialog does not exist)
+	 */
+	bool quitOnCloseRequest();
+
 	/// Part of initInGame()
 	void loadKeys();
 

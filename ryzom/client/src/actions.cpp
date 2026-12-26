@@ -332,7 +332,12 @@ bool CActionsManager::keyPushed (const CEventKeyDown &keyDown)
 				// Run the action
 				if (iteAction->second.KeyDown && (iteAction->second.Repeat || keyDown.FirstTime))
 				{
-					iteAction->second.runAction ();
+					// Alt+F4 is a request to close the window when the window system leaves the key to the
+					// client: it quits without the quit dialog when the user chose so (game configuration)
+					const bool closeRequest = keyDown.Key == NLMISC::KeyF4 && keyDown.Button == NLMISC::altKeyButton
+						&& iteAction->first.Name == "enter_modal" && iteAction->first.Argu == "group=ui:interface:quit_dialog";
+					if (!closeRequest || !CInterfaceManager::getInstance()->quitOnCloseRequest())
+						iteAction->second.runAction ();
 				}
 
 				// The action exist

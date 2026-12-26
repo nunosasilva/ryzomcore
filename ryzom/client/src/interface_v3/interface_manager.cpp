@@ -35,6 +35,7 @@
 
 // Globals
 #include "interface_manager.h"
+#include "action_handler_base.h"
 #include "interface_config.h"
 #include "task_bar_manager.h"
 #include "guild_manager.h"
@@ -1271,6 +1272,29 @@ void CInterfaceManager::loadUI()
 	CNiceInputAuto::updateCursor();
 
 	configureQuitDialogBox();
+}
+
+// ------------------------------------------------------------------------------------------------
+bool CInterfaceManager::quitOnCloseRequest()
+{
+	if (!isInGame() || !NLGUI::CDBManager::getInstance()->getDbProp("UI:SAVE:QUIT_ON_CLOSE_REQUEST")->getValueBool())
+		return false;
+
+	// The quit is already asked: the window that waits for the server is shown and offers to quit at once
+	if (game_exit_request)
+		return true;
+
+	// The dialog shows one of its two quit buttons, according to where the character is: press the one shown
+	configureQuitDialogBox();
+	CInterfaceElement *quit = CWidgetManager::getInstance()->getElementFromId("ui:interface:quit_dialog:indent_middle:ryzom");
+	CInterfaceElement *quitNow = CWidgetManager::getInstance()->getElementFromId("ui:interface:quit_dialog:indent_middle:ryzom_now");
+	if (quitNow && quitNow->getActive())
+		CAHManager::getInstance()->runActionHandler("proc", nullptr, "quit_dialog_ryzom_now");
+	else if (quit && quit->getActive())
+		CAHManager::getInstance()->runActionHandler("proc", nullptr, "quit_dialog_ryzom");
+	else
+		return false;
+	return true;
 }
 
 // ------------------------------------------------------------------------------------------------
