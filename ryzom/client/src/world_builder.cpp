@@ -10374,20 +10374,6 @@ static bool isKeyboardTaken()
 	return CWidgetManager::getInstance()->getCaptureKeyboard() || CWidgetManager::getInstance()->hasModal();
 }
 
-/** End in a field of the builder goes to the end of its text. Left to the game, as in the chat, it would turn the auto
-  * walk on, and the character would walk off out of the free camera's sight.
-  */
-static bool endsField(const CEventDescriptorKey &key)
-{
-	if (key.getKeyEventType() != CEventDescriptorKey::keydown || key.getKey() != KeyEND || key.getKeyCtrl() || key.getKeyShift() || key.getKeyAlt())
-		return false;
-	CCtrlBase *field = CWidgetManager::getInstance()->getCaptureKeyboard();
-	if (!field || !startsWith(field->getId(), BuilderWindowPrefix))
-		return false;
-	CAHManager::getInstance()->runActionHandler("edit_goto_line_end", field);
-	return true;
-}
-
 static bool isStepKey(TKey key)
 {
 	return key == KeyLEFT || key == KeyRIGHT || key == KeyUP || key == KeyDOWN || key == KeyPRIOR || key == KeyNEXT;
@@ -10521,9 +10507,6 @@ bool CWorldBuilder::handleEvent(const CEventDescriptor &event, bool repeat)
 		}
 		return false;
 	}
-	// the search and the names are typed with nothing to edit too
-	if (event.getType() == CEventDescriptor::key && endsField((const CEventDescriptorKey &)event))
-		return true;
 	// with nothing to edit only what moves the free camera is the builder's; input comes before the frame's update()
 	const bool edits = canEdit();
 	if (!edits && !_EyeAtViewPos)
