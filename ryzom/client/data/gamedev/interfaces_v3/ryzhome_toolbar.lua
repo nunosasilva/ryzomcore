@@ -221,24 +221,8 @@ end
 
 function RyzhomePlace:rot(b, c, a)
 	pos_a=pos_a+a
-	pos_b = pos_b + b
-	pos_c = pos_c + c
-
-	local mx = "+0"
-	local my = "+0"
-	local mz = "+0"
-	if x ~= 0 then
-					mx = "+"..tostring(a)
-	end
-	if y ~= 0 then
-					my = "+"..tostring(b)
-	end
-	if z ~= 0 then
-					mz = "+"..tostring(c)
-	end
-		if RyzhomeBar.spawnedItems[RyzhomeBar.editShapeId] then
-					rotateShape(RyzhomeBar.editShapeId, my, mz, mx)
-	end
+	pos_b = (pos_b or 0) + b
+	pos_c = (pos_c or 0) + c
 end
 
 function RyzhomePlace:reset()

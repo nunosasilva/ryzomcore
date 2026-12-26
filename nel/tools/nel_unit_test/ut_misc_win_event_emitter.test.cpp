@@ -34,12 +34,12 @@
 
 namespace {
 
-// keeps the characters and counts the IME events an emitter posts
+// keeps the characters and the keys and counts the IME events an emitter posts
 class CCollector : public NLMISC::IEventListener
 {
 public:
 	CCollector()
-	    : IMEEvents(0)
+	    : KeyUpButton(NLMISC::noKeyButton), MouseDown(0), MouseUp(0), IMEEvents(0)
 	{
 	}
 
@@ -49,8 +49,23 @@ public:
 			Chars.push_back(static_cast<const NLMISC::CEventChar &>(event).Char);
 		else if (event == NLMISC::EventIME)
 			++IMEEvents;
+		else if (event == NLMISC::EventKeyDownId)
+			KeysDown.push_back(static_cast<const NLMISC::CEventKeyDown &>(event));
+		else if (event == NLMISC::EventKeyUpId)
+		{
+			KeysUp.push_back(static_cast<const NLMISC::CEventKeyUp &>(event).Key);
+			KeyUpButton = static_cast<const NLMISC::CEventKeyUp &>(event).Button;
+		}
+		else if (event == NLMISC::EventMouseDownId)
+			MouseDown = static_cast<const NLMISC::CEventMouse &>(event).Button;
+		else if (event == NLMISC::EventMouseUpId)
+			MouseUp = static_cast<const NLMISC::CEventMouse &>(event).Button;
 	}
 
+	std::vector<NLMISC::CEventKeyDown> KeysDown;
+	std::vector<NLMISC::TKey> KeysUp;
+	NLMISC::TKeyButton KeyUpButton; // Ctrl, Shift and Alt at the last release
+	uint MouseDown, MouseUp; // the button of the last press and of the last release
 	std::vector<u32char> Chars;
 	uint IMEEvents;
 };
@@ -65,12 +80,20 @@ protected:
 	{
 		m_Server.addListener(NLMISC::EventCharId, &m_Collector);
 		m_Server.addListener(NLMISC::EventIME, &m_Collector);
+		m_Server.addListener(NLMISC::EventKeyDownId, &m_Collector);
+		m_Server.addListener(NLMISC::EventKeyUpId, &m_Collector);
+		m_Server.addListener(NLMISC::EventMouseDownId, &m_Collector);
+		m_Server.addListener(NLMISC::EventMouseUpId, &m_Collector);
 	}
 
 	virtual void TearDown()
 	{
 		m_Server.removeListener(NLMISC::EventCharId, &m_Collector);
 		m_Server.removeListener(NLMISC::EventIME, &m_Collector);
+		m_Server.removeListener(NLMISC::EventKeyDownId, &m_Collector);
+		m_Server.removeListener(NLMISC::EventKeyUpId, &m_Collector);
+		m_Server.removeListener(NLMISC::EventMouseDownId, &m_Collector);
+		m_Server.removeListener(NLMISC::EventMouseUpId, &m_Collector);
 	}
 
 	// true when the emitter traps the message, so that the window procedure does not pass it to DefWindowProc
@@ -173,6 +196,107 @@ TEST_F(CUTMiscWinEventEmitter, ignoredWheelIsNoIMEEvent)
 
 	EXPECT_FALSE(send(WM_MOUSEWHEEL));
 	EXPECT_EQ(0u, m_Collector.IMEEvents);
+}
+
+TEST_F(CUTMiscWinEventEmitter, sideButtonsAreKeys)
+{
+	// trapped, or DefWindowProc makes "browser back" of them
+	EXPECT_TRUE(send(WM_XBUTTONDOWN, MAKEWPARAM(0, XBUTTON1)));
+	EXPECT_TRUE(send(WM_XBUTTONDOWN, MAKEWPARAM(0, XBUTTON2)));
+	ASSERT_EQ(2u, m_Collector.KeysDown.size());
+	EXPECT_EQ(NLMISC::KeyXBUTTON1, m_Collector.KeysDown[0].Key);
+	EXPECT_EQ(NLMISC::KeyXBUTTON2, m_Collector.KeysDown[1].Key);
+	EXPECT_TRUE(m_Collector.KeysDown[0].FirstTime);
+	EXPECT_TRUE(m_Collector.KeysUp.empty());
+
+	EXPECT_TRUE(send(WM_XBUTTONUP, MAKEWPARAM(0, XBUTTON2)));
+	EXPECT_TRUE(send(WM_XBUTTONUP, MAKEWPARAM(0, XBUTTON1)));
+	ASSERT_EQ(2u, m_Collector.KeysUp.size());
+	EXPECT_EQ(NLMISC::KeyXBUTTON2, m_Collector.KeysUp[0]);
+	EXPECT_EQ(NLMISC::KeyXBUTTON1, m_Collector.KeysUp[1]);
+
+	// the second press of a double click is a press
+	EXPECT_TRUE(send(WM_XBUTTONDBLCLK, MAKEWPARAM(0, XBUTTON1)));
+	ASSERT_EQ(3u, m_Collector.KeysDown.size());
+	EXPECT_TRUE(m_Collector.KeysDown[2].FirstTime);
+}
+
+TEST_F(CUTMiscWinEventEmitter, middleButtonIsAKeyToo)
+{
+	send(WM_MBUTTONDOWN, MK_MBUTTON);
+	ASSERT_EQ(1u, m_Collector.KeysDown.size());
+	EXPECT_EQ(NLMISC::KeyMBUTTON, m_Collector.KeysDown[0].Key);
+	EXPECT_EQ((uint)NLMISC::middleButton, m_Collector.MouseDown);
+	send(WM_MBUTTONUP, 0);
+	ASSERT_EQ(1u, m_Collector.KeysUp.size());
+	EXPECT_EQ(NLMISC::KeyMBUTTON, m_Collector.KeysUp[0]);
+	EXPECT_EQ((uint)NLMISC::middleButton, m_Collector.MouseUp);
+
+	// the second press of a double click is a press
+	send(WM_MBUTTONDBLCLK, MK_MBUTTON);
+	EXPECT_EQ(2u, m_Collector.KeysDown.size());
+	send(WM_MBUTTONUP, 0);
+
+	// the other buttons are none
+	send(WM_LBUTTONDOWN, MK_LBUTTON);
+	send(WM_RBUTTONDOWN, MK_RBUTTON);
+	EXPECT_EQ(2u, m_Collector.KeysDown.size());
+
+	// and without keyboard events it is a button only
+	m_Emitter.enableKeyboardEvents(false);
+	send(WM_MBUTTONDOWN, MK_MBUTTON);
+	EXPECT_EQ(2u, m_Collector.KeysDown.size());
+	EXPECT_EQ((uint)NLMISC::middleButton, m_Collector.MouseDown);
+}
+
+TEST_F(CUTMiscWinEventEmitter, mouseButtonsWithCtrlAndShift)
+{
+	send(WM_KEYDOWN, VK_CONTROL);
+	send(WM_MBUTTONDOWN, MK_CONTROL | MK_MBUTTON);
+	EXPECT_EQ(NLMISC::KeyMBUTTON, m_Collector.KeysDown.back().Key);
+	EXPECT_EQ(NLMISC::ctrlKeyButton, m_Collector.KeysDown.back().Button);
+
+	send(WM_KEYDOWN, VK_SHIFT);
+	send(WM_XBUTTONDOWN, MAKEWPARAM(MK_CONTROL | MK_SHIFT, XBUTTON2));
+	EXPECT_EQ(NLMISC::KeyXBUTTON2, m_Collector.KeysDown.back().Key);
+	EXPECT_EQ((NLMISC::TKeyButton)(NLMISC::ctrlKeyButton | NLMISC::shiftKeyButton), m_Collector.KeysDown.back().Button);
+
+	send(WM_KEYUP, VK_CONTROL);
+	send(WM_XBUTTONUP, MAKEWPARAM(MK_SHIFT, XBUTTON2));
+	EXPECT_EQ(NLMISC::KeyXBUTTON2, m_Collector.KeysUp.back());
+	EXPECT_EQ(NLMISC::shiftKeyButton, m_Collector.KeyUpButton);
+}
+
+TEST_F(CUTMiscWinEventEmitter, sideButtonReleasedElsewhere)
+{
+	// no button of the mouse is held while the test runs: the emitter finds the pressed one released
+	send(WM_XBUTTONDOWN, MAKEWPARAM(0, XBUTTON1));
+	m_Emitter.submitEvents(m_Server, false);
+	m_Server.pump();
+	ASSERT_EQ(1u, m_Collector.KeysUp.size());
+	EXPECT_EQ(NLMISC::KeyXBUTTON1, m_Collector.KeysUp[0]);
+
+	// released once only, and a release without a press is none
+	m_Emitter.submitEvents(m_Server, false);
+	EXPECT_TRUE(send(WM_XBUTTONUP, MAKEWPARAM(0, XBUTTON1)));
+	EXPECT_EQ(1u, m_Collector.KeysUp.size());
+}
+
+TEST_F(CUTMiscWinEventEmitter, sideButtonsWithoutKeyboardEvents)
+{
+	m_Emitter.enableKeyboardEvents(false);
+	EXPECT_FALSE(send(WM_XBUTTONDOWN, MAKEWPARAM(0, XBUTTON1)));
+	EXPECT_TRUE(m_Collector.KeysDown.empty());
+}
+
+TEST(CUTMiscEvents, mouseButtonNames)
+{
+	EXPECT_EQ("Mouse3", NLMISC::CEventKey::getStringFromKey(NLMISC::KeyMBUTTON));
+	EXPECT_EQ(NLMISC::KeyMBUTTON, NLMISC::CEventKey::getKeyFromString("Mouse3"));
+	EXPECT_EQ("Mouse4", NLMISC::CEventKey::getStringFromKey(NLMISC::KeyXBUTTON1));
+	EXPECT_EQ("Mouse5", NLMISC::CEventKey::getStringFromKey(NLMISC::KeyXBUTTON2));
+	EXPECT_EQ(NLMISC::KeyXBUTTON1, NLMISC::CEventKey::getKeyFromString("Mouse4"));
+	EXPECT_EQ(NLMISC::KeyXBUTTON2, NLMISC::CEventKey::getKeyFromString("Mouse5"));
 }
 
 #endif // NL_OS_WINDOWS

@@ -315,17 +315,25 @@ function file_get_contents_cached($fn, $cache_time=300) {
 	return $content;
 }
 
+/// Text for a Lua string in double quotes inside a <lua> element
+function ryzom_lua_escape($text) {
+	return htmlspecialchars(addcslashes($text, "\\\"\r\n\0"), ENT_NOQUOTES | ENT_SUBSTITUTE, 'UTF-8');
+}
+
 function ryzom_redirect($url, $group='', $extra_lua='') {
 	global $user;
 	$lua = $extra_lua."\n";
 	if ($user['ig']) {
+		// a caller can put a variable of its $extra_lua into the url: "..name.."
+		$lua_url = preg_replace('/\\\\"\.\.([a-z_]\w*)\.\.\\\\"/i', '"..$1.."', ryzom_lua_escape($url));
+		$browse = ':browse("'.$lua_url.'")';
 		if (!$group)
-			$lua .= 'getUI(__CURRENT_WINDOW__):browse("'.str_replace('&', '&amp;', $url).'")';
+			$lua .= 'getUI(__CURRENT_WINDOW__)'.$browse;
 		else {
 			if (substr($group, 0, 3) == 'ui:')
-				$lua .= 'getUI("'.$group.'"):browse("'.str_replace('&', '&amp;', $url).'")';
+				$lua .= 'getUI("'.ryzom_lua_escape($group).'")'.$browse;
 			else
-				$lua .= 'getUI("ui:interface:'.$group.':content:html"):browse("'.str_replace('&', '&amp;', $url).'")';
+				$lua .= 'getUI("ui:interface:'.ryzom_lua_escape($group).':content:html")'.$browse;
 		}
 		echo '<lua>'.$lua.'</lua>';
 		die();

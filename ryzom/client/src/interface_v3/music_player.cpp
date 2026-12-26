@@ -193,7 +193,10 @@ void CMusicPlayer::playSongs (const std::vector<std::string> &filenames)
 	uint limit = pList->getMaxElements();
 	if (filenames.size() > limit)
 	{
-		CInterfaceManager::getInstance()->displaySystemInfo(toString("Found %u, limit %u", filenames.size(), limit), "SYS");
+		string msg = CI18N::get("uiMP3TooManySongs");
+		strFindReplace(msg, "%found", toString("%u", (uint)filenames.size()));
+		strFindReplace(msg, "%limit", toString("%u", limit));
+		CInterfaceManager::getInstance()->displaySystemInfo(msg, "SYS");
 	}
 
 	_Songs.clear();
@@ -758,9 +761,8 @@ void CMusicPlayer::createPlaylistFromMusic()
 	if (extensions.empty())
 	{
 		// in the very unlikely scenario
-		static const string message("Sound driver has no support for music.");
-		CInterfaceManager::getInstance()->displaySystemInfo(message, "SYS");
-		nlinfo("%s", message.c_str());
+		CInterfaceManager::getInstance()->displaySystemInfo(CI18N::get("uiMP3NotSupported"), "SYS");
+		nlinfo("Sound driver has no support for music.");
 		return;
 	}
 	std::string newPath = CPath::makePathAbsolute(CPath::standardizePath(ClientCfg.MediaPlayerDirectory), CPath::getCurrentPath(), true);
@@ -812,6 +814,16 @@ class CMusicPlayerPlaySongs: public IActionHandler
 public:
 	virtual void execute(CCtrlBase * /* pCaller */, const string &Params) NL_OVERRIDE
 	{
+		// the list is shown without sound too
+		if (Params == "update_playlist")
+		{
+			if (MusicPlayer.isShuffleEnabled())
+				MusicPlayer.shuffleAndRebuildPlaylist(true);
+
+			MusicPlayer.rebuildPlaylist();
+			return;
+		}
+
 		if(!SoundMngr)
 		{
 			// the player keeps its song while the sound is off: it runs on silently and is played on once the sound is back
@@ -837,13 +849,6 @@ public:
 		if (Params == "play_songs")
 		{
 			MusicPlayer.createPlaylistFromMusic();
-		}
-		else if (Params == "update_playlist")
-		{
-			if (MusicPlayer.isShuffleEnabled())
-				MusicPlayer.shuffleAndRebuildPlaylist(true);
-
-			MusicPlayer.rebuildPlaylist();
 		}
 		else if (Params == "previous")
 			MusicPlayer.previous();

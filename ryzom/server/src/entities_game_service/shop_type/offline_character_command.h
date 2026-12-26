@@ -36,6 +36,8 @@ class IOfflineCommand
 {
 	NL_INSTANCE_COUNTER_DECL(IOfflineCommand);
 public:
+	virtual ~IOfflineCommand() {}
+
 	// apply command, offline = true if command are sended during character are offline
 	virtual bool apply(bool offline) = 0;
 

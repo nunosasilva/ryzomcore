@@ -28,6 +28,7 @@
 // std.
 #include <vector>
 #include <map>
+#include <set>
 #include <string>
 // client
 #include "continent.h"
@@ -72,8 +73,16 @@ public:
 	/// Load & setup all continent.
 	void load();
 
+	/// Run the script of a zone that came in, once until unloadZoneLua
 	void loadZoneLua(const std::string &zone);
-	void loadZonesLua(const std::vector<std::string> &zone);
+	/// Remove the IG zone shapes the script of a zone that went out added
+	void unloadZoneLua(const std::string &zone);
+	/// loadZoneLua / unloadZoneLua for the zones the landscape has now
+	void updateZonesLua();
+	/// The next update runs all scripts again, once EntitiesMngr released all shapes
+	void forgetZonesLua();
+	/// Id of the zone whose script runs, 0 outside one
+	uint16 getZoneLuaId() const { return _ZoneLuaId; }
 
 	// reset all datas
 	void reset();
@@ -150,6 +159,9 @@ protected:
 	/// Current continent selected.
 	CContinent	*_Current;
 	CContinent	*_Hibernated;
+
+	uint16		_ZoneLuaId;
+	std::set<std::string>	_ZonesLua;
 
 	/// Map to find region name by alias
 	std::map<uint32, std::string> aliasToRegionMap;

@@ -1079,6 +1079,16 @@ void CInterfaceManager::initInGame()
 		nlerror("XMLInterfaceFiles is empty in the client configuration");
 	}
 
+	{
+		// Before loadInterfaceConfig(), CViewRenderer needs to know correct scale, because CWidgetManager asks it.
+		// Usually set in CInterfaceManager::drawViews(), but then its too late for loadInterfaceConfig()
+		// It must be the scale of the game: another one until the first drawViews() moves all windows to a wrong screen
+		// size and back, and they do not come back to where they were.
+		// The textures come with the hardware cursor, which can have the scale of the interface.
+		setInterfaceScale(ClientCfg.InterfaceScale, ClientCfg.InterfaceScaleAuto);
+		applyInterfaceScale();
+	}
+
 	// Textures
 	loadIngameInterfaceTextures();
 
@@ -1144,15 +1154,6 @@ void CInterfaceManager::initInGame()
 
 	// Init macro manager
 	CMacroCmdManager::getInstance()->initInGame();
-
-	{
-		// Before loadInterfaceConfig(), CViewRenderer needs to know correct scale, because CWidgetManager asks it.
-		// Usually set in CInterfaceManager::drawViews(), but then its too late for loadInterfaceConfig()
-		// It must be the scale of the game: another one until the first drawViews() moves all windows to a wrong screen
-		// size and back, and they do not come back to where they were.
-		setInterfaceScale(ClientCfg.InterfaceScale, ClientCfg.InterfaceScaleAuto);
-		applyInterfaceScale();
-	}
 
 	{
 		H_AUTO( RZUpdAll )
@@ -1267,6 +1268,7 @@ void CInterfaceManager::loadUI()
 	{
 		badXMLParseMessageBox();
 	}
+	CNiceInputAuto::updateCursor();
 
 	configureQuitDialogBox();
 }

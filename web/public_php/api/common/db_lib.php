@@ -306,9 +306,6 @@ class ryDB {
 				case SQL_DEF_BOOLEAN:
 					$values[] = $vals[$name]?1:0;
 					break;
-				case SQL_DEF_INT:
-					$values[] = $vals[$name];
-					break;
 				case SQL_DEF_DATE: // date
 					if (is_string($vals[$name]))
 						$values[] = "'".$this->sqlEscape($vals[$name])."'";

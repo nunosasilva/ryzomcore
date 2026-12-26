@@ -34,6 +34,7 @@ namespace CHAT_MESSAGE
 		MaxReferences = 8, // Bounds attachment fan-out and item-info payload size.
 		MaxParts = MaxReferences * 2 + 1,
 		MaxMentions = MaxTextLength / 2,
+		MaxRequestReferences = MaxReferences + MaxMentions, // Group mentions are references of a request, but no parts.
 		MaxMacroCommands = 32,
 		MaxEmojiNameLength = 64, // Longest name the client emoji table accepts.
 		MessageIdLength = 36,
@@ -527,7 +528,7 @@ public:
 		stream.serial(Text);
 		stream.serial(QuoteMessageId);
 		stream.serial(ClientRequestId);
-		CHAT_MESSAGE::serialBounded(stream, References, CHAT_MESSAGE::MaxReferences);
+		CHAT_MESSAGE::serialBounded(stream, References, CHAT_MESSAGE::MaxRequestReferences);
 	}
 
 	ucstring Text;

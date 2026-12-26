@@ -820,8 +820,17 @@ end
 --
 if game.sDynChat == nil then game.sDynChat = {} end
 
+-- keeps the number of the last league channel + 1: a quit ends the league before the channels are saved
+function game:updateLeagueChannel()
+	local league = getDbProp("SERVER:Entities:E0:P25")
+	if league ~= 0 then game.leagueChannel = league end
+end
+
 -- called from onInGameDbInitialized
 function game:openChannels()
+	addOnDbChange(getUI("ui:interface"), "@SERVER:Entities:E0:P25", "game:updateLeagueChannel()")
+	game.leagueChannel = getDbProp("SERVER:Entities:E0:P25")
+
 	if getDbProp("UI:SAVE:CHAT:AUTO_CHANNEL") > 0 then
 		local uc = readUserChannels()
 		if uc then
@@ -901,9 +910,15 @@ function game:saveChannel(verbose)
 		verbose = false
 	end
 	local channels = {}
+	local free = 0
 	for i = 0, getMaxDynChan()-1 do
-		if getDbProp("UI:SAVE:ISENABLED:DYNAMIC_CHAT"..i) == 1 then
-			local cname = getDbProp("SERVER:DYN_CHAT:CHANNEL"..i..":NAME")
+		local cname = getDbProp("SERVER:DYN_CHAT:CHANNEL"..i..":NAME")
+		-- a league ends with the session: restored by its name, it would be a user channel nobody left
+		-- (its number is the short id, above the lower 24 bits of the entity id)
+		local league = math.floor(getDbProp64("SERVER:DYN_CHAT:CHANNEL"..i..":ID") / 2^24) + 1 == game.leagueChannel
+		if cname == 0 or league then
+			free = free + 1
+		elseif getDbProp("UI:SAVE:ISENABLED:DYNAMIC_CHAT"..i) == 1 then
 			if isDynStringAvailable(cname) then
 				local chan = getDynString(cname):toUtf8()
 				local found = false
@@ -920,7 +935,8 @@ function game:saveChannel(verbose)
 						for _, k in pairs(game.sDynChat) do
 							if k[chan] then password = k[chan] end
 						end
-						channels[tostring(i)] = {
+						-- the next login fills the free channels, and the colors are restored by number
+						channels[tostring(i - free)] = {
 							rgba = cRGBA,
 								name = chan,
 								passwd = password

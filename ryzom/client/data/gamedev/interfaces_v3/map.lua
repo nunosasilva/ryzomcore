@@ -242,9 +242,9 @@ function game:setBoxShape(box, k, id)
 	box.stamps[k] = id and id >= 0 and getShapeStamp(id) or nil
 end
 
-function game:spawnBoxShape(box, k, file, z)
+function game:spawnBoxShape(box, k, file, z, collisions)
 	local setup = box[8]
-	game:setBoxShape(box, k, SceneEditor:doSpawnShape(file, setup, box[2], box[3], z, box[5], box[6], box[7], "user", 1, false, setup["action"], setup["url"], false, false, setup["textures"], "", false))
+	game:setBoxShape(box, k, SceneEditor:doSpawnShape(file, setup, box[2], box[3], z, box[5], box[6], box[7], "user", 1, collisions, setup["action"], setup["url"], false, false, setup["textures"], "", false))
 end
 
 function game:deleteBoxShape(box, k)
@@ -260,9 +260,9 @@ function game:doSpawnShapesByZone(continent)
 			game:deleteBoxShape(shape, 9)
 			game:deleteBoxShape(shape, 10)
 
-			game:spawnBoxShape(shape, 9, shape[1]..".shape", shape[4])
+			game:spawnBoxShape(shape, 9, shape[1]..".shape", shape[4], false)
 			if shape[11] == 0 then
-				game:spawnBoxShape(shape, 10, "ge_mission_evenement.ps", shape[4]+0.35)
+				game:spawnBoxShape(shape, 10, "ge_mission_evenement.ps", shape[4]+0.35, false)
 			else
 				game:setBoxShape(shape, 10, nil)
 			end

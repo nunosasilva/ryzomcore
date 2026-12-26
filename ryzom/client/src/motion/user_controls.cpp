@@ -173,6 +173,7 @@ void CUserControls::init()
 
 	_UserCameraDeltaYaw	= 0;
 	_ResetSmoothCameraDeltaYaw= ResetCDYOff;
+	_MiddleButtonAssigned = false;
 
 	_CurrentFrameFreeLookCalled= false;
 
@@ -826,8 +827,10 @@ void CUserControls::commonMove()
 				if ((T1-_RightClickStart) <= _TimeLongClick && (R2::isEditionCurrent() || !WorldBuilder.openContextMenu()))
 				{
 					
+					bool isPlayerUnderCursor;
+					CEntityCL *entity = EntitiesMngr.getEntityUnderPos(cursX, cursY, ClientCfg.SelectionDist, isPlayerUnderCursor);
 					sint32 instance_idx;
-					CShapeInstanceReference instref = EntitiesMngr.getShapeInstanceUnderPos(cursX, cursY, instance_idx);
+					CShapeInstanceReference instref = EntitiesMngr.getShapeInstanceUnderPos(cursX, cursY, instance_idx, entity);
 					nlinfo("instance_idx = %d", instance_idx);
 					if  (instance_idx != -1 && !instref.Instance.empty() && !instref.ContextURL.empty())
 					{
@@ -987,7 +990,7 @@ void CUserControls::commonMove()
 	if (!_MouseCaptured)
 	{
 		// reset too if middle button clicked
-		if(EventsListener.isMouseButtonReleased(middleButton))
+		if(EventsListener.isMouseButtonReleased(middleButton) && !_MiddleButtonAssigned)
 		{
 			resetSmoothCameraDeltaYaw();
 		}

@@ -326,8 +326,14 @@ bool CAdminOfflineCommand::apply(bool offline)
 			return false;
 		if(!TheDataset.isAccessible(c->getEntityRowId()))
 			return false;
-		nlwarning ("CAdminOfflineCommand::apply: Execute client admin offline command '%s' on character", _AdminCommand.c_str(), _EntityId.toString().c_str());
-		NLMISC::ICommand::execute(_AdminCommand, *InfoLog);
+		vector<CParsedCommand> commands;
+		if (!ICommand::parseCommandLine(_AdminCommand, commands, *InfoLog) || commands.size() != 1)
+		{
+			nlwarning ("CAdminOfflineCommand::apply: Invalid client admin offline command '%s' on character %s, refused", _AdminCommand.c_str(), _EntityId.toString().c_str());
+			return true;
+		}
+		nlwarning ("CAdminOfflineCommand::apply: Execute client admin offline command '%s' on character %s", _AdminCommand.c_str(), _EntityId.toString().c_str());
+		ICommand::executeParsed(commands[0], *InfoLog);
 		return true;
 	}
 	return false;

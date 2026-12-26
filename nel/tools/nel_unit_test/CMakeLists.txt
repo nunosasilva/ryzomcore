@@ -12,6 +12,7 @@ if (WITH_GUI)
     add_test_executable(nel_gui_test
             ut_gui_window_placement.test.cpp
             ut_gui_box_layout.test.cpp
+            ut_gui_edit_box.test.cpp
     )
     target_link_libraries(nel_gui_test
             PRIVATE
@@ -74,6 +75,7 @@ if (WITH_3D)
             ut_3d_shape_bank.test.cpp
             ut_3d_skeleton_shape.test.cpp
             ut_3d_skyline_packer.test.cpp
+            ut_3d_texture_blend.test.cpp
             ut_3d_mrm_levels.h
             ut_pipeline_scratch.h
     )
