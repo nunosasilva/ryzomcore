@@ -568,6 +568,16 @@ void releaseOutGame()
 }
 
 // ***************************************************************************
+// Write what the batched CLIENT.LOG displayer still holds. Called at normal exit (atexit) and
+// before the session-end path ends the process without running destructors.
+void flushClientLog()
+{
+	IDisplayer *displayer = ErrorLog->getDisplayer("CLIENT.LOG");
+	if (CFileDisplayer *fileDisplayer = dynamic_cast<CFileDisplayer*>(displayer))
+		fileDisplayer->flush();
+}
+
+// ***************************************************************************
 // The session of the user ends: the system shuts down or restarts, or the user logs off. The client quits at
 // once: it asks nothing and does not wait for the server to let the character leave (the character stays in the
 // world for as long as the server keeps one whose client is gone, as after any loss of the connection). The
@@ -616,6 +626,9 @@ void quitAtEndOfSession()
 	// the process ends without atexit: the endpoint writes its reason now, after the message to the server and
 	// the saves, which the time the system leaves is for
 	ClientCtrl::release("the session of the user ended (log off or shutdown)");
+
+	// Everything the session logged is on disk before the process ends without running destructors
+	flushClientLog();
 
 	// End the process without the destructors of the static objects, which expect what release() released
 #ifdef NL_OS_WINDOWS

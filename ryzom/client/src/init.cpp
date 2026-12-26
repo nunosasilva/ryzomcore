@@ -31,6 +31,7 @@
 // INCLUDES //
 //////////////
 // Misc.
+#include <cstdlib>
 #include "nel/misc/debug.h"
 #include "nel/misc/displayer.h"
 #include "nel/misc/path.h"
@@ -971,6 +972,13 @@ void initLog()
 	// the log a crash report ends with: there is no log.log
 	setCrashReportLogFile(clientLogFileName);
 	setCrashReportDisplayer(ClientLogDisplayer);
+	// Normal exit paths run flushClientLog(); quitAtEndOfSession() calls it before its _exit/TerminateProcess.
+	static bool clientLogFlushRegistered = false;
+	if (!clientLogFlushRegistered)
+	{
+		std::atexit(flushClientLog);
+		clientLogFlushRegistered = true;
+	}
 	DebugLog->addDisplayer (ClientLogDisplayer);
 	InfoLog->addDisplayer (ClientLogDisplayer);
 	WarningLog->addDisplayer (ClientLogDisplayer);
