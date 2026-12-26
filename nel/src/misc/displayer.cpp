@@ -613,13 +613,6 @@ void CFileDisplayer::doDisplay ( const CLog::TDisplayInfo& args, const char *mes
 	//stringstream ss;
 	string str;
 
-	// if the filename is not set, don't log (guarded: setParam() may change it on another thread)
-	{
-		CFileDisplayGuard displayGuard(_InDisplay);
-		if (_FileName.empty())
-			return;
-	}
-
 	if (args.Date != 0 && !_Raw)
 	{
 		str += dateToHumanString(args.Date);
@@ -678,6 +671,9 @@ void CFileDisplayer::doDisplay ( const CLog::TDisplayInfo& args, const char *mes
 	str += message;
 
 	CFileDisplayGuard displayGuard(_InDisplay);
+	// if the filename is not set, don't log (under the guard: setParam() may change it on another thread)
+	if (_FileName.empty())
+		return;
 	if (_FilePointer > (FILE *)1)
 	{
 		// if the file is too big (>5mb), rename it and create another one (check only after 20 lines to speed up)

@@ -572,7 +572,12 @@ void releaseOutGame()
 // before the session-end path ends the process without running destructors.
 void flushClientLog()
 {
-	IDisplayer *displayer = ErrorLog->getDisplayer("CLIENT.LOG");
+	if (!NLMISC::INelContext::isContextInitialised())
+		return;
+	NLMISC::CLog *errorLog = ErrorLog;
+	if (errorLog == nullptr)
+		return;
+	IDisplayer *displayer = errorLog->getDisplayer("CLIENT.LOG");
 	if (CFileDisplayer *fileDisplayer = dynamic_cast<CFileDisplayer*>(displayer))
 		fileDisplayer->flush();
 }
