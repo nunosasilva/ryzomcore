@@ -100,11 +100,7 @@ extern void GET_CHARACTER_Helper(std::string& command, const NLMISC::CEntityId& 
 	{\
 		std::string command; \
 		std::string adminCommand; \
-		adminCommand = getName(); \
-		for( uint i = 0; i < args.size(); i++ ) \
-		{ \
-			adminCommand += string(" \"") + args[i] + string("\""); \
-		} \
+		NLMISC::ICommand::composeCommandLine( getName(), args, adminCommand ); \
 		GET_CHARACTER_Helper( command, eid, adminCommand ); \
 		return true; \
 	} \
