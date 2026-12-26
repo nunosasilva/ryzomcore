@@ -2486,7 +2486,13 @@ void CInterfaceManager::serialWindowHomes(NLMISC::IStream &f)
 	{
 		std::vector<CInterfaceConfig::SCont>	&containers = _Modes[md].GCImages;
 		for (uint gc = 0; gc < containers.size(); ++gc)
+		{
 			f.serial(containers[gc].Home);
+			// Older saves may hold the compass runtime Home, whose coordinates are
+			// scaled while its SCont rectangle is the authored base rect.
+			if (containers[gc].Id == "ui:interface:compass")
+				containers[gc].Home = NLGUI::SWindowHome();
+		}
 	}
 }
 
