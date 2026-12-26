@@ -316,6 +316,12 @@ void CInterfaceConfig::SCont::setFrom (CGroupContainer *pGC)
 		W = pGC->getGivenW();
 		H = pGC->getGivenH();
 		Home = pGC->getHome();
+		if (dynamic_cast<CGroupCompas*>(pGC) != nullptr)
+		{
+			// The compass is saved as an authored base rectangle; its runtime
+			// Home is in scaled coordinates and cannot be combined with X/Y/W/H.
+			Home = NLGUI::SWindowHome();
+		}
 		saveCompassBaseRect(pGC, X, Y, W, H);
 		//
 		BgAlpha = pGC->getContainerAlpha();
@@ -439,7 +445,8 @@ void CInterfaceConfig::SCont::setTo (CGroupContainer *pGC)
 		if (pSB != nullptr) pSB->setTrackPos(ScrollPos);
 		//
 		pGC->touch(TouchFlag);
-		pGC->setHome(Home); // after touch(), which clears it
+		if (dynamic_cast<CGroupCompas*>(pGC) == nullptr)
+			pGC->setHome(Home); // after touch(), which clears it
 		//
 		if (BackupedPositionValid)
 		{
