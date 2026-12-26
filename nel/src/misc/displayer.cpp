@@ -613,14 +613,16 @@ void CFileDisplayer::doDisplay ( const CLog::TDisplayInfo& args, const char *mes
 	//stringstream ss;
 	string str;
 
-	// if the filename is not set, don't log
-	if (_FileName.empty()) return;
+	// if the filename is not set, don't log (guarded: setParam() may change it on another thread)
+	{
+		CFileDisplayGuard displayGuard(_InDisplay);
+		if (_FileName.empty())
+			return;
+	}
 
 	if (args.Date != 0 && !_Raw)
 	{
-		char date[25];
-		dateToHumanString(args.Date, date, 25);
-		str += date;
+		str += dateToHumanString(args.Date);
 		needSpace = true;
 	}
 
@@ -780,9 +782,7 @@ void CMsgBoxDisplayer::doDisplay ( const CLog::TDisplayInfo& args, const char *m
 
 	if (args.Date != 0)
 	{
-		char date[25];
-		dateToHumanString(args.Date, date, 25);
-		str += date;
+		str += dateToHumanString(args.Date);
 		needSpace = true;
 	}
 
