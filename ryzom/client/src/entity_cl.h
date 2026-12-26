@@ -874,8 +874,6 @@ public:
 
 	// set ordering layer (for sorting with transparent surfaces)
 	void			setOrderingLayer(uint layer);
-	// reset all sound anim id this entity may own
-	virtual void	resetAllSoundAnimId() {}
 
 	// force to evaluate entity & ancestor anim (and snap to  ground if necessary)
 	void forceEvalAnim();
@@ -1228,6 +1226,10 @@ private:
 
 	// Override for string reception callback
 	virtual void onStringAvailable(uint stringId, const std::string &value) NL_OVERRIDE;
+
+protected:
+	/// For the player connected only: shows his title in the interface, and tells the links that follow it (UI:VARIABLES:PLAYER_TITLE)
+	void showPlayerTitle() const;
 
 };
 

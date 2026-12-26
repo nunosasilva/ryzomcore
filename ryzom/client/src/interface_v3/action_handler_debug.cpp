@@ -29,6 +29,7 @@ using namespace NL3D;
 #include "../prim_file.h"
 #include "../graph.h"
 #include "../motion/user_controls.h"
+#include "../world_builder.h"
 #include "../ig_callback.h"
 #include "../movie_shooter.h"
 #include "../weather.h"
@@ -117,6 +118,12 @@ class CAHToggleFly : public IActionHandler
 {
 	virtual void execute (CCtrlBase * /* pCaller */, const string &/* Params */)
 	{
+		// the world builder keeps fly mode as its free camera switch says
+		if (WorldBuilder.isActive())
+		{
+			WorldBuilder.toggleFreeCamera();
+			return;
+		}
 		// Change to AI Mode.
 		if(UserControls.mode() != CUserControls::AIMode)
 			UserControls.mode(CUserControls::AIMode);
@@ -300,6 +307,8 @@ class CAHReloadLandscapeIg : public IActionHandler
 			std::vector<UInstanceGroup *> igs;
 			LandscapeIGManager.getAllIG(igs);
 			if (IGCallbacks) IGCallbacks->addIGs(igs);
+			// the old igs are deleted and the new ones already added: no observer hears of it
+			WorldBuilder.landscapeZonesChanged();
 		}
 	}
 };

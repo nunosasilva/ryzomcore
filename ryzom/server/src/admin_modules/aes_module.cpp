@@ -1303,7 +1303,7 @@ retry_pending_command_loop:
 			CSString cmdLine;
 			cmdLine << getCommandHandlerName() << "." << cmdName  << " " << serviceAlias << " " << args;
 			// retrieve the command from the input message and execute it
-			nlinfo ("ADMIN: Executing control command : '%s' for service '%s'", cmdLine.c_str(), serviceAlias.c_str());
+			nlinfo ("ADMIN: Executing control command : '%s' for service '%s'", NLMISC::maskPasswords(cmdLine).c_str(), serviceAlias.c_str());
 			ICommand::execute (cmdLine, IService::getInstance()->CommandLog);
 
 			// unhook our displayer as it's work is now done
@@ -1472,7 +1472,7 @@ retry_pending_command_loop:
 		    {
 			    if (!isPlainScriptArgAscii(args[i]))
 			    {
-				    log.displayNL("execScript: argument %u refused, the script takes words of letters, digits, '_', '.' and '-' only: '%s'", i + 1, args[i].c_str());
+				    log.displayNL("execScript: argument %u refused, the script takes words of letters, digits, '_', '.' and '-' only: '%s'", i + 1, NLMISC::maskPasswords(args[i]).c_str());
 				    return true;
 			    }
 			    cmdLine += " " + args[i];
@@ -1483,7 +1483,7 @@ retry_pending_command_loop:
 
 			cmdLine += " > "+logFile;
 
-			log.displayNL("Executing '%s'", cmdLine.c_str());
+			log.displayNL("Executing '%s'", NLMISC::maskPasswords(cmdLine).c_str());
 			// execute the command
 			int ret = system(cmdLine.c_str());
 

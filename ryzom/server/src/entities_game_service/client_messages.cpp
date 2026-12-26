@@ -483,6 +483,10 @@ void cbClientItemDestroy( CMessage& msgin, const std::string &serviceName, NLNET
 		return;
 	}
 
+	// if player is dead cancel action
+	if (character->isDead())
+		return;
+
 	// the client offers no destroy in the guild inventory, whose items only leave through the guild's grade checks
 	if (inventory == INVENTORIES::guild)
 	{

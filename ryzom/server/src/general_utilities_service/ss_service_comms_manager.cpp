@@ -297,13 +297,13 @@ void CServiceCommsManagerImplementation::execute(const string& serviceNameWildca
 			if (isValidSetVarCmdLine(cmdLine))
 			{
 				// compose and send the command execution message
-				nldebug("SS sending service a view request for executing variable set: SERVICE: %s(%d): CMD: %s",(*it).second.c_str(),(*it).first.get(),cmdLine.c_str());
+				nldebug("SS sending service a view request for executing variable set: SERVICE: %s(%d): CMD: %s",(*it).second.c_str(),(*it).first.get(),NLMISC::maskPasswords(cmdLine).c_str());
 				requestVariableLookup((*it).first,cmdLine);
 			}
 			else
 			{
 				// compose and send the command execution message
-				nldebug("SS executing command: SERVICE: %s(%d): CMD: %s",(*it).second.c_str(),(*it).first.get(),cmdLine.c_str());
+				nldebug("SS executing command: SERVICE: %s(%d): CMD: %s",(*it).second.c_str(),(*it).first.get(),NLMISC::maskPasswords(cmdLine).c_str());
 				executeCommand((*it).first,cmdLine);
 			}
 		}

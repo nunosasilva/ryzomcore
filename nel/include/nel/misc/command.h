@@ -30,6 +30,7 @@
 #include "stream.h"
 #include "config_file.h"
 #include "log.h"
+#include "string_common.h"
 
 
 namespace NLMISC {
@@ -476,7 +477,7 @@ struct TCommandHandler : public TCommandHandlerInfo
 		if (cmd != NULL) \
 		{ \
 			if (!quiet)\
-				log.displayNL("Execute command: %s", rawCommandString.c_str()); \
+				log.displayNL("Execute command: %s", NLMISC::maskPasswords(rawCommandString).c_str()); \
 			return (this->*cmd)(rawCommandString, args, log, quiet, human); \
 		} \
 		else \

@@ -54,6 +54,8 @@ namespace R2
 {
 
 extern const uint32 DEFAULT_ENTITY_MIN_OPACITY;
+/// A floor of PACS lies this close over or under the mesh a player sees there, in meters
+const float FloorMeshGap = 0.25f;
 
 
 struct IDisplayerUIHandle;
@@ -179,6 +181,9 @@ public:
 	// test if one of the 'ctrl' keys is down
 	static bool isCtrlDown();
 
+	// test if one of the 'alt' keys is down
+	static bool isAltDown();
+
 	//////////////////////
 	// HELPER FUNCTIONS //
 	//////////////////////
@@ -258,6 +263,23 @@ public:
 	static TRayIntersectionType computeLandscapeRayIntersection(const CWorldViewRay &worldViewRay, NLMISC::CVector &inter);
 	// Get pacs type at the given position, with the given threshold.
 	static TRayIntersectionType getPacsType(const NLMISC::CVector &pos, float threshold, NLPACS::UGlobalPosition &destPos);
+	/** First hit of a segment with camera collision meshes, the landscape and, up to LRRefeshRadius, the PACS
+	  * surfaces of interiors (floors of buildings, platforms and bridges without a collision mesh); where the
+	  * landscape is not loaded yet, the PACS height of the ground. A vertical segment only meets the landscape and
+	  * PACS.
+	  * Open water gives the bottom; use getPacsType on 'inter' to forbid water.
+	  * \param meshHit If not NULL, tells whether a camera collision mesh was hit rather than the ground
+	  * \param meshId If not NULL, gets the id (CMeshInstanceColInfo) of the mesh seen at the hit: the one hit, the one
+	  * whose foot counts as the ground, or the one a floor of PACS stands for (FloorMeshGap); 0 without one
+	  */
+	static bool raytraceGround(const NLMISC::CVector &segmentStart, const NLMISC::CVector &segmentEnd, NLMISC::CVector &inter, bool *meshHit = NULL, uint32 *meshId = NULL);
+	/** Adds the faces, three corners each, of the landscape's tiles that may meet box, whatever the render refined. Each
+	  * square of two by two tiles is split from its middle (CTessFace::split), so a tile's diagonal ends in its corner
+	  * whose s and t are both odd.
+	  */
+	static void addTileFaces(const NLMISC::CAABBox &box, std::vector<NLMISC::CVector> &faces);
+	// by the bounds of the face, low and high of the box
+	static bool faceMeetsBox(const NLMISC::CVector &a, const NLMISC::CVector &b, const NLMISC::CVector &c, const NLMISC::CVector &low, const NLMISC::CVector &high);
 
 	// set context help for the current tool
 	static void setContextHelp(const ucstring &contextHelp);

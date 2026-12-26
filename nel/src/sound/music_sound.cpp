@@ -72,6 +72,7 @@ void		CMusicSound::importForm(const std::string& filename, NLGEORGES::UFormElm& 
 	root.getValueByName(musicFileName, ".SoundType.FileName");
 	musicFileName = CFile::getFilename(musicFileName);
 	_FileName = CStringMapper::map(musicFileName);
+	lookupFilePath();
 
 	// Other params
 	root.getValueByName(_FadeInLength, ".SoundType.FadeInLength");
@@ -100,12 +101,23 @@ void		CMusicSound::getSubSoundList(std::vector<std::pair<std::string, CSound*> >
 }
 
 // ***************************************************************************
+void		CMusicSound::lookupFilePath()
+{
+	const std::string &fileName = CStringMapper::unmap(_FileName);
+	_FilePath = CPath::lookup(fileName, false, false);
+	if (_FilePath.empty())
+		nlwarning("Music file %s of the music sound %s does not exist", fileName.c_str(), CStringMapper::unmap(getName()).c_str());
+}
+
+// ***************************************************************************
 void		CMusicSound::serial(NLMISC::IStream &s)
 {
 	s.serialVersion(0);
 	CSound::serial(s);
 
 	CStringMapper::serialString(s, _FileName);
+	if (s.isReading())
+		lookupFilePath();
 	s.serial(_FadeInLength, _FadeOutLength);
 	s.serial(_MinimumPlayTime, _TimeBeforeCanReplay);
 	

@@ -102,11 +102,11 @@ private:
 public:
 	/** Play some music (.ogg etc...)
 	 *	NB: if an old music was played, it is first stop with stopMusic()
-	 *	\param filepath file path, CPath::lookup is done here
+	 *	\param filepath file path, looked up on the caller by the mixer front
 	 *  \param async stream music from hard disk, preload in memory if false
 	 *	\param loop must be true to play the music in loop. 
 	 */
-	bool play(const std::string &filepath, uint xFadeTime = 0, bool async = true, bool loop = true); 
+	bool play(const std::string &filepath, uint xFadeTime = 0, bool async = true, bool loop = true, uint32 startPosition = 0);
 
 	/// Stop the music previously loaded and played (the Memory is also freed)
 	bool stop(uint xFadeTime = 0);
@@ -117,11 +117,14 @@ public:
 	/// Resume the music previously paused
 	void resume();
 
-	/// Return true if all songs are finished.
+	/// Return true if the song played last is finished. A song that still fades out after it does not count: a
+	/// song that could not be played is ended while the one before fades out.
 	bool isEnded();
 	
-	/// Return the total length (in second) of the music currently played
-	float getLength();
+	/// Milliseconds played of the song played last
+	uint32 getPosition();
+	/// The song played last was heard
+	bool hasPlayed();
 	
 	/// Set the music volume (if any music played). (volume value inside [0 , 1]) (default: 1)
 	/// NB: the volume of music is NOT affected by IListener::setGain()

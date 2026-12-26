@@ -3244,6 +3244,19 @@ namespace NLGUI
 	}
 
 	// ***************************************************************************
+	sint32 CViewText::getStringWidth(const std::string &text) const
+	{
+		NL3D::UTextContext *TextContext = CViewRenderer::getTextContext(_FontName);
+		TextContext->setHotSpot (UTextContext::BottomLeft);
+		TextContext->setShaded (_Shadow);
+		TextContext->setShadeOutline (_ShadowOutline);
+		TextContext->setFontSize (_FontSize*_Scale);
+		TextContext->setEmbolden (_Embolden);
+		TextContext->setOblique (_Oblique);
+		return (sint32)ceilf(TextContext->getStringInfo(text).StringWidth / _Scale);
+	}
+
+	// ***************************************************************************
 	void CViewText::onInvalidateContent()
 	{
 		_InvalidTextContext= true;

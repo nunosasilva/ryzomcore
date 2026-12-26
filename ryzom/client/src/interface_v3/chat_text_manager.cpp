@@ -27,6 +27,7 @@
 #include "game_share/character_title.h"
 #include "chat_text_manager.h"
 #include "chat_link_ui.h"
+#include "ctrl_emoji.h"
 #include "emoji_manager.h"
 #include "emoji_picker.h"
 #include "../client_chat_manager.h"
@@ -43,8 +44,6 @@
 #include "nel/gui/group_paragraph.h"
 #include "nel/gui/group_list.h"
 #include "nel/gui/view_bitmap.h"
-#include "nel/gui/ctrl_tooltip.h"
-#include "nel/gui/view_renderer.h"
 #include "nel/gui/widget_manager.h"
 #include "nel/gui/lua_manager.h"
 #include "nel/gui/lua_object.h"
@@ -1858,58 +1857,6 @@ void CChatTextManager::addTextSegment(CGroupParagraph *para, const string &msg,
 }
 
 //=================================================================================
-// Emoji image with its name as tooltip. A CCtrlToolTip does not capture the
-// pointer, so clicks still reach the chat line and its links.
-class CCtrlEmoji : public CCtrlToolTip
-{
-public:
-	CCtrlEmoji(const TCtorParam &param) : CCtrlToolTip(param) {}
-
-	bool setTexture(const std::string &texture)
-	{
-		_TextureId.setTexture(texture.c_str());
-		return !_TextureId.empty();
-	}
-
-	virtual void draw() NL_OVERRIDE
-	{
-		// Only the alpha of the interface colour applies to the tile.
-		CRGBA col = CRGBA::White;
-		col.A = (uint8)(((sint32)col.A *
-			((sint32)CWidgetManager::getInstance()->getGlobalColorForContent().A + 1)) >> 8);
-
-		CViewRenderer &rVR = *CViewRenderer::getInstance();
-		rVR.drawRotFlipBitmap(_RenderLayer, _XReal, _YReal, _WReal, _HReal,
-			0, false, _TextureId, col);
-	}
-
-private:
-	CViewRenderer::CTextureId	_TextureId;
-};
-
-//=================================================================================
-CViewBase *CChatTextManager::createEmojiView(const string &texture, const string &name)
-{
-	if (texture.empty())
-		return nullptr;
-
-	CCtrlEmoji *bm = new CCtrlEmoji(CViewBase::TCtorParam());
-	bm->setId("emoji");
-	if (!bm->setTexture(texture))
-	{
-		delete bm;
-		return nullptr;
-	}
-	sint32 size = getEmojiPixelSize();
-	bm->setW(size);
-	bm->setH(size);
-	bm->setModulateGlobalColor(false);
-	if (!name.empty())
-		bm->setDefaultContextHelp(":" + name + ":");
-	return bm;
-}
-
-//=================================================================================
 void CChatTextManager::addMsgText(CGroupParagraph *paragraph, const string &msg,
 	NLMISC::CRGBA col, bool justified, const std::vector<std::pair<size_t, size_t> > *mentions)
 {
@@ -1953,7 +1900,7 @@ void CChatTextManager::addMsgText(CGroupParagraph *paragraph, const string &msg,
 		else if (useEmojiImages && emoji.matchAt(msg, i, msg.size(), emojiLength, emojiEntry))
 		{
 			addTextSegment(paragraph, msg, pos, i, col, justified);
-			CViewBase *emojiView = createEmojiView(emojiEntry->Texture, emojiEntry->Name);
+			CViewBase *emojiView = CCtrlEmoji::create(emojiEntry->Texture, emojiEntry->Name, getEmojiPixelSize());
 			if (emojiView)
 				paragraph->addChild(emojiView);
 			else

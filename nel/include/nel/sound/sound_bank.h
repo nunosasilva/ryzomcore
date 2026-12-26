@@ -25,11 +25,13 @@
 #include "nel/misc/string_mapper.h"
 #include "nel/sound/audio_mixer_user.h"
 #include <string>
+#include <set>
 
 namespace NLSOUND {
 
 class CSound;
 class CSimpleSound;
+class CSampleBankManager;
 
 
 /**
@@ -82,6 +84,11 @@ public:
 	void				addSound(CSound *sound);
 	void				removeSound(const NLMISC::TStringId &name);
 
+	/// Mark the sounds that can never play, once the sample banks are indexed.
+	void				markNeverSounds(const CSampleBankManager &sampleBanks);
+	/// A sample bank loaded or unloaded: the complex sounds compute their duration again
+	void				invalidateDurations();
+
 
 private:
 	/// CSoundBank singleton instance.
@@ -102,6 +109,9 @@ private:
 
 	// Did we load the buffers.
 	bool				_Loaded;
+
+	/// Mark a sound that can never play and the sounds it needs; visited holds the sounds being or already marked
+	bool				markNever(CSound *sound, const CSampleBankManager &sampleBanks, std::set<CSound *> &visited);
 
 };
 

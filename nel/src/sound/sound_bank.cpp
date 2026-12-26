@@ -28,6 +28,7 @@
 #include "nel/sound/music_sound.h"
 #include "nel/sound/stream_sound.h"
 #include "nel/sound/stream_file_sound.h"
+#include "nel/sound/sample_bank_manager.h"
 
 #include "nel/georges/u_form_loader.h"
 #include "nel/georges/u_form_elm.h"
@@ -79,7 +80,7 @@ void CSoundBank::bufferLoaded(const NLMISC::TStringId &/* bufferName */, IBuffer
 		TSimpleSoundContainer::iterator first(it->second.begin()), last(it->second.end());
 		for (; first != last; ++first)
 		{
-			CSimpleSound *ss = const_cast<CSimpleSound*>(*(it->second.begin()));
+			CSimpleSound *ss = const_cast<CSimpleSound*>(*first);
 			// restore the associated buffer.
 			ss->setBuffer(buffer);
 		}
@@ -369,6 +370,87 @@ void				CSoundBank::getNames( std::vector<NLMISC::TStringId> &names )
 uint				CSoundBank::countSounds()
 {
 	return (uint)_Sounds.size();
+}
+
+void				CSoundBank::invalidateDurations()
+{
+	for (TSoundTable::iterator it(_Sounds.begin()); it != _Sounds.end(); ++it)
+	{
+		if (it->second->getSoundType() == CSound::SOUND_COMPLEX)
+			static_cast<CComplexSound *>(it->second)->invalidateDuration();
+	}
+}
+
+void				CSoundBank::markNeverSounds(const CSampleBankManager &sampleBanks)
+{
+	std::set<CSound *> visited;
+	for (TSoundTable::iterator it(_Sounds.begin()); it != _Sounds.end(); ++it)
+		markNever(it->second, sampleBanks, visited);
+}
+
+bool				CSoundBank::markNever(CSound *sound, const CSampleBankManager &sampleBanks, std::set<CSound *> &visited)
+{
+	// a missing sheet can never play
+	if (sound == nullptr)
+		return true;
+	if (!visited.insert(sound).second)
+		return sound->isNever();
+
+	bool never = false;
+	switch (sound->getSoundType())
+	{
+	case CSound::SOUND_SIMPLE:
+		never = !sampleBanks.isSampleInBank(static_cast<CSimpleSound *>(sound)->getBuffername());
+		break;
+	case CSound::SOUND_COMPLEX:
+		{
+			CComplexSound *complexSound = static_cast<CComplexSound *>(sound);
+			const std::vector<NLMISC::TStringId> &sounds = complexSound->getSounds();
+			// every child is marked, for the sources that play it alone
+			bool allNever = true;
+			for (uint i = 0; i < sounds.size(); ++i)
+				allNever &= markNever(getSound(sounds[i]), sampleBanks, visited);
+			const std::vector<uint32> &soundSeq = complexSound->getSoundSeq();
+			if (complexSound->getPatternMode() == CComplexSound::MODE_ALL_IN_ONE)
+			{
+				never = allNever;
+			}
+			else if (complexSound->getPatternMode() == CComplexSound::MODE_SPARSE)
+			{
+				// a sparse sound skips a child that never plays, and plays the next ones of its sequence
+				never = true;
+				for (uint i = 0; i < soundSeq.size() && never; ++i)
+					never = markNever(getSound(complexSound->getSound(soundSeq[i])), sampleBanks, visited);
+			}
+			else
+			{
+				// a chained sound starts with its first child
+				never = soundSeq.empty() || markNever(getSound(complexSound->getSound(soundSeq[0])), sampleBanks, visited);
+			}
+		}
+		break;
+	case CSound::SOUND_BACKGROUND:
+		{
+			const std::vector<CBackgroundSound::TSoundInfo> &sounds = static_cast<CBackgroundSound *>(sound)->getSounds();
+			never = true;
+			for (uint i = 0; i < sounds.size(); ++i)
+				never &= markNever(getSound(sounds[i].SoundName), sampleBanks, visited);
+		}
+		break;
+	case CSound::SOUND_CONTEXT:
+		{
+			std::vector<std::pair<std::string, CSound *> > sounds;
+			sound->getSubSoundList(sounds);
+			never = true;
+			for (uint i = 0; i < sounds.size(); ++i)
+				never &= markNever(sounds[i].second, sampleBanks, visited);
+		}
+		break;
+	default:
+		break;
+	}
+	sound->setNever(never);
+	return never;
 }
 
 

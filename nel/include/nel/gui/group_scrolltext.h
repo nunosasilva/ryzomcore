@@ -101,6 +101,7 @@ namespace NLGUI
 		bool			_ClockMsgEventRegistered;
 	protected:
 		void    setup();
+		void    createList();
 		void    updateScrollBar();
 		void    updateUnread();
 		bool    isAtNewest() const;

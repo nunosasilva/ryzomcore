@@ -23,6 +23,7 @@
 
 #include "nel/misc/types_nl.h"
 #include "nel/sound/background_sound.h"
+#include "nel/ligo/primitive.h"
 #include <vector>
 #include <set>
 
@@ -98,6 +99,25 @@ public:
 	 * attempting to load any .prim file. If the .primitive is found, then no .prim are loaded.
 	 */
 	void		load (const std::string &continent, NLLIGO::CLigoConfig &config);
+
+	/// The files of a continent's background audio: the packed file when it is newer and of this version, else the
+	/// parsed primitive file
+	struct CContinentFiles
+	{
+		CContinentFiles() : Found(false), Parsed(false) { }
+
+		bool					Found;
+		bool					Parsed;
+		/// The packed file after its version
+		std::vector<uint8>		Packed;
+		NLLIGO::CPrimitives		Primitives;
+		/// Where to write the packed file after the primitive load, empty for no update
+		std::string				PackedFile;
+	};
+	/// The file part of load(), on the thread that uses CPath
+	static void	readContinent(const std::string &continent, NLLIGO::CLigoConfig &config, const std::string &packedSheetPath, bool packedSheetUpdate, CContinentFiles &files);
+	/// The rest of load(), where the sound ids resolve
+	void		loadContinent(const CContinentFiles &files);
 
 	/** Remove all data about the current continents
 	 */
@@ -278,6 +298,8 @@ private:
 			: SoundData(sd), Position(position), Gain(gain), Distance(distance), Inside(inside)
 		{}
 	};
+	/// Order of the sounds by the surface of their zone, the smaller first.
+	static bool smallerSurface(const std::pair<float, TSoundStatus> &a, const std::pair<float, TSoundStatus> &b);
 	//@}
 
 	//\name Env fx related thinks

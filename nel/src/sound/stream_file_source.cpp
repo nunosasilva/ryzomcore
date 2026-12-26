@@ -32,7 +32,9 @@
 
 // NeL includes
 // #include <nel/misc/debug.h>
+#include <nel/misc/atomic.h>
 #include <nel/misc/big_file.h>
+#include <nel/misc/thread.h>
 
 // Project includes
 #include <nel/sound/audio_mixer_user.h>
@@ -41,396 +43,437 @@
 using namespace std;
 // using namespace NLMISC;
 
-// #define NLSOUND_STREAM_FILE_DEBUG
-
 namespace NLSOUND {
 
-CStreamFileSource::CStreamFileSource(CStreamFileSound *streamFileSound, bool spawn, TSpawnEndCallback cb, void *cbUserParam, NL3D::CCluster *cluster, CGroupController *groupController)
-: CStreamSource(streamFileSound, spawn, cb, cbUserParam, cluster, groupController), m_AudioDecoder(nullptr)
-    , m_Paused(false), m_DecodingEnded(false)
+namespace {
+
+/// A synchronous play is music meant to start at once, before a long load; without data in this time it does not play
+const NLMISC::TTime SyncPlayTimeout = 3000;
+
+} // anonymous namespace
+
+/**
+ * The decoding of one play: the decoder thread fills a ring of at most three blocks in memory, counted together with
+ * the filled driver buffers, and never calls the driver; the sound thread moves the blocks to the driver buffers.
+ * A play that ends or stops leaves it to the mixer, which deletes it once its thread has ended, so the next play
+ * never waits for it and never shares its settings.
+ */
+class CStreamFileSource::CDecoding : public NLMISC::IRunnable
 {
-	m_Thread = NLMISC::IThread::create(this);
+public:
+	/// The three blocks hold 600 ms of the file: the decoder and the sound thread both have to be on time, also while
+	/// the game loads or the sound thread loads a sample bank. A stream the caller fills keeps its shorter blocks.
+	static const uint BlocksPerSecond = 5;
+
+	CDecoding(const std::string &path, bool async, bool looping, uint32 startPosition)
+		: Path(path), Async(async), StartPosition(startPosition), Thread(nullptr), Stop(false), Looping(looping),
+		FormatReady(false), Channels(0), BitsPerSample(0), Frequency(0), Read(0), Filled(0), UsedBuffers(0),
+		LastSize(0), PitchInv(1.0f), Ended(false), FirstFilled(0)
+	{
+		for (uint i = 0; i < 3; ++i)
+			BlockSize[i] = 0;
+	}
+
+	virtual void getName(std::string &result) const NL_OVERRIDE { result = "CStreamFileSource"; }
+	virtual void run() NL_OVERRIDE;
+
+	const std::string Path;
+	const bool Async;
+	/// In milliseconds
+	const uint32 StartPosition;
+	NLMISC::IThread *Thread;
+	NLMISC::CAtomicBool Stop;
+	NLMISC::CAtomicBool Looping;
+
+	/// Guards the members below
+	NLMISC::CMutex Mutex;
+	bool FormatReady;
+	uint8 Channels;
+	uint8 BitsPerSample;
+	uint32 Frequency;
+	std::vector<uint8> Blocks[3];
+	uint BlockSize[3];
+	/// The oldest filled block, and the number of filled blocks
+	uint Read;
+	uint Filled;
+	/// Filled driver buffers, set by the sound thread
+	uint UsedBuffers;
+	uint LastSize;
+	float PitchInv;
+	bool Ended;
+	/// When the decoder filled its first block, 0 before
+	NLMISC::TTime FirstFilled;
+
+private:
+	void decode(IAudioDecoder *decoder);
+};
+
+void CStreamFileSource::CDecoding::run()
+{
+	IAudioDecoder *decoder = nullptr;
+	try
+	{
+		decoder = IAudioDecoder::createAudioDecoder(Path, Async, Looping);
+		if (!decoder)
+			nlwarning("Cannot play the music file '%s', it does not open or its format is unknown", Path.c_str());
+		// the stream buffers of the sound drivers are mono or stereo
+		else if (decoder->getChannels() != 1 && decoder->getChannels() != 2)
+			nlwarning("Cannot play the music file '%s', its decoder gives %u channels and only mono and stereo are supported", Path.c_str(), (uint)decoder->getChannels());
+		// a block holds a part of a second: a lower rate gives empty blocks
+		else if (decoder->getSamplesPerSec() < BlocksPerSecond || (decoder->getBitsPerSample() != 8 && decoder->getBitsPerSample() != 16))
+			nlwarning("Cannot play the music file '%s', its decoder gives %u Hz with %u bits", Path.c_str(), decoder->getSamplesPerSec(), (uint)decoder->getBitsPerSample());
+		else
+			decode(decoder);
+	}
+	catch (const std::exception &e)
+	{
+		// nothing above the thread catches: the play ends instead of the process
+		nlwarning("Music file '%s' stops: %s", Path.c_str(), e.what());
+	}
+	delete decoder;
+	{
+		NLMISC::CAutoMutex<NLMISC::CMutex> autoMutex(Mutex);
+		Ended = true;
+	}
+	// each play runs a new thread, its big file handles stay open until closed here
+	NLMISC::CBigFile::getInstance().currentThreadFinished();
+}
+
+/// The time one block plays, at most CStreamSource::MaxSleepTime; a pitch controller starts at 0, where the time is endless
+static uint32 blockSleep(uint size, uint bytesPerSecond, float pitchInv)
+{
+	float sleep = (1000.0f * (float)size / (float)bytesPerSecond) * pitchInv;
+	// as a float: an infinite or too long time does not fit in the integer
+	return sleep < (float)CStreamSource::MaxSleepTime ? (uint32)sleep : CStreamSource::MaxSleepTime;
+}
+
+void CStreamFileSource::CDecoding::decode(IAudioDecoder *decoder)
+{
+	uint8 channels = decoder->getChannels();
+	uint8 bitsPerSample = decoder->getBitsPerSample();
+	uint32 frequency = decoder->getSamplesPerSec();
+	uint frameBytes = ((uint)bitsPerSample * (uint)channels) / 8;
+	uint bytes = (frequency / BlocksPerSecond) * frameBytes;
+	for (uint i = 0; i < 3; ++i)
+		Blocks[i].resize(bytes * 2);
+	{
+		NLMISC::CAutoMutex<NLMISC::CMutex> autoMutex(Mutex);
+		Channels = channels;
+		BitsPerSample = bitsPerSample;
+		Frequency = frequency;
+		FormatReady = true;
+	}
+
+	uint64 startFrame = (uint64)StartPosition * frequency / 1000;
+	if (startFrame && !decoder->setPosition(startFrame))
+	{
+		// no seek in this format: decode and drop up to the start
+		uint64 left = startFrame * frameBytes;
+		while (left && !Stop && !decoder->isMusicEnded())
+		{
+			uint32 maximum = (uint32)std::min((uint64)bytes * 2, left);
+			uint32 result = decoder->getNextBytes(&Blocks[0][0], std::min((uint32)bytes, maximum), maximum);
+			if (!result)
+				break;
+			left -= std::min((uint64)result, left);
+		}
+	}
+
+	bool looping = Looping;
+	decoder->setLooping(looping);
+	while (!Stop)
+	{
+		bool newLooping = Looping;
+		if (looping != newLooping)
+		{
+			decoder->setLooping(newLooping);
+			looping = newLooping;
+		}
+		if (decoder->isMusicEnded())
+			break;
+
+		uint slot = 3;
+		{
+			NLMISC::CAutoMutex<NLMISC::CMutex> autoMutex(Mutex);
+			if (Filled + UsedBuffers < 3)
+				slot = (Read + Filled) % 3;
+		}
+		uint32 doSleep;
+		if (slot < 3)
+		{
+			// decoded without the mutex, a slow file read never holds up the sound thread
+			uint32 result = decoder->getNextBytes(&Blocks[slot][0], bytes, bytes * 2);
+			// a part of a frame is no sound: a decoder that cannot decode returns one byte (audio_decoder_ffmpeg.cpp)
+			result -= result % frameBytes;
+			if (!result)
+			{
+				// a zero-byte block never reaches the driver
+				if (!decoder->isMusicEnded())
+					nlwarning("Music file '%s' gives no more data, it stops", Path.c_str());
+				break;
+			}
+			NLMISC::CAutoMutex<NLMISC::CMutex> autoMutex(Mutex);
+			BlockSize[slot] = result;
+			++Filled;
+			if (!FirstFilled)
+				FirstFilled = NLMISC::CTime::getLocalTime();
+			LastSize = result;
+			// the sleep of CStreamSource::getRecommendedSleepTime: none while a block is free, else the time of the last one
+			doSleep = Filled + UsedBuffers < 3 ? 0 : blockSleep(LastSize, frequency * frameBytes, PitchInv);
+		}
+		else
+		{
+			NLMISC::CAutoMutex<NLMISC::CMutex> autoMutex(Mutex);
+			doSleep = blockSleep(LastSize, frequency * frameBytes, PitchInv);
+		}
+		// reduce sleeping time if nothing was buffered, at least 1 ms
+		if (slot == 3)
+			doSleep = std::max(doSleep >> 2, (uint32)1);
+		NLMISC::nlSleep(doSleep);
+	}
+}
+
+CStreamFileSource::CStreamFileSource(CStreamFileSound *streamFileSound, bool spawn, TSpawnEndCallback cb, void *cbUserParam, NL3D::CCluster *cluster, CGroupController *groupController)
+: CStreamSource(streamFileSound, spawn, cb, cbUserParam, cluster, groupController), m_Decoding(nullptr),
+	m_Starting(false), m_PlayTime(0), m_FormatApplied(false), m_Paused(false), m_Played(false), m_StartPosition(0), m_PlayStartPosition(0)
+{
+	CAudioMixerUser::instance()->addStreamFileSource(this);
 }
 
 CStreamFileSource::~CStreamFileSource()
 {
 	// not stop(), which deletes a spawned source
 	stopInt();
-	m_Thread->wait(); // thread must have stopped for delete!
-	delete m_Thread;
-	m_Thread = nullptr;
-	delete m_AudioDecoder;
-	m_AudioDecoder = nullptr;
+	retireDecoding();
+	CAudioMixerUser::instance()->removeStreamFileSource(this);
 }
 
 void CStreamFileSource::play()
 {
-	// note: CStreamSource will assert crash if already physically playing!
-
-
 	if (m_WaitingForPlay)
 	{
-		if (m_Thread->isRunning())
+		// a track freed for this source while it waited for one
+		if (!playInt())
 		{
-			if (hasFilledBuffersAvailable())
-			{
-#ifdef NLSOUND_STREAM_FILE_DEBUG
-				nldebug("play waiting, play stream %s", getStreamFileSound()->getFilePath().c_str());
-#endif
-				if (!playInt())
-				{
-					nldebug("Stream file source playback not possible or necessary for some reason");
-					stop();
-				}
-			}
-			else
-			{
-#ifdef NLSOUND_STREAM_FILE_DEBUG
-				nldebug("play waiting, hop onto waiting list %s", getStreamFileSound()->getFilePath().c_str());
-#endif
-				m_WaitingForPlay = true;
-				CAudioMixerUser *mixer = CAudioMixerUser::instance();
-				mixer->addSourceWaitingForPlay(this);
-			}
-		}
-		else
-		{
-			// thread went kaboom while not started playing yet, probably the audiodecoder cannot be started
-			// don't play, clear the flag before stop(), this source is the mixer's current waiting entry
-			m_WaitingForPlay = false;
-			stop();
-		}
-	}
-	else if (!_Playing)
-	{
-#ifdef NLSOUND_STREAM_FILE_DEBUG
-		nldebug("play go %s", getStreamFileSound()->getFilePath().c_str());
-#endif
-		//if (!m_WaitingForPlay)
-		//{
-			// thread may be stopping from stop call
-			m_Thread->wait();
-		//}
-		//else
-		//{
-		//	nlwarning("Already waiting for play");
-		//}
-		std::string filepath = getStreamFileSound()->getFilePath();
-		m_LookupPath = NLMISC::CPath::lookup(filepath, false, false);
-		if (m_LookupPath.empty())
-		{
-			nlwarning("Music file %s does not exist!", filepath.c_str());
 			stop();
 			return;
 		}
-		if (!getStreamFileSound()->getAsync())
+		m_Played = !m_WaitingForPlay;
+		if (m_Paused && hasPhysicalSource())
 		{
-			if (!prepareDecoder())
-			{
-				stop();
-				return;
-			}
+			NLMISC::CAutoMutex<NLMISC::CMutex> autoMutex(m_BufferMutex);
+			getPhysicalSource()->pause();
 		}
-		// else load audiodecoder in thread
-		m_WaitingForPlay = true;
-		m_Thread->start();
-		m_Thread->setPriority(NLMISC::ThreadPriorityHighest);
-		if (!getStreamFileSound()->getAsync())
-		{
-			// wait until at least one buffer is ready
-			while (!hasFilledBuffersAvailable() && m_WaitingForPlay && m_Thread->isRunning())
-			{
-#ifdef NLSOUND_STREAM_FILE_DEBUG
-				nldebug("wait buffer");
-#endif
-				NLMISC::nlSleep(100);
-			}
-			if (m_WaitingForPlay && m_Thread->isRunning())
-			{
-				bool play = playInt();
-				if (!_Playing)
-				{
-					nlwarning("Failed to synchronously start playing a file stream source");
-				}
-				if (!play)
-					stop();
-			}
-			else
-			{
-				// the decoder ended before the first buffer
-				m_WaitingForPlay = false;
-				stop();
-			}
-		}
-		else
-		{
-			CAudioMixerUser *mixer = CAudioMixerUser::instance();
-			mixer->addSourceWaitingForPlay(this);
-		}
+		return;
 	}
-	else
+	if (m_Decoding)
 	{
 		nlwarning("Already playing");
+		return;
 	}
 
-	
-	/*if (!m_WaitingForPlay)
+	// the caller looked the path up and warned when it found none, CPath is not used off the caller's thread
+	CStreamFileSound *sound = getStreamFileSound();
+	if (sound->getFilePath().empty())
 	{
-		m_WaitingForPlay = true;
-
-		m_Thread->wait(); // thread must have stopped to restart it!
-
-		m_Thread->start();
-		m_Thread->setPriority(NLMISC::ThreadPriorityHighest);
+		stop();
+		return;
 	}
-
-	CStreamSource::play();*/
+	m_Decoding = new CDecoding(sound->getFilePath(), sound->getAsync(), _Looping, m_StartPosition);
+	m_PlayStartPosition = m_StartPosition;
+	m_StartPosition = 0;
+	m_Starting = true;
+	m_PlayTime = NLMISC::CTime::getLocalTime();
+	m_FormatApplied = false;
+	m_Paused = false;
+	m_Played = false;
+	try
+	{
+		m_Decoding->Thread = NLMISC::IThread::create(m_Decoding);
+		m_Decoding->Thread->start();
+		m_Decoding->Thread->setPriority(NLMISC::ThreadPriorityHighest);
+	}
+	catch (const NLMISC::EThread &e)
+	{
+		nlwarning("Music file '%s' does not play, its decoder thread does not start: %s", sound->getFilePath().c_str(), e.what());
+		delete m_Decoding->Thread;
+		delete m_Decoding;
+		m_Decoding = nullptr;
+		stop();
+	}
 }
 
 void CStreamFileSource::stop()
 {
-#ifdef NLSOUND_STREAM_FILE_DEBUG
-	nldebug("stop %s", getStreamFileSound()->getFilePath().c_str());
-#endif
-
 	CStreamSource::stopInt();
-
-#ifdef NLSOUND_STREAM_FILE_DEBUG
-	nldebug("stopInt ok");
-#endif
+	retireDecoding();
 
 	if (_Spawn)
 	{
 		if (_SpawnEndCb != nullptr)
 			_SpawnEndCb(this, _CbUserParam);
-		m_Thread->wait();
 		delete this;
 	}
+}
 
-#ifdef NLSOUND_STREAM_FILE_DEBUG
-	nldebug("stop ok");
-#endif
-
-	// thread will check _Playing to stop
+void CStreamFileSource::retireDecoding()
+{
+	m_Starting = false;
+	m_Paused = false;
+	if (m_Decoding)
+	{
+		m_Decoding->Stop = true;
+		CAudioMixerUser::instance()->retireThread(m_Decoding->Thread, m_Decoding);
+		m_Decoding = nullptr;
+	}
 }
 
 bool CStreamFileSource::isPlaying()
 {
-#ifdef NLSOUND_STREAM_FILE_DEBUG
-	nldebug("isPlaying");
-#endif
+	return m_Decoding != nullptr;
+}
 
-	return m_Thread->isRunning();
+void CStreamFileSource::setLooping(bool l)
+{
+	CStreamSource::setLooping(l);
+	if (m_Decoding)
+		m_Decoding->Looping = l;
 }
 
 void CStreamFileSource::pause()
 {
-#ifdef NLSOUND_STREAM_FILE_DEBUG
-	nldebug("pause");
-#endif
-
-	if (!m_Paused)
-	{
-		// thread checks for this to not delete the audio decoder
-		m_Paused = true;
-		
-		// stop the underlying system
-		CStreamSource::stop();
-
-		// thread will check _Playing to stop
-	}
-	else
+	if (m_Paused)
 	{
 		nlwarning("Already paused");
+		return;
 	}
+	// voice, buffers, track and decoder stay: the resume goes on at the paused sample
+	m_Paused = true;
+	NLMISC::CAutoMutex<NLMISC::CMutex> autoMutex(m_BufferMutex);
+	if (hasPhysicalSource())
+		getPhysicalSource()->pause();
 }
 
 void CStreamFileSource::resume()
 {
-#ifdef NLSOUND_STREAM_FILE_DEBUG
-	nldebug("resume");
-#endif
-
-	if (m_Paused)
-	{
-		m_Thread->wait(); // thread must have stopped to restart it!
-		
-		play();
-	}
-	else
+	if (!m_Paused)
 	{
 		nlwarning("Not paused");
+		return;
 	}
+	m_Paused = false;
+	// a start paused before it had its data waits for it from the resume, not from the play
+	if (m_Starting)
+		m_PlayTime = NLMISC::CTime::getLocalTime();
+	NLMISC::CAutoMutex<NLMISC::CMutex> autoMutex(m_BufferMutex);
+	if (hasPhysicalSource())
+		getPhysicalSource()->play();
 }
 
 bool CStreamFileSource::isEnded()
 {
-	return m_DecodingEnded || (!m_Thread->isRunning() && !_Playing && !m_WaitingForPlay && !m_Paused);
-}
-
-float CStreamFileSource::getLength()
-{
-	// there is no decoder before the source plays, and none when the file could not be opened
-	if (!m_AudioDecoder)
-		return 0.f;
-	return m_AudioDecoder->getLength();
+	return m_Decoding == nullptr;
 }
 
 bool CStreamFileSource::isLoadingAsync()
 {
-	return m_WaitingForPlay;
+	return m_Starting || m_WaitingForPlay;
 }
 
-bool CStreamFileSource::prepareDecoder()
+uint32 CStreamFileSource::getPosition() const
 {
-	// creates a new decoder or keeps going with the current decoder if the stream was paused
+	uint32 frequency = m_BytesPerFrame ? m_BytesPerSecond / m_BytesPerFrame : 0;
+	return m_PlayStartPosition + (frequency ? (uint32)(m_PlayedFrames * 1000 / frequency) : 0);
+}
 
-	if (m_Paused)
-	{
-		// handle paused!
-		m_Paused = false;
-	}
-	else if (m_AudioDecoder) // audio decoder should normally not exist when not paused and starting the thread
-	{
-		nlwarning("CAudioDecoder already exists, possible thread race bug with pause");			
-		delete m_AudioDecoder;
-		m_AudioDecoder = nullptr;
-	}
-	if (!m_AudioDecoder)
-	{
-		// load the file
-		nlassert(!m_LookupPath.empty());
-		m_AudioDecoder = IAudioDecoder::createAudioDecoder(m_LookupPath, getStreamFileSound()->getAsync(), getStreamFileSound()->getLooping());
-		if (!m_AudioDecoder)
-		{
-			nlwarning("Failed to create IAudioDecoder, likely invalid format");
-			return false;
-		}
-		// the stream buffers of the sound drivers are mono or stereo, as in CAsyncFileManagerSound::CLoadWavFile::run
-		uint8 channels = m_AudioDecoder->getChannels();
-		if (channels != 1 && channels != 2)
-		{
-			nlwarning("Cannot play the music file '%s', its decoder gives %u channels and only mono and stereo are supported", m_LookupPath.c_str(), (uint)channels);
-			delete m_AudioDecoder;
-			m_AudioDecoder = nullptr;
-			return false;
-		}
-		this->setFormat(m_AudioDecoder->getChannels(), m_AudioDecoder->getBitsPerSample(), (uint32)m_AudioDecoder->getSamplesPerSec());
-	}
-	uint samples, bytes;
-	this->getRecommendedBufferSize(samples, bytes);
-	this->preAllocate(bytes * 2);
+bool CStreamFileSource::updateStream()
+{
+	if (!m_Decoding)
+		return true;
 
+	bool decoded;
+	NLMISC::TTime firstFilled;
+	{
+		NLMISC::CAutoMutex<NLMISC::CMutex> autoMutex(m_Decoding->Mutex);
+		if (m_Decoding->FormatReady && !m_FormatApplied)
+		{
+			setFormat(m_Decoding->Channels, m_Decoding->BitsPerSample, m_Decoding->Frequency);
+			preAllocate((m_Decoding->Frequency / CDecoding::BlocksPerSecond) * (m_Decoding->BitsPerSample * m_Decoding->Channels / 8) * 2);
+			m_FormatApplied = true;
+		}
+		while (m_Decoding->Filled)
+		{
+			uint size = m_Decoding->BlockSize[m_Decoding->Read];
+			uint8 *buffer = lock(size);
+			if (!buffer)
+				break;
+			memcpy(buffer, &m_Decoding->Blocks[m_Decoding->Read][0], size);
+			// a block the driver did not load is offered again; one that keeps refusing ends the stream below
+			if (!unlock(size))
+				break;
+			m_Decoding->Read = (m_Decoding->Read + 1) % 3;
+			--m_Decoding->Filled;
+		}
+		// in the same hold that took the blocks, so the decoder never sees a free block before its driver copy counts
+		m_Decoding->UsedBuffers = countUsedBuffers();
+		m_Decoding->PitchInv = m_PitchInv;
+		decoded = m_Decoding->Ended && !m_Decoding->Filled;
+		firstFilled = m_Decoding->FirstFilled;
+	}
+
+	// also while it starts: an async stream whose blocks the driver does not load would decode for ever
+	if (isSubmissionStalled())
+	{
+		nlwarning("Music file %s: the sound driver takes no more buffers, the stream ends", getStreamFileSound()->getFilePath().c_str());
+		return endPlay();
+	}
+
+	if (m_Starting)
+	{
+		// a paused start keeps its blocks and asks for a track at the resume
+		if (m_Paused)
+			return true;
+		// before the blocks: a first block the decoder gave late does not start the song either; one it gave in time
+		// does, also when this update came late (an inline mixer in a long load)
+		// (a resume moves the play time past a block filled while paused)
+		NLMISC::TTime dataTime = firstFilled ? firstFilled : NLMISC::CTime::getLocalTime();
+		// a clock that went back (timeGetTime wraps, without a performance counter) starts the wait again
+		if (!firstFilled && dataTime < m_PlayTime)
+			m_PlayTime = dataTime;
+		if (!getStreamFileSound()->getAsync() && dataTime > m_PlayTime + SyncPlayTimeout)
+		{
+			nlwarning("Music file '%s' gave no data in %u ms, it does not play", getStreamFileSound()->getFilePath().c_str(), (uint)SyncPlayTimeout);
+			return endPlay();
+		}
+		if (m_UnsubmittedBuffers)
+		{
+			m_Starting = false;
+			if (!playInt())
+				return endPlay();
+			m_Played = !m_WaitingForPlay;
+			return true;
+		}
+		if (decoded)
+			return endPlay();
+		return true;
+	}
+
+	// a stream plays until it is stopped; a driver that stopped it could not move it to another output device
+	if (_Playing && hasPhysicalSource() && getPhysicalSource()->isStopped())
+	{
+		nlwarning("Music file %s: the sound driver stopped the stream, it ends", getStreamFileSound()->getFilePath().c_str());
+		return endPlay();
+	}
+	if (decoded && !hasFilledBuffersAvailable())
+		return endPlay();
 	return true;
 }
 
-inline bool CStreamFileSource::bufferMore(uint bytes) // buffer from bytes (minimum) to bytes * 2 (maximum)
+bool CStreamFileSource::endPlay()
 {
-	uint8 *buffer = this->lock(bytes * 2);
-	if (buffer)
-	{
-		uint32 result = m_AudioDecoder->getNextBytes(buffer, bytes, bytes * 2);
-		this->unlock(result);
-		return true;
-	}
-	return false;
-}
-
-void CStreamFileSource::run()
-{
-#ifdef NLSOUND_STREAM_FILE_DEBUG
-	nldebug("run %s", getStreamFileSound()->getFilePath().c_str());
-	uint dumpI = 0;
-#endif
-
-	bool looping = _Looping;
-	if (getStreamFileSound()->getAsync())
-	{
-		if (!prepareDecoder())
-		{
-			NLMISC::CBigFile::getInstance().currentThreadFinished();
-			return;
-		}
-	}
-	// the decoder starts with the sound's looping, setLooping() may have changed it before play()
-	m_AudioDecoder->setLooping(looping);
-	uint samples, bytes;
-	this->getRecommendedBufferSize(samples, bytes);
-	uint32 doSleep = 10;
-	m_DecodingEnded = false;
-	while (isPlayingOrWaiting())
-	{
-		if (!m_AudioDecoder->isMusicEnded())
-		{
-#ifdef NLSOUND_STREAM_FILE_DEBUG
-			++dumpI;
-			if (!(dumpI % 100)) 
-			{
-				nldebug("buffer %s %s %s", _Playing ? "PLAYING" : "NP", m_WaitingForPlay ? "WAITING" : "NW", getStreamFileSound()->getFilePath().c_str());
-				nldebug("gain %f", hasPhysicalSource() ? getPhysicalSource()->getGain() : -1.0f);
-			}
-#endif
-
-			bool newLooping = _Looping;
-			if (looping != newLooping)
-			{
-				m_AudioDecoder->setLooping(newLooping);
-				looping = newLooping;
-			}
-			
-			// reduce sleeping time if nothing was buffered, at least 1 ms
-			if (bufferMore(bytes)) doSleep = this->getRecommendedSleepTime();
-			else doSleep = max(this->getRecommendedSleepTime() >> 2, (uint32)1); // /4
-			NLMISC::nlSleep(doSleep);
-		}
-		else
-		{
-			// wait until done playing buffers
-			while (this->hasFilledBuffersAvailable() && isPlayingOrWaiting())
-			{
-#ifdef NLSOUND_STREAM_FILE_DEBUG
-				nldebug("music ended, wait until done %s", getStreamFileSound()->getFilePath().c_str());
-#endif
-				NLMISC::nlSleep(40);
-			}
-			// stop the physical source
-			// if (hasPhysicalSource())
-			// 	getPhysicalSource()->stop();
-			// the audio mixer will call stop on the logical source
-			break;
-		}
-	}
-	if (m_Paused)
-	{
-		// don't delete anything
-	}
-	else
-	{
-		delete m_AudioDecoder;
-		m_AudioDecoder = nullptr;
-		// _Playing cannot be used to detect play state because its required in cleanup
-		// Using m_AudioDecoder in isEnded() may result race condition (decoder is only created after thread is started)
-		m_DecodingEnded = !m_WaitingForPlay;
-	}
-	// each play runs a new thread, its big file handles stay open until closed here;
-	// a decoder never reads through them after opening, its big file member is loaded
-	NLMISC::CBigFile::getInstance().currentThreadFinished();
-	// drop buffers
-	{
-		NLMISC::CAutoMutex<NLMISC::CMutex> autoMutex(m_BufferMutex);
-		m_FreeBuffers = 3;
-		m_NextBuffer = 0;
-	}
-
-#ifdef NLSOUND_STREAM_FILE_DEBUG
-	nldebug("run end %s", getStreamFileSound()->getFilePath().c_str());
-#endif
-}
-
-bool CStreamFileSource::isPlayingOrWaiting()
-{
-	NLMISC::CAutoMutex<NLMISC::CMutex> autoMutex(m_BufferMutex);
-	return _Playing || m_WaitingForPlay;
+	bool spawn = _Spawn;
+	stop();
+	return !spawn;
 }
 
 } /* namespace NLSOUND */

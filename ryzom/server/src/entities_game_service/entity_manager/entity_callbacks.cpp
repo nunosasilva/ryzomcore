@@ -2662,8 +2662,10 @@ void cbItemSwap( NLNET::CMessage& msgin, const std::string &serviceName, NLNET::
 			// Bag -> Guild
 			pGuild->putItem(character, (INVENTORIES::TInventory) inventorySrc, slotSrc, slotDst, quantity, nGuildSessionCounter);
 		}
-
-		nlwarning("%s user trying to use bad inventory !!!!.", sDebug.c_str());
+		else
+		{
+			nlwarning("%s user trying to use bad inventory !!!!.", sDebug.c_str());
+		}
 		return;
 	}
 	else if (inventorySrc == INVENTORIES::temporary || inventoryDst == INVENTORIES::temporary)
@@ -2676,6 +2678,10 @@ void cbItemSwap( NLNET::CMessage& msgin, const std::string &serviceName, NLNET::
 	}
 	else
 	{
+		// if player is dead cancel action
+		if (character->isDead())
+			return;
+
 		// autostack by default (ignore destination slot furnished by client)
 		if (inventoryDst == (uint16) INVENTORIES::guild) // possible???
 			character->moveItem(inventorySrc, slotSrc, inventoryDst, slotDst, quantity);

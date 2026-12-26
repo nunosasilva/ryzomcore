@@ -95,6 +95,8 @@ extern NLMISC::CCmdArgs Args;
 vector<CShard> Shards;
 
 string LoginLogin, LoginPassword, ClientApp, Salt, LoginCustomParameters;
+// the StartupHost the login that gave the cookie asked: a character id is unique in its login domain only (world builder)
+string LoginHost;
 uint32 LoginShardId = 0xFFFFFFFF;
 
 
@@ -2225,19 +2227,29 @@ class CAHUninitResLod : public IActionHandler
 			ClientCfg.Windowed = false;
 			// Get W, H
 			uint16 w = 0, h = 0;
+			// the monitor of the mode, as the game configuration window reads it: "1024 x 768 (VGA-1)". A mode
+			// without one (the configured mode that is not in the list) keeps the monitor of the configuration
+			string name = ClientCfg.MonitorName;
 			{
 				string vidModeStr = StringModeList[CurrentMode];
 				string tmp = vidModeStr.substr(0,vidModeStr.find('x')-1);
 				fromString(tmp, w);
 				tmp = vidModeStr.substr(vidModeStr.find('x')+2,vidModeStr.size());
 				fromString(tmp, h);
+
+				string::size_type pos = vidModeStr.find('(');
+				string::size_type end = vidModeStr.find(')');
+				if (pos != string::npos && end != string::npos && end > pos)
+					name = vidModeStr.substr(pos + 1, end - pos - 1);
 			}
 			ClientCfg.Width = w;
 			ClientCfg.Height = h;
+			ClientCfg.MonitorName = name;
 
 			ClientCfg.writeBool("FullScreen", true);
 			ClientCfg.writeInt("Width", w);
 			ClientCfg.writeInt("Height", h);
+			ClientCfg.writeString("MonitorName", name, true);
 		}
 
 		if (CurrentPreset != 4) // CInterfaceDDX::CustomPreset
@@ -2876,6 +2888,7 @@ string checkLogin(const string &login, const string &password, const string &cli
 {
 	CPatchManager *pPM = CPatchManager::getInstance();
 	Shards.clear();
+	LoginHost.clear();
 
 	if(ClientCfg.ConfigFile.exists("VerboseLog"))
 		pPM->setVerboseLog(ClientCfg.ConfigFile.getVar("VerboseLog").asInt() == 1);
@@ -2890,7 +2903,8 @@ string checkLogin(const string &login, const string &password, const string &cli
 
 	string res;
 
-	std::string url = ClientCfg.ConfigFile.getVar("StartupHost").asString() + ClientCfg.ConfigFile.getVar("StartupPage").asString();
+	std::string startupHost = ClientCfg.ConfigFile.getVar("StartupHost").asString();
+	std::string url = startupHost + ClientCfg.ConfigFile.getVar("StartupPage").asString();
 
 	string protocolError;
 	const uint32 loginProtocol = getLoginProtocol(protocolError);
@@ -3062,6 +3076,7 @@ string checkLogin(const string &login, const string &password, const string &cli
 			// store the cookie value and FS address for next page request
 			CurrentCookie = parts[1];
 			Cookie = CurrentCookie;
+			LoginHost = startupHost;
 			FSAddr = parts[2];
 
 			// store the ring startup page
@@ -3233,6 +3248,7 @@ string selectShard(uint32 shardId, string &cookie, string &addr)
 {
 	cookie.clear();
 	addr.clear();
+	LoginHost.clear();
 
 	if(!HttpClient.connectToLogin()) return "Can't connect (error code 7)";
 
@@ -3240,7 +3256,8 @@ string selectShard(uint32 shardId, string &cookie, string &addr)
 	if(LoginPassword.empty()) return "Empty Password (error code 9)";
 	if(ClientApp.empty()) return "Empty Client Application (error code 10)";
 
-	std::string url = ClientCfg.ConfigFile.getVar("StartupHost").asString() + ClientCfg.ConfigFile.getVar("StartupPage").asString();
+	std::string startupHost = ClientCfg.ConfigFile.getVar("StartupHost").asString();
+	std::string url = startupHost + ClientCfg.ConfigFile.getVar("StartupPage").asString();
 
 	string protocolError;
 	const uint32 loginProtocol = getLoginProtocol(protocolError);
@@ -3326,6 +3343,7 @@ string selectShard(uint32 shardId, string &cookie, string &addr)
 
 		cookie = line[0].substr(2);
 		addr = line[1];
+		LoginHost = startupHost;
 
 		std::vector<std::string>	patchURIs;
 

@@ -66,13 +66,13 @@ The IOS routes translations with a prefix it writes itself, `:xx:` or `>:xx:`, `
 
 - Messages with links, quotes or group mentions leave the input when they are sent and come back if the server refuses them.
 - Jump buttons to the newest message and to the first unread one (`button_newest`, `button_unread` of `CGroupScrollText`), with a line above the first message that arrived in an inactive tab.
-- Emoji with a picker beside each chat input; the emoji data and its tooling are described in `ryzom/tools/emoji/README.md`.
+- Emoji with a picker beside each chat input, and beside the text fields of the windows that ask for it (`emoji_button`, [ui/api.md](ui/api.md#emojis)); the emoji data and its tooling are described in `ryzom/tools/emoji/README.md`.
 
 ## Zulip bridge
 
 The IOS logs shared messages with their parts (`chat_meta` lines), so `ryzom/server/tools/rytranszulip` can forward links and quotes to Zulip. `quote_bridge.py` validates quotes written in Zulip and renders game quotes there. A game message with a quote starts like every game message, with the player name (a translation with its language marker), followed by the quote block. A Zulip mention `@**Name**` in a channel message reaches the IOS as `@Name` and is resolved like a mention typed in game, as long as the text fits a game message (`CHAT_MESSAGE::MaxTextLength`); wildcard, silent and id-qualified mentions, mentions in code or links and direct messages are left as they are.
 
-In a tell, a Zulip user is the character of the same name: `~Name` in game, `name@ig.ryzom.com` in Zulip. The bridge adds its shard to the receiver of a direct message (`tell:name(Shard)`), and the IOS gives the Zulip author's own character a copy of it as a line from the receiver. A reaction on a tell goes to the players who have that line and, when the tell passed the bridge, to Zulip, whoever is in game by then; a quote or reaction on a tell is only accepted from its two participants.
+In a tell, a Zulip user is the character of the same name: `~Name` in game, `name@ig.ryzom.com` in Zulip. The bridge adds its shard to the receiver of a direct message (`tell:name(Shard)`), and the IOS gives the Zulip author's own character a copy of it as a line from the receiver. A reaction on a tell goes to the players who have that line and, when the tell passed the bridge, to Zulip, whoever is in game by then; a quote or reaction on a tell is only accepted from its two participants. A quote in a direct message from Zulip is accepted when the receiver or the author's own character is in game (`resolveQuote` looks the author up by name on the receiver's shard, like `bridgeChat`); with neither in game the IOS refuses it and the bridge sends the answer without the quote.
 
 ## Translation keys
 

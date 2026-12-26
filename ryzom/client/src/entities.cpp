@@ -412,6 +412,7 @@ CEntityManager::CEntityManager()
 	_NbChar				= 0;
 	_LastEntityUnderPos = nullptr;
 	_LastRemovedInstance = -1;
+	_NextInstanceStamp = 1;
 }// CEntityManager //
 
 //-----------------------------------------------
@@ -559,60 +560,27 @@ CShapeInstanceReference CEntityManager::createInstance(const string& shape, cons
 			primitive = PACS->addCollisionablePrimitive(dynamicWI, 1);
 			primitive->setDontSnapToGround(false);
 		}
-	
+
+		CShapeInstanceReference instref = CShapeInstanceReference(instance, text, url, !text.empty() || !url.empty(), inIgZone > 0);
+		instref.Primitive = primitive;
+		instref.PrimitiveContainer = primitive ? PACS : nullptr;
+		instref.Stamp = _NextInstanceStamp++;
 		// Put instance in last deleted position if found
 		if (_LastRemovedInstance != -1)
 		{
 			idx = _LastRemovedInstance;
-			_ShapeInstances[idx].Instance = instance;
-			if (_ShapeInstances[idx].Primitive)
-				_ShapeInstances[idx].PrimitiveContainer->removePrimitive(_ShapeInstances[idx].Primitive);
-
-			_ShapeInstances[idx].Primitive = primitive;
-			_ShapeInstances[idx].PrimitiveContainer = primitive ? PACS : nullptr;
-			_ShapeInstances[idx].ContextText = text;
-			_ShapeInstances[idx].ContextURL = url;
-			_ShapeInstances[idx].BboxActive = !text.empty() || !url.empty();
-			_ShapeInstances[idx].Deleted = false;
-			_ShapeInstances[idx].InIGZone = inIgZone > 0;
-			
 			_LastRemovedInstance = _ShapeInstances[idx].LastDeleted;
-			_ShapeInstances[idx].LastDeleted = -1;
-			TIGZoneShapes::iterator it = _IgZoneShapes.find(inIgZone);
-			if (it == _IgZoneShapes.end())
-			{
-				vector<uint32> shapes;
-				shapes.push_back(idx);
-				_IgZoneShapes.insert(make_pair(inIgZone, shapes));
-			}
-			else
-			{
-				vector<uint32> &shapes = (*it).second;
-				shapes.push_back(idx);
-			}
-			return _ShapeInstances[idx];
+			_ShapeInstances[idx] = instref;
 		}
 		else
 		{
-			CShapeInstanceReference instref = CShapeInstanceReference(instance, text, url, !text.empty() || !url.empty(), inIgZone > 0);
-			instref.Primitive = primitive;
-			instref.PrimitiveContainer = primitive ? PACS : nullptr;
 			idx = _ShapeInstances.size();
 			_ShapeInstances.push_back(instref);
-			TIGZoneShapes::iterator it = _IgZoneShapes.find(inIgZone);
-			if (it == _IgZoneShapes.end())
-			{
-				vector<uint32> shapes;
-				shapes.push_back(idx);
-				_IgZoneShapes.insert(make_pair(inIgZone, shapes));
-			}
-			else
-			{
-				vector<uint32> &shapes = (*it).second;
-				shapes.push_back(idx);
-			}
-			return instref;
 		}
+		// only removeInstancesInIgZone empties a list: one of all other shapes would only grow
+		if (inIgZone > 0)
+			_IgZoneShapes[inIgZone].push_back(idx);
+		return instref;
 	}
 	return nullinstref;
 }
@@ -660,6 +628,20 @@ void CEntityManager::removeInstancesInIgZone(uint16 igZone)
 		_IgZoneShapes.erase(it);
 	}
 
+}
+
+UInstance CEntityManager::getInstance(uint32 idx) const
+{
+	if (idx >= _ShapeInstances.size() || _ShapeInstances[idx].Deleted)
+		return UInstance();
+	return _ShapeInstances[idx].Instance;
+}
+
+uint32 CEntityManager::getInstanceStamp(uint32 idx) const
+{
+	if (idx >= _ShapeInstances.size() || _ShapeInstances[idx].Deleted)
+		return 0;
+	return _ShapeInstances[idx].Stamp;
 }
 
 CVector CEntityManager::getInstancePos(uint32 idx)
@@ -765,6 +747,36 @@ double CEntityManager::getInstanceColOrient(uint32 idx)
 		return 0.f;
 	
 	return primitive->getOrientation(dynamicWI);
+}
+
+CVector CEntityManager::getInstanceColFinalPos(uint32 idx)
+{
+	if (!Scene || idx >= _ShapeInstances.size() || _ShapeInstances[idx].Deleted)
+		return CVector(0,0,0);
+
+	UMovePrimitive *primitive = _ShapeInstances[idx].Primitive;
+	if (!primitive)
+		return CVector(0,0,0);
+
+	return primitive->getFinalPosition(dynamicWI);
+}
+
+// setupInstance takes the position as an absolute value and places the primitive once per key
+void CEntityManager::setInstanceCollision(uint32 idx, const CVector &relativePos, const CVector &size, double orientation)
+{
+	if (!Scene || idx >= _ShapeInstances.size() || _ShapeInstances[idx].Deleted)
+		return;
+
+	UInstance instance = _ShapeInstances[idx].Instance;
+	UMovePrimitive *primitive = _ShapeInstances[idx].Primitive;
+	if (instance.empty() || !primitive)
+		return;
+
+	_ShapeInstances[idx].PrimRelativePos = relativePos;
+	primitive->setSize(size.x, size.y);
+	primitive->setHeight(size.z);
+	primitive->setOrientation(orientation, dynamicWI);
+	primitive->setGlobalPosition(instance.getPos() + relativePos, dynamicWI);
 }
 
 CVector CEntityManager::getInstanceBBoxMin(uint32 idx)
@@ -919,7 +931,8 @@ bool CEntityManager::setupInstance(uint32 idx, const vector<string> &keys, const
 			for(uint j=0;j<instance.getNumMaterials();j++)
 			{
 
-				if (!texture.empty())
+				// a texture string of blanks only names no file
+				if (!texList.empty())
 				{
 					sint numStages = instance.getMaterial(j).getLastTextureStage() + 1;
 					for(sint l = 0; l < numStages; l++)
@@ -934,13 +947,11 @@ bool CEntityManager::setupInstance(uint32 idx, const vector<string> &keys, const
 		{
 			// TODO
 		}
-		else if (param == "context")
+		else if (param == "context" || param == "url")
 		{
-			_ShapeInstances[idx].ContextText = values[i];
-		}
-		else if (param == "url")
-		{
-			_ShapeInstances[idx].ContextURL = values[i];
+			(param == "url" ? _ShapeInstances[idx].ContextURL : _ShapeInstances[idx].ContextText) = values[i];
+			// as in createInstance: only a shape with a link is under the cursor
+			_ShapeInstances[idx].BboxActive = !_ShapeInstances[idx].ContextText.empty() || !_ShapeInstances[idx].ContextURL.empty();
 		}
 		else if (param == "move x" || param == "move y" || param == "move z")
 		{
@@ -1104,7 +1115,9 @@ CShapeInstanceReference CEntityManager::getShapeInstanceUnderPos(float x, float 
 	float bestDist = 255;
 	for(uint i=0; i<_ShapeInstances.size(); i++)
 	{
-		if (!_ShapeInstances[i].Deleted && _ShapeInstances[i].BboxActive)
+		// a hidden shape (world builder layer or object) is not under the cursor
+		if (!_ShapeInstances[i].Deleted && _ShapeInstances[i].BboxActive
+			&& (_ShapeInstances[i].Instance.empty() || _ShapeInstances[i].Instance.getVisibility() != UTransform::Hide))
 		{
 			H_AUTO(RZ_Client_GEUP_box_intersect)
 
@@ -2758,19 +2771,6 @@ void CEntityManager::removeAllAttachedFX()
 		if (*it) (*it)->removeAllAttachedFX();
 	}
 
-}
-
-// ***************************************************************************
-void	CEntityManager::resetAllSoundAnimId()
-{
-	for(uint i=0;i<_Entities.size();i++)
-	{
-		CEntityCL	*ent= _Entities[i];
-		if(ent)
-		{
-			ent->resetAllSoundAnimId();
-		}
-	}
 }
 
 // ***************************************************************************

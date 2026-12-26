@@ -54,6 +54,8 @@ namespace NLGUI
 			_Align = 0;
 			_Type = Stretched;
 			_InheritGCAlpha = false;
+			_KeepRatio = false;
+			_Placeholder = "web_del.tga";
 
 			// Default parameters for createTexture
 			_TxtOffsetX = 0;
@@ -145,6 +147,10 @@ namespace NLGUI
 		bool	_Flip           : 1;
 		bool	_Tile           : 1;
 		bool	_InheritGCAlpha : 1;
+		bool	_KeepRatio      : 1; // scaled: the texture keeps its proportions, in the middle of the view
+
+		// Shown while a web texture is downloaded, and when it cannot be: a texture, or a web one that is already there
+		std::string	_Placeholder;
 
 		// pointer to active curl download object
 		ICurlDownloadCB *_HtmlDownload;

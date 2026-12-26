@@ -27,3 +27,8 @@ The client's version string (`RYZOM_VERSION`) and build date (`BUILD_DATE`) are 
 `-stdlib=libc++` is passed through the `CXXFLAGS` environment variable, the only way a flag reaches the Xcode project (`nel.cmake` overwrites `CMAKE_CXX_FLAGS`, and only adds libc++ itself for non-Xcode generators). Below a 10.9 deployment target clang otherwise defaults to libstdc++, absent from recent SDKs.
 
 A configure rewrites `config.h` (its `BUILD_DATE` changes), which recompiles the handful of files including it. The configure is run with `-Wno-deprecated` to hide the `CMAKE_MINIMUM_REQUIRED(VERSION 2.6)` deprecation warnings.
+
+## User-Agent
+
+- `getUserAgent()` (`ryzom/client/src/user_agent.cpp`) gives `Ryzom/<RYZOM_VERSION>-<system>-<arch>`, e.g. `Ryzom/Omega / v26.12.1038 #4fe73bb-unix-x64` (system: `windows`, `mac`, `unix`; arch: `x64`, `x86`, `aarch64`, `arm`).
+- A Steam client (`WITH_RYZOM_STEAM`, define `RZ_USE_STEAM`) adds `-steam` at the end: `...-unix-x64-steam`. Steam gives its own updates, so the web services (ryzom-api, the "new client" message in game) must tell it from the clients of the patch server.

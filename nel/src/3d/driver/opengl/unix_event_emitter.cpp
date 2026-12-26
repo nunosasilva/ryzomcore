@@ -33,6 +33,7 @@
 #include <cstring>
 #include "nel/misc/debug.h"
 #include "nel/misc/system_utils.h"
+#include "nel/misc/time_nl.h"
 #include "nel/misc/utf_string_view.h"
 
 #ifdef DEBUG_NEW
@@ -57,6 +58,7 @@ CUnixEventEmitter::CUnixEventEmitter ():_dpy(nullptr)
 	_SelectionOwned = false;
 	m_LostIM = false;
 	m_Focus = false;
+	m_LastKeyReconcile = 0;
 }
 
 CUnixEventEmitter::~CUnixEventEmitter()
@@ -235,6 +237,77 @@ void CUnixEventEmitter::lostIM()
 	m_FilteredPresses.clear();
 }
 
+// the names of keys, for the log
+static void addKeyName(std::string &names, TKey key)
+{
+	if (!names.empty())
+		names += ", ";
+	names += CEventKey::getStringFromKey(key);
+}
+
+void CUnixEventEmitter::releasePressedKeys(CEventServer *server, int focusMode, int focusDetail)
+{
+	uint count = 0;
+	std::string names;
+	for (std::map<uint, TKey>::const_iterator it = m_PressedKeycodes.begin(); it != m_PressedKeycodes.end(); ++it)
+	{
+		server->postEvent(new CEventKeyUp(it->second, noKeyButton, this));
+		_PressedKeys[it->second] = false;
+		addKeyName(names, it->second);
+		++count;
+	}
+	m_PressedKeycodes.clear();
+	m_SentKeycodes.clear();
+
+	// m_FilteredPresses is kept: a press the input method gives back after this is still one that was posted
+
+	if (count > 0)
+		nlinfo("3D: the window lost the keyboard focus with %u key(s) down, they are released (%s, focus mode %d, detail %d)", count, names.c_str(), focusMode, focusDetail);
+}
+
+void CUnixEventEmitter::reconcilePressedKeys(CEventServer *server)
+{
+	if (m_PressedKeycodes.empty())
+		return;
+
+	// the question is a round trip to the server: asked while a key is held, and not on every frame
+	const TTime now = CTime::getLocalTime();
+	if (now >= m_LastKeyReconcile && now - m_LastKeyReconcile < 100)
+		return;
+
+	char keys[32];
+	XQueryKeymap(_dpy, keys);
+
+	// events that came with the answer are not read yet, and may be the release or a new press of these keys:
+	// the answer is only compared with what the application knows when nothing waits. Asked again next time.
+	if (XEventsQueued(_dpy, QueuedAlready) > 0)
+		return;
+
+	m_LastKeyReconcile = now;
+
+	uint count = 0;
+	std::string names;
+	for (std::map<uint, TKey>::iterator it = m_PressedKeycodes.begin(); it != m_PressedKeycodes.end();)
+	{
+		const uint keycode = it->first;
+		const bool down = keycode < 256 && ((keys[keycode / 8] >> (keycode % 8)) & 1) != 0;
+		if (down || m_SentKeycodes.count(keycode) != 0)
+		{
+			++it;
+			continue;
+		}
+
+		server->postEvent(new CEventKeyUp(it->second, noKeyButton, this));
+		_PressedKeys[it->second] = false;
+		addKeyName(names, it->second);
+		++count;
+		m_PressedKeycodes.erase(it++);
+	}
+
+	if (count > 0)
+		nlinfo("3D: %u key(s) were down without their release, the X server has them up: they are released (%s)", count, names.c_str());
+}
+
 void CUnixEventEmitter::submitEvents(CEventServer & server, bool allWindows)
 {
 	// A signal that ends the session (the system shuts down, the user logs off) is told to the application here,
@@ -275,6 +348,12 @@ void CUnixEventEmitter::submitEvents(CEventServer & server, bool allWindows)
 			}
 		}
 	}
+
+	// A key whose release never came is released here. A Wayland compositor that shows something of its own
+	// (GNOME Shell: the overview, the window switcher, a menu) takes the keyboard from XWayland, which then
+	// lets go of the held keys without telling any window, and the focus of the X window does not change:
+	// no FocusOut, and the key released meanwhile stayed down for the application (walking, turning went on).
+	reconcilePressedKeys(&_InternalServer);
 
 	// Dispatch sent messages
 	_InternalServer.setServer (&server);
@@ -891,6 +970,12 @@ bool CUnixEventEmitter::processMessage (XEvent &event, CEventServer *server)
 
 				// its release reports the same key, whatever the modifiers are by then
 				m_PressedKeycodes[keyCode] = key;
+
+				// a press sent by another client (XSendEvent) is not a key the X server has down
+				if (event.xkey.send_event)
+					m_SentKeycodes.insert(keyCode);
+				else
+					m_SentKeycodes.erase(keyCode);
 			}
 
 			// don't send a control character when deleting
@@ -941,6 +1026,7 @@ bool CUnixEventEmitter::processMessage (XEvent &event, CEventServer *server)
 			{
 				key = it->second;
 				m_PressedKeycodes.erase(it);
+				m_SentKeycodes.erase(event.xkey.keycode);
 			}
 			else
 			{
@@ -1117,6 +1203,14 @@ bool CUnixEventEmitter::processMessage (XEvent &event, CEventServer *server)
 #ifdef X_HAVE_UTF8_STRING
 		if (_ic) XUnsetICFocus(_ic);
 #endif
+		// The release of a key that is held now goes to the window that gets the focus, and to no window at
+		// all when a Wayland compositor takes the keyboard from XWayland: without its key up, the action of
+		// the key (turning, walking) went on until the key was pressed again. A grab of the keyboard (a
+		// shortcut of the desktop) ends by itself, and the focus stays in the window when it goes to a child
+		// or to the pointer: the keys are not released then.
+		if (event.xfocus.mode != NotifyGrab && event.xfocus.mode != NotifyUngrab
+		    && event.xfocus.detail != NotifyInferior && event.xfocus.detail != NotifyPointer)
+			releasePressedKeys(server, event.xfocus.mode, event.xfocus.detail);
 		server->postEvent (new CEventSetFocus (false, this));
 		// server->postEvent(new CEventActivate(false, this));
 		break;

@@ -101,6 +101,13 @@ public:
 	const NLMISC::CVector &getDirectionVector()const		{ return _Direction;}
 	/// Return the length of the sound in ms
 	virtual uint32		getDuration() = 0;
+	/// Return how long the sound plays at this pitch, in ms
+	uint32				getPlayedDuration(float pitch);
+	/// Return the part of the length in ms that the pitch does not change
+	virtual uint32		getFixedDuration()					{ return 0; }
+	/// No sample bank holds what the sound needs: it can never play. Set once, when the sample banks are indexed.
+	bool				isNever() const						{ return _Never; }
+	void				setNever(bool never)				{ _Never = never; }
 	/// Return the name (must be unique)
 	const NLMISC::TStringId&	getName() const						{ return _Name; }
 
@@ -151,6 +158,8 @@ protected:
 
 	/// The group controller, always exists, owned by the audio mixer
 	CGroupController	*_GroupController;
+
+	bool				_Never;
 
 };
 

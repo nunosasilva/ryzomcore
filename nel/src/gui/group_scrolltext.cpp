@@ -338,7 +338,10 @@ namespace NLGUI
 		_ButtonUnread = dynamic_cast<CCtrlBaseButton *>(CInterfaceGroup::getCtrl("button_unread"));
 		_List	   = dynamic_cast<CGroupList *>(CInterfaceGroup::getGroup("text_list"));
 
-		if(_ScrollBar == nullptr)
+		// without any child it is as high as its text: the group around it scrolls
+		if (_List == nullptr && _ScrollBar == nullptr && _EltOrder.empty())
+			createList();
+		else if(_ScrollBar == nullptr)
 			nlwarning("<setup> scroll bar 'scroll_bar' missing or bad type.(%s)",this->_Id.c_str());
 		// Add and sub button are not required
 		/*
@@ -363,6 +366,19 @@ namespace NLGUI
 			//_ScrollBar->setInverted(_InvertScrollBar);
 		}
 		_Settuped = true;
+	}
+
+	//========================================================================
+	void CGroupScrollText::createList()
+	{
+		_List = new CGroupList(TCtorParam());
+		_List->setId(_Id + ":text_list");
+		_List->setParent(this);
+		_List->setParentPosRef(Hotspot_TL);
+		_List->setPosRef(Hotspot_TL);
+		_List->setSizeRef(1); // the width of this group
+		_List->setSerializable(false);
+		addGroup(_List);
 	}
 
 	//========================================================================

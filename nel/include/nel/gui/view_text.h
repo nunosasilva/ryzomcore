@@ -80,6 +80,9 @@ namespace NLGUI
 		sint32	getMaxUsedW() const NL_OVERRIDE;
 		sint32	getMinUsedW() const NL_OVERRIDE;
 
+		/// Width of a text on one line with the font of this one, whatever the maximum width is
+		sint32	getStringWidth(const std::string &text) const;
+
 		/// Accessors
 
 		/// Set

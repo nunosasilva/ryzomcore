@@ -353,7 +353,7 @@ end
 function game:getOpenAppPageMessage()
 	local ucUrl = getDynString(self.NpcWebPage.UrlTextId)
 	local url = ucUrl:toUtf8()
-	surl = url:split("&")
+	local surl = url:split("&")
 	for i=1,#surl do
 		if surl[i]:sub(1, 12) == "open_message" then
 			return base64.decode(surl[i]:sub(14))
@@ -364,11 +364,14 @@ end
 
 function game:onDbChangeAppPage()
 	if getDbProp("UI:VARIABLES:CURRENT_SERVER_TICK") > self.NpcWebPage.Timeout then
-		local npcName = getTargetName()
+		-- before anything that can fail: an error would come back at every tick
+		removeOnDbChange(getUI("ui:interface:npc_web_browser"),"@UI:VARIABLES:CURRENT_SERVER_TICK")
+		-- no name when the player lost the target since the click
+		local npcName = getTargetName() or ""
 		local message  = ucstring()
 
 		local text  = ""
-		if game.appNpcMessages[npcName] ~= nil then
+		if game.appNpcMessages ~= nil and game.appNpcMessages[npcName] ~= nil then
 			text = game.appNpcMessages[npcName]
 		else
 			text = game:getOpenAppPageMessage()
@@ -380,7 +383,9 @@ function game:onDbChangeAppPage()
 		end
 		message:fromUtf8(game:parseLangText(text))
 		displaySystemInfo(message, "ZON")
-		removeOnDbChange(getUI("ui:interface:npc_web_browser"),"@UI:VARIABLES:CURRENT_SERVER_TICK")
+		if game.appNpcMessages == nil then
+			error("game.appNpcMessages is not set, the message of the NPC is not looked up")
+		end
 	end
 end
 
@@ -394,7 +399,7 @@ function game:startNpcWebPage()
 	end
 	self.NpcWebPage.BrowseDone= false;
 
-	available = isDynStringAvailable(self.NpcWebPage.UrlTextId)
+	local available = isDynStringAvailable(self.NpcWebPage.UrlTextId)
 	if available then
 		if self.NpcWebPage.WaitingDynStr then
 			self.NpcWebPage.WaitingDynStr = false

@@ -94,7 +94,8 @@ void CMusicChannelFader::reset()
 void CMusicChannelFader::update()
 {
 	TTime current_time = CTime::getLocalTime();
-	float delta_time = (float)(current_time - _LastTime) / 1000.0f;
+	// a clock that went back (timeGetTime wraps, without a performance counter) moves no fade
+	float delta_time = current_time > _LastTime ? (float)(current_time - _LastTime) / 1000.0f : 0.0f;
 	_LastTime = current_time;
 	for (uint i = 0; i < _MaxMusicFader; ++i)
 	{
@@ -109,8 +110,9 @@ void CMusicChannelFader::update()
 			}
 			else if (fader.Fade)
 			{
-				// wait with fading in until the song has started playing (at 0 volume)
-				if (!fader.MusicChannel->isLoadingAsync())
+				// wait with fading in until the song has started playing (at 0 volume); a fade out runs at once, a song
+				// still starting must not be heard after it was stopped
+				if (fader.XFadeDVolume < 0.f || !fader.MusicChannel->isLoadingAsync())
 				{
 					fader.XFadeVolume += fader.XFadeDVolume * delta_time;
 					// a fade out starts at full volume, it must not end as a completed fade in
@@ -146,11 +148,11 @@ void CMusicChannelFader::updateVolume()
 
 /** Play some music (.ogg etc...)
  *	NB: if an old music was played, it is first stop with stopMusic()
- *	\param filepath file path, CPath::lookup is done here
+ *	\param filepath file path, looked up on the caller by the mixer front
  *  \param async stream music from hard disk, preload in memory if false
  *	\param loop must be true to play the music in loop. 
  */
-bool CMusicChannelFader::play(const std::string &filepath, uint xFadeTime, bool async, bool loop)
+bool CMusicChannelFader::play(const std::string &filepath, uint xFadeTime, bool async, bool loop, uint32 startPosition)
 {
 	bool stopped = stop(xFadeTime);
 
@@ -173,6 +175,7 @@ bool CMusicChannelFader::play(const std::string &filepath, uint xFadeTime, bool 
 	else fader.XFadeVolume = 1.0f;
 	fader.Playing = true;
 	updateVolume(); // make sure at ok volume to start :)
+	fader.MusicChannel->setStartPosition(startPosition);
 	fader.Playing = fader.MusicChannel->play(filepath, async, loop);
 	return fader.Playing;
 }
@@ -218,27 +221,33 @@ void CMusicChannelFader::resume()
 			_MusicFader[i].MusicChannel->resume();
 }
 
-/// Return true if all songs are finished.
+/// Return true if the song played last is finished.
 bool CMusicChannelFader::isEnded()
 {
-	for (uint i = 0; i < _MaxMusicFader; ++i)
-	{
-		if (_MusicFader[i].Playing) if (!_MusicFader[i].MusicChannel->isEnded())
-			return false; // at least one song still playing
-	}
-	return true; // no song found that is still playing
+	const _CMusicFader &fader = _MusicFader[_ActiveMusicFader];
+	return !fader.Playing || fader.MusicChannel->isEnded();
 }
 
-/// Return the total length (in second) of the music currently played
-float CMusicChannelFader::getLength()
+/// The song played last was heard
+bool CMusicChannelFader::hasPlayed()
 {
-	return _MusicFader[_ActiveMusicFader].MusicChannel->getLength();
+	return _MusicFader[_ActiveMusicFader].MusicChannel->hasPlayed();
+}
+
+/// Milliseconds played of the song played last
+uint32 CMusicChannelFader::getPosition()
+{
+	const _CMusicFader &fader = _MusicFader[_ActiveMusicFader];
+	return fader.Playing ? fader.MusicChannel->getPosition() : 0;
 }
 
 /// Set the music volume (if any music played). (volume value inside [0 , 1]) (default: 1)
 /// NB: the volume of music is NOT affected by IListener::setGain()
 void CMusicChannelFader::setVolume(float gain)
 {
+	// the mixer sets it at every update, which applies it anyway: only a change is applied at once
+	if (gain == _Gain)
+		return;
 	_Gain = gain;
 	updateVolume();
 }

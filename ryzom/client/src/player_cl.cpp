@@ -783,10 +783,7 @@ void CPlayerCL::updateVisualPropertyVpa(const NLMISC::TGameCycle &/* gameCycle *
 
 		// display the new title in player interface
 		if (_Slot == 0)
-		{
-			CViewText *pVT = dynamic_cast<CViewText*>(CWidgetManager::getInstance()->getElementFromId("ui:interface:player:header_opened:player_title"));
-			if (pVT != nullptr) pVT->setText(_Title);
-		}
+			showPlayerTitle();
 
 		// rebuild in scene interface
 		buildInSceneInterface();

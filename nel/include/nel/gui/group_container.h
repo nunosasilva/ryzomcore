@@ -25,6 +25,7 @@
 
 #include "nel/gui/interface_group.h"
 #include "nel/gui/group_container_base.h"
+#include "nel/gui/window_placement.h"
 #include "nel/misc/smart_ptr.h"
 
 namespace NLGUI
@@ -453,6 +454,16 @@ namespace NLGUI
 		void				clearBackup() {	_PositionBackuped = false; }
 		// Test if position has been backuped (flag cleared by 'restorePosition()')
 		bool				isPositionBackuped() const { return _PositionBackuped; }
+
+		// where the player put the window, kept when the interface moves it
+		SWindowHome			&getHome() { return _Home; }
+		void				setHome(const SWindowHome &home) { _Home = home; }
+		// the sizes given to the window, without the limit of the screen
+		sint32				getGivenW() const { return _LimitedW.getGiven(_W); }
+		sint32				getGivenH() const { return _LimitedH.getGiven(_H); }
+		sint32				getGivenPopupMaxH() const { return _LimitedPopupMaxH.getGiven(_PopupMaxH); }
+		// to call before other sizes are given to the window
+		void				resetScreenLimits() { _LimitedW = _LimitedH = _LimitedPopupMaxH = SScreenLimitedSize(); }
 		// check if the container has been moved, resized, or popuped by the user (and eventually clear that flag)
 		bool                getTouchFlag(bool clearFlag) const NL_OVERRIDE;
 		// from CInterfaceGroup
@@ -524,6 +535,13 @@ namespace NLGUI
 		// backuped position
 		sint32				_BackupX;
 		sint32				_BackupY;
+
+		SWindowHome			_Home;
+		SScreenLimitedSize	_LimitedW;
+		SScreenLimitedSize	_LimitedH;
+		SScreenLimitedSize	_LimitedPopupMaxH;
+		// move the window without giving it a new home
+		void				moveFromHome(sint32 x, sint32 y);
 
 		// old position at which the window was popup, -1 values means that the window hasn't been turned into a popup yet
 		sint32              _PopupX;
@@ -663,7 +681,8 @@ namespace NLGUI
 		CCtrlScroll    *getPreviousParentScrollBar() const { return _OldFatherContainer ? _OldFatherContainer->_ScrollBar : nullptr; }
 		CGroupContainer *getPreviousContainer() const { return 	_OldFatherContainer; }
 		// set the 'hasMoved' flag
-		void			touch(bool touched = true) { _TouchFlag = touched; }
+		// moved or resized by the player, who gives it a new home that way
+		void			touch(bool touched = true) { _TouchFlag = touched; _Home = SWindowHome(); }
 
 		friend class CICDeactive;
 	};

@@ -53,6 +53,11 @@
 ///////////
 // CLASS //
 ///////////
+namespace NLPACS
+{
+	class UMoveContainer;
+	class UMovePrimitive;
+}
 class CEntityCL;
 class CUserEntity;
 struct TNewEntityInfo;
@@ -110,6 +115,7 @@ public:
 		InIGZone = in_ig_zone;
 		Primitive = NULL;
 		PrimitiveContainer = nullptr;
+		Stamp = 0;
 		PrimSize = CVector(1.f, 1.f, 1.f);
 		PrimHeight = 1.f;
 		PrimRelativePos = CVector(0.f, 0.f, 0.f);
@@ -128,6 +134,8 @@ public:
 	bool Deleted;
 	bool InIGZone;
 	sint32 LastDeleted;
+	// unique for the session: a reused slot keeps its index, so a script holding the index tells its own shape by this
+	uint32 Stamp;
 };
 
 /**
@@ -157,6 +165,8 @@ private:
 	std::vector<CShapeInstanceReference>	_ShapeInstances;
 	sint32									_LastRemovedInstance;
 	bool									_InstancesRemoved;
+	// never reset, 0 is no instance
+	uint32									_NextInstanceStamp;
 
 	typedef struct
 	{
@@ -253,6 +263,11 @@ public:
 	void removeInstancesInIgZone(uint16 igZone);
 	/// Forget the primitives owned by a move container that is about to be deleted (they are deleted with it)
 	void forgetShapePrimitives(NLPACS::UMoveContainer *container);
+	/// Shape instance slots, deleted ones included: getInstance gives an empty instance for those.
+	uint32 nbInstances() const {return (uint32)_ShapeInstances.size();}
+	NL3D::UInstance getInstance(uint32 idx) const;
+	/// The stamp createInstance gave the instance in this slot; 0 for a deleted or unknown slot.
+	uint32 getInstanceStamp(uint32 idx) const;
 	CVector getInstancePos(uint32 idx);
 	bool setInstancePos(uint32 idx, CVector pos);
 	CVector getInstanceRot(uint32 idx);
@@ -260,6 +275,10 @@ public:
 	CVector getInstanceColPos(uint32 idx);
 	CVector getInstanceColScale(uint32 idx);
 	double getInstanceColOrient(uint32 idx);
+	/// where PACS has the primitive's base, snapped to the ground, unlike instance pos + getInstanceColPos
+	CVector getInstanceColFinalPos(uint32 idx);
+	/// relativePos is from the instance, as getInstanceColPos gives it
+	void setInstanceCollision(uint32 idx, const CVector &relativePos, const CVector &size, double orientation);
 	CVector getInstanceBBoxMin(uint32 idx);
 	CVector getInstanceBBoxMax(uint32 idx);
 	bool setInstanceRot(uint32 idx, CVector pos);
@@ -389,9 +408,6 @@ public:
 	///
 	void removeColUserOther();
 	void restoreColUserOther();
-
-	// For Sound Reset/Reload
-	void	resetAllSoundAnimId();
 
 	///////////
 	// DEBUG //

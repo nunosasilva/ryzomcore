@@ -66,6 +66,7 @@
 #include "string_manager_client.h"
 #include "far_tp.h"
 #include "movie_shooter.h"
+#include "world_builder.h"
 
 // Interface part
 #include "interface_v3/interface_manager.h"
@@ -300,7 +301,7 @@ void	CSoundGlobalMenu::updateSound()
 			_MusicPlayed= _MusicWanted;
 			// play the music
 			if (SoundMngr != nullptr)
-				SoundMngr->playMusic(_MusicPlayed, 500, _MusicWantedAsync, true, true);
+				SoundMngr->playMusic(_MusicPlayed, 500, _MusicWantedAsync, true);
 		}
 	}
 
@@ -869,12 +870,13 @@ std::string buildCharacterFileName(const std::string &playerNameIn, TSessionId h
 // ------------------------------------------------------------------------------------------------
 // The files a character keeps in save/, %s standing for its file name (buildCharacterFileName): its keys, the
 // layouts of the game and of the Ring editor (the editor's in animation play has no prefix), its landmarks, its item
-// groups and their backup, its chat channels, its contact groups, and last its chat log, which is the player's record
-// and stays when the character is deleted.
+// groups and their backup, its chat channels, its contact groups, its world builder shape palette and builder groups,
+// and last its chat log, which is the player's record and stays when the character is deleted.
 static const char *const CharacterFilePatterns[] = {
 	"save/keys_%s.xml", "save/keys_r2ed_%s.xml", "save/interface_%s.icfg", "save/r2ed_interface_%s.icfg",
 	"save/%s.icfg", "save/landmarks_%s.xml", "save/groups_%s.xml", "save/groups_%s_backup.xml",
-	"save/channels_%s.xml", "save/contactgroups_%s.xml", "save/log_%s.txt" };
+	"save/channels_%s.xml", "save/contactgroups_%s.xml", "save/world_builder_shapes_%s.xml",
+	"save/world_builder_groups_%s.tsv", "save/log_%s.txt" };
 static const uint CharacterFilePatternCount = sizeof(CharacterFilePatterns) / sizeof(CharacterFilePatterns[0]);
 
 // The new names (buildCharacterFileName) that had their copy of the files of the old name, one per line. The copy
@@ -1363,7 +1365,7 @@ TInterfaceState globalMenu()
 					else
 					{
 						// check that the pre selected character is available
-						if (CharacterSummaries[charSelect].People == EGSPD::CPeople::Unknown || charSelect > 4)
+						if (charSelect < 0 || charSelect >= (sint)CharacterSummaries.size() || CharacterSummaries[charSelect].People == EGSPD::CPeople::Unknown)
 						{
 							// BAD ! preselected char does not exist, use the first available or fail
 							uint i;
@@ -1376,6 +1378,7 @@ TInterfaceState globalMenu()
 							{
 								Driver->systemMessageBox("You have no character for the current user.\nClient will exit.", "Char loading error", UDriver::okType, UDriver::exclamationIcon);
 								ClientCtrl::setExitReason("the account has no character, and the client was started to play one");
+								NLSOUND::UAudioMixer::stopAudioThreads();
 								exit(-1);
 							}
 							else
@@ -1387,6 +1390,7 @@ TInterfaceState globalMenu()
 									ClientCtrl::setExitReason(WindowDesktop::isRequested()
 									        ? "the character the client was started to play does not exist (on another virtual desktop the client asks nobody to take another one)"
 									        : "the character the client was started to play does not exist, and the user chose to quit");
+									NLSOUND::UAudioMixer::stopAudioThreads();
 									exit(-1);
 								}
 								else
@@ -1908,6 +1912,7 @@ public:
 		CSelectCharMsg	SelectCharMsg;
 		SelectCharMsg.c = (uint8)PlayerSelectedSlot;
 		out.serial (SelectCharMsg);
+		WorldBuilder.characterSelected(SelectCharMsg.c);
 		if (!ClientCfg.Local/*ace!ClientCfg.Light*/)
 		{
 			NetMngr.push(out);
@@ -2137,6 +2142,7 @@ public:
 		if (!ClientCfg.Local/*ace!ClientCfg.Light*/)
 		{
 			noUserChar = userChar = false;
+			WorldBuilder.characterDeleteAsked(nSelectedSlot);
 			NetMngr.push(out);
 			NetMngr.send(NetMngr.getCurrentServerTick());
 

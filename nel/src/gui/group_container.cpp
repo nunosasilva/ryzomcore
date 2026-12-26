@@ -123,11 +123,11 @@ namespace NLGUI
 			THotSpot resizerPos = _ResizerPos;
 			if (!IsMaxH && parent->getPopupMinH() == parent->getPopupMaxH())
 			{
-				resizerPos = (THotSpot) (resizerPos & ~(Hotspot_Bx | Hotspot_Mx | Hotspot_Tx));
+				resizerPos = (THotSpot) ((resizerPos & ~(Hotspot_Bx | Hotspot_Tx)) | Hotspot_Mx);
 			}
 			if (parent->getPopupMinW() == parent->getPopupMaxW())
 			{
-				resizerPos = (THotSpot) (resizerPos & ~(Hotspot_xR | Hotspot_xM | Hotspot_xL));
+				resizerPos = (THotSpot) ((resizerPos & ~(Hotspot_xR | Hotspot_xL)) | Hotspot_xM);
 			}
 			return resizerPos;
 		}
@@ -2354,21 +2354,23 @@ namespace NLGUI
 			CViewRenderer &vr = *CViewRenderer::getInstance();
 			vr.getScreenSize(sw, sh);
 			// ensure the maxH is > minH and < sh  (prioritary > minH, in case of sh<minh)
-			_PopupMaxH= min(_PopupMaxH, (sint32)sh);
-			_PopupMaxH= max(_PopupMaxH, _PopupMinH);
+			_PopupMaxH= max(getGivenPopupMaxH(), _PopupMinH);
+			_LimitedPopupMaxH.limit(_PopupMaxH, max((sint32)sh, _PopupMinH));
 		}
 
 		// clamp w/h if standard resizer
 		if ((_LayerSetup == 0) && (!bHasChild) && _EnabledResizer)
 		{
+			_W= getGivenW();
+			_H= getGivenH();
 			clamp(_W, _PopupMinW, _PopupMaxW);
 			clamp(_H, _PopupMinH, _PopupMaxH);
 			// Clip by screen (but minw/minh is prioritary)
 			uint32 sw, sh;
 			CViewRenderer &vr = *CViewRenderer::getInstance();
 			vr.getScreenSize(sw, sh);
-			if((sint32)sw>_PopupMinW && _W>(sint32)sw)	_W= sw;
-			if((sint32)sh>_PopupMinH && _H>(sint32)sh)	_H= sh;
+			_LimitedW.limit(_W, max((sint32)sw, _PopupMinW));
+			_LimitedH.limit(_H, max((sint32)sh, _PopupMinH));
 		}
 
 		COptionsLayer *pLayer = getContainerOptions();
@@ -2569,8 +2571,7 @@ namespace NLGUI
 				clamp(newY, 0, (sint32)hScreen - _HReal);
 				if (newX != _XReal || newY != _YReal)
 				{
-					setX(_X + newX - _XReal);
-					setY(_Y + newY - _YReal);
+					moveFromHome(_X + newX - _XReal, _Y + newY - _YReal);
 					CInterfaceGroup::updateCoords();
 				}
 			}
@@ -4685,9 +4686,16 @@ namespace NLGUI
 	void CGroupContainer::restorePosition()
 	{
 		if (!_PositionBackuped) return;
-		setX(_BackupX);
-		setY(_BackupY);
+		moveFromHome(_BackupX, _BackupY);
 		_PositionBackuped = false;
+	}
+
+	// ***************************************************************************
+	void CGroupContainer::moveFromHome(sint32 x, sint32 y)
+	{
+		_Home.follow(_X, _Y, x, y);
+		setX(x);
+		setY(y);
 	}
 
 	// ***************************************************************************

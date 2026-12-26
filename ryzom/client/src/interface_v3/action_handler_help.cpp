@@ -1272,7 +1272,8 @@ class CHandlerHTMLSubmitForm : public IActionHandler
 			CGroupHTML *groupHtml = dynamic_cast<CGroupHTML*>(element);
 			if (groupHtml)
 			{
-				groupHtml->submitForm(button, x, y);
+				// without a caller a script submits, maybe a page it has just rendered
+				groupHtml->submitForm(button, x, y, pCaller == NULL);
 			}
 			else
 			{

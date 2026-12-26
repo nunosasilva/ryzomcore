@@ -43,6 +43,7 @@ namespace NLMISC
 
 namespace NLGUI
 {
+	struct SWindowHome;
 
 	class CInterfaceElement;
 	class CCtrlBase;
@@ -367,13 +368,16 @@ namespace NLGUI
 		
 		void setContextHelpActive(bool active);
 		
-		void getNewWindowCoordToNewScreenSize( sint32 &x, sint32 &y, sint32 w, sint32 h,
+		// x, y, w, h: the window on the current screen size
+		void getNewWindowCoordToNewScreenSize( SWindowHome &home, sint32 &x, sint32 &y, sint32 w, sint32 h,
 												sint32 newW, sint32 newH) const;
 		
 		// move windows according to new screen size
 		void moveAllWindowsToNewScreenSize(uint32 newScreenW, uint32 newScreenH, bool fixCurrentUI );
 		
 		void updateAllLocalisedElements();
+		// the part of updateAllLocalisedElements() for a new screen size or scale: closed containers stay closed
+		void updateAllForNewScreenSize();
 
 		void drawViews( NL3D::UCamera camera );
 

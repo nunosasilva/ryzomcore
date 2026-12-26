@@ -79,3 +79,22 @@ Errors (AS not reachable, no answer) are printed on stderr and do not
 change the exit codes above, as in the PHP (its calls were silenced with
 `@`); pynel itself prints `Can't connect to the callback server ...` on
 stdout.
+
+## EGS ark commands for missions and web tools
+
+The EGS commands used by the ark/web tools through `get` and `send` are
+defined with `NLMISC_COMMAND` in
+`ryzom/server/src/entities_game_service/mission_manager/missions_commands.cpp`.
+
+- `resetInventory <uid> <inventory>`: deletes every item of an inventory of
+  an online character (the character must be entered). `<inventory>` is a
+  text name and only `bag`, `pet_animal1` .. `pet_animal7` and
+  `player_room` are accepted; any other name (equipment, hotbar, handling,
+  temporary, guild, unknown) prints `ERR: Invalid inventory`. The command
+  closes the exchange of the character, unlocks the locked items, then
+  deletes every item but the pet tickets. Worn and held items of the bag are taken off first
+  (equipment and hotbar are views of the bag). Prints `OK`, or
+  `ERR: Inventory not found` when the inventory does not exist (for
+  example a character without a room). Pet tickets
+  (`PET_ANIMAL_TICKET` family) are kept: a pet keeps a pointer on its
+  ticket.

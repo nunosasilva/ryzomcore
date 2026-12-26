@@ -36,6 +36,7 @@ namespace NLGUI
 	void force_link_dbgroup_select_number_cpp();
 	void force_link_dbgroup_combo_box_cpp();
 	void force_link_group_wheel_cpp();
+	void force_link_group_box_cpp();
 
 	/// Necessary so the linker doesn't drop the code of these classes from the library
 	void LinkHack()
@@ -48,6 +49,7 @@ namespace NLGUI
 		force_link_dbgroup_select_number_cpp();
 		force_link_dbgroup_combo_box_cpp();
 		force_link_group_wheel_cpp();
+		force_link_group_box_cpp();
 		CGroupEditBoxDecor::forceLink();
 	}
 }

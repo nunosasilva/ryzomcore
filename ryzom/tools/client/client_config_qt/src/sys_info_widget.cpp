@@ -70,8 +70,8 @@ void CSysInfoWidget::retranslateTexts()
 	primaryAdapterTextLabel->setVisible(!device.PrimaryAdapter.empty());
 	primaryAdapterLabel->setVisible(!device.PrimaryAdapter.empty());
 
-	// the driver the game takes for Auto; no driver when none is installed
-	CLIENT_CONFIG::TDriver3D autoDriver = system.Hardware.getAutoDriver3D();
+	// the driver the game has with Auto; no driver when it does not start
+	CLIENT_CONFIG::TDriver3D autoDriver = system.Probes.getGameAutoDriver3D(system.Hardware);
 	autoDriverLabel->setText(autoDriver == CLIENT_CONFIG::Driver3DAuto ? QString() : QString::fromUtf8(CLIENT_CONFIG::getDriver3DText(autoDriver).c_str()));
 
 	openglStateLabel->setText(QString::fromUtf8(CLIENT_CONFIG::getDriverStateText(system.Probes.getResult(CLIENT_CONFIG::Driver3DOpenGL)).c_str()));

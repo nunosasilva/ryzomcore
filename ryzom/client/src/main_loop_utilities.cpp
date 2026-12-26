@@ -39,7 +39,9 @@
 #include "input.h"
 #include "sound_manager.h"
 #include "camera.h"
+#include "world_builder.h"
 #include "interface_v3/interface_manager.h"
+#include "interface_v3/music_player.h"
 
 using namespace NLMISC;
 using namespace NL3D;
@@ -50,11 +52,13 @@ void initStereoDisplayDevice(); // from init.cpp
 void releaseStereoDisplayDevice(); // from release.cpp
 
 //---------------------------------------------------
-// Reset the sound manager. It makes its mixer again, and that fails as at startup when the sound
-// driver or the device of 'SoundDevice' is gone: the sound is off then, the warning tells why.
+// Reset the sound manager. It makes its mixer again, whose device opens in the background; a driver or device that
+// does not open leaves the sound off as after a hung sound thread, the warning tells why.
 //---------------------------------------------------
 static void resetSoundManager()
 {
+	// a new mixer that fails leaves the player on its own clock, which ran on while the sound stalled
+	MusicPlayer.takeSoundPosition();
 	try
 	{
 		SoundMngr->reset();
@@ -69,6 +73,13 @@ static void resetSoundManager()
 	// the configuration window tells which sound driver and device are in use
 	updateDriversInUseConfigUI();
 }
+
+// A start of the sound failed when its device did not open, or when the sound hangs within FailedSoundRestartTime
+// after it opened; after MaxSoundRestarts failed starts in a row the sound stays off, until the player changes the
+// sound options
+static const uint MaxSoundRestarts = 3;
+static const TTime FailedSoundRestartTime = 5 * 60 * 1000;
+static uint SoundRestarts = 0;
 
 //---------------------------------------------------
 // Compare ClientCfg and LastClientCfg to know what we must update
@@ -174,6 +185,8 @@ void updateFromClientCfg()
 					Landscape->refreshAllZonesAround(View.refinePos(), ClientCfg.Vision + ExtraZoneLoadingVision, zonesAdded, zonesRemoved, ProgressBar, ci ? &(ci->ZoneIDs) : nullptr);
 					LandscapeIGManager.unloadArrayZoneIG(zonesRemoved);
 					LandscapeIGManager.loadArrayZoneIG(zonesAdded);
+					// also when no zone was reported: refreshAllZonesAround leaves out the ones of its first step
+					WorldBuilder.landscapeZonesChanged();
 				}
 			}
 		}
@@ -358,86 +371,71 @@ void updateFromClientCfg()
 
 	// SOUND
 	//---------------------------------------------------
-	bool	mustReloadSoundMngrContinent= false;
-
-	// disable/enable sound?
-	if (ClientCfg.SoundOn != LastClientCfg.SoundOn || ClientCfg.DriverSound != LastClientCfg.DriverSound
-		|| ClientCfg.SoundDevice != LastClientCfg.SoundDevice)
+	// disable/enable sound? Only SoundOn deletes and makes the sound manager
+	bool soundDeviceChanged = ClientCfg.DriverSound != LastClientCfg.DriverSound || ClientCfg.SoundDevice != LastClientCfg.SoundDevice;
+	// the driver, the device, EAX, HRTF or the software buffer changed: the mixer is made again once, the music goes on
+	bool soundOutputChanged = soundDeviceChanged
+		|| ClientCfg.UseEax != LastClientCfg.UseEax
+		|| ClientCfg.UseHrtf != LastClientCfg.UseHrtf
+		|| ClientCfg.SoundForceSoftwareBuffer != LastClientCfg.SoundForceSoftwareBuffer;
+	// the player changed the sound options: the failed starts are counted from this start on
+	if (ClientCfg.SoundOn != LastClientCfg.SoundOn || soundOutputChanged)
+		SoundRestarts = 0;
+	// a device chosen in the options is tried again, also the one that was lost
+	if (soundDeviceChanged)
 	{
-		// changing sound driver or output device
-		if (ClientCfg.DriverSound != LastClientCfg.DriverSound || ClientCfg.SoundDevice != LastClientCfg.SoundDevice)
-		{
-			if (SoundMngr)
-			{
-				nlwarning("Changing sound driver...");
-				delete SoundMngr;
-				SoundMngr = nullptr;
-			}
-		}
-
-		if (SoundMngr && !ClientCfg.SoundOn)
-		{
-			nlwarning("Deleting sound manager...");
-			delete SoundMngr;
-			SoundMngr = nullptr;
-		}
-		else if (SoundMngr == nullptr && ClientCfg.SoundOn)
-		{
-			nlwarning("Creating sound manager...");
-			SoundMngr = new CSoundManager();
-			try
-			{
-				SoundMngr->init(nullptr);
-			}
-			catch(const Exception &e)
-			{
-				nlwarning("init : Error when creating 'SoundMngr' : %s", e.what());
-				delete SoundMngr;
-				SoundMngr = nullptr;
-			}
-
-			// re-init with good SFX/Music Volume
-			if(SoundMngr)
-			{
-				SoundMngr->setSFXVolume(ClientCfg.SoundSFXVolume);
-				SoundMngr->setGameMusicVolume(ClientCfg.SoundGameMusicVolume);
-				// and the MP3 player's, which the interface only sets when its slider moves
-				CCDBNodeLeaf *mp3Volume = NLGUI::CDBManager::getInstance()->getDbProp("UI:SAVE:MP3_VOLUME", false);
-				if (mp3Volume)
-				{
-					float volume = mp3Volume->getValue32() / 255.f;
-					clamp(volume, 0.f, 1.f);
-					SoundMngr->setUserMusicVolume(volume);
-				}
-			}
-		}
-		else
-		{
-			nlwarning("Sound config error !");
-		}
+		CSoundManager::DeviceChoiceLost = false;
+		CSoundManager::DeviceChoiceChanged = true;
+	}
+	if (SoundMngr && !ClientCfg.SoundOn)
+	{
+		nlwarning("Deleting sound manager...");
+		MusicPlayer.takeSoundPosition();
+		// the device closes beside the game
+		SoundMngr->getMixer()->setCloseInBackground(true);
+		delete SoundMngr;
+		SoundMngr = nullptr;
 
 		// the configuration window tells which sound driver and device are in use
 		updateDriversInUseConfigUI();
-
-		mustReloadSoundMngrContinent= true;
 	}
-
-	// change EAX?
-	if ( SoundMngr && LastClientCfg.SoundOn &&
-		(ClientCfg.UseEax != LastClientCfg.UseEax) )
+	else if (SoundMngr == nullptr && ClientCfg.SoundOn && (ClientCfg.SoundOn != LastClientCfg.SoundOn || soundDeviceChanged))
 	{
-		resetSoundManager();
+		nlwarning("Creating sound manager...");
+		SoundMngr = new CSoundManager();
+		try
+		{
+			// in game: the device opens in the background, the new mixer loads the game sounds once it is open
+			SoundMngr->init(nullptr, true);
+		}
+		catch(const Exception &e)
+		{
+			nlwarning("init : Error when creating 'SoundMngr' : %s", e.what());
+			delete SoundMngr;
+			SoundMngr = nullptr;
+		}
 
-		mustReloadSoundMngrContinent= true;
+		// re-init with good SFX/Music Volume
+		if(SoundMngr)
+		{
+			SoundMngr->setSFXVolume(ClientCfg.SoundSFXVolume);
+			SoundMngr->setGameMusicVolume(ClientCfg.SoundGameMusicVolume);
+			// and the MP3 player's, which the interface only sets when its slider moves
+			CCDBNodeLeaf *mp3Volume = NLGUI::CDBManager::getInstance()->getDbProp("UI:SAVE:MP3_VOLUME", false);
+			if (mp3Volume)
+			{
+				float volume = mp3Volume->getValue32() / 255.f;
+				clamp(volume, 0.f, 1.f);
+				SoundMngr->setUserMusicVolume(volume);
+			}
+		}
 	}
-
-	// change SoundForceSoftwareBuffer?
-	if ( SoundMngr && LastClientCfg.SoundOn &&
-		(ClientCfg.SoundForceSoftwareBuffer != LastClientCfg.SoundForceSoftwareBuffer) )
+	else if (SoundMngr && LastClientCfg.SoundOn && soundOutputChanged)
 	{
+		if (soundDeviceChanged)
+			nlwarning("Changing sound driver...");
+		// the new mixer reloads the game sounds once its device is open
 		resetSoundManager();
-
-		mustReloadSoundMngrContinent= true;
 	}
 
 	// change MaxTrack? don't reset
@@ -459,14 +457,38 @@ void updateFromClientCfg()
 		SoundMngr->setGameMusicVolume(ClientCfg.SoundGameMusicVolume);
 	}
 
-	// reload only if active and reseted
-	if (mustReloadSoundMngrContinent && SoundMngr && ContinentMngr.cur() && !ContinentMngr.cur()->Indoor && UserEntity)
-	{
-		SoundMngr->loadContinent(ContinentMngr.getCurrentContinentSelectName(), UserEntity->pos());
-	}
-
 	// Ok backup the new clientcfg
 	LastClientCfg = ClientCfg;
+}
+
+//---------------------------------------------------
+void restartSoundAfterStall()
+{
+	if (!SoundMngr || !SoundMngr->getMixer() || !SoundMngr->getMixer()->isRestartDue())
+		return;
+
+	// the player was told that the sound stays off
+	if (SoundRestarts > MaxSoundRestarts)
+		return;
+	TTime openedTime = SoundMngr->getDeviceOpenedTime();
+	// a sound that ran a while hung anew: its start did not fail
+	if (openedTime != 0 && CTime::getLocalTime() - openedTime >= FailedSoundRestartTime)
+		SoundRestarts = 0;
+	else
+		++SoundRestarts;
+	if (SoundRestarts == MaxSoundRestarts)
+	{
+		nlwarning("The sound did not start %u times in a row, the sound stays off", MaxSoundRestarts);
+		CInterfaceManager::getInstance()->displaySystemInfo(CI18N::get("uiSoundOffAfterStall"), "SYS");
+		// the configuration window tells that no driver is in use
+		updateDriversInUseConfigUI();
+		++SoundRestarts;
+		return;
+	}
+
+	nlwarning("Starting the sound again after the sound thread hung");
+	// the new mixer reloads the game sounds once its device is open
+	resetSoundManager();
 }
 
 /* end of file */

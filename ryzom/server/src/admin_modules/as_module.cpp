@@ -639,8 +639,8 @@ retry_pending_command:
 				std::string _Data;
 			};
 
-			nldebug("Global command from web : '%s'", 
-				command.c_str());
+			nldebug("Global command from web : '%s'",
+				NLMISC::maskPasswords(command).c_str());
 
 			// ok, we can execute the command concerning the service.
 			CStringDisplayer stringDisplayer;
@@ -650,7 +650,7 @@ retry_pending_command:
 			CSString cmdLine;
 			cmdLine << getCommandHandlerName() << "." << command;
 			// retrieve the command from the input message and execute it
-			nlinfo ("ADMIN: Executing global command : '%s'", cmdLine.c_str());
+			nlinfo ("ADMIN: Executing global command : '%s'", NLMISC::maskPasswords(cmdLine).c_str());
 			ICommand::execute (cmdLine, IService::getInstance()->CommandLog);
 
 			// unhook our displayer as it's work is now done

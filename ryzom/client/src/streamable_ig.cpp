@@ -421,3 +421,14 @@ bool CStreamableIG::enumIGs(IIGEnum *callback)
 	return continueEnum;
 }
 
+//=================================================================================
+void CStreamableIG::getIGsWithNames(std::vector<std::pair<NL3D::UInstanceGroup *, std::string> > &dest) const
+{
+	for(TIGArray::const_iterator it = _IGs.begin(); it != _IGs.end(); ++it)
+	{
+		// one still Loading has not been notified as added, and unload() takes it out without a notify either
+		if (it->IG && it->IG != (NL3D::UInstanceGroup *)-1 && !it->Loading)
+			dest.push_back(std::make_pair(it->IG, it->Name));
+	}
+}
+

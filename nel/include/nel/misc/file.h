@@ -22,6 +22,7 @@
 
 #include "types_nl.h"
 #include "stream.h"
+#include "atomic.h"
 
 
 
@@ -152,16 +153,16 @@ public:		// Advanced Usage.
 	/// \name Statistics
 
 	/// Get the number of file open from the beginning of the application. Files can be in a big file.
-	static uint32	getNumFileOpen() {return _FileOpened;}
+	static uint32	getNumFileOpen() {return (uint32)_FileOpened.load();}
 
 	/// Get the number of read acces to a file.
-	static uint32	getNumFileRead() {return _FileRead;}
+	static uint32	getNumFileRead() {return (uint32)_FileRead.load();}
 
 	/// Get the number of byte read from the file system since the application start.
-	static uint32	getReadFromFile() {return _ReadFromFile;}
+	static uint32	getReadFromFile() {return (uint32)_ReadFromFile.load();}
 
 	/// Get the number of byte being reading from the file system at the moment.
-	static uint32	getReadingFromFile() {return _ReadingFromFile;}
+	static uint32	getReadingFromFile() {return (uint32)_ReadingFromFile.load();}
 
 	/// Get the last 40 files opened. The files can be in a big file.
 	static void		dump (std::vector<std::string> &result);
@@ -183,11 +184,11 @@ private:
 	static uint32 _NbBytesSerialized;
 	static uint32 _NbBytesLoaded;
 
-	// Stats
-	static uint32 _FileOpened;
-	static uint32 _FileRead;
-	static uint32 _ReadFromFile;
-	static uint32 _ReadingFromFile;
+	// Stats, also counted by the decoder threads of the sound
+	static CAtomicInt _FileOpened;
+	static CAtomicInt _FileRead;
+	static CAtomicInt _ReadFromFile;
+	static CAtomicInt _ReadingFromFile;
 	static CSynchronized<std::deque<std::string> > _OpenedFiles;
 
 	bool _IsAsyncLoading;

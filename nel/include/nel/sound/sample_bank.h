@@ -22,6 +22,7 @@
 
 #include "nel/misc/types_nl.h"
 #include "nel/misc/stream.h"
+#include "nel/misc/file.h"
 #include "nel/misc/string_mapper.h"
 #include "nel/georges/u_form_elm.h"
 #include "nel/sound/u_source.h"
@@ -66,19 +67,20 @@ public:
 
 	/** Load all the samples.
 	 *
-	 * Can throw EPathNotFound or ESoundFileNotFound (check Exception)
-	 * \param async If true, the samples are loaded in background.
+	 * \param async If true, the samples load in slices at each mixer update; a synchronous load of a bank that is
+	 *	loading loads the rest at once.
 	 */
 	void				load(bool async);
 
-	/** Unload all the samples in this bank. Return false is unload can't be done (if an async
-	 *	loading is not terminated.
+	/** Unload all the samples in this bank. A load in progress ends first, with the samples it has.
 	 */
 	bool				unload();
 
 
 	/// Returns true if the samples in this bank have been loaded.
 	bool				isLoaded();
+	/// Returns true while the samples load.
+	bool				isLoading() const { return _Loaded && !_LoadingDone; }
 
 	/// Return a samples corresponding to a name.
 	IBuffer				*getSample(const NLMISC::TStringId &name);
@@ -91,10 +93,18 @@ public:
 
 	/// Return the name (must be unique)
 	NLMISC::TStringId	getName() const { return _Name; }
+
+	/// End the load with the samples loaded so far
+	void				endLoad();
 	
 private:
-	/// The update method. Used when waiting for async sample loading.
+	/// The update method: loads the next slice of an asynchronous load.
 	void onUpdate() NL_OVERRIDE;
+	/// Load the next sample of the bank file; false when the load ended
+	bool				loadNextSample();
+	/// Read one sample of the bank file into _LoadData
+	void				readSample(uint32 offset, uint32 size);
+	void				loadFailed(const NLMISC::Exception &e);
 
 	// Sample bank manager
 	CSampleBankManager	*_SampleBankManager;
@@ -112,11 +122,13 @@ private:
 	// The size of the samples in the bank
 	uint				_ByteSize;
 	
-	/// Flag for splitted load.
-	bool				_SplitLoadDone;
-
-	/// List of sample that need to be loaded asynchronously.
-	std::list<std::pair<IBuffer *, NLMISC::TStringId> >	_LoadList;
+	/// The bank file while it loads, its header, and the next sample to load
+	std::string			_LoadFileName;
+	NLMISC::CIFile		*_LoadFile;
+	CAudioMixerUser::TSampleBankHeader	_LoadHeader;
+	sint32				_LoadSeekStart;
+	uint				_LoadNext;
+	std::vector<uint8>	_LoadData;
 	
 };
 
