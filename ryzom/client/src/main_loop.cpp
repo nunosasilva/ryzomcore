@@ -123,7 +123,6 @@
 #include "nel/gui/lua_ihm.h"
 #include "interface_v3/lua_ihm_ryzom.h"
 #include "far_tp.h"
-#include "zone_util.h"
 #include "session_browser_impl.h"
 #include "bg_downloader_access.h"
 #include "login_progress_post_thread.h"
@@ -1578,7 +1577,7 @@ bool mainLoop()
 					if (!zoneAdded.empty())
 						ContinentMngr.loadZoneLua(zoneAdded);
 					if (!zoneRemoved.empty())
-						EntitiesMngr.removeInstancesInIgZone(getZoneIdFromName(zoneRemoved));
+						ContinentMngr.unloadZoneLua(zoneRemoved);
 					if (!zoneAdded.empty() || !zoneRemoved.empty())
 						WorldBuilder.landscapeZonesChanged();
 				}

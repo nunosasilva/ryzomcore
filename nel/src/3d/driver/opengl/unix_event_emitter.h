@@ -92,7 +92,15 @@ public:
 	/// Posts the key up of every key that is down for the application and up for the X server: its release was lost
 	void reconcilePressedKeys(NLMISC::CEventServer *server);
 
+	/// The driver took or gave back the pointer: without it, a button released outside the window sends no event to it
+	void setPointerGrabbed(bool grabbed) { m_PointerUngrabbed = !grabbed; }
+
 private:
+
+	/// Posts the key down of the middle button or a side button of the mouse
+	void pressKeyButton(uint button, uint state, CEventServer *server);
+	/// Posts its key up when it is down for the application
+	void releaseKeyButton(uint button, uint state, CEventServer *server);
 
 	/// The key of a key event, from its keycode, the keysym looked up for it and its modifier state
 	TKey getKeyFromKeyEvent(uint keycode, KeySym keysym, uint state);
@@ -124,13 +132,14 @@ private:
 	Window					_win;
 	std::map<TKey, bool>	_PressedKeys;
 	std::map<uint, TKey>	m_PressedKeycodes; // key reported for each held keycode
-	std::set<uint>			m_SentKeycodes; // held keycodes whose press another client sent: the X server does not have them down
+	std::set<uint>			m_SentKeycodes; // held keycodes the X server does not have down: their press was sent by another client, or they are buttons of the mouse
 	NLMISC::TTime			m_LastKeyReconcile; // when the held keys were last compared with the X server
 	std::vector<TKey>		m_KeycodeKeys[4]; // character key of each keycode, per keyboard group; empty until read
 	XIM						_im;
 	XIC						_ic;
 	bool					m_LostIM; // the input method stopped, another one is to be opened
 	bool					m_Focus; // the window has the keyboard focus
+	bool					m_PointerUngrabbed; // see setPointerGrabbed
 	std::vector<std::pair<uint, Time> >	m_FilteredPresses; // key presses (keycode, time) an input method took and has not given back
 	NL3D::IDriver*			_driver;
 	CUnixEventServer		_InternalServer;

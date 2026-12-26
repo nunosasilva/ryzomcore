@@ -435,6 +435,8 @@ void CContinent::select(const CVectorD &pos, NLMISC::IProgressCallback &progress
 				if (Landscape)
 				{
 					Landscape->removeAllZones();
+					// the zone shapes go with the zones: an indoor continent loads none below
+					ContinentMngr.updateZonesLua();
 					toto= true;
 					// If continent is an indoor, hde the landscape
 					if (!Indoor)
@@ -731,16 +733,10 @@ void CContinent::select(const CVectorD &pos, NLMISC::IProgressCallback &progress
 					Landscape->refreshAllZonesAround(pos, ClientCfg.Vision + ExtraZoneLoadingVision, zonesAdded, zonesRemoved, progress, completeIsland ? &(completeIsland->ZoneIDs) : NULL);
 
 					LandscapeIGManager.unloadArrayZoneIG(zonesRemoved);
-					for (uint i = 0; i < zonesRemoved.size(); i++)
-					{
-						if (!zonesRemoved[i].empty())
-							EntitiesMngr.removeInstancesInIgZone(getZoneIdFromName(zonesRemoved[i]));
-					}
-
-					ContinentMngr.loadZonesLua(zonesAdded);
+					ContinentMngr.updateZonesLua();
 					LandscapeIGManager.loadArrayZoneIG(zonesAdded, &igAdded);
-					// also when no zone was reported: refreshAllZonesAround leaves out the ones of its first step
-					WorldBuilder.landscapeZonesChanged();
+					if (!zonesAdded.empty() || !zonesRemoved.empty())
+						WorldBuilder.landscapeZonesChanged();
 				}
 			}
 		}

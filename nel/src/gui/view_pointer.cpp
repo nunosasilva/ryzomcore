@@ -574,6 +574,13 @@ namespace NLGUI
 	}
 
 	// --------------------------------------------------------------------------------------------------------------------
+	void CViewPointer::getHotspot(float textureScale, uint32 &x, uint32 &y) const
+	{
+		x = (uint32)(std::max(getX() - (_XReal + _OffsetX), (sint32)0) * textureScale);
+		y = (uint32)(std::max(getY() - (_YReal + _OffsetY), (sint32)0) * textureScale);
+	}
+
+	// --------------------------------------------------------------------------------------------------------------------
 	void CViewPointer::drawCursor(sint32 texId, NLMISC::CRGBA col, uint8 rot)
 	{
 		CViewRenderer &rVR = *CViewRenderer::getInstance();
@@ -589,8 +596,8 @@ namespace NLGUI
 
 			std::string name = rVR.getTextureNameFromId(texId);
 			float scale = rVR.getTextureScaleFromId(texId);
-			uint32 xHotspot = (uint32)(std::max(getX() - xPos, (sint32)0) * scale);
-			uint32 yHotspot = (uint32)(std::max(getY() - yPos, (sint32)0) * scale);
+			uint32 xHotspot, yHotspot;
+			getHotspot(scale, xHotspot, yHotspot);
 
 			rVR.getDriver()->setCursorScale(rVR.getHwCursorScale(scale));
 			rVR.getDriver()->setCursor(name, col, rot, xHotspot, yHotspot);

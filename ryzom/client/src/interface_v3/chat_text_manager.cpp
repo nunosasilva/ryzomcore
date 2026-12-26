@@ -118,6 +118,8 @@ public:
 	CEntityId DynamicChannelId;
 	std::string Receiver;
 	std::string Sender;
+	// The channel written before the name, as in "[0]".
+	std::string Channel;
 	// What the line was built from, to build it again when its message is edited.
 	std::string Prefix;
 	NLMISC::CRGBA Color;
@@ -664,54 +666,14 @@ bool CChatTextManager::showTimestamps() const
 }
 
 //=================================================================================
-static CInterfaceGroup *parseCommandTag(string &line)
+// Take a "/$$template|caption|ah|params$$/" tag out of a line.
+static void removeCommandTag(string &line)
 {
-	string::size_type start = line.find("/$$");
-	if (start == string::npos) return nullptr;
-	string::size_type end = line.find("$$/", start + 3);
-	if (end == string::npos) return nullptr;
-	std::string commandLine = line.substr(start + 3, end - start - 3);
-	line = line.substr(0, start) + line.substr(end +3);
-	vector<string> params;
-	explode(commandLine, std::string("|"), params);
-	if (params.size() != 4)
-	{
-		nlwarning("4 parameters wanted for command tag : template|caption|ah|ah_params");
-		return nullptr;
-	}
-	//
-	static int commandId = 0;
-	pair<string, string> uiTemplateParams[4] =
-	{
-		make_pair(string("id"), NLMISC::toString("command%d", commandId ++)),
-		make_pair(string("caption"), params[1]),
-		make_pair(string("ah"), params[2]),
-		make_pair(string("ah_params"), params[3])
-	};
-	return CWidgetManager::getInstance()->getParser()->createGroupInstance(params[0], "", uiTemplateParams, 4);
-}
-
-static CInterfaceGroup *buildLineWithCommand(CInterfaceGroup *commandGroup, CViewText *text)
-{
-	nlassert(commandGroup);
-	nlassert(text);
-	CInterfaceGroup *group = new CInterfaceGroup(CViewBase::TCtorParam());
-	static int groupId = 0;
-	group->setId(NLMISC::toString("%d", groupId++));
-	static volatile bool sizeref = 1;
-	static volatile sint32 w = 0;
-	group->setSizeRef(sizeref);
-	group->setW(w);
-	group->setResizeFromChildH(true);
-	//
-	group->addGroup(commandGroup);
-	commandGroup->setParent(group);
-	text->setParent(group);
-	text->setParentPos(commandGroup);
-	text->setPosRef(Hotspot_TL);
-	text->setParentPosRef(Hotspot_TR);
-	group->addView(text);
-	return group;
+	const string::size_type start = line.find("/$$");
+	if (start == string::npos) return;
+	const string::size_type end = line.find("$$/", start + 3);
+	if (end != string::npos)
+		line.erase(start, end + 3 - start);
 }
 
 static inline bool	isUrlTag(const string &s, string::size_type index, string::size_type textSize)
@@ -907,17 +869,40 @@ static void prependTimestamp(string &msg)
 }
 
 //=================================================================================
+static bool isOriginalDisplayed(const string &language)
+{
+	CCDBNodeLeaf *node = NLGUI::CDBManager::getInstance()->getDbProp(
+		"UI:SAVE:TRANSLATION:" + toUpperAscii(language) + ":INVERSE_DISPLAY", false);
+	return node && node->getValueBool();
+}
+
+//=================================================================================
+// Keep only the displayed language of a "{:xx:original}@{ translated" text.
+static string getDisplayedText(const string &text)
+{
+	const string::size_type start = text.find("{:");
+	const string::size_type end = text.find("}@{", start);
+	if (start == string::npos || end == string::npos)
+		return text;
+	return text.substr(0, start) + (isOriginalDisplayed(text.substr(start + 2, 2)) ?
+		text.substr(0, end).substr(min(start + 5, end)) : text.substr(min(end + 4, text.size())));
+}
+
+//=================================================================================
 CViewBase *CChatTextManager::createMsgText(const string &cstMsg, NLMISC::CRGBA col, bool justified /*=false*/, bool plaintext /*=false*/)
 {
 	string msg = cstMsg;
-	CInterfaceGroup *commandGroup = parseCommandTag(msg);
+	removeCommandTag(msg);
+	const string copyText = getDisplayedText(msg);
 
 	if (showTimestamps())
 		prependTimestamp(msg);
 
 	// must wrap all lines to CGroupParagraph because CGroupList will calculate
 	// width from previous line which ends up as CViewText otherwise
-	return createMsgTextComplex(msg, col, justified, plaintext, commandGroup);
+	CGroupParagraph *paragraph = createMsgTextComplex(msg, col, justified, plaintext);
+	paragraph->setRightClickHandlerParams(copyText);
+	return paragraph;
 }
 
 //=================================================================================
@@ -949,6 +934,25 @@ static string removeLegacyTranslation(const string &text)
 	if (start != string::npos && end != string::npos && end >= start + 5)
 		return text.substr(0, start) + text.substr(start + 5, end - start - 5);
 	return text;
+}
+
+//=================================================================================
+// Name and message of a line, without the channel and the tags.
+static string getCopyText(const string &line, const string &channel)
+{
+	string result;
+	for (uint i = 0; i < line.size();)
+	{
+		const uint tagLength = CViewText::getFormatTagLength(line, i);
+		if (tagLength == 0)
+			result += line[i++];
+		i += tagLength;
+	}
+
+	const string::size_type start = result.find(channel);
+	if (start != string::npos)
+		result.erase(start, channel.size());
+	return result;
 }
 
 //=================================================================================
@@ -1047,10 +1051,8 @@ CViewBase *CChatTextManager::createMsgText(const string &prefix, const CChatMess
 		if (hasTranslation)
 		{
 			const string language = toUpperAscii(message.SourceLanguage);
+			inverse = isOriginalDisplayed(language);
 			CCDBNodeLeaf *node = NLGUI::CDBManager::getInstance()->getDbProp(
-				"UI:SAVE:TRANSLATION:" + language + ":INVERSE_DISPLAY", false);
-			inverse = node && node->getValueBool();
-			node = NLGUI::CDBManager::getInstance()->getDbProp(
 				"UI:SAVE:TRANSLATION:" + language + ":HIDE_FLAG", false);
 			hideFlag = node && node->getValueBool();
 		}
@@ -1086,9 +1088,9 @@ CViewBase *CChatTextManager::createMsgText(const string &prefix, const CChatMess
 		if (hasTranslation || (body.size() >= visibleParts.size() &&
 			body.compare(body.size() - visibleParts.size(), visibleParts.size(), visibleParts) == 0))
 		{
-			string copyText = hasTranslation ? prefix : prefix + body.substr(0, body.size() - visibleParts.size());
+			string lineStart = hasTranslation ? prefix : prefix + body.substr(0, body.size() - visibleParts.size());
 			string lead = (quotedReference ? quoteHeader : quoteLine) +
-				(quotedReference ? string() : copyText);
+				(quotedReference ? string() : lineStart);
 			if (!quoteLine.empty())
 			{
 				string colorTag;
@@ -1115,7 +1117,7 @@ CViewBase *CChatTextManager::createMsgText(const string &prefix, const CChatMess
 					else
 						paragraph->addChildLink(CHAT_SHARE::createAttachmentView(*it, justified));
 				}
-				string quoteEnd = "\xC2\xAB\n\xE2\x86\xB3 " + copyText;
+				string quoteEnd = "\xC2\xAB\n\xE2\x86\xB3 " + lineStart;
 				string colorTag;
 				CChatWindow::encodeColorTag(col, colorTag);
 				quoteEnd.insert(0, colorTag);
@@ -1144,7 +1146,7 @@ CViewBase *CChatTextManager::createMsgText(const string &prefix, const CChatMess
 					paragraph->addChildLink(CHAT_SHARE::createAttachmentView(parts[i], justified));
 			}
 			paragraph->setRightClickHandler("copy_chat_popup");
-			paragraph->setRightClickHandlerParams((quoteLine.empty() ? lead : copyText) + visibleParts);
+			paragraph->setRightClickHandlerParams(getDisplayedText(prefix + body));
 			paragraph->Prefix = prefix;
 			paragraph->Color = col;
 			paragraph->Justified = justified;
@@ -1155,6 +1157,8 @@ CViewBase *CChatTextManager::createMsgText(const string &prefix, const CChatMess
 			return paragraph;
 		}
 	}
+	removeCommandTag(quoteLine);
+	removeCommandTag(body);
 	string text = quoteLine + prefix + body;
 	if (!quoteLine.empty())
 	{
@@ -1164,9 +1168,6 @@ CViewBase *CChatTextManager::createMsgText(const string &prefix, const CChatMess
 	}
 	std::vector<std::pair<size_t, size_t> > mentions =
 		getDisplayedMentions(message, body, text.size() - body.size());
-	CInterfaceGroup *commandGroup = parseCommandTag(text);
-	if (commandGroup)
-		mentions.clear();
 	if (showTimestamps())
 	{
 		const size_t before = text.size();
@@ -1174,13 +1175,13 @@ CViewBase *CChatTextManager::createMsgText(const string &prefix, const CChatMess
 		for (uint i = 0; i < mentions.size(); ++i)
 			mentions[i].first += text.size() - before;
 	}
-	CViewBase *view = createMsgTextComplex(text, col, justified, false, commandGroup, &mentions);
+	CViewBase *view = createMsgTextComplex(text, col, justified, false, &mentions);
 	CChatMessageParagraph *paragraph = dynamic_cast<CChatMessageParagraph *>(view);
 	if (paragraph)
 	{
 		paragraph->HasMessage = true;
 		paragraph->Message = message;
-		paragraph->setRightClickHandlerParams(prefix + body);
+		paragraph->setRightClickHandlerParams(getDisplayedText(prefix + body));
 		paragraph->Prefix = prefix;
 		paragraph->Color = col;
 		paragraph->Justified = justified;
@@ -1194,7 +1195,7 @@ CViewBase *CChatTextManager::createMsgText(const string &prefix, const CChatMess
 
 //=================================================================================
 void CChatTextManager::setMessageTarget(CViewBase *view, CChatGroup::TGroupType group,
-	uint32 dynamicChatDbIndex, const string &receiver, const string &sender)
+	uint32 dynamicChatDbIndex, const string &receiver, const string &sender, const string &channel)
 {
 	CChatMessageParagraph *paragraph = dynamic_cast<CChatMessageParagraph *>(view);
 	if (!paragraph)
@@ -1204,6 +1205,7 @@ void CChatTextManager::setMessageTarget(CViewBase *view, CChatGroup::TGroupType 
 		ChatMngr.getDynamicChannelIdFromDbIndex(dynamicChatDbIndex) : CEntityId::Unknown;
 	paragraph->Receiver = receiver;
 	paragraph->Sender = sender;
+	paragraph->Channel = channel;
 }
 
 //=================================================================================
@@ -1399,6 +1401,12 @@ void CChatTextManager::applyRevision(const CChatMessage &message)
 		replacement->DynamicChannelId = paragraph->DynamicChannelId;
 		replacement->Receiver = paragraph->Receiver;
 		replacement->Sender = paragraph->Sender;
+		replacement->Channel = paragraph->Channel;
+		// The marker is not part of the message to copy.
+		const string copyText = replacement->getRightClickHandlerParams();
+		const string markerText = marker.TextValue.toUtf8();
+		if (endsWith(copyText, markerText))
+			replacement->setRightClickHandlerParams(copyText.substr(0, copyText.size() - markerText.size()));
 		CCtrlTabButton *tab = paragraph->MentionTab;
 		// The new line is there before the old one goes: the reactions of the message stay.
 		if (!list->addChildAtIndex(replacement, (uint)index))
@@ -1429,7 +1437,7 @@ void CChatTextManager::updateReactionViews(CChatMessageParagraph *paragraph)
 		CWidgetManager::getInstance()->getParser()->getDefine("chat_message_color_mention").c_str());
 	const uint32 localCharacter = getLocalCharacterId();
 	// The row starts on its own line below the message.
-	CViewBase *lineBreak = createMsgTextSimple("\n", color, false, nullptr);
+	CViewBase *lineBreak = createMsgTextSimple("\n", color, false);
 	paragraph->addChild(lineBreak);
 	paragraph->ReactionViews.push_back(lineBreak);
 	for (std::vector<CChatReaction>::const_iterator it = reactions->second.begin(); it != reactions->second.end(); ++it)
@@ -1466,7 +1474,7 @@ void CChatTextManager::updateReactionViews(CChatMessageParagraph *paragraph)
 			label.clear();
 		}
 		CViewBase *count = createMsgTextSimple(label + " " + toString(it->Reactors.size()) + "   ",
-			own ? ownColor : color, false, nullptr);
+			own ? ownColor : color, false);
 		paragraph->addChild(count);
 		paragraph->ReactionViews.push_back(count);
 	}
@@ -1802,7 +1810,7 @@ bool CChatTextManager::isChatInput(CGroupEditBox *editBox) const
 }
 
 //=================================================================================
-CViewBase *CChatTextManager::createMsgTextSimple(const string &msg, NLMISC::CRGBA col, bool justified, CInterfaceGroup *commandGroup)
+CViewBase *CChatTextManager::createMsgTextSimple(const string &msg, NLMISC::CRGBA col, bool justified)
 {
 	CViewText *vt = new CViewText(CViewText::TCtorParam());
 	// get parameters from config.xml
@@ -1827,14 +1835,7 @@ CViewBase *CChatTextManager::createMsgTextSimple(const string &msg, NLMISC::CRGB
 		vt->setColor(col);
 	}
 
-	if (!commandGroup)
-	{
-		return vt;
-	}
-	else
-	{
-		return buildLineWithCommand(commandGroup, vt);
-	}
+	return vt;
 }
 
 //=================================================================================
@@ -1850,7 +1851,7 @@ void CChatTextManager::addTextSegment(CGroupParagraph *para, const string &msg,
 	if (getEmojiMode() == EmojiUnicode)
 		seg = CEmojiManager::getInstance().substituteShortcodes(seg);
 
-	CViewBase *vt = createMsgTextSimple(seg, col, justified, nullptr);
+	CViewBase *vt = createMsgTextSimple(seg, col, justified);
 	if (id)
 		vt->setId(id);
 	para->addChild(vt);
@@ -1891,7 +1892,7 @@ void CChatTextManager::addMsgText(CGroupParagraph *paragraph, const string &msg,
 			addTextSegment(paragraph, msg, pos, i, col, justified);
 			const CRGBA color = CRGBA::stringToRGBA(
 				CWidgetManager::getInstance()->getParser()->getDefine("chat_message_color_mention").c_str());
-			CViewBase *highlight = createMsgTextSimple(msg.substr(i, length), color, justified, nullptr);
+			CViewBase *highlight = createMsgTextSimple(msg.substr(i, length), color, justified);
 			paragraph->addChild(highlight);
 			static_cast<CChatMessageParagraph *>(paragraph)->MentionViews.push_back(highlight);
 			i += length;
@@ -1909,7 +1910,7 @@ void CChatTextManager::addMsgText(CGroupParagraph *paragraph, const string &msg,
 				// nothing: the unicode form, still carrying the format state.
 				string segment = CViewText::getFormatTagPrefixAt(msg, (uint)i);
 				segment += emojiEntry->Utf8;
-				paragraph->addChild(createMsgTextSimple(segment, col, justified, nullptr));
+				paragraph->addChild(createMsgTextSimple(segment, col, justified));
 			}
 			i += emojiLength;
 			pos = i;
@@ -1949,8 +1950,8 @@ void CChatTextManager::addMsgText(CGroupParagraph *paragraph, const string &msg,
 }
 
 //=================================================================================
-CViewBase *CChatTextManager::createMsgTextComplex(const string &msg, NLMISC::CRGBA col, bool justified, bool plaintext,
-	CInterfaceGroup *commandGroup, const std::vector<std::pair<size_t, size_t> > *mentions)
+CGroupParagraph *CChatTextManager::createMsgTextComplex(const string &msg, NLMISC::CRGBA col, bool justified, bool plaintext,
+	const std::vector<std::pair<size_t, size_t> > *mentions)
 {
 	string::size_type textSize = msg.size();
 
@@ -1961,7 +1962,6 @@ CViewBase *CChatTextManager::createMsgTextComplex(const string &msg, NLMISC::CRG
 
 	// use right click because left click might be used to activate chat window
 	para->setRightClickHandler("copy_chat_popup");
-	para->setRightClickHandlerParams(msg);
 
 	if (plaintext)
 	{
@@ -1972,18 +1972,15 @@ CViewBase *CChatTextManager::createMsgTextComplex(const string &msg, NLMISC::CRG
 	string::size_type pos = 0;
 
 	string::size_type startTr = msg.find("{:");
-	string::size_type endOfOriginal = msg.find("}@{");
+	string::size_type endOfOriginal = msg.find("}@{", startTr);
 
 	// Original/Translated case, example: {:enHello the world!}@{ Bonjour le monde !
 	if (startTr != string::npos && endOfOriginal != string::npos)
 	{
 		string lang = toUpperAscii(msg.substr(startTr+2, 2));
 
-		bool inverse = false;
+		const bool inverse = isOriginalDisplayed(lang);
 		bool hideFlag = false;
-		CCDBNodeLeaf *nodeInverse = NLGUI::CDBManager::getInstance()->getDbProp("UI:SAVE:TRANSLATION:" + lang + ":INVERSE_DISPLAY", false);
-		if (nodeInverse)
-			inverse = nodeInverse->getValueBool();
 		CCDBNodeLeaf *nodeHideFlag = NLGUI::CDBManager::getInstance()->getDbProp("UI:SAVE:TRANSLATION:" + lang + ":HIDE_FLAG", false);
 		if (nodeHideFlag)
 			hideFlag = nodeHideFlag->getValueBool();
@@ -2079,7 +2076,6 @@ public:
 	{
 		if (pCaller == nullptr) return;
 
-		LastSelectedChat = params;
 		LastSelectedHasMessage = false;
 		LastSelectedGroup = CChatGroup::nbChatMode;
 		LastSelectedDynamicChannelId = CEntityId::Unknown;
@@ -2087,6 +2083,7 @@ public:
 		LastSelectedSender.clear();
 		LastSelectedChatInput = nullptr;
 		CChatMessageParagraph *paragraph = dynamic_cast<CChatMessageParagraph *>(pCaller);
+		LastSelectedChat = getCopyText(params, paragraph ? paragraph->Channel : string());
 		if (paragraph)
 		{
 			LastSelectedHasMessage = paragraph->HasMessage;
@@ -2196,8 +2193,7 @@ class	CHandlerCopyChat: public IActionHandler
 public:
 	virtual void execute(CCtrlBase *pCaller, const string &params ) NL_OVERRIDE
 	{
-		if (pCaller == nullptr) return;
-
+		// The line can be gone while the menu is open.
 		CGroupParagraph *pGP = dynamic_cast<CGroupParagraph *>(pCaller);
 		if (pGP) pGP->disableTempOver();
 

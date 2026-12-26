@@ -543,7 +543,7 @@ void CEntityManager::reinit()
 	initialize(_NbMaxEntity);
 }
 
-CShapeInstanceReference CEntityManager::createInstance(const string& shape, const CVector &pos, const string& text, const string& url, bool haveCollisions, uint16 inIgZone, sint32& idx)
+CShapeInstanceReference CEntityManager::createInstance(const string& shape, const CVector &pos, const string& text, const string& url, bool haveCollisions, bool inIgZone, uint16 igZone, sint32& idx)
 {
 	idx = -1;
 	CShapeInstanceReference nullinstref(UInstance(), string(""), string(""));
@@ -561,7 +561,7 @@ CShapeInstanceReference CEntityManager::createInstance(const string& shape, cons
 			primitive->setDontSnapToGround(false);
 		}
 
-		CShapeInstanceReference instref = CShapeInstanceReference(instance, text, url, !text.empty() || !url.empty(), inIgZone > 0);
+		CShapeInstanceReference instref = CShapeInstanceReference(instance, text, url, !text.empty() || !url.empty(), inIgZone);
 		instref.Primitive = primitive;
 		instref.PrimitiveContainer = primitive ? PACS : nullptr;
 		instref.Stamp = _NextInstanceStamp++;
@@ -577,9 +577,8 @@ CShapeInstanceReference CEntityManager::createInstance(const string& shape, cons
 			idx = _ShapeInstances.size();
 			_ShapeInstances.push_back(instref);
 		}
-		// only removeInstancesInIgZone empties a list: one of all other shapes would only grow
-		if (inIgZone > 0)
-			_IgZoneShapes[inIgZone].push_back(idx);
+		if (inIgZone)
+			_IgZoneShapes[igZone].push_back(idx);
 		return instref;
 	}
 	return nullinstref;
@@ -1090,7 +1089,7 @@ bool CEntityManager::setupInstance(uint32 idx, const vector<string> &keys, const
 }
 
 
-CShapeInstanceReference CEntityManager::getShapeInstanceUnderPos(float x, float y, sint32 &idx)
+CShapeInstanceReference CEntityManager::getShapeInstanceUnderPos(float x, float y, sint32 &idx, CEntityCL *entityBehind)
 {
 	CShapeInstanceReference selectedInstance(UInstance(), string(""), string(""));
 	_LastInstanceUnderPos = nullptr;
@@ -1111,6 +1110,14 @@ CShapeInstanceReference CEntityManager::getShapeInstanceUnderPos(float x, float 
 	// Normalize the direction.
 	dir.normalize();
 
+	float entityDist = 0.f;
+	if (entityBehind)
+	{
+		CVector entityNear = pos, entityFar = pos+dir*ClientCfg.SelectionDist;
+		if (entityBehind->selectBox().clipSegment(entityNear, entityFar))
+			entityDist = (entityNear-pos).norm();
+	}
+
 	// **** Get instances with box intersecting the ray.
 	float bestDist = 255;
 	for(uint i=0; i<_ShapeInstances.size(); i++)
@@ -1127,34 +1134,20 @@ CShapeInstanceReference CEntityManager::getShapeInstanceUnderPos(float x, float 
 			if(!_ShapeInstances[i].Instance.empty())
 			{
 				_ShapeInstances[i].Instance.getShapeAABBox(bbox);
-				CVector bbox_min;
-				CVector bbox_max;
-
 				if (bbox.getCenter() == CVector::Null)
+					bbox.setMinMax(CVector(-0.5f, -0.5f, -0.5f), CVector(0.5f, 0.5f, 0.5f));
+
+				// the box turns with its shape
+				const CMatrix matrix = _ShapeInstances[i].Instance.getMatrix();
+				const CMatrix toShape = matrix.inverted();
+				CVector boxNear = toShape*pos, boxFar = toShape*(pos+dir*100.0f);
+				const bool cameraInside = bbox.include(boxNear);
+				if(bbox.clipSegment(boxNear, boxFar))
 				{
-					bbox_min = CVector(-0.5f, -0.5f, -0.5f);
-					bbox_max = CVector(0.5f, 0.5f, 0.5f);
-				}
-				else
-				{
-					bbox_min = bbox.getMin();
-					bbox_max = bbox.getMax();
-				}
-
-				bbox_min.x *= _ShapeInstances[i].Instance.getScale().x;
-				bbox_min.y *= _ShapeInstances[i].Instance.getScale().y;
-				bbox_min.z *= _ShapeInstances[i].Instance.getScale().z;
-
-				bbox_max.x *= _ShapeInstances[i].Instance.getScale().x;
-				bbox_max.y *= _ShapeInstances[i].Instance.getScale().y;
-				bbox_max.z *= _ShapeInstances[i].Instance.getScale().z;
-
-
-				bbox.setMinMax(bbox_min+_ShapeInstances[i].Instance.getPos(), bbox_max+_ShapeInstances[i].Instance.getPos());
-
-				if(bbox.intersect(pos, pos+dir*100.0f))
-				{
-					float dist = (bbox.getCenter()-pos).norm();
+					// a box around the camera is not in front of anything
+					if (entityBehind && (cameraInside || (matrix*boxFar-pos).norm() > entityDist))
+						continue;
+					float dist = (matrix*bbox.getCenter()-pos).norm();
 					if (dist < bestDist)
 					{
 						selectedInstance = _ShapeInstances[i];

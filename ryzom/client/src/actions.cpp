@@ -25,6 +25,7 @@
 #include "actions.h"
 #include "events_listener.h"
 #include "interface_v3/interface_manager.h"
+#include "nel/gui/interface_expr.h"
 
 #ifdef DEBUG_NEW
 #define new DEBUG_NEW
@@ -450,6 +451,18 @@ sint getMatchingNote (sint keyButton, sint newButton)
 
 // ***************************************************************************
 
+bool CActionsManager::isKeyAssigned (const CEventKeyDown &keyDown) const
+{
+	for (TComboActionMap::const_iterator it = _ComboAction.begin(); it != _ComboAction.end(); ++it)
+	{
+		if (it->first.Key == keyDown.Key && getMatchingNote (it->first.KeyButtons, keyDown.Button) >= 0 && isActionPresentInContext (it->second))
+			return true;
+	}
+	return false;
+}
+
+// ***************************************************************************
+
 void CActionsManager::updateKeyButton (NLMISC::TKeyButton newButtons)
 {
 	// For each watched actions
@@ -656,6 +669,18 @@ CBaseAction::CParameter::CParameter ()
 
 // ***************************************************************************
 
+string CBaseAction::CParameter::CValue::getText () const
+{
+	string text = LocalizedValue;
+	if (!LocalizedExpr.empty())
+		CInterfaceExpr::evalAsString(LocalizedExpr, text);
+	if (NLMISC::startsWith(text, "ui"))
+		return CI18N::get(text);
+	return text;
+}
+
+// ***************************************************************************
+
 static bool getParam (CBaseAction::CParameter::TType type, string &paramName, string &paramValue, const std::string &argu, uint paramId)
 {
 	const string separator = "|";
@@ -738,12 +763,7 @@ string CBaseAction::getActionLocalizedText(const CAction::CName &name) const
 						if (value.Value == paramValue)
 						{
 							temp += " ";
-
-							if ((value.LocalizedValue.size() >= 2) &&
-								(value.LocalizedValue[0]=='u') && (value.LocalizedValue[1]=='i'))
-								temp += CI18N::get(value.LocalizedValue);
-							else
-								temp += value.LocalizedValue;
+							temp += value.getText();
 							parameterOk = true;
 							break;
 						}

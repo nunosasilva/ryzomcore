@@ -2818,7 +2818,7 @@ int CLuaIHMRyzom::addShape(CLuaState &ls)
 		doubleSided = ls.toBoolean(15);
 	}
 
-	CShapeInstanceReference instref = EntitiesMngr.createInstance(shape, CVector(x, y, z), context, url, collision, inIgZone, idx);
+	CShapeInstanceReference instref = EntitiesMngr.createInstance(shape, CVector(x, y, z), context, url, collision, inIgZone, ContinentMngr.getZoneLuaId(), idx);
 	UInstance instance = instref.Instance;
 
 	if(!instance.empty())

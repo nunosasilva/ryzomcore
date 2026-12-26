@@ -105,6 +105,28 @@ void CTextureBlend::doGenerate(bool async)
 	_BlendTex[0]->generate();
 	_BlendTex[1]->generate();
 
+	uint32 width[2], height[2];
+	for (uint k = 0; k < 2; ++k)
+	{
+		width[k] = _BlendTex[k]->getWidth();
+		height[k] = _BlendTex[k]->getHeight();
+		// a file that did not load
+		if (width[k] == 0 || height[k] == 0)
+		{
+			makeDummy();
+			return;
+		}
+	}
+	if (width[0] != width[1] || height[0] != height[1])
+	{
+		// only one of them may be missing (dummy texture) or replaced by the player
+		nlwarning("Blending textures of different sizes: %ux%u and %ux%u", width[0], height[0], width[1], height[1]);
+		uint larger = width[0] * height[0] < width[1] * height[1] ? 1 : 0;
+		ITexture *smaller = _BlendTex[1 - larger];
+		smaller->convertToType(CBitmap::RGBA);
+		smaller->resample(width[larger], height[larger]);
+	}
+
 	this->blend(*_BlendTex[0], *_BlendTex[1], _BlendFactor, true);
 	/*NLMISC::TTicks end = NLMISC::CTime::getPerformanceTime();
 	nlinfo("blend time = %.2f", (float) (1000 * NLMISC::CTime::ticksToSecond(end - start)));*/

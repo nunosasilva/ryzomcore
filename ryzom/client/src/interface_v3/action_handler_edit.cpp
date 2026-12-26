@@ -292,8 +292,9 @@ class CAHEditGotoLineBegin : public CAHEdit
 		// go to the start of line
 		if (_GroupEdit->getViewText())
 		{
-			sint line = _GroupEdit->getViewText()->getLineFromIndex(_GroupEdit->getCursorPos() + (uint)_GroupEdit->getPromptRef().length());
-			if (line == -1) return;
+			sint line = _GroupEdit->getViewText()->getLineFromIndex(_GroupEdit->getCursorPos() + (uint)_GroupEdit->getPromptRef().length(), _GroupEdit->isCursorAtPreviousLineEnd());
+			// behind the last character
+			if (line == -1) line = (sint)_GroupEdit->getViewText()->getNumLine() - 1;
 			sint newPos = std::max(_GroupEdit->getViewText()->getLineStartIndex(line), (sint) _GroupEdit->getPromptRef().length());
 			if (newPos == -1) return;
 			_GroupEdit->setCursorPos(newPos - (sint32)_GroupEdit->getPromptRef().length());
@@ -516,12 +517,6 @@ protected:
 				nlwarning("Selection can only be on focus");
 			}
 			_GroupEdit->cutSelection();
-			// Change Handler
-			if (!_GroupEdit->getAHOnChange().empty())
-			{
-				CInterfaceManager *pIM = CInterfaceManager::getInstance();
-				CAHManager::getInstance()->runActionHandler(_GroupEdit->getAHOnChange(), _GroupEdit, _GroupEdit->getParamsOnChange());
-			}
 		}
 		// else cut forwards
 		else if(_GroupEdit->getCursorPos() < (sint32) _GroupEdit->getInputStringRef().length())

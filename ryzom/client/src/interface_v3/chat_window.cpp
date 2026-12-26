@@ -236,7 +236,7 @@ void CChatWindow::displayMessage(const string &msg, NLMISC::CRGBA col, CChatGrou
 
 	if (noTranslation) {
 		string::size_type startTr = msg.find("{:");
-		string::size_type endOfOriginal = msg.find("}@{");
+		string::size_type endOfOriginal = msg.find("}@{", startTr);
 
 		if (startTr != string::npos && endOfOriginal != string::npos) {
 			msgNoTranslate = msg.substr(0, startTr) + msg.substr(startTr+5, endOfOriginal-startTr-5);
@@ -602,7 +602,7 @@ void CChatGroupWindow::displayMessage(const string &msg, NLMISC::CRGBA col, CCha
 
 	if (noTranslation) {
 		string::size_type startTr = msg.find("{:");
-		string::size_type endOfOriginal = msg.find("}@{");
+		string::size_type endOfOriginal = msg.find("}@{", startTr);
 
 		if (startTr != string::npos && endOfOriginal != string::npos) {
 			newmsg = newmsg.substr(0, startTr) + newmsg.substr(startTr+5, endOfOriginal-startTr-5);
@@ -632,6 +632,7 @@ void CChatGroupWindow::displayMessage(const string &msg, NLMISC::CRGBA col, CCha
 
 	// *** Display the message in the UserChat (special case)
 	{
+		string channel;
 		tab = dynamic_cast<CCtrlTabButton*>(_Chat->getCtrl("header_opened:channel_select:tab5"));
 		gl = nullptr;
 		CGroupList *gl2 = dynamic_cast<CGroupList *>(_Chat->getGroup("content:cb:user:text_list"));
@@ -667,6 +668,7 @@ void CChatGroupWindow::displayMessage(const string &msg, NLMISC::CRGBA col, CCha
 						pos = newmsg.find("}");
 						prefix += " ";
 					}
+					channel = prefix;
 
 					if (pos == string::npos)
 						newmsg = prefix + newmsg;
@@ -687,6 +689,7 @@ void CChatGroupWindow::displayMessage(const string &msg, NLMISC::CRGBA col, CCha
 							newmsg = prefix + newmsg;
 						else
 							newmsg = newmsg.substr(0, pos) + prefix + newmsg.substr(pos);
+						channel.insert(channel.find("]"), prefix);
 					}
 				}
 				break;
@@ -697,7 +700,7 @@ void CChatGroupWindow::displayMessage(const string &msg, NLMISC::CRGBA col, CCha
 			child = sharedMessage ? ctm.createMsgText(newmsg, *sharedMessage, col, false, gt) : ctm.createMsgText(newmsg, col);
 			if (child)
 			{
-				ctm.setMessageTarget(child, gt, dynamicChatDbIndex, string(), senderName);
+				ctm.setMessageTarget(child, gt, dynamicChatDbIndex, string(), senderName, channel);
 				gl->addChild(child);
 				ctm.setMentionTab(child, tab);
 				if (!gl->getParent()->getActive())

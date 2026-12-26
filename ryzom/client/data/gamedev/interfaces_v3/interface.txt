@@ -1837,6 +1837,7 @@ un exemple typique :
 <value
 	value="toto"				// La valeur (defaut : "")
 	hardtext="uiToto"			// Le nom localisé de la valeur (defaut : "")
+	expr="..."					// Expression qui donne le nom localisé, à la place de hardtext (defaut : "")
 >
 
 Exemple :

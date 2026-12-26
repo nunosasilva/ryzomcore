@@ -286,6 +286,13 @@ void checkUnderCursor()
 		CEntityCL	*entity;
 		entity= EntitiesMngr.getEntityUnderPos(cursX, cursY, ClientCfg.SelectionDist, isPlayerUnderCursor);
 
+		// a shape with a link takes the click from an entity behind it
+		sint32 instance_idx;
+		CShapeInstanceReference instref = EntitiesMngr.getShapeInstanceUnderPos(cursX, cursY, instance_idx, entity);
+		const bool linkedShape = !instref.Instance.empty() && !instref.ContextURL.empty();
+		if (linkedShape)
+			entity = nullptr;
+
 		// If the mouse is over the player make the player transparent
 		if (!s_UserCharFade)
 			s_UserCharFade = NLGUI::CDBManager::getInstance()->getDbProp("UI:SAVE:USER_CHAR_FADE", false);
@@ -315,6 +322,20 @@ void checkUnderCursor()
 						pE->makeTransparent(false);
 				}
 			}
+		}
+
+		// also when an entity is under the cursor now
+		std::vector<string> keys;
+		keys.push_back("colorize");
+
+		if (instance_idx != selectedInstance && selectedInstance != -1) {
+			// a shape that took the slot since keeps its own colour
+			if (EntitiesMngr.getInstanceStamp((uint32)selectedInstance) == selectedInstanceStamp) {
+				std::vector<string> values;
+				values.push_back("0");
+				EntitiesMngr.setupInstance((uint32)selectedInstance, keys, values);
+			}
+			selectedInstance = -1;
 		}
 
 		// If there is an entity selected -> Set as the Target.
@@ -539,27 +560,13 @@ void checkUnderCursor()
 		}
 		else
 		{
-			sint32 instance_idx;
-			CShapeInstanceReference instref = EntitiesMngr.getShapeInstanceUnderPos(cursX, cursY, instance_idx);
-			
-			std::vector<string> keys;
-			keys.push_back("colorize");
-			
-			if (instance_idx != selectedInstance && selectedInstance != -1) {
-				// a shape that took the slot since keeps its own colour
-				if (EntitiesMngr.getInstanceStamp((uint32)selectedInstance) == selectedInstanceStamp) {
-					std::vector<string> values;
-					values.push_back("0");
-					EntitiesMngr.setupInstance((uint32)selectedInstance, keys, values);
-				}
-				selectedInstance = -1;
-			}
-			
-			UInstance instance = instref.Instance;
-			if (!instance.empty() && !instref.ContextURL.empty())
+			SlotUnderCursor = CLFECOMMON::INVALID_SLOT;
+
+			if (linkedShape)
 			{
 				
 				selectedInstanceURL = instref.ContextURL;
+				InstanceId = instance_idx;
 				if (instref.ContextText.empty())
 				{
 					if (instance_idx != -1) {
@@ -571,7 +578,6 @@ void checkUnderCursor()
 					}
 					
 					cursor->setCursor("r2ed_tool_select_move_over.tga");
-					InstanceId = instance_idx;
 					if (ContextCur.context("ARKITECT", 0.f, "Edit"))
 						return;
 				}
@@ -588,8 +594,6 @@ void checkUnderCursor()
 					selectedInstanceURL.clear();
 				}
 			}
-
-			SlotUnderCursor = CLFECOMMON::INVALID_SLOT;
 		}
 	}
 	else

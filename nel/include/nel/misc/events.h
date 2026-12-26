@@ -127,6 +127,8 @@ enum TKey
 	KeyRBUTTON        =0x02,
 	KeyCANCEL         =0x03,
 	KeyMBUTTON        =0x04,
+	KeyXBUTTON1       =0x05,
+	KeyXBUTTON2       =0x06,
 	KeyBACK           =0x08,
 	KeyTAB            =0x09,
 	KeyCLEAR          =0x0C,

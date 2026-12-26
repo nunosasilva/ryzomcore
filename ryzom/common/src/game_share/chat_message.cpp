@@ -354,14 +354,17 @@ bool CChatMessage::isValid() const
 bool CChatMessageRequest::isValid() const
 {
 	if (Text.empty() || Text.size() > CHAT_MESSAGE::MaxTextLength ||
-		References.size() > CHAT_MESSAGE::MaxReferences ||
+		References.size() > CHAT_MESSAGE::MaxRequestReferences ||
 		!(QuoteMessageId.empty() ||
 			(QuoteMessageId.size() == CHAT_MESSAGE::MessageIdLength && ClientRequestId != 0)))
 		return false;
 	uint32 textPosition = 0;
+	uint32 partCount = 0;
 	for (std::vector<CChatMessageReference>::const_iterator it = References.begin();
 		it != References.end(); ++it)
 	{
+		if (it->Type != CChatMessageReference::Mention && ++partCount > CHAT_MESSAGE::MaxReferences)
+			return false;
 		if (it->Length == 0 || it->Start < textPosition || it->Start > Text.size() ||
 			it->Length > Text.size() - it->Start || it->Type > CChatMessageReference::Reaction ||
 			(it->Type == CChatMessageReference::Mention &&

@@ -551,6 +551,8 @@ void CModalContainerEditCmd::activateFrom (const std::string &cmdName, const std
 	for (i=0; i < pMCM->ActionManagers.size(); ++i)
 	{
 		pAM = pMCM->ActionManagers[i];
+		// several actions can have the same name, the parameters tell them apart
+		const CBaseAction *pCmdBA = pAM->getBaseAction(CurrentEditCmdLine.ActionName);
 		const vector<CCategory> &rVCat = pAM->getCategories();
 		for (j=0; j < rVCat.size(); ++j)
 		{
@@ -561,10 +563,10 @@ void CModalContainerEditCmd::activateFrom (const std::string &cmdName, const std
 				actCBIndex = 0;
 				for (k=0; k < rVBA.size(); ++k)
 				{
-					// only macrosiable actions (or if allow all)
-					if (_AllowAllActions || rVBA[k].Macroisable)
+					// only the actions the combo box shows
+					if ((_AllowAllActions || rVBA[k].Macroisable) && rVBA[k].isUsableInCurrentContext())
 					{
-						if(rVBA[k].Name == cmdName)
+						if (&rVBA[k] == pCmdBA)
 						{
 							bFound = true;
 							CurAM = pMCM->ActionManagers[i];
@@ -575,9 +577,11 @@ void CModalContainerEditCmd::activateFrom (const std::string &cmdName, const std
 						actCBIndex++;
 					}
 				}
-				if (bFound) break;
-				// catIndex is index in combo box here
-				catCBIndex++;
+				if (bFound)
+				{
+					catCBIndex = (uint)(std::find(CurrentEditCmdCategories.begin(), CurrentEditCmdCategories.end(), rVCat[j].Name) - CurrentEditCmdCategories.begin());
+					break;
+				}
 			}
 		}
 		if (bFound) break;
@@ -652,14 +656,17 @@ void CModalContainerEditCmd::activateFrom (const std::string &cmdName, const std
 
 			// Search the param value to get the position in combo box
 			bool bValFound = false;
-			uint nPinCB;
-			for(nPinCB = 0; nPinCB < rP.Values.size(); ++nPinCB)
+			uint nPinCB = 0;
+			for (uint l = 0; l < rP.Values.size(); ++l)
 			{
-				if (rP.Values[nPinCB].Value == sTmp)
+				if (!ActionsContext.matchContext(rP.Values[l].Contexts))
+					continue;
+				if (rP.Values[l].Value == sTmp)
 				{
 					bValFound = true;
 					break;
 				}
+				nPinCB++;
 			}
 			if (bValFound)
 			{
@@ -694,7 +701,7 @@ void CModalContainerEditCmd::activateFrom (const std::string &cmdName, const std
 			noParam++;
 		}
 	}
-	validCurrentCommand();
+	checkCurrentCommandValidity();
 
 	// Update the key name
 	const CActionsManager::TActionComboMap &actionCombo = pAM->getActionComboMap();
@@ -1130,12 +1137,7 @@ void CModalContainerEditCmd::onChangeAction()
 					const CBaseAction::CParameter::CValue &rVal = rVVal[j];
 
 					if (ActionsContext.matchContext(rVal.Contexts))
-					{
-						if (NLMISC::startsWith(rVal.LocalizedValue, "ui"))
-							pCB->addText(CI18N::get(rVal.LocalizedValue));
-						else
-							pCB->addText(rVal.LocalizedValue);
-					}
+						pCB->addText(rVal.getText());
 				}
 			}
 			NLGUI::CDBManager::getInstance()->getDbProp( sDB )->setValue32(0);
