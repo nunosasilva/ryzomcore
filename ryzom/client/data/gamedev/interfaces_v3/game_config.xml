@@ -675,8 +675,8 @@
 			<instance template="tgcw_checkbox" id="is_friend_rptags" text="uiRpTags" tooltip="uittRpTags" posref="BL TL" posparent="is_friend_title" x="0" y="-4" />
 			<instance template="tgcw_checkbox" id="is_friend_guild_name" text="uigcGuildName" tooltip="uittGuildName" posref="BL TL" posparent="is_friend_rptags" x="0" y="-4" />
 			<instance template="tgcw_checkbox" id="is_friend_hp" text="uiHP" tooltip="uittHP" posref="BL TL" posparent="is_friend_guild_name" x="0" y="-4" />
-			<instance template="tgcw_checkbox" id="is_friend_sap" text="uiSAP" tooltip="uittSTA" posref="BL TL" posparent="is_friend_hp" x="0" y="-4" />
-			<instance template="tgcw_checkbox" id="is_friend_sta" text="uiSTA" tooltip="uittSAP" posref="BL TL" posparent="is_friend_sap" x="0" y="-4" />
+			<instance template="tgcw_checkbox" id="is_friend_sap" text="uiSAP" tooltip="uittSAP" posref="BL TL" posparent="is_friend_hp" x="0" y="-4" />
+			<instance template="tgcw_checkbox" id="is_friend_sta" text="uiSTA" tooltip="uittSTA" posref="BL TL" posparent="is_friend_sap" x="0" y="-4" />
 			<instance template="tgcw_checkbox" id="is_friend_focus" text="uiFOC" tooltip="uittFocus" posref="BL TL" posparent="is_friend_sta" x="0" y="-4" />
 			<instance template="tgcw_checkbox" id="is_friend_pvp_logo" text="uiPvpLogo" tooltip="uittPvpLogo" posref="BL TL" posparent="is_friend_focus" x="0" y="-4" />
 			<instance template="tgcw_checkbox" id="is_friend_npcname" text="uiWindowNpcName" tooltip="uittNpcName" posref="BL TL" posparent="is_friend_pvp_logo" x="0" y="-8" />

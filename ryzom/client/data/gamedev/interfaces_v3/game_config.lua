@@ -116,8 +116,11 @@ function game:configHideAll()
 	};
 
 	for k,v in pairs(uiList) do
-		local uiGrp = getUI('ui:interface:game_config:content:' .. v);
-		uiGrp.active = false;
+		local uiGrp = getUI('ui:interface:game_config:content:' .. v, false);
+		-- the game_config.xml of an interface mod can lack a page
+		if uiGrp ~= nil then
+			uiGrp.active = false;
+		end
 	end
 end
 

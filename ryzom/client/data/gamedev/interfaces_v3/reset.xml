@@ -132,6 +132,8 @@
 </proc>
 
 <proc id="proc_reset_interface">
+	<!-- the window puts its old values back when it closes, so it closes before the reset -->
+	<action handler="set" params="target='ui:interface:game_config:active'|value=0" />
 	<action handler="set" params="dblink=UI:SAVE:DAY_COLOR|value=makeRGB(255,255,255)" />
 	<action handler="set" params="dblink=UI:SAVE:NIGHT_COLOR|value=makeRGB(255,255,255)" />
 	<!-- Reset all the items that are trivial -->

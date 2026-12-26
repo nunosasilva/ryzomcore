@@ -1354,10 +1354,6 @@ namespace NLGUI
 	void CCtrlScroll::setFrozen (bool state)
 	{
 		_Frozen = state;
-		if (_Frozen)
-		{
-			_Value = 0;
-		}
 	}
 
 
