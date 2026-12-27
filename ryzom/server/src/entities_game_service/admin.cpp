@@ -428,6 +428,7 @@ static vector<CAdminCommand>	AdminCommands;
 static string					CommandsPrivilegesFileName;
 static string					PositionFlagsFileName;
 static const char *				DefaultPriv = ":DEV:";
+string							CallerPriv;
 
 // forward declarations
 static void loadCommandsPrivileges(const string & fileName, bool init);
@@ -862,7 +863,7 @@ void __name##Class::pointer(CEntityId entity, bool get, std::string &value)
 
 void GET_CHARACTER_Helper(std::string& command, const NLMISC::CEntityId& id, const std::string& adminCommand)
 {
-	CAdminOfflineCommand::makeStringCommande( command, id, adminCommand );
+	CAdminOfflineCommand::makeStringCommande( command, id, adminCommand, CallerPriv );
 	COfflineCharacterCommand::getInstance()->addOfflineCommandWithoutApply( command );
 }
 
@@ -903,7 +904,7 @@ void GET_CHARACTER_Helper(std::string& command, const NLMISC::CEntityId& id, con
 		{ \
 			if (eId != NLMISC::CEntityId::Unknown)\
 			{\
-				CCharacter::sendDynamicSystemMessage(eId, "GUILD_IS_PROXY");\
+				CCharacter::sendDynamicSystemMessage(eId, "CSR_BAD_GUILD");\
 			}\
 			log.displayNL("Invalid guild '%s'",args[argPos].c_str());\
 			return true;\
@@ -1422,6 +1423,8 @@ NLMISC_COMMAND(checkTargetSP," check target player skill points (if there is los
 		return false;
 
 	GET_CHARACTER
+	if (!checkCallerGrade(c->getTarget(), log))
+		return true;
 
 	CCharacter *targetPlayer = PlayerManager.getChar( c->getTargetDataSetRow() );
 	if (!targetPlayer)
@@ -1834,6 +1837,8 @@ NLMISC_COMMAND (displayInfosOnTarget, "display info on entity target", "<eid>")
 {
 	if (args.size () < 1) return false;
 	GET_CHARACTER
+	if (!checkCallerGrade(c->getTarget(), log))
+		return true;
 
 	TDataSetRow target = c->getTargetDataSetRow();
 	if (TheDataset.isAccessible(target))
@@ -1859,6 +1864,9 @@ NLMISC_COMMAND (forceTargetToDie, "(debug) Force entity target to die", "<eid>")
 		return false;
 
 	GET_CHARACTER
+
+	if (!checkCallerGrade(c->getTarget(), log))
+		return true;
 
 	// force sending of target as dead (can only be done on creature)
 	CCreature *target = CreatureManager.getCreature(c->getTargetDataSetRow());
@@ -2732,6 +2740,8 @@ NLMISC_COMMAND(execPhrase,"execute a sabrina phrase","<player id(id:type:crea:dy
 	if ( args.size() >= 3 )
 	{
 		GET_CHARACTER
+		if (!checkCallerGrade(c->getTarget(), log))
+			return true;
 		bool cyclic;
 		NLMISC::fromString(args[1], cyclic);
 
@@ -2757,6 +2767,8 @@ NLMISC_COMMAND(executeSabrinaPhrase,"execute a sabrina phrase, an sphrase","<pla
 	if ( args.size() == 3 )
 	{
 		GET_CHARACTER
+		if (!checkCallerGrade(c->getTarget(), log))
+			return true;
 
 		bool cyclic;
 		NLMISC::fromString(args[1], cyclic);
@@ -3266,6 +3278,64 @@ static uint countCommandsInLine(const std::string &line)
 	}
 }
 
+/// The owner of a pet, any other entity itself
+static CEntityId getOwnerOrSelf(const CEntityId &id)
+{
+	const TDataSetRow row = TheDataset.getDataSetRow(id);
+	if (id.getType() == RYZOMID::player || !TheDataset.isAccessible(row))
+		return id;
+	for (CPlayerManager::TMapPlayers::const_iterator it = PlayerManager.getPlayers().begin(); it != PlayerManager.getPlayers().end(); ++it)
+	{
+		const CCharacter *c = (*it).second.Player != NULL ? (*it).second.Player->getActiveCharacter() : NULL;
+		if (c != NULL && c->getPlayerPet(row) != -1)
+			return c->getId();
+	}
+	return id;
+}
+
+bool checkCallerGrade(const CEntityId &targetOrPet, CLog &log, bool mustBeOnline)
+{
+	const CEntityId target = getOwnerOrSelf(targetOrPet);
+	if (CallerPriv.empty() || target.getType() != RYZOMID::player)
+		return true;
+	CPlayer *player = PlayerManager.getPlayer(PlayerManager.getPlayerId(target));
+	if (player == NULL && mustBeOnline && !PlayerManager.hasBetterCSRGrade(CallerPriv, DefaultPriv))
+	{
+		log.displayNL("Player %s is not connected", target.toString().c_str());
+		return false;
+	}
+	if (player == NULL || PlayerManager.hasBetterCSRGrade(CallerPriv, player->getUserPriv()))
+		return true;
+	log.displayNL("You don't have the grade of player %s", target.toString().c_str());
+	return false;
+}
+
+/// checkCallerGrade for every player id in the text of a script
+static bool checkCallerGradeInScript(const string &script, CLog &log)
+{
+	for (size_t pos = script.find('('); pos != string::npos; pos = script.find('(', pos + 1))
+	{
+		CEntityId id;
+		id.fromString(script.c_str() + pos);
+		if (!checkCallerGrade(id, log))
+			return false;
+	}
+	return true;
+}
+
+/// A command for another player needs the grade of that player. A stored command is checked at the login (CAdminOfflineCommand::apply).
+static bool checkTargetGrade(CCharacter *c, const CAdminCommand *cmd, const CEntityId &targetOrPet)
+{
+	const CEntityId target = getOwnerOrSelf(targetOrPet);
+	if (!cmd->AddEId || target.getType() != RYZOMID::player || PlayerManager.getPlayerId(target) == PlayerManager.getPlayerId(c->getId()))
+		return true;
+	if (PlayerManager.getPlayer(PlayerManager.getPlayerId(target)) == NULL || PlayerManager.hasBetterCSRGrade(c->getId(), target))
+		return true;
+	nlwarning("ADMIN: Player %s doesn't have the grade to execute the client admin command '%s' on %s", c->getId().toString().c_str(), cmd->Name.c_str(), target.toString().c_str());
+	CCharacter::sendDynamicSystemMessage(c->getEntityRowId(), "CSR_BAD_RIGHTS");
+	return false;
+}
+
 // all admin /a /b commands executed by the client go in this callback
 void cbClientAdmin (NLNET::CMessage& msgin, const std::string &serviceName, NLNET::TServiceId serviceId)
 {
@@ -3336,6 +3406,9 @@ void cbClientAdmin (NLNET::CMessage& msgin, const std::string &serviceName, NLNE
 		chatToPlayer (eid, "Only one command can be executed at a time");
 		return;
 	}
+
+	if (onTarget && !checkTargetGrade(c, cmd, c->getTarget()))
+		return;
 
 	if (!cmd->ForwardToservice.empty())
 	{
@@ -3416,7 +3489,9 @@ void cbClientAdmin (NLNET::CMessage& msgin, const std::string &serviceName, NLNE
 		CLightMemDisplayer *CmdDisplayer = new CLightMemDisplayer("CmdDisplayer");
 		CLog *CmdLogger = new CLog( CLog::LOG_NO );
 		CmdLogger->addDisplayer( CmdDisplayer );
+		CallerPriv = PlayerManager.getPlayer(PlayerManager.getPlayerId(eid))->getUserPriv();
 		NLMISC::ICommand::execute(res, *CmdLogger, true);
+		CallerPriv.clear();
 		const std::deque<std::string>	&strs = CmdDisplayer->lockStrings ();
 		for (uint i = 0; i < strs.size(); i++)
 		{
@@ -3510,6 +3585,9 @@ void cbClientAdminOffline (NLNET::CMessage& msgin, const std::string &serviceNam
 		return;
 	}
 
+	if (!checkTargetGrade(c, cmd, charEid))
+		return;
+
 	if( cmdName == string("Position") )
 	{
 		// check validity of Position command
@@ -3538,7 +3616,9 @@ void cbClientAdminOffline (NLNET::CMessage& msgin, const std::string &serviceNam
 
 	ADMINLOG("/o %s %s %s", csName.c_str(), targetName.c_str(), res.c_str());
 	//nlinfo("ADMINOFFLINE: Player (%s,%s) will execute client admin command '%s' on target %s", eid.toString().c_str(), csName.c_str(), res.c_str(), targetName.c_str());
+	CallerPriv = PlayerManager.getPlayer(PlayerManager.getPlayerId(eid))->getUserPriv();
 	NLMISC::ICommand::execute(res, *InfoLog);
+	CallerPriv.clear();
 }
 
 // The remote admin commands sent to clients and not answered yet, by request id and character: a client answers only a
@@ -3976,6 +4056,9 @@ NLMISC_COMMAND( killMob, "kill a mob ( /a killMob )", "<CSR eId>" )
 		return false;
 	TRY_GET_CHARACTER
 
+	if (!checkCallerGrade(c->getTarget(), log))
+		return true;
+
 	CCreature * creature = CreatureManager.getCreature( c->getTarget() );
 	if (creature == NULL)
 	{
@@ -4402,6 +4485,8 @@ NLMISC_COMMAND (targetInfos, "give infos on the target", "")
 	if ( args.size() != 1 )
 		return false;
 	GET_CHARACTER;
+	if (!checkCallerGrade(c->getTarget(), log))
+		return true;
 
 	string answer = "displaying info on target : \n";
 	if ( c->getTarget().getType() == RYZOMID::creature || c->getTarget().getType() == RYZOMID::npc )
@@ -7766,6 +7851,8 @@ NLMISC_COMMAND(setEventFaction, "set the event faction of player", "<csr eid> <p
 		CCharacter::sendDynamicSystemMessage(eid, "CSR_UNKNOWN_PLAYER", params);
 		return true;
 	}
+	if (!checkCallerGrade(player->getId(), log))
+		return true;
 
 	player->getGameEvent().setEventFaction(eventFaction);
 
@@ -7795,6 +7882,8 @@ NLMISC_COMMAND(clearEventFaction, "clear the event faction of player", "<csr eid
 		CCharacter::sendDynamicSystemMessage(eid, "CSR_UNKNOWN_PLAYER", params);
 		return true;
 	}
+	if (!checkCallerGrade(player->getId(), log))
+		return true;
 
 	player->getGameEvent().clearEventFaction();
 
@@ -7823,6 +7912,8 @@ NLMISC_COMMAND(getEventFaction, "get the event faction of player", "<csr eid> <p
 		CCharacter::sendDynamicSystemMessage(eid, "CSR_UNKNOWN_PLAYER", params);
 		return true;
 	}
+	if (!checkCallerGrade(player->getId(), log))
+		return true;
 
 	SM_STATIC_PARAMS_2(params, STRING_MANAGER::player, STRING_MANAGER::event_faction);
 	params[0].setEIdAIAlias( player->getId(), CAIAliasTranslator::getInstance()->getAIAlias(player->getId()) );
@@ -8546,6 +8637,8 @@ NLMISC_COMMAND(eventNpcGroupScript, "executes a script on an event npc group", "
 	for (uint32 i=0; i<nbString; ++i)
 	{
 		string arg = args[i];
+		if (!checkCallerGradeInScript(arg, log))
+			return true;
 		msgout.serial(arg);
 	}
 	CWorldInstances::instance().msgToAIInstance2(instanceNumber, msgout);
@@ -8604,11 +8697,13 @@ NLMISC_COMMAND(eScript, "executes a script on an event npc group", "<player eid>
 				}
 				strFindReplace(arg, s, id.toString());
 			}
-			pos = arg.find("(eid:");
+			pos = arg.find("(eid:", pos + 1);
 		}
 
 		strFindReplace(arg, "#item:", "");
 		strFindReplace(arg, "#rrp:", "");
+		if (!checkCallerGradeInScript(arg, log))
+			return true;
 		msgout.serial(arg);
 	}
 	CWorldInstances::instance().msgToAIInstance2(instanceNumber, msgout);
@@ -8683,6 +8778,9 @@ NLMISC_COMMAND(eventSetNpcGroupEmote, "Set emote animation to a npc group", "<bo
 {
 	if (args.size() < 2) return false;
 	GET_ENTITY
+
+	if (!checkCallerGradeInScript(args[1], log))
+		return true;
 
 	CEntityId entityId(args[0]);
 
@@ -9878,6 +9976,9 @@ NLMISC_COMMAND(eventGiveControl, "Give control of entity A to entity B", "<eid> 
 	CEntityId masterEid(args[1]);
 	CEntityId slaveEid(args[2]);
 
+	if (!checkCallerGrade(masterEid, log) || !checkCallerGrade(slaveEid, log))
+		return true;
+
 	nlinfo("%s takes control of %s", args[1].c_str(), args[2].c_str());
 
 	CMessage msgout("ACQUIRE_CONTROL");
@@ -9898,6 +9999,9 @@ NLMISC_COMMAND(eventLeaveControl, "Leave control of entity", "<eid> <master eid>
 	if (args.size() != 2) return false;
 
 	CEntityId masterEid(args[1]);
+
+	if (!checkCallerGrade(masterEid, log))
+		return true;
 
 	nlinfo("%s leaves control", args[1].c_str());
 

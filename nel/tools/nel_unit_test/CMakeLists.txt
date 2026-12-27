@@ -13,10 +13,17 @@ if (WITH_GUI)
             ut_gui_window_placement.test.cpp
             ut_gui_box_layout.test.cpp
             ut_gui_edit_box.test.cpp
+            ut_gui_interface_parser.test.cpp
+            ut_pipeline_scratch.h
     )
     target_link_libraries(nel_gui_test
             PRIVATE
             NeL::gui
+    )
+    # The interface parser tests read their files from here
+    target_compile_definitions(nel_gui_test
+            PRIVATE
+            NEL_UNIT_SCRATCH="${CMAKE_CURRENT_BINARY_DIR}/nel_gui_test_scratch/"
     )
 endif ()
 

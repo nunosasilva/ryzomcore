@@ -26,6 +26,7 @@
 #include <string>
 #include <vector>
 
+#include "nel/misc/log.h"
 #include "server_share/log_character_gen.h"
 
 struct CAdminCommand
@@ -52,6 +53,11 @@ std::string getStringFromHash(const std::string &hash);
 bool getAIInstanceFromGroupName(std::string& groupName, uint32& instanceNumber);
 
 CAdminCommand * findAdminCommand(const std::string & name);
+
+/// Privilege of the character whose command (/a, /b, /c, stored or of a ticket) runs now, empty for the console and for a player without a grade
+extern std::string CallerPriv;
+/// Whether the caller has the grade of a player that the arguments name. mustBeOnline refuses an account that is not connected, only DEV may go on.
+bool checkCallerGrade(const NLMISC::CEntityId &target, NLMISC::CLog &log, bool mustBeOnline = false);
 
 extern void GET_CHARACTER_Helper(std::string& command, const NLMISC::CEntityId& id, const std::string& adminCommand);
 

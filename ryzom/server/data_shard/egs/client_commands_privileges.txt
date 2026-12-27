@@ -86,7 +86,7 @@ setGuildLeader				:DEV:SGM:GM:EM:					// Set the leader of a guild: <guild name>
 setGuildMemberGrade			:DEV:SGM:GM:EM:					// Set the grade of a guild member: <guild name> <member name> <grade = Member/Officer/HighOfficer/Leader>
 setGuildMessage												// Set the guild message of the day: <message>
 setItemSapLoad				:DEV:SGM:GM:EM:					// Set an item sap load: <slot index in bag (starts at 0)> <float value>
-setPosFlag					:DEV:SGM:GM:EM					// Set a position flag: <flag name>
+setPosFlag					:DEV:SGM:GM:EM:					// Set a position flag: <flag name>
 setPvPTag													// Set player character PvP tag to true or false
 setFamePlayer				:DEV:SGM:GM:EM:					// Set the fame value of a player in the given faction: <faction> <fame>
 resetPVPTimers				:DEV:SGM:GM:EM:					// Reset the pvp timers of a player: <player name>

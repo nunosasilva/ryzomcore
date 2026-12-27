@@ -57,6 +57,7 @@
 #include "modules/r2_mission_item.h"
 #include "modules/animation_session_manager.h"
 #include "entities_game_service.h"
+#include "admin.h"
 
 
 using namespace NLMISC;
@@ -960,7 +961,17 @@ void CPlayerManager::reloadPlayerActiveChar( uint32 userId, uint32 charIndex, co
 		CCharIdReplaced cir;
 		cir.CharIndex = charIndex;
 		cir.Filename = *filename;
-		UserCharIdReplaced.insert( make_pair(userId, cir));
+		cir.CallerPriv = CallerPriv;
+		TMapUserCharFileReplaced::iterator it = UserCharIdReplaced.find(userId);
+		if (it == UserCharIdReplaced.end())
+			UserCharIdReplaced.insert( make_pair(userId, cir));
+		else if (CallerPriv.empty() || (!(*it).second.CallerPriv.empty() && hasBetterCSRGrade(CallerPriv, (*it).second.CallerPriv)))
+			(*it).second = cir;
+		else
+		{
+			nlwarning("ADMIN: A caller of a higher grade already chose file %s for user %u, file %s is not used", (*it).second.Filename.c_str(), userId, filename->c_str());
+			return;
+		}
 	}
 	CCharacter * c = getActiveChar(userId);
 	if(c)
@@ -2262,40 +2273,64 @@ bool CPlayerManager::hasBetterCSRGrade( CPlayer* p1, CPlayer *p2, bool devIsNorm
 {
 	if (p1 == NULL || p2 == NULL)
 		return false;
+	return hasBetterCSRGrade( p1->getUserPriv(), p2->getUserPriv(), devIsNormalPlayer );
+}
+
+//---------------------------------------------------
+// getHighestGrade : an account can have several grades (":GM:SGM:")
+//---------------------------------------------------
+static string getHighestGrade( const string& userPriv )
+{
+	static const char *grades[] = { ":DEV:", ":SGM:", ":EM:", ":GM:", ":EG:", ":VG:", ":SG:", ":G:", ":OBSERVER:", ":PR:" };
+	for ( uint i = 0; i < sizeof(grades) / sizeof(grades[0]); ++i )
+	{
+		if ( userPriv.find(grades[i]) != string::npos )
+			return grades[i];
+	}
+	return userPriv;
+}
+
+//---------------------------------------------------
+// hasBetterCSRGrade
+//---------------------------------------------------
+bool CPlayerManager::hasBetterCSRGrade( const std::string& userPriv1, const std::string& userPriv2, bool devIsNormalPlayer )
+{
+	const string priv1 = getHighestGrade(userPriv1);
+	const string priv2 = getHighestGrade(userPriv2);
 
 	// grades order: DEV > SGM > EM > GM > EG > VG > SG > G > OBSERVER > PR
 
-	if ( (!devIsNormalPlayer) && p1->havePriv(":DEV:") )
+	if ( (!devIsNormalPlayer) && CPlayer::havePriv(priv1, ":DEV:") )
 		return true;
 
 	// devs can only be affected by other devs
-	if ( (!devIsNormalPlayer) && p2->havePriv(":DEV:") )
+	if ( (!devIsNormalPlayer) && CPlayer::havePriv(priv2, ":DEV:") )
 		return false;
 
-	if ( p2->havePriv(":SGM:") )
-		return ( p1->havePriv(":SGM:") );
-	if ( p2->havePriv(":EM:") )
-		return ( p1->havePriv(":SGM:EM:GM:") );
-	if ( p2->havePriv(":GM:") )
-		return ( p1->havePriv(":SGM:EM:GM:") );
-	if ( p2->havePriv(":EG:") )
-		return ( p1->havePriv(":SGM:EM:GM:EG:") );
-	if ( p2->havePriv(":VG:") )
-		return ( p1->havePriv(":SGM:EM:GM:EG:VG:") );
-	if ( p2->havePriv(":SG:") )
-		return ( p1->havePriv(":SGM:EM:GM:EG:VG:SG:") );
-	if ( p2->havePriv(":G:") )
-		return ( p1->havePriv(":SGM:EM:GM:EG:VG:SG:G:") );
-	if ( p2->havePriv(":OBSERVER:") )
-		return ( p1->havePriv(":SGM:EM:GM:EG:VG:SG:G:OBSERVER:") );
-	if ( p2->havePriv(":PR:") )
-		return ( p1->havePriv(":SGM:EM:GM:EG:VG:SG:G:OBSERVER:PR:") );
+	if ( CPlayer::havePriv(priv2, ":SGM:") )
+		return ( CPlayer::havePriv(priv1, ":SGM:") );
+	if ( CPlayer::havePriv(priv2, ":EM:") )
+		return ( CPlayer::havePriv(priv1, ":SGM:EM:GM:") );
+	if ( CPlayer::havePriv(priv2, ":GM:") )
+		return ( CPlayer::havePriv(priv1, ":SGM:EM:GM:") );
+	if ( CPlayer::havePriv(priv2, ":EG:") )
+		return ( CPlayer::havePriv(priv1, ":SGM:EM:GM:EG:") );
+	if ( CPlayer::havePriv(priv2, ":VG:") )
+		return ( CPlayer::havePriv(priv1, ":SGM:EM:GM:EG:VG:") );
+	if ( CPlayer::havePriv(priv2, ":SG:") )
+		return ( CPlayer::havePriv(priv1, ":SGM:EM:GM:EG:VG:SG:") );
+	if ( CPlayer::havePriv(priv2, ":G:") )
+		return ( CPlayer::havePriv(priv1, ":SGM:EM:GM:EG:VG:SG:G:") );
+	if ( CPlayer::havePriv(priv2, ":OBSERVER:") )
+		return ( CPlayer::havePriv(priv1, ":SGM:EM:GM:EG:VG:SG:G:OBSERVER:") );
+	if ( CPlayer::havePriv(priv2, ":PR:") )
+		return ( CPlayer::havePriv(priv1, ":SGM:EM:GM:EG:VG:SG:G:OBSERVER:PR:") );
 
 	// observers cannot affect other players
-	if ( p1->havePriv(":OBSERVER:") )
+	if ( CPlayer::havePriv(priv1, ":OBSERVER:") )
 		return false;
 
-	return p1->havePriv(":SGM:EM:GM:EG:VG:SG:G:OBSERVER:PR:");
+	return CPlayer::havePriv(priv1, ":SGM:EM:GM:EG:VG:SG:G:OBSERVER:PR:");
 }
 
 //---------------------------------------------------

@@ -274,7 +274,7 @@ static void abortAfterError()
 void nlFatalError (const char *format, ...)
 {
 	char *str;
-	NLMISC_CONVERT_VARGS (str, format, 256/*NLMISC::MaxCStringSize*/);
+	NLMISC_CONVERT_VARGS (str, format, 1024/*NLMISC::MaxCStringSize*/);
 
 	INelContext::getInstance().setDebugNeedAssert( NLMISC::DefaultMsgBoxDisplayer == nullptr);
 

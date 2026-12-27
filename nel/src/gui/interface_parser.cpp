@@ -181,6 +181,14 @@ namespace NLGUI
 	}
 
 	// ----------------------------------------------------------------------------
+	bool CInterfaceParser::failParse(const std::string &error)
+	{
+		nlwarning("CInterfaceParser: skipping xml parsing: %s", error.c_str());
+		m_ParseError = error;
+		return false;
+	}
+
+	// ----------------------------------------------------------------------------
 	bool CInterfaceParser::parseInterface (const std::vector<std::string> & strings, bool reload, bool isFilename, bool checkInData)
 	{
 		bool	ok;
@@ -206,18 +214,19 @@ namespace NLGUI
 		nlassert (!strings.empty());
 		CIXml read;
 		string nextFileName;
+		string currentFile; // for error msg
 		static const char *SCRIPT_AS_STRING = "<script as string>";
 		try
 		{
 			CIFile file;
 			CMemStream scriptStream;
-			string firstFileName;
 			vector<string>::const_iterator it = strings.begin();
 			if (isFilename)
 			{
 				//get the first file document pointer
-				firstFileName = *it;
-				string filename = lookup( firstFileName );
+				currentFile = *it;
+				string filename = lookup( *it );
+				currentFile += " (" + filename + ")";
 				bool isInData = false;
 				string::size_type pos = filename.find ("@");
 				if (pos != string::npos)
@@ -230,17 +239,16 @@ namespace NLGUI
 						isInData = true;
 				}
 
-				if ((needCheck && !isInData) || !file.open (lookup(firstFileName)))
+				if ((needCheck && !isInData) || !file.open (filename))
 				{
 					// todo hulud interface syntax error
-					nlwarning ("could not open file %s, skipping xml parsing",firstFileName.c_str());
-					return false;
+					return failParse("could not open file " + currentFile + ", or it is empty");
 				}
 				read.init (file);
 			}
 			else
 			{
-				firstFileName = SCRIPT_AS_STRING; // for error msg
+				currentFile = SCRIPT_AS_STRING;
 				interfaceScriptAsMemStream(*it, scriptStream);
 				read.init(scriptStream);
 			}
@@ -249,14 +257,12 @@ namespace NLGUI
 			if (!globalEnclosing)
 			{
 				// todo hulud interface syntax error
-				nlwarning ("no root element in xml file %s, skipping xml parsing",firstFileName.c_str());
-				return false;
+				return failParse("no root element in xml file " + currentFile);
 			}
 			if (strcmp( (char*)globalEnclosing->name,"interface_config") )
 			{
 				// todo hulud interface syntax error
-				nlwarning ("wrong root element in xml file %s, skipping xml parsing",firstFileName.c_str());
-				return false;
+				return failParse("wrong root element in xml file " + currentFile + ", should be interface_config");
 			}
 			if (isFilename)
 			{
@@ -270,6 +276,7 @@ namespace NLGUI
 			{
 				//nlwarning("Parsing interface file : %s", it->c_str());
 				nextFileName = *it;
+				currentFile = isFilename ? nextFileName : SCRIPT_AS_STRING;
 				CIXml nextRead;
 				xmlNodePtr cur = nullptr;
 				bool saveParseResult = false;
@@ -298,11 +305,12 @@ namespace NLGUI
 				{
 					if (isFilename)
 					{
-						if (!file.open(lookup(nextFileName)))
+						const string filename = lookup(nextFileName);
+						currentFile += " (" + filename + ")";
+						if (!file.open(filename))
 						{
 							// todo hulud interface syntax error
-							nlwarning ("could not open file %s, skipping xml parsing",nextFileName.c_str());
-							return false;
+							return failParse("could not open file " + currentFile + ", or it is empty");
 						}
 						nextRead.init (file);
 					}
@@ -316,8 +324,7 @@ namespace NLGUI
 					if (!cur)
 					{
 						// todo hulud interface syntax error
-						nlwarning ("no root element in  xml file %s, skipping xml parsing", it->c_str() );
-						return false;
+						return failParse("no root element in xml file " + currentFile);
 					}
 				}
 				if (saveParseResult)
@@ -334,8 +341,7 @@ namespace NLGUI
 				if (strcmp( (char*)cur->name,"interface_config") )
 				{
 					// todo hulud interface syntax error
-					nlwarning ("wrong root element in xml file %s. should be interface config, skipping xml parsing", nextFileName.c_str());
-					return false;
+					return failParse("wrong root element in xml file " + currentFile + ", should be interface_config");
 				}
 				xmlNodePtr curSon = cur->children;
 				while (curSon)
@@ -359,7 +365,7 @@ namespace NLGUI
 		{
 			// Output error
 			// todo hulud interface syntax error
-			nlwarning ("CInterfaceParser: Error while loading the xml interface file %s, skipping xml parsing : %s", nextFileName.c_str(), e.what());
+			failParse("error while loading the xml interface file " + currentFile + ": " + e.what());
 			if (testWildCard(nextFileName, "save/keys_?*.xml"))
 			{
 				// if file matches 'save/keys_?*.xml', move this file as a backup
@@ -372,6 +378,7 @@ namespace NLGUI
 		}
 		//parse the built doc
 		ok = parseXMLDocument(globalEnclosing, reload);
+		m_ParseError.clear();
 	//	freeXMLNodeAndSibblings(globalEnclosing); // Done by the ~CIXml
 
 

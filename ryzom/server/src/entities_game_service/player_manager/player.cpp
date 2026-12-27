@@ -43,9 +43,6 @@
 #include "entities_game_service.h"
 
 
-const uint MaxCharacterCountPerPlayer = 5;
-
-
 using namespace std;
 using namespace NLMISC;
 using namespace NLNET;
@@ -222,6 +219,12 @@ void	CAsyncPlayerLoad::startLoading()
 
 	// try to load all characters
 	TMapUserCharFileReplaced::iterator it = PlayerManager.UserCharIdReplaced.find(UserId);
+	if (it != PlayerManager.UserCharIdReplaced.end() && !(*it).second.CallerPriv.empty() && !PlayerManager.hasBetterCSRGrade((*it).second.CallerPriv, Player->getUserPriv()))
+	{
+		nlwarning("ADMIN: The caller of reloadPlayer doesn't have the grade of user %u, file %s is not loaded", UserId, (*it).second.Filename.c_str());
+		PlayerManager.UserCharIdReplaced.erase(it);
+		it = PlayerManager.UserCharIdReplaced.end();
+	}
 	uint	i;
 	for (i=0; i<MaxCharacterCountPerPlayer; ++i)
 	{
@@ -1161,17 +1164,22 @@ CPlayer::~CPlayer()
 // Return true if the specified priv string contains the priviledge string of the player
 bool CPlayer::havePriv (const std::string &privs) const
 {
+	return havePriv(_UserPriv, privs);
+}
+
+bool CPlayer::havePriv (const std::string &userPriv, const std::string &privs)
+{
 	// priv vs privs concept added by Sadge to allow all players to access commands that have 
 	// privs defined as "::"
 	std::string priv;
 	if (privs!="::")
 		priv=privs;
 
-	if ( _UserPriv.empty() && !priv.empty() )
+	if ( userPriv.empty() && !priv.empty() )
 	{
 		return false;
 	}
-	if ( priv.empty() || priv.find(_UserPriv) != string::npos ) // _UserPriv looks like ":GM", priv looks like ":GM:SG:G:"
+	if ( priv.empty() || priv.find(userPriv) != string::npos ) // userPriv looks like ":GM", priv looks like ":GM:SG:G:"
 	{
 		return true;
 	}

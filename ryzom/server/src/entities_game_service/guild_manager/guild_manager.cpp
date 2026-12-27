@@ -617,13 +617,13 @@ void CGuildManager::playerConnection( CGuildCharProxy & proxy )
 	CGuild * guild = EGS_PD_CAST<CGuild*>(_Container->getGuilds( proxy.getGuildId() ) );
 	if ( !guild )
 	{
-		nlwarning("<GUILD>%s has an invalid guild %d. SERIOUS BUG : checks must be done before");
+		nlwarning("<GUILD>%s has an invalid guild %u. SERIOUS BUG : checks must be done before", proxy.getId().toString().c_str(), proxy.getGuildId());
 		return;
 	}
 	EGSPD::CGuildMemberPD * member = guild->getMembers( proxy.getId() );
 	if ( !member )
 	{
-		nlwarning("<GUILD>%s guild %d : user is not in its guild. SERIOUS BUG : checks must be done before");
+		nlwarning("<GUILD>%s guild %u : user is not in its guild. SERIOUS BUG : checks must be done before", proxy.getId().toString().c_str(), proxy.getGuildId());
 		return;
 	}
 	CGuildMember * realMember = EGS_PD_CAST<CGuildMember*>( member );
@@ -631,7 +631,7 @@ void CGuildManager::playerConnection( CGuildCharProxy & proxy )
 	CGuildMemberModule * module = CGuildMemberModule::createModule( proxy, realMember );
 	if ( module == NULL )
 	{
-		nlwarning("<GUILD>%s guild %d : invalid member grade, deleteing the member");
+		nlwarning("<GUILD>%s guild %u : invalid member grade, deleteing the member", proxy.getId().toString().c_str(), proxy.getGuildId());
 		guild->deleteFromMembers( proxy.getId() );
 
 		CGuildManager::getInstance()->removeCharToGuildAssoc(proxy.getId(), guild->getId());
