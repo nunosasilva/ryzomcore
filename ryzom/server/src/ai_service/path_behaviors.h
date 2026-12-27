@@ -273,6 +273,20 @@ public:
 			bool updateOrient = true);
 
 private:
+	/// One move of followPath, made in a single direction: followPath cuts a long move into several of these
+	NLMISC::CMustConsume<TFollowStatus>	followPathStep(
+			CModEntityPhysical* bot,
+			CPathPosition& pathPos,
+			CPathCont& pathCont,
+			float dist,
+			float modecalageDist,
+			float angleAmort,
+			bool focusOnTargetDirection,
+			CAIVector* realDestination,
+			float repulsSpeed,
+			bool updateOrient);
+
+private:
 	friend class CFollowPathContext;
 	CFollowPathContext* _TopFollowPathContext;
 public:
