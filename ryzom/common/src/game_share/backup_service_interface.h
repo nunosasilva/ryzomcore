@@ -201,6 +201,9 @@ public:
 	// setup a callback to receive connection and disconnection events from the backup system
 	void registerBSConnectionCallback(IBackupServiceConnection* cb);
 
+	// Return true if files can be loaded and saved now. A request made while the backup system is down ends the service.
+	bool isConnected() const;
+
 
 	// Return the local path that is added before the provided filenames. Ex: "/home/nevrax/save_shard/s01/" added before "characters/account..."
 	const std::string& getLocalPath() const { return _LocalPath; }

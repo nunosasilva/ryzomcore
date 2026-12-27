@@ -59,7 +59,7 @@ public:
 	bool isTrialPlayer();
 	void endBotChat();
 	bool getTarget(CGuildCharProxy & proxy);
-	void setGuildId(uint32 guildId );
+	bool setGuildId(uint32 guildId );
 	uint32 getGuildId();
 	void updateTarget();
 	uint16 getMainPlace();

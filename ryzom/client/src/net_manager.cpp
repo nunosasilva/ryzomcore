@@ -72,6 +72,8 @@
 #include "interface_v3/sphrase_manager.h"
 #include "outpost_manager.h"
 #include "interface_v3/encyclopedia_manager.h"
+#include "interface_v3/gm_window.h"
+#include "game_share/gm_info.h"
 #include "user_entity.h"
 #include "init_main_loop.h"
 #include "interface_v3/group_map.h"
@@ -3385,6 +3387,25 @@ void impulseEncyclopediaInit(NLMISC::CBitMemStream &impulse)
 }// impulseEncyclopediaInit //
 
 //-----------------------------------------------
+// impulseGmInfo
+//-----------------------------------------------
+void impulseGmInfo(NLMISC::CBitMemStream &impulse)
+{
+	CGmInfoMsg msg;
+	try
+	{
+		impulse.serial(msg);
+	}
+	catch (const EStream &e)
+	{
+		nlwarning("impulseGmInfo: dropped, %s", e.what());
+		return;
+	}
+	if (PermanentlyBanned) return;
+	GM_WINDOW::receive(msg);
+}// impulseGmInfo //
+
+//-----------------------------------------------
 //-----------------------------------------------
 void impulseItemOpenRoomInventory(NLMISC::CBitMemStream &impulse)
 {
@@ -3922,6 +3943,7 @@ void initializeNetwork()
 	GenericMsgHeaderMngr.setCallback("HARVEST:CLOSE_TEMP_INVENTORY", impulseCloseTempInv);
 
 	GenericMsgHeaderMngr.setCallback("COMMAND:REMOTE_ADMIN", impulseRemoteAdmin);
+	GenericMsgHeaderMngr.setCallback("COMMAND:GM_INFO", impulseGmInfo);
 
 	GenericMsgHeaderMngr.setCallback("PHRASE:DOWNLOAD", impulsePhraseDownLoad);
 	GenericMsgHeaderMngr.setCallback("PHRASE:CONFIRM_BUY", impulsePhraseConfirmBuy);

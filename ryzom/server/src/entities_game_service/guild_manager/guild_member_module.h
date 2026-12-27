@@ -64,6 +64,8 @@ public:
 	void kickMember( uint16 index,uint8 session )const;
 	/// set message of the day
 	void setMOTD(const std::string& motd);	
+	/// clear online guild properties for a given player
+	void clearOnlineGuildProperties();
 	
 	/// return true if the member can take something in the guild inventory
 	virtual bool canTakeGuildItem()const;
@@ -118,8 +120,6 @@ public:
 	}
 
 protected:
-	/// clear online guild properties for a given player
-	void clearOnlineGuildProperties();
 	/// handler called on parent ( player ) destruction
 	void onParentDestructionHandler() NL_OVERRIDE;
 	/// return true if the member can affect another member of the specified grade

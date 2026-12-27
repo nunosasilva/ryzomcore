@@ -2112,6 +2112,7 @@ void cbMirrorUp( const std::string &serviceName, NLNET::TServiceId serviceId, vo
 		// add all teams to chat groups
 		TeamManager.addAllTeamsToChatGroup();
 		PlayerManager.registerCharacterName();
+		PlayerManager.sendMutesToIOS();
 		// register ALL characters for string ids
 //		PlayerManager.addAllCharForStringIdRequest();
 		CZoneManager::getInstance().iosConnection();

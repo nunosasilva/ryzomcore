@@ -133,6 +133,7 @@
 #include "bot_chat_page_all.h"
 #include "chat_text_manager.h"
 #include "emoji_manager.h"
+#include "gm_window.h"
 #include "bot_chat_page_ring_sessions.h"
 #include "nel/georges/u_form_loader.h"
 #include "nel/georges/u_form.h"
@@ -712,6 +713,8 @@ void CLuaIHMRyzom::RegisterRyzomFunctions(NLGUI::CLuaState &ls)
 		LUABIND_FUNC(clearHtmlUndoRedo),
 		LUABIND_FUNC(getDynString),
 		LUABIND_FUNC(isDynStringAvailable),
+		LUABIND_FUNC(removeShardFromName),
+		LUABIND_FUNC(sendGmRequest),
 		LUABIND_FUNC(getSrvString),
 		LUABIND_FUNC(isSrvStringAvailable),
 		LUABIND_FUNC(isFullyPatched),
@@ -4025,6 +4028,18 @@ bool		CLuaIHMRyzom::isDynStringAvailable(sint32 dynStringId)
 	string result;
 	bool res = STRING_MANAGER::CStringManagerClient::instance()->getDynString(dynStringId,   result);
 	return res;
+}
+
+// ***************************************************************************
+std::string	CLuaIHMRyzom::removeShardFromName(const std::string &name)
+{
+	return CEntityCL::removeShardFromName(name);
+}
+
+// ***************************************************************************
+uint32	CLuaIHMRyzom::sendGmRequest(const std::string &window, const std::string &action, const std::string &subject, const std::string &value, const std::string &reason)
+{
+	return GM_WINDOW::sendRequest(window, action, subject, value, reason);
 }
 
 #ifdef RYZOM_LUA_UCSTRING

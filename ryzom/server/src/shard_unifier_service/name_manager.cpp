@@ -497,6 +497,14 @@ TCharacterNameResult CNameManager::isGuildNameUsable(const ucstring & ucName, ui
 	return TCharacterNameResult::cnr_ok;
 }
 
+//-----------------------------------------------------------------------------
+bool CNameManager::isCharacterName(const ucstring & ucName) const
+{
+	const string name = ucName.toUtf8();
+	TNamesIndex::TAToBMap::const_iterator it = _Names.getAToBMap().lower_bound( TFullName(name, 0) );
+	return it != _Names.getAToBMap().end() && nlstricmp(it->first.Name, name) == 0;
+}
+
 
 //-----------------------------------------------------------------------------
 void CNameManager::registerLoadedGuildNames(uint32 shardId, const std::map<uint32, ucstring> &guilds, vector<uint32> &renamedGuildIds)
@@ -592,17 +600,26 @@ bool CNameManager::assignGuildName(uint32 shardId, uint32 guildId, const ucstrin
 //-----------------------------------------------------------------------------
 void CNameManager::releaseGuildName(uint32 shardId, uint32 guildId)
 {
-	TGuildIndex::iterator it(_GuildIndex.find(guildId));
-	if (it == _GuildIndex.end())
+	// erase the name entries: a guild that was renamed without the name manager has more than one
+	bool found = false;
+	TGuildNames::iterator first(_GuildNames.begin()), last(_GuildNames.end());
+	while (first != last)
+	{
+		TGuildNames::iterator it(first++);
+		if (it->second.GuildId == guildId)
+		{
+			_GuildNames.erase(it);
+			found = true;
+		}
+	}
+	// erase the index entry
+	_GuildIndex.erase(guildId);
+
+	if (!found)
 	{
 		nlwarning("CNameManager::releaseGuildName : no guild %u registered in name manager", guildId);
 		return;
 	}
-
-	// erase the name entry
-	_GuildNames.erase(it->second);
-	// erase the index entry
-	_GuildIndex.erase(it);
 
 	// save the file
 	saveGuildNames();

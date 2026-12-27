@@ -45,9 +45,11 @@ leagueInvite									// Send a League invite to a Team Leader character without 
 leagueKick										// Kick a player or team from league
 roomInvite										// Send a room invite
 roomKick										// Remove a room invite
+guildinfo					:DEV:SGM:GM:					// Open the window of a guild: <guild name>
 guildMOTD										// Set the guild message of the day, command effective only for officer and more graded guild members
 ignoreTells					:DEV:SGM:GM:VG:SG:EM:EG:		// Ignore incoming tell: <0/false/1/true>
 infos						:DEV:SGM:GM:VG:SG:G:EM:EG:		// Give info on character (GodMode, Invisible...)
+kickPlayer					:DEV:SGM:GM:					// Disconnect a player: <player name>
 killMob						:DEV:SGM:GM:EM:EG:				// Kill a mob (/b killMob)
 learnAllBricks				:DEV:SGM:GM:EM:					// Specified player learns all possible bricks for his skill values
 learnAllForagePhrases		:DEV:SGM:GM:EM:					// Learn all forage phrases, begin at specified index: <index>
@@ -70,9 +72,11 @@ outpostBanPlayer			:DEV:SGM:GM:EM:					// Ban a character for an outpost conflit
 outpostUnbanGuild			:DEV:SGM:GM:EM:					// Unban a guild for an outpost conflit: <outpost_id> <guild_name> [<all|atk|def>]
 outpostUnbanPlayer			:DEV:SGM:GM:EM:					// Unban a character for an outpost conflit: <outpost_id> <eid> [<all|atk|def>]
 parry											// Set the defense mode to parry
+playerinfo					:DEV:SGM:GM:					// Open the window of a player: <player name>
 progressMission				:DEV:SGM:GM:					// Force mission progression: <mission idx> [repeat]
 renameGuild					:DEV:SGM:GM:EM:					// Rename a guild: <guild name> <new guild name>
-renamePlayer		[SU]	:DEV:SGM:GM:EM:					// Rename a player: <player name> <new playerName>
+removeGuildMember			:DEV:SGM:GM:					// Remove a member of a guild: <guild name> <member name>
+renamePlayer				:DEV:SGM:GM:EM:					// Rename a player: <player name> <new playerName>
 renamePlayerForEvent		:DEV:SGM:GM:EM:EG:				// Rename a player temporarily for an event: <player name> <new playerName>
 resetPowerFlags				:DEV:SGM:GM:EM:					// Reset the ineffective aura and the power flags for given character
 root						:DEV:SGM:GM:EM:VG:SG:			// Root a player: <player name> <time in seconds>

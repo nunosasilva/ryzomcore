@@ -1,0 +1,157 @@
+<interface_config>
+
+	<root id="interface" x="0" y="0" w="800" h="600" active="true" />
+
+	<!-- *********************************************************************************** -->
+	<!-- * The guild window of the GMs. Its templates are in gm_player.xml                 * -->
+	<!-- *********************************************************************************** -->
+
+	<variable entry="UI:TEMP:GM_GUILD:ICON" type="sint64" value="0" />
+	<variable entry="UI:TEMP:GM_GUILD:NAME" type="sint32" value="0" />
+
+	<!-- the page of items that is shown -->
+	<variable entry="UI:TEMP:GM_INV_GUILD:$i:SHEET" type="sint32" value="0" size="100" />
+	<variable entry="UI:TEMP:GM_INV_GUILD:$i:QUALITY" type="sint32" value="0" size="100" />
+	<variable entry="UI:TEMP:GM_INV_GUILD:$i:QUANTITY" type="sint32" value="0" size="100" />
+	<variable entry="UI:TEMP:GM_INV_GUILD:$i:WEIGHT" type="sint32" value="0" size="100" />
+	<variable entry="UI:TEMP:GM_INV_GUILD:$i:USER_COLOR" type="sint32" value="0" size="100" />
+	<variable entry="UI:TEMP:GM_INV_GUILD:$i:NAMEID" type="sint32" value="0" size="100" />
+	<variable entry="UI:TEMP:GM_INV_GUILD:$i:ENCHANT" type="sint32" value="0" size="100" />
+	<variable entry="UI:TEMP:GM_INV_GUILD:$i:RM_CLASS_TYPE" type="sint32" value="0" size="100" />
+	<variable entry="UI:TEMP:GM_INV_GUILD:$i:RM_FABER_STAT_TYPE" type="sint32" value="0" size="100" />
+	<variable entry="UI:TEMP:GM_INV_GUILD:$i:PREREQUISIT_VALID" type="sint32" value="1" size="100" />
+
+	<template name="gm_row_members" keep="true" id="">
+		<group type="hbox" id="#id" bgcolor="0 0 0 0" group_onclick_l="lua" group_params_l="GmWindow:selectRow(getUICaller())">
+			<instance template="gm_link" id="c1" w="30%" />
+			<instance template="gm_cell" id="c2" w="24%" />
+			<instance template="gm_cell" id="c3" w="22%" />
+			<instance template="gm_cell" id="c4" w="22%" />
+		</group>
+	</template>
+
+	<!-- one window, used again for each guild -->
+	<group type="container" id="gm_guild" title="uiGuild"
+		x="260" y="700" w="480" h="420"
+		pop_min_w="440" pop_max_w="1200" pop_min_h="300" pop_max_h="1200"
+		header_color="UI:SAVE:WIN:COLORS:COM" global_color="false"
+		movable="true" resizer="true" openable="false" opened="true" lockable="true"
+		active="false" savable="true" active_savable="false" escapable="true" help_button="false"
+		on_deactive="lua" on_deactive_params="GmWindow:closeQuestionOf('guild')">
+
+		<group id="header_closed" posref="TL TL" x="0" y="0" w="0" h="16" />
+		<group id="header_opened" posref="TL TL" x="0" y="0" w="0" h="16"
+			group_onclick_r="active_menu" group_params_r="menu=ui:interface:base_menu_with_color" />
+
+		<group id="content" posref="TL TL" x="0" y="0" w="0" h="0">
+			<group type="vbox" id="page" h="100%" margin="8" space="8" expand="main">
+				<group type="tab" id="tabs" h="24">
+					<ctrl style="tab_button_new" id="tab0" x="0" posref="TL TL" hardtext="uiGmOverview" group="main:body:overview" onclick_l="lua" params_l="GmWindow:selectTab('guild', 'overview')" />
+					<ctrl style="tab_button_new" id="tab1" posparent="tab0" hardtext="uiGuildMembers" group="main:body:members" onclick_l="lua" params_l="GmWindow:selectTab('guild', 'members')" />
+					<ctrl style="tab_button_new" id="tab2" posparent="tab1" hardtext="uiInventory" group="main:body:items" onclick_l="lua" params_l="GmWindow:selectTab('guild', 'items')" />
+					<ctrl style="tab_button_new" id="tab3" posparent="tab2" hardtext="uiGmHistory" group="main:body:history" onclick_l="lua" params_l="GmWindow:selectTab('guild', 'history')" />
+				</group>
+
+				<instance template="gm_note" />
+
+				<group type="vbox" id="main" space="4" separator="true" expand="body">
+					<group type="vbox" id="body">
+						<group type="vbox" id="overview" h="100%" space="8" scroll="true">
+							<group type="hbox" id="head" space="8" expand="names">
+								<ctrl type="sheet" id="icon" nature="guild_flag" value="UI:TEMP:GM_GUILD" dragable="false" />
+								<group type="vbox" id="names" space="4">
+									<view type="text" id="name" fontsize="12" shadow="true" localize="false" multi_line="true" />
+									<view type="text" id="description" style="line_label" localize="false" multi_line="true" />
+								</group>
+							</group>
+							<group type="grid" id="lines" columns="2" expand="2" space="6" skip_empty="true">
+								<instance template="gm_line_link" id="leader" label="uiGuildLeader" />
+								<instance template="gm_line" id="members" label="uiGuildMembers" />
+								<instance template="gm_line" id="money" label="uiMoney" />
+								<instance template="gm_line" id="created" label="uiGmFounded" />
+								<instance template="gm_line" id="cult" label="uiRAP_CharReligion" />
+								<instance template="gm_line" id="civilisation" label="uiCiviColor" />
+								<instance template="gm_line" id="outpost" label="uiGuildTabOutpost" />
+							</group>
+							<group type="hbox" id="buttons" space="6">
+								<ctrl style="text_button_16" id="rename" hardtext="uittRename" onclick_l="lua" params_l="GmWindow:ask('guild', 'rename')" />
+								<ctrl style="text_button_16" id="description" hardtext="uiGmEditDescription" onclick_l="lua" params_l="GmWindow:ask('guild', 'description')" />
+							</group>
+						</group>
+
+						<group type="vbox" id="members" h="100%" space="2" expand="rows" active="false">
+							<group type="hbox" id="head">
+								<instance template="gm_head" id="c1" w="30%" label="uiSearchCommandName" />
+								<instance template="gm_head" id="c2" w="24%" label="uiGuildMemberRank" />
+								<instance template="gm_head" id="c3" w="22%" label="uiGmJoined" />
+								<instance template="gm_head" id="c4" w="22%" label="uiGmLastOnline" />
+							</group>
+							<group type="vbox" id="rows" space="4" scroll="true" />
+							<group type="hbox" id="buttons" space="6">
+								<ctrl style="text_button_16" id="leader" hardtext="uiGmMakeLeader" onclick_l="lua" params_l="GmWindow:ask('guild', 'leader')" />
+								<ctrl style="text_button_16" id="grade" hardtext="uiGmChangeRank" onclick_l="lua" params_l="GmWindow:ask('guild', 'grade')" />
+								<ctrl style="text_button_16" id="remove" text_color_normal="255 170 140 200" hardtext="uiRemove" onclick_l="lua" params_l="GmWindow:ask('guild', 'remove')" />
+							</group>
+							<group type="hbox" id="new" space="4" expand="player" valign="middle">
+								<view type="text" id="label" style="line_label" hardtext="uiRAP_CharName" />
+								<instance template="edit_box_widget" id="player" max_num_chars="255" max_historic="0" prompt=""
+									enter_loose_focus="false" enter_recover_focus="false" onenter="lua" params="GmWindow:ask('guild', 'add')"
+									onchange="lua" onchange_params="GmWindow:updateButtons('guild')" />
+								<ctrl style="text_button_16" id="add" hardtext="uiPeopleAdd" onclick_l="lua" params_l="GmWindow:ask('guild', 'add')" />
+							</group>
+						</group>
+
+						<group type="vbox" id="items" h="100%" space="4" expand="slots" active="false">
+							<group type="hbox" id="chests" space="8" expand="inventories">
+								<view type="text" id="label" style="line_label" hardtext="uiGmChest" />
+								<group type="tab" id="inventories" h="48">
+									<ctrl style="tab_button_new" id="tab0" x="0" posref="TL TL" hardtext="1" onclick_l="lua" params_l="GmWindow:selectInventory('guild', 0, false)" />
+									<ctrl style="tab_button_new" id="tab1" posparent="tab0" hardtext="2" onclick_l="lua" params_l="GmWindow:selectInventory('guild', 1, false)" />
+									<ctrl style="tab_button_new" id="tab2" posparent="tab1" hardtext="3" onclick_l="lua" params_l="GmWindow:selectInventory('guild', 2, false)" />
+									<ctrl style="tab_button_new" id="tab3" posparent="tab2" hardtext="4" onclick_l="lua" params_l="GmWindow:selectInventory('guild', 3, false)" />
+									<ctrl style="tab_button_new" id="tab4" posparent="tab3" hardtext="5" onclick_l="lua" params_l="GmWindow:selectInventory('guild', 4, false)" />
+									<ctrl style="tab_button_new" id="tab5" posparent="tab4" hardtext="6" onclick_l="lua" params_l="GmWindow:selectInventory('guild', 5, false)" />
+									<ctrl style="tab_button_new" id="tab6" posparent="tab5" hardtext="7" onclick_l="lua" params_l="GmWindow:selectInventory('guild', 6, false)" />
+									<ctrl style="tab_button_new" id="tab7" posparent="tab6" hardtext="8" onclick_l="lua" params_l="GmWindow:selectInventory('guild', 7, false)" />
+									<ctrl style="tab_button_new" id="tab8" posparent="tab7" hardtext="9" onclick_l="lua" params_l="GmWindow:selectInventory('guild', 8, false)" />
+									<ctrl style="tab_button_new" id="tab9" posparent="tab8" hardtext="10" onclick_l="lua" params_l="GmWindow:selectInventory('guild', 9, false)" />
+									<ctrl style="tab_button_new" id="tab10" posparent="tab0" posref="BL TL" hardtext="11" onclick_l="lua" params_l="GmWindow:selectInventory('guild', 10, false)" />
+									<ctrl style="tab_button_new" id="tab11" posparent="tab10" hardtext="12" onclick_l="lua" params_l="GmWindow:selectInventory('guild', 11, false)" />
+									<ctrl style="tab_button_new" id="tab12" posparent="tab11" hardtext="13" onclick_l="lua" params_l="GmWindow:selectInventory('guild', 12, false)" />
+									<ctrl style="tab_button_new" id="tab13" posparent="tab12" hardtext="14" onclick_l="lua" params_l="GmWindow:selectInventory('guild', 13, false)" />
+									<ctrl style="tab_button_new" id="tab14" posparent="tab13" hardtext="15" onclick_l="lua" params_l="GmWindow:selectInventory('guild', 14, false)" />
+									<ctrl style="tab_button_new" id="tab15" posparent="tab14" hardtext="16" onclick_l="lua" params_l="GmWindow:selectInventory('guild', 15, false)" />
+									<ctrl style="tab_button_new" id="tab16" posparent="tab15" hardtext="17" onclick_l="lua" params_l="GmWindow:selectInventory('guild', 16, false)" />
+									<ctrl style="tab_button_new" id="tab17" posparent="tab16" hardtext="18" onclick_l="lua" params_l="GmWindow:selectInventory('guild', 17, false)" />
+									<ctrl style="tab_button_new" id="tab18" posparent="tab17" hardtext="19" onclick_l="lua" params_l="GmWindow:selectInventory('guild', 18, false)" />
+									<ctrl style="tab_button_new" id="tab19" posparent="tab18" hardtext="20" onclick_l="lua" params_l="GmWindow:selectInventory('guild', 19, false)" />
+								</group>
+							</group>
+							<instance template="gm_slots" window="guild" value="UI:TEMP:GM_INV_GUILD" />
+							<group type="grid" id="lines" columns="2" expand="2" space="4" skip_empty="true">
+								<instance template="gm_line" id="view" label="uiGmChestView" />
+								<instance template="gm_line" id="put" label="uiGmChestPut" />
+								<instance template="gm_line" id="take" label="uiGmChestTake" />
+							</group>
+						</group>
+
+						<group type="vbox" id="history" h="100%" space="2" expand="rows" active="false">
+							<group type="hbox" id="head" expand="c4">
+								<instance template="gm_head" id="c1" w="130" label="uiMFDate" />
+								<instance template="gm_head" id="c2" w="14%" label="uiGmGameMaster" />
+								<instance template="gm_head" id="c3" w="30%" label="uiAction" />
+								<instance template="gm_head" id="c4" w="" label="uiGmReason" />
+							</group>
+							<group type="vbox" id="rows" space="4" scroll="true" />
+						</group>
+					</group>
+
+					<instance template="gm_foot" window="guild" />
+				</group>
+			</group>
+		</group>
+	</group>
+
+	<tree node="gm_guild" />
+
+</interface_config>

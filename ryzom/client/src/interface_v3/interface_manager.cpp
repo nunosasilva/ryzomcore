@@ -40,6 +40,7 @@
 #include "guild_manager.h"
 #include "../client_cfg.h"
 #include "encyclopedia_manager.h"
+#include "gm_window.h"
 // Expr
 #include "nel/gui/interface_expr.h"
 #include "register_interface_elements.h"
@@ -677,6 +678,8 @@ void CInterfaceManager::resetShardSpecificData()
 	CGroupContainer *pGC = dynamic_cast<CGroupContainer*>(CWidgetManager::getInstance()->getElementFromId(WIN_TEMPINV));
 	if (pGC != nullptr)
 		pGC->setActive(false);
+
+	GM_WINDOW::reset();
 }
 
 // ------------------------------------------------------------------------------------------------

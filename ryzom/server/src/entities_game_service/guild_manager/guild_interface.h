@@ -33,7 +33,6 @@ public:
 	static IGuild *getGuildInterface(EGSPD::CGuildPD *guildPd);
 
 	uint32			getIdWrap();
-	void			setNameWrap(const ucstring &name);
 	const ucstring	&getNameWrap();
 
 	bool			isProxyWrap();
