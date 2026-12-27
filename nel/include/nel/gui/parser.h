@@ -64,6 +64,8 @@ namespace NLGUI
         virtual CProcedure* getProc( const std::string &name ) = 0;
 		virtual const TProcedureMap& getProcMap() const = 0;
 		virtual bool parseInterface( const std::vector< std::string > &xmlFileNames, bool reload, bool isFilename = true, bool checkInData = false ) = 0;
+		/// Why the last parseInterface() returned false, with the file it failed on; empty when it succeeded
+		virtual const std::string& getParseError() const = 0;
 		virtual void initLUA() = 0;
 		virtual void uninitLUA() = 0;
 		virtual bool isLuaInitialized() const = 0;

@@ -125,6 +125,7 @@ namespace NLGUI
 		  *                   array is a script itself
 		  */
 		bool parseInterface (const std::vector<std::string> &xmlFileNames, bool reload, bool isFilename = true, bool checkInData = false) NL_OVERRIDE;
+		const std::string& getParseError() const NL_OVERRIDE { return m_ParseError; }
 
 		bool parseXMLDocument (xmlNodePtr root, bool reload);
 		bool parseTemplateNode (xmlNodePtr node,xmlNodePtr instance,xmlNodePtr templ);
@@ -377,6 +378,11 @@ namespace NLGUI
 		std::map< std::string, std::map< std::string, std::string > > keySettings;
 
 		std::string _WorkDir;
+
+		std::string m_ParseError;
+
+		/// Logs and keeps the reason why parseInterface() fails; returns false
+		bool failParse(const std::string &error);
 
 	public:
 		/// Sets the working directory, where files should be looked for

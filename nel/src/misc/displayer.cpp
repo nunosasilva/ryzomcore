@@ -751,7 +751,7 @@ void CMsgBoxDisplayer::doDisplay ( const CLog::TDisplayInfo& args, const char *m
 			body += "FuncName: <Unknown>\n";
 		else
 			body += "FuncName: " + string(args.FuncName) + "\n";
-		body += "Reason: " + toString(message);
+		body += "Reason: " + string(message);
 
 		body += args.CallstackAndLog;
 

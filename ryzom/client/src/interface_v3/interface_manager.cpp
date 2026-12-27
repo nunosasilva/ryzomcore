@@ -837,7 +837,7 @@ void CInterfaceManager::initLogin()
 	{
 		// parseInterface has logged the file. Without the interface there is no pointer, which the widget manager's
 		// mouse handling needs: the login screen cannot run.
-		nlerror("Cannot load the login interface, its XML data is broken");
+		nlerror("Cannot load the login interface: %s", CWidgetManager::getInstance()->getParser()->getParseError().c_str());
 	}
 
 	CWidgetManager::getInstance()->updateAllLocalisedElements();
@@ -928,7 +928,7 @@ void CInterfaceManager::initOutGame()
 	{
 		// parseInterface has logged the file. Without the interface there is no pointer, which the widget manager's
 		// mouse handling needs: the outgame screens cannot run.
-		nlerror("Cannot load the outgame interface, its XML data is broken");
+		nlerror("Cannot load the outgame interface: %s", CWidgetManager::getInstance()->getParser()->getParseError().c_str());
 	}
 
 	CWidgetManager::getInstance()->updateAllLocalisedElements();
