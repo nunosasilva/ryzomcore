@@ -1174,6 +1174,9 @@ void CGmWindow::sendItem(const CGmRequest &request, const CGameItemPtr &itemPtr,
 	msg.Name = getSubjectName(request);
 	CCharacter::fillItemInfos(item, skills, gm->currentSessionId(), msg.ItemInfo);
 	CCharacter::fillItemLink(item, msg.ItemInfo);
+	// also the text of a scroll and a link or script: the client runs them only at the very start of the text
+	if (!item->getCustomText().empty())
+		msg.ItemInfo.Info.CustomText = ucstring("\n") + item->getCustomText();
 	msg.ItemInfo.NameId = item->sendNameId(gm);
 	msg.ItemInfo.CreatorName = CEntityIdTranslator::getInstance()->getByEntity(item->getCreator());
 	msg.ItemInfo.Info.CreatorName = CEntityIdTranslator::getInstance()->getEntityNameStringId(item->getCreator());
