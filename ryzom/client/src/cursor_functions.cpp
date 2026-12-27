@@ -560,6 +560,7 @@ void checkUnderCursor()
 			{
 				
 				selectedInstanceURL = instref.ContextURL;
+				InstanceId = instance_idx;
 				if (instref.ContextText.empty())
 				{
 					if (instance_idx != -1) {
@@ -571,7 +572,6 @@ void checkUnderCursor()
 					}
 					
 					cursor->setCursor("r2ed_tool_select_move_over.tga");
-					InstanceId = instance_idx;
 					if (ContextCur.context("ARKITECT", 0.f, "Edit"))
 						return;
 				}
@@ -915,7 +915,9 @@ void contextWebIG(bool rightClick, bool dblClick)
 		}
 		else
 		{
-			CAHManager::getInstance()->runActionHandler("browse", NULL, "name=ui:interface:webig:content:html|url="+selectedInstanceURL);
+			// a "|" would end the url parameter
+			CAHManager::getInstance()->runActionHandler("browse", NULL, "name=ui:interface:webig:content:html|url="
+				+strFindReplaceAll(selectedInstanceURL, string("|"), string("%7C")));
 		}
 	}
 	

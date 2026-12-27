@@ -595,6 +595,8 @@ void CLuaIHMRyzom::RegisterRyzomFunctions(NLGUI::CLuaState &ls)
 	ls.registerFunc("getWorldBuilderObjects", getWorldBuilderObjects);
 	ls.registerFunc("selectWorldBuilderObject", selectWorldBuilderObject);
 	ls.registerFunc("selectWorldBuilderMenuObject", selectWorldBuilderMenuObject);
+	ls.registerFunc("viewWorldBuilderShape", viewWorldBuilderShape);
+	ls.registerFunc("getWorldBuilderViewedShape", getWorldBuilderViewedShape);
 	ls.registerFunc("resetWorldBuilderObject", resetWorldBuilderObject);
 	ls.registerFunc("setWorldBuilderSnap", setWorldBuilderSnap);
 	ls.registerFunc("setWorldBuilderGroupVisible", setWorldBuilderGroupVisible);
@@ -5536,6 +5538,26 @@ int CLuaIHMRyzom::selectWorldBuilderMenuObject(CLuaState &ls)
 	CLuaIHM::checkArgCount(ls, funcName, 6);
 	CWorldBuilder::CObjectId id = getWorldBuilderObjectId(ls, funcName);
 	ls.push(WorldBuilder.isActive() && WorldBuilder.selectMenuObject(id));
+	return 1;
+}
+
+// ***************************************************************************
+// viewWorldBuilderShape(shape_id): the box and the values of a shape of a group only shown, in place of a selection
+int CLuaIHMRyzom::viewWorldBuilderShape(CLuaState &ls)
+{
+	const char *funcName = "viewWorldBuilderShape";
+	CLuaIHM::checkArgCount(ls, funcName, 1);
+	CLuaIHM::checkArgType(ls, funcName, 1, LUA_TNUMBER);
+	if (WorldBuilder.isActive())
+		WorldBuilder.viewShape((uint32)ls.toInteger(1));
+	return 0;
+}
+
+// getWorldBuilderViewedShape(): the shape_id of that shape, -1 without one
+int CLuaIHMRyzom::getWorldBuilderViewedShape(CLuaState &ls)
+{
+	CLuaIHM::checkArgCount(ls, "getWorldBuilderViewedShape", 0);
+	ls.push(WorldBuilder.getViewedShape());
 	return 1;
 }
 

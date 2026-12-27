@@ -167,6 +167,8 @@ public:
 	const std::string &getEditGroupName() const { return _EditGroupName; }
 
 	bool isActive() const { return _Active; }
+	/// The open builder selects the scene shape of this runtime id on a click, which then does not open the shape's link.
+	bool selectsShape(uint32 instanceIdx) const { return _Active && _ShapeIds.count(instanceIdx) != 0; }
 	void open();
 	void close();
 	void toggle();
@@ -335,6 +337,11 @@ public:
 	/// members: the objects of a selected builder group in place of its pivot
 	void getSelection(std::vector<CObjectInfo> &dest, bool members = false) const;
 	void getObjects(std::vector<CObjectInfo> &dest) const;
+	/// Shows the box and the values of a shape of a group only shown, by its runtime id, in place of a selection: no edit
+	/// takes it, and whatever selects or clears the selection ends it.
+	void viewShape(uint32 idx);
+	/// the runtime id of that shape, -1 without one
+	sint32 getViewedShape() const;
 	/// Runtime shape id of an editable scene shape, -1 when it is not loaded.
 	sint32 getShapeIdx(const CObjectId &id) const;
 	/// A merge save posts only what changed, so a shape that did not load holds it back no more; a stale group or a
@@ -438,8 +445,8 @@ public:
 	void unlinkMissing(const std::string &name);
 	/// Selects the layer of the object the context menu was opened on.
 	void selectMenuLayer();
-	/// The camera flies to the selection, or to a scene group or a decor .ig, and the free camera goes on for it. Nothing
-	/// for players. shapes: the runtime ids of the shapes of a group that is only shown.
+	/// The camera flies to the selection or the shape viewed, or to a scene group or a decor .ig, and the free camera goes
+	/// on for it. shapes: the runtime ids of the shapes of a group that is only shown.
 	void focusSelection();
 	void focusGroup(TObjectType type, const std::string &group, const std::set<uint32> &shapes);
 	/// The last selected object that is loaded, for the properties, and the scale its file gives it; false when none is.
@@ -881,12 +888,14 @@ private:
 	bool								_CatalogLinks;
 	// WorldBuilder.editGroupGone: Ark deleted the group in edit, its changes have nowhere to go
 	bool								_EditGroupGone;
-	// Ark's two hidden pages (SceneEditor.HtmlId and RefreshId), found once and kept, as their end is checked every
+	// Ark's hidden pages (SceneEditor.HtmlId, RefreshId and RequestId), found once and kept, as their end is checked every
 	// frame; and whether each was browsing at the last update
 	NLMISC::CRefPtr<NLGUI::CGroupHTML>	_ArkPage;
 	NLMISC::CRefPtr<NLGUI::CGroupHTML>	_RefreshPage;
+	NLMISC::CRefPtr<NLGUI::CGroupHTML>	_RequestPage;
 	bool								_ArkBrowsing;
 	bool								_RefreshBrowsing;
+	bool								_RequestBrowsing;
 	bool								_Teleported;
 	// clearShapes cancelled a drag of scene shapes, which the next update reports
 	bool								_DragLost;
@@ -914,6 +923,9 @@ private:
 	std::vector<std::string>			_HiddenWindows;
 
 	std::vector<CObjectId>			_Selection;
+	// the shape viewed (viewShape) and its instance stamp, 0 without one
+	uint32							_ViewedShape;
+	uint32							_ViewedStamp;
 	std::map<std::string, TDecorChanges>	_DecorChanges;
 	// a landscape or village ig was added this frame
 	bool							_IGAdded;
@@ -1603,6 +1615,7 @@ private:
 	bool getWorldBox(const CObjectRef &object, NLMISC::CMatrix &boxMatrix) const;
 	std::string getShapeName(const CObjectId &id) const;
 	bool isSelected(const CObjectId &id) const;
+	bool getViewed(CObjectRef &dest) const;
 	void setDecorRemoved(const std::vector<CDecorIG> &igs, const CObjectId &id, bool removed);
 	TDecorChanges &getContinentDecorChanges();
 	/// NULL without EditDecor or when the current continent has no changes

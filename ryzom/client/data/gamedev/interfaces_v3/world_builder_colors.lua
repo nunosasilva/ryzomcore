@@ -130,17 +130,40 @@ local function foldKeyed(self, key, folded)
 	self:refresh()
 end
 
+-- the name of a group Ark only shows, nil for any other head
+local function onlyShown(self, kind, i)
+	local name = kind == "ark" and self.arkGroups[i]
+	return name and not SceneEditor.Groups[name].props.edit and name or nil
+end
+
+-- The rows of a group Ark only shows are folded in each opening of the scene until the arrow or the player's own Show
+-- (groupAction) unfolds them
+function WorldBuilder:unfoldShown(name, unfolded)
+	self.unfolded[name] = unfolded and (SceneEditor.openId or 0) or nil
+end
+
 function WorldBuilder:isFolded(kind, i)
+	local shown = onlyShown(self, kind, i)
+	if shown then
+		return self.unfolded[shown] ~= (SceneEditor.openId or 0)
+	end
 	local key = foldKey(self, kind, i)
 	return key ~= nil and isKeyFolded(self, key)
 end
 
 function WorldBuilder:foldArrow(kind, i)
-	return link(self:isFolded(kind, i) and "▸" or "▾", foldKey(self, kind, i) and "WorldBuilder:toggleFolded('"..kind.."', "..tostring(i)..")" or "", T("uittWbFoldRows")).."&nbsp;"
+	local folds = onlyShown(self, kind, i) or foldKey(self, kind, i)
+	return link(self:isFolded(kind, i) and "▸" or "▾", folds and "WorldBuilder:toggleFolded('"..kind.."', "..tostring(i)..")" or "", T("uittWbFoldRows")).."&nbsp;"
 end
 
 function WorldBuilder:toggleFolded(kind, i)
-	foldKeyed(self, foldKey(self, kind, i), not self:isFolded(kind, i))
+	local shown = onlyShown(self, kind, i)
+	if shown then
+		self:unfoldShown(shown, self:isFolded(kind, i))
+		self:refresh()
+	else
+		foldKeyed(self, foldKey(self, kind, i), not self:isFolded(kind, i))
+	end
 end
 
 -- A builder group made or deleted is not folded under its name, one renamed is as it was under the old one, which keeps
