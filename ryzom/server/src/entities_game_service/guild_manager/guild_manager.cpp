@@ -48,6 +48,7 @@
 #include "modules/shard_unifier_client.h"
 #include "modules/guild_unifier.h"
 #include "guild_char_proxy.h"
+#include "gm_guild_actions.h"
 #include "egs_pd.h"
 
 using namespace std;
@@ -891,6 +892,51 @@ void CGuildManager::createGuildStep2(uint32 guildId, const ucstring &guildName, 
 
 
 //----------------------------------------------------------------------------
+bool CGuildManager::askRename(CGuild *guild, const ucstring &newName, uint32 requestId)
+{
+	if (!IShardUnifierEvent::getInstance()->csrRenameGuild(requestId, guild->getId(), guild->getName(), newName))
+		return false;
+
+	_PendingRenames.insert(guild->getId());
+	return true;
+}
+
+//----------------------------------------------------------------------------
+void CGuildManager::guildRenamed(uint32 guildId, const ucstring &oldName, const ucstring &newName)
+{
+	renameAnswered(guildId);
+
+	CGuild *guild = getGuildFromId(guildId);
+	if (guild == NULL)
+		return;
+
+	// the guild may have been dissolved meanwhile, and its id given to a new one
+	const string oldLowerName = NLMISC::toLower( guild->getName().toString() );
+	if (oldLowerName != NLMISC::toLower( oldName.toString() ))
+	{
+		nlwarning("<GUILD> guild %s is not renamed to '%s': it is '%s' now, not '%s'", guildIdToString(guildId).c_str(),
+			newName.toUtf8().c_str(), guild->getName().toUtf8().c_str(), oldName.toUtf8().c_str());
+		return;
+	}
+
+	_ExistingGuildNames.erase( oldLowerName );
+	guild->setName(newName);
+	_ExistingGuildNames.insert( NLMISC::toLower( newName.toString() ) );
+
+	// a save without the backup service ends the EGS: then the next periodic save has the name
+	if (!UseBS || Bsi.isConnected())
+		saveGuild(guild);
+	else
+		IGuildUnifier::getInstance()->broadcastGuildUpdate(guild);
+}
+
+//----------------------------------------------------------------------------
+void CGuildManager::refusePendingRenames()
+{
+	_PendingRenames.clear();
+}
+
+//----------------------------------------------------------------------------
 void CGuildManager::deleteGuild(uint32 id)
 {
 	nldebug("CGuildManager::deleteGuild : deleting guild %s", guildIdToString(id).c_str());
@@ -1507,32 +1553,56 @@ bool CGuildManager::checkGuildStrings(CGuildCharProxy & proxy,const ucstring & n
 	if( name.empty() )
 		return false;
 
+	string refusal = checkGuildName(name);
+	if (refusal.empty())
+		refusal = checkGuildDescription(description);
+	if (refusal.empty())
+		return true;
+
+	proxy.sendSystemMessage(refusal);
+	return false;
+}
+
+//----------------------------------------------------------------------------
+static bool isGuildNameLetter(ucchar c)
+{
+	// isalpha() is only defined for the values of an unsigned char
+	return c < 128 && isalpha(c);
+}
+
+//----------------------------------------------------------------------------
+static bool hasInvalidWord(const ucstring & text)
+{
+	const vector<string> & invalidNames = CEntityIdTranslator::getInstance()->getInvalidNames();
+	const string str = CEntityIdTranslator::getInstance()->getRegisterableString( text );
+	for (uint i = 0; i < invalidNames.size(); i++)
+	{
+		if (testWildCard(str, invalidNames[i]))
+			return true;
+	}
+	return false;
+}
+
+//----------------------------------------------------------------------------
+std::string CGuildManager::checkGuildName(const ucstring & name, const CGuild *renamedGuild) const
+{
 	// check if name already exists in the player list
 	if ( NLMISC::CEntityIdTranslator::getInstance()->entityNameExists( name ) )
-	{
-		proxy.sendSystemMessage("GUILD_NAME_ALREADY_EXISTS");
-		return false;
-	}
+		return "GUILD_NAME_ALREADY_EXISTS";
+
 	// check if name already exists in the guild list
-	if ( _ExistingGuildNames.find( NLMISC::toLower( name.toString() ) ) != _ExistingGuildNames.end() )
-	{
-		proxy.sendSystemMessage("GUILD_NAME_ALREADY_EXISTS");
-		return false;
-	}
+	const string lowerName = NLMISC::toLower( name.toString() );
+	const bool ownName = renamedGuild != NULL && name != renamedGuild->getName()
+		&& lowerName == NLMISC::toLower( renamedGuild->getName().toString() );
+	if ( !ownName && _ExistingGuildNames.find( lowerName ) != _ExistingGuildNames.end() )
+		return "GUILD_NAME_ALREADY_EXISTS";
 
-
-	// check name and desc syntax
+	// check name syntax
 	if (name.size() < 3 || name.size() > 50 )
-	{
-		proxy.sendSystemMessage("GUILD_NAME_BAD_SIZE");
-		return false;
-	}
+		return "GUILD_NAME_BAD_SIZE";
 
-	if ( !isalpha(name[0]) || !isalpha(name[name.size()-1]) )
-	{
-		proxy.sendSystemMessage("GUILD_NAME_BAD_CHAR");
-		return false;
-	}
+	if ( !isGuildNameLetter(name[0]) || !isGuildNameLetter(name[name.size()-1]) )
+		return "GUILD_NAME_BAD_CHAR";
 
 	bool prevBlank = false;
 	for (uint i = 0; i < name.size(); i++)
@@ -1540,47 +1610,35 @@ bool CGuildManager::checkGuildStrings(CGuildCharProxy & proxy,const ucstring & n
 		if ( name[i] == (uint16)' ' )
 		{
 			if ( prevBlank )
-			{
-				proxy.sendSystemMessage("GUILD_NAME_BAD_CHAR");
-				return false;
-			}
+				return "GUILD_NAME_BAD_CHAR";
 			prevBlank = true;
 		}
 		else
 		{
 			prevBlank = false;
-			if (!isalpha (name[i]))
-			{
-				proxy.sendSystemMessage("GUILD_NAME_BAD_CHAR");
-				return false;
-			}
+			if (!isGuildNameLetter(name[i]))
+				return "GUILD_NAME_BAD_CHAR";
 		}
 	}
 
+	/// check if name is ethically acceptable
+	if (hasInvalidWord(name))
+		return "GUILD_NAME_BAD_WORD";
+
+	return "";
+}
+
+//----------------------------------------------------------------------------
+std::string CGuildManager::checkGuildDescription(const ucstring & description) const
+{
 	if ( description.size() > 200 )
-	{
-		proxy.sendSystemMessage("GUILD_DESC_BAD_SIZE");
-		return false;
-	}
+		return "GUILD_DESC_BAD_SIZE";
 
-	/// check if name and description are ethically	acceptable
-	const uint size = (uint)CEntityIdTranslator::getInstance()->getInvalidNames().size();
-	string nameStr = CEntityIdTranslator::getInstance()->getRegisterableString( name );
-	string descriptionStr = CEntityIdTranslator::getInstance()->getRegisterableString( description );
-	for (uint i = 0; i < CEntityIdTranslator::getInstance()->getInvalidNames().size(); i++)
-	{
-		if(testWildCard(nameStr, CEntityIdTranslator::getInstance()->getInvalidNames()[i]))
-		{
-			proxy.sendSystemMessage("GUILD_NAME_BAD_WORD");
-			return false;
-		}
-		if(testWildCard(descriptionStr, CEntityIdTranslator::getInstance()->getInvalidNames()[i]))
-		{
-			proxy.sendSystemMessage("GUILD_DESCRIPTION_BAD_WORD");
-			return false;
-		}
-	}
-	return true;
+	/// check if description is ethically acceptable
+	if (hasInvalidWord(description))
+		return "GUILD_DESCRIPTION_BAD_WORD";
+
+	return "";
 }
 
 //----------------------------------------------------------------------------
@@ -1946,12 +2004,9 @@ NLMISC_CLASS_COMMAND_IMPL(CGuildManager, renameGuild)
 		return true;
 	}
 
-	// ok, rename it
-	ucstring newName;
-	newName.fromUtf8(args[1]);
-	guild->setName(newName);
+	GM_GUILD::rename(GM_GUILD::getTypedRequest("rename", guild), guildId, guild->getName().toUtf8(), ucstring::makeFromUtf8(args[1]));
 
-	log.displayNL("Guild %s renamed as '%s'", guildIdToString(guildId).c_str(), newName.toUtf8().c_str());
+	log.displayNL("Rename of guild %s to '%s' requested, see the log for the result", guildIdToString(guildId).c_str(), args[1].c_str());
 
 	return true;
 }

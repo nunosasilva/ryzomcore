@@ -20035,6 +20035,7 @@ void CCharacter::launchCommandTicket(const CStaticItem * form)
 			res += _Id.toString();
 		}
 
+		CGmCaller gmCaller(_Id);
 		res += command;
 
 		nlinfo ("Character %s will execute command '%s' from command ticket '%s'", _Id

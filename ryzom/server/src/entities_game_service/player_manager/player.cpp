@@ -32,6 +32,7 @@
 
 #include "player_manager/player.h"
 #include "player_manager/player_manager.h"
+#include "player_manager/gm_tp_pending_command.h"
 #include "egs_mirror.h"
 #include "egs_sheets/egs_sheets.h"
 #include "zone_manager.h"
@@ -691,6 +692,9 @@ void CPlayer::deleteCharacter( uint32 index )
 	// Remove the directory for player mail
 	string name = _Characters[ index ]->getName().toUtf8();
 	CMailForumValidator::removeUser(_Characters[ index ]->getHomeMainlandSessionId(), name);
+
+	// the next character of this slot has the same id
+	CGmTpPendingCommand::getInstance()->removeTpPendingforCharacter( *_Characters[ index ] );
 
 	_Characters[ index ]->destroyCharacter();
 	CBuildingManager::getInstance()->removePlayerBuilding( _Characters[ index ]->getId() );

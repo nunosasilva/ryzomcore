@@ -1630,6 +1630,17 @@ void CPlayerManager::onNPCIconTimerChanged(NLMISC::IVariable &var)
 }
 
 //---------------------------------------------------
+// sendMuteToIOS
+//---------------------------------------------------
+static void sendMuteToIOS( const char * msgName, CEntityId targetId, bool mute )
+{
+	CMessage msgOut( msgName );
+	msgOut.serial( targetId );
+	msgOut.serial( mute );
+	CUnifiedNetwork::getInstance()->send( "IOS", msgOut );
+}
+
+//---------------------------------------------------
 // tickUpdate :
 //---------------------------------------------------
 void CPlayerManager::tickUpdate()
@@ -1682,11 +1693,7 @@ void CPlayerManager::tickUpdate()
 		if ( _UsersMutedByGM.front().EndDate <= CTickEventHandler::getGameCycle() )
 		{
 			CCharacter::sendDynamicSystemMessage( _UsersMutedByGM.front().Id,"CSR_MUTE_ENDS" );
-			CMessage msgOut("MUTE_PLAYER");
-			bool mute = false;
-			msgOut.serial( const_cast<CEntityId&>(_UsersMutedByGM.front().Id) );
-			msgOut.serial( mute );
-			CUnifiedNetwork::getInstance()->send( "IOS", msgOut );
+			sendMuteToIOS( "MUTE_PLAYER", _UsersMutedByGM.front().Id, false );
 			_UsersMutedByGM.pop_front();
 		}
 		else
@@ -1699,11 +1706,7 @@ void CPlayerManager::tickUpdate()
 		if ( _UsersUniversChatMutedByGM.front().EndDate <= CTickEventHandler::getGameCycle() )
 		{
 			CCharacter::sendDynamicSystemMessage( _UsersUniversChatMutedByGM.front().Id,"CSR_UNIVERSE_MUTE_ENDS" );
-			CMessage msgOut("MUTE_UNIVERSE");
-			bool mute = false;
-			msgOut.serial( const_cast<CEntityId&>(_UsersUniversChatMutedByGM.front().Id) );
-			msgOut.serial( mute );
-			CUnifiedNetwork::getInstance()->send( "IOS", msgOut );
+			sendMuteToIOS( "MUTE_UNIVERSE", _UsersUniversChatMutedByGM.front().Id, false );
 			_UsersUniversChatMutedByGM.pop_front();
 		}
 		else
@@ -1999,13 +2002,13 @@ void CPlayerManager::addGMRoot( const NLMISC::CEntityId & gmId , const NLMISC::C
 		if ( (*it).EndDate > endDateInTicks )
 			break;
 	}
-	_UsersRootedByGM.insert( it , CUserCursedByGM( targetId, endDateInTicks ) );
+	_UsersRootedByGM.insert( it , CUserCursedByGM( targetId, endDateInTicks, CEntityIdTranslator::getInstance()->getByEntity(gmId).toUtf8() ) );
 }
 
 //---------------------------------------------------
 // removeGMRoot
 //---------------------------------------------------
-void CPlayerManager::removeGMRoot( const NLMISC::CEntityId & gmId , const NLMISC::CEntityId & targetId )
+bool CPlayerManager::removeGMRoot( const NLMISC::CEntityId & gmId , const NLMISC::CEntityId & targetId )
 {
 	SM_STATIC_PARAMS_1(params, STRING_MANAGER::player);
 	for ( std::list<CUserCursedByGM>::iterator it = _UsersRootedByGM.begin(); it != _UsersRootedByGM.end(); ++it )
@@ -2017,11 +2020,40 @@ void CPlayerManager::removeGMRoot( const NLMISC::CEntityId & gmId , const NLMISC
 			params[0].setEIdAIAlias( gmId, CAIAliasTranslator::getInstance()->getAIAlias(gmId) );
 			CCharacter::sendDynamicSystemMessage( targetId,"CSR_IS_UNROOTED_BY",params );
 			_UsersRootedByGM.erase(it);
-			return;
+			return true;
 		}
 	}
 	params[0].setEIdAIAlias( targetId, CAIAliasTranslator::getInstance()->getAIAlias(targetId) );
 	CCharacter::sendDynamicSystemMessage( gmId,"CSR_NOT_ROOTED",params );
+	return false;
+}
+
+//---------------------------------------------------
+// getGMCurseTime
+//---------------------------------------------------
+uint32 CPlayerManager::getGMCurseTime( const std::list<CUserCursedByGM> & users, const NLMISC::CEntityId & userId, std::string & gmName )
+{
+	for ( std::list<CUserCursedByGM>::const_iterator it = users.begin(); it != users.end(); ++it )
+	{
+		if ( (*it).Id == userId && (*it).EndDate > CTickEventHandler::getGameCycle() )
+		{
+			gmName = (*it).GMName;
+			return (uint32)ceil( ( (*it).EndDate - CTickEventHandler::getGameCycle() ) * CTickEventHandler::getGameTimeStep() );
+		}
+	}
+	return 0;
+}
+
+//---------------------------------------------------
+// sendMutesToIOS
+//---------------------------------------------------
+void CPlayerManager::sendMutesToIOS()
+{
+	std::list<CUserCursedByGM>::const_iterator it;
+	for ( it = _UsersMutedByGM.begin(); it != _UsersMutedByGM.end(); ++it )
+		sendMuteToIOS( "MUTE_PLAYER", (*it).Id, true );
+	for ( it = _UsersUniversChatMutedByGM.begin(); it != _UsersUniversChatMutedByGM.end(); ++it )
+		sendMuteToIOS( "MUTE_UNIVERSE", (*it).Id, true );
 }
 
 //---------------------------------------------------
@@ -2055,19 +2087,18 @@ void CPlayerManager::addGMMute( const NLMISC::CEntityId & gmId , const NLMISC::C
 		if ( (*it).EndDate > endDateInTicks )
 			break;
 	}
-	_UsersMutedByGM.insert( it , CUserCursedByGM( targetId, endDateInTicks ) );
-	CMessage msgOut("MUTE_PLAYER");
-	bool mute = true;
-	msgOut.serial( const_cast<CEntityId&>(targetId) );
-	msgOut.serial( mute );
-	CUnifiedNetwork::getInstance()->send( "IOS", msgOut );
+	_UsersMutedByGM.insert( it , CUserCursedByGM( targetId, endDateInTicks, CEntityIdTranslator::getInstance()->getByEntity(gmId).toUtf8() ) );
+	sendMuteToIOS( "MUTE_PLAYER", targetId, true );
 }
 
 //---------------------------------------------------
 // removeGMMute
 //---------------------------------------------------
-void CPlayerManager::removeGMMute( const NLMISC::CEntityId & gmId , const NLMISC::CEntityId & targetId )
+bool CPlayerManager::removeGMMute( const NLMISC::CEntityId & gmId , const NLMISC::CEntityId & targetId )
 {
+	// also when there is no mute here: the IOS may still have one
+	sendMuteToIOS( "MUTE_PLAYER", targetId, false );
+
 	SM_STATIC_PARAMS_1(params, STRING_MANAGER::player);
 	for ( std::list<CUserCursedByGM>::iterator it = _UsersMutedByGM.begin(); it != _UsersMutedByGM.end(); ++it )
 	{
@@ -2081,18 +2112,13 @@ void CPlayerManager::removeGMMute( const NLMISC::CEntityId & gmId , const NLMISC
 				CCharacter::sendDynamicSystemMessage( targetId,"CSR_IS_UNMUTED_BY",params );
 			}
 			_UsersMutedByGM.erase(it);
-			break;
+			return true;
 		}
 	}
 	params[0].setEIdAIAlias( targetId, CAIAliasTranslator::getInstance()->getAIAlias(targetId) );
 	if (gmId != NLMISC::CEntityId::Unknown)
 		CCharacter::sendDynamicSystemMessage( gmId,"CSR_NOT_MUTED",params );
-
-	CMessage msgOut("MUTE_PLAYER");
-	bool mute = false;
-	msgOut.serial( const_cast<CEntityId&>(targetId) );
-	msgOut.serial( mute );
-	CUnifiedNetwork::getInstance()->send( "IOS", msgOut );
+	return false;
 }
 
 //---------------------------------------------------
@@ -2128,19 +2154,17 @@ void CPlayerManager::muteUniverse( const NLMISC::CEntityId & gmId, NLMISC::TGame
 		if ( (*it).EndDate > endDateInTicks )
 			break;
 	}
-	_UsersUniversChatMutedByGM.insert( it, CUserCursedByGM( targetId, endDateInTicks ) );
-	CMessage msgOut("MUTE_UNIVERSE");
-	bool mute = true;
-	msgOut.serial( const_cast<CEntityId&>(targetId) );
-	msgOut.serial( mute );
-	CUnifiedNetwork::getInstance()->send( "IOS", msgOut );
+	_UsersUniversChatMutedByGM.insert( it, CUserCursedByGM( targetId, endDateInTicks, CEntityIdTranslator::getInstance()->getByEntity(gmId).toUtf8() ) );
+	sendMuteToIOS( "MUTE_UNIVERSE", targetId, true );
 }
 
 //---------------------------------------------------
 // un-mute the universe channel
 //---------------------------------------------------
-void CPlayerManager::unmuteUniverse( const NLMISC::CEntityId & gmId, const NLMISC::CEntityId & targetId )
+bool CPlayerManager::unmuteUniverse( const NLMISC::CEntityId & gmId, const NLMISC::CEntityId & targetId )
 {
+	sendMuteToIOS( "MUTE_UNIVERSE", targetId, false );
+
 	SM_STATIC_PARAMS_1(params, STRING_MANAGER::player);
 	for ( std::list<CUserCursedByGM>::iterator it = _UsersUniversChatMutedByGM.begin(); it != _UsersUniversChatMutedByGM.end(); ++it )
 	{
@@ -2154,18 +2178,13 @@ void CPlayerManager::unmuteUniverse( const NLMISC::CEntityId & gmId, const NLMIS
 				CCharacter::sendDynamicSystemMessage( targetId,"CSR_IS_UNIVERSE_UNMUTED_BY",params );
 			}
 			_UsersUniversChatMutedByGM.erase(it);
-			break;
+			return true;
 		}
 	}
 	params[0].setEIdAIAlias( targetId, CAIAliasTranslator::getInstance()->getAIAlias(targetId) );
 	if (gmId != NLMISC::CEntityId::Unknown) // Happens when CS use app_admin
 		CCharacter::sendDynamicSystemMessage( gmId,"CSR_NOT_UNIVERSE_MUTED",params );
-	
-	CMessage msgOut("MUTE_UNIVERSE");
-	bool mute = false;
-	msgOut.serial( const_cast<CEntityId&>(targetId) );
-	msgOut.serial( mute );
-	CUnifiedNetwork::getInstance()->send( "IOS", msgOut );
+	return false;
 }
 
 //---------------------------------------------------
@@ -2466,18 +2485,23 @@ void CPlayerManager::forceDisconnectUserWithoutPrivileges()
 //			havePrivilege = havePrivilege || player->havePriv( ":GM:" );
 
 			if(!player->havePriv(NoForceDisconnectPriv))
-			{
-				// ask to front-end for disconnect client
-				CMessage msgOut("DISCONNECT_CLIENT");
-				uint32 userId = player->getUserId(); 
-				msgOut.serial( userId );
-				CUnifiedNetwork::getInstance()->send( getPlayerFrontEndId( player->getUserId() ), msgOut );
-				
-				// disconnect user now for prevent to save it again
-				disconnectPlayer( player->getUserId() );
-			}
+				forceDisconnectUser( player->getUserId() );
 		}
 	}		
+}
+
+//--------------------------------------------------------------
+// disconnect the client of a user, then save and remove the user
+//--------------------------------------------------------------
+void CPlayerManager::forceDisconnectUser( uint32 userId )
+{
+	// ask to front-end for disconnect client
+	CMessage msgOut("DISCONNECT_CLIENT");
+	msgOut.serial( userId );
+	CUnifiedNetwork::getInstance()->send( getPlayerFrontEndId( userId ), msgOut );
+
+	// disconnect user now for prevent to save it again
+	disconnectPlayer( userId );
 }
 
 //--------------------------------------------------------------

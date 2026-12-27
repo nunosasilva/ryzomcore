@@ -325,6 +325,8 @@ private:
 	static std::string	getDynString(sint32 dynStringId);
 #endif
 	static bool	isDynStringAvailable(sint32 dynStringId);
+	static std::string	removeShardFromName(const std::string &name);	// the name of a character of another shard is kept
+	static uint32	sendGmRequest(const std::string &window, const std::string &action, const std::string &subject, const std::string &value, const std::string &reason);
 #ifdef RYZOM_LUA_UCSTRING
 	static CLuaUCString	getSrvString(sint32 stringId);
 #else

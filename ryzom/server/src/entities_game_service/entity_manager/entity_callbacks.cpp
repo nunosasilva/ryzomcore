@@ -55,6 +55,7 @@
 #include "player_manager/character_encyclopedia.h"
 #include "game_item_manager/player_inv_temp.h"
 #include "player_manager/admin_properties.h"
+#include "player_manager/gm_tp_pending_command.h"
 #include "phrase_manager/phrase_manager.h"
 #include "creature_manager/creature_manager.h"
 #include "game_event_manager.h"
@@ -519,6 +520,10 @@ void cbClientReady( CMessage& msgin, const std::string &serviceName, NLNET::TSer
 
 	// player enter the game
 	PlayerManager.setEnterFlag( characterId, true );
+
+	// the character has entered where a GM summoned it to
+	if (!IsRingShard)
+		CGmTpPendingCommand::getInstance()->removeTpPendingforCharacter( *c );
 
 	// ask backup for offline commands file
 	COfflineCharacterCommand::getInstance()->characterOnline( characterId );

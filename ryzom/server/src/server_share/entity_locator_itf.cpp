@@ -59,6 +59,10 @@ namespace ENTITYLOC
 			// if this assert, you have a doubly message name in your interface definition !
 			nlassert(res.second);
 
+			res = handlers.insert(std::make_pair(std::string("EL_GCI"), &CEntityLocatorSkel::getCharacterInfos_skel));
+			// if this assert, you have a doubly message name in your interface definition !
+			nlassert(res.second);
+
 			init = true;
 		}
 
@@ -124,6 +128,18 @@ namespace ENTITYLOC
 		NLMISC::CEntityId	charEId;
 			nlRead(__message, serial, charEId);
 		charDisconnected(sender, charEId);
+	}
+
+	void CEntityLocatorSkel::getCharacterInfos_skel(NLNET::IModuleProxy *sender, const NLNET::CMessage &__message)
+	{
+		H_AUTO(CEntityLocatorSkel_getCharacterInfos_EL_GCI);
+		uint32	requestId;
+			nlRead(__message, serial, requestId);
+		std::vector < uint32 >	charIds;
+			nlRead(__message, serialCont, charIds);
+		uint32	userId;
+			nlRead(__message, serial, userId);
+		getCharacterInfos(sender, requestId, charIds, userId);
 	}
 		// The locator client send the initial state of active player and character connections
 	void CEntityLocatorProxy::initState(NLNET::IModule *sender, const std::vector < uint32 > &connectedUsers, const std::vector < TConnectedCharInfo > &connectedChars)
@@ -215,6 +231,25 @@ namespace ENTITYLOC
 			_ModuleProxy->sendModuleMessage(sender, __message);
 		}
 	}
+		// Ask for the last connection of some characters and, when userId is not 0, for an account
+		// Answered by characterInfos
+	void CEntityLocatorProxy::getCharacterInfos(NLNET::IModule *sender, uint32 requestId, const std::vector < uint32 > &charIds, uint32 userId)
+	{
+		if (_LocalModuleSkel && _LocalModule->isImmediateDispatchingSupported())
+		{
+			// immediate local synchronous dispatching
+			_LocalModuleSkel->getCharacterInfos(_ModuleProxy->getModuleGateway()->getPluggedModuleProxy(sender), requestId, charIds, userId);
+		}
+		else
+		{
+			// send the message for remote dispatching and execution or local queing
+			NLNET::CMessage __message;
+
+			buildMessageFor_getCharacterInfos(__message, requestId, charIds, userId);
+
+			_ModuleProxy->sendModuleMessage(sender, __message);
+		}
+	}
 
 	// Message serializer. Return the message received in reference for easier integration
 	const NLNET::CMessage &CEntityLocatorProxy::buildMessageFor_initState(NLNET::CMessage &__message, const std::vector < uint32 > &connectedUsers, const std::vector < TConnectedCharInfo > &connectedChars)
@@ -268,6 +303,18 @@ namespace ENTITYLOC
 		return __message;
 	}
 
+	// Message serializer. Return the message received in reference for easier integration
+	const NLNET::CMessage &CEntityLocatorProxy::buildMessageFor_getCharacterInfos(NLNET::CMessage &__message, uint32 requestId, const std::vector < uint32 > &charIds, uint32 userId)
+	{
+		__message.setType("EL_GCI");
+			nlWrite(__message, serial, requestId);
+			nlWrite(__message, serialCont, const_cast < std::vector < uint32 >& > (charIds));
+			nlWrite(__message, serial, userId);
+
+
+		return __message;
+	}
+
 	/////////////////////////////////////////////////////////////////
 	// WARNING : this is a generated file, don't change it !
 	/////////////////////////////////////////////////////////////////
@@ -287,6 +334,10 @@ namespace ENTITYLOC
 			nlassert(res.second);
 
 			res = handlers.insert(std::make_pair(std::string("ELC_FDS"), &CEntityLocatorClientSkel::setFastDisconnectionSecret_skel));
+			// if this assert, you have a doubly message name in your interface definition !
+			nlassert(res.second);
+
+			res = handlers.insert(std::make_pair(std::string("ELC_CI"), &CEntityLocatorClientSkel::characterInfos_skel));
 			// if this assert, you have a doubly message name in your interface definition !
 			nlassert(res.second);
 
@@ -328,6 +379,18 @@ namespace ENTITYLOC
 			nlRead(__message, serial, secret);
 		setFastDisconnectionSecret(sender, secret);
 	}
+
+	void CEntityLocatorClientSkel::characterInfos_skel(NLNET::IModuleProxy *sender, const NLNET::CMessage &__message)
+	{
+		H_AUTO(CEntityLocatorClientSkel_characterInfos_ELC_CI);
+		uint32	requestId;
+			nlRead(__message, serial, requestId);
+		std::vector < TCharacterDate >	dates;
+			nlRead(__message, serialCont, dates);
+		TAccountInfo	account;
+			nlRead(__message, serial, account);
+		characterInfos(sender, requestId, dates, account);
+	}
 		// The entity locator send a list of connection event to EGS
 	void CEntityLocatorClientProxy::connectionEvents(NLNET::IModule *sender, const std::vector < TCharConnectionEvent > &events)
 	{
@@ -365,6 +428,24 @@ namespace ENTITYLOC
 			_ModuleProxy->sendModuleMessage(sender, __message);
 		}
 	}
+		// Answer to getCharacterInfos. A character that does not exist is left out.
+	void CEntityLocatorClientProxy::characterInfos(NLNET::IModule *sender, uint32 requestId, const std::vector < TCharacterDate > &dates, const TAccountInfo &account)
+	{
+		if (_LocalModuleSkel && _LocalModule->isImmediateDispatchingSupported())
+		{
+			// immediate local synchronous dispatching
+			_LocalModuleSkel->characterInfos(_ModuleProxy->getModuleGateway()->getPluggedModuleProxy(sender), requestId, dates, account);
+		}
+		else
+		{
+			// send the message for remote dispatching and execution or local queing
+			NLNET::CMessage __message;
+
+			buildMessageFor_characterInfos(__message, requestId, dates, account);
+
+			_ModuleProxy->sendModuleMessage(sender, __message);
+		}
+	}
 
 	// Message serializer. Return the message received in reference for easier integration
 	const NLNET::CMessage &CEntityLocatorClientProxy::buildMessageFor_connectionEvents(NLNET::CMessage &__message, const std::vector < TCharConnectionEvent > &events)
@@ -381,6 +462,18 @@ namespace ENTITYLOC
 	{
 		__message.setType("ELC_FDS");
 			nlWrite(__message, serial, const_cast < std::string& > (secret));
+
+
+		return __message;
+	}
+
+	// Message serializer. Return the message received in reference for easier integration
+	const NLNET::CMessage &CEntityLocatorClientProxy::buildMessageFor_characterInfos(NLNET::CMessage &__message, uint32 requestId, const std::vector < TCharacterDate > &dates, const TAccountInfo &account)
+	{
+		__message.setType("ELC_CI");
+			nlWrite(__message, serial, requestId);
+			nlWrite(__message, serialCont, const_cast < std::vector < TCharacterDate >& > (dates));
+			nlWrite(__message, serial, const_cast < TAccountInfo& > (account));
 
 
 		return __message;

@@ -162,6 +162,7 @@ private:
 	CViewTextMenuPtr _TextInvisible;
 	CViewTextMenuPtr _TextInvulnerable;
 	CViewTextMenuPtr _TextGod;
+	CViewTextMenuPtr _TextGmPlayerInfo;
 	CViewTextMenuPtr _TextMissionRing[BOTCHATTYPE::MaxR2MissionEntryDatabase];
 
 	// Forage source

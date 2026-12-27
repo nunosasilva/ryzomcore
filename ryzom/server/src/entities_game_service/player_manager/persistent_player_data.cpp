@@ -393,7 +393,7 @@ static void prepareCharacterPositionForStore ( COfflineEntityState & state, cons
 	{\
 		/* process pending Tp command for this character if exist */\
 		COfflineEntityState state;\
-		if( CGmTpPendingCommand::getInstance()->getTpPendingforCharacter( _Name.toString(), state, *this ) )\
+		if( CGmTpPendingCommand::getInstance()->getTpPendingforCharacter( *this, state ) )\
 		{\
 			if (PositionStack.empty())\
 				_EntityState = state;\
@@ -1416,6 +1416,7 @@ private:
 			nlinfo("Convert item %s, had slot image %u, is now in EQUIPMENT, slot %u", _SheetId.toString().c_str(),slotImage,_RefInventorySlot);\
 		}\
 	}\
+	applyArgs.RefInventoryId = RefInventoryId;\
 	postApply((INVENTORIES::TInventory) RefInventoryId, applyArgs.Owner);\
 
 #define PERSISTENT_DATA\

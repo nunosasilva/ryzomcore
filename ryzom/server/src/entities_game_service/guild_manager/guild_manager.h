@@ -133,6 +133,24 @@ public:
 	/// Guild creation step 2, executed when SU return name validation
 	void createGuildStep2(uint32 guildId, const ucstring &guildName, CHARSYNC::TCharacterNameResult result) NL_OVERRIDE;
 
+	/// ask the SU to rename a local guild, false when the SU is not there. The name is changed in guildRenamed
+	bool askRename(CGuild *guild, const ucstring &newName, uint32 requestId);
+	/// true while the SU has not answered a rename of this guild
+	bool isRenamePending(uint32 guildId) const { return _PendingRenames.find(guildId) != _PendingRenames.end(); }
+	/// the SU has answered the rename of a guild
+	void renameAnswered(uint32 guildId) { _PendingRenames.erase(guildId); }
+	void guildRenamed(uint32 guildId, const ucstring &oldName, const ucstring &newName) NL_OVERRIDE;
+	void refusePendingRenames() NL_OVERRIDE;
+
+	/// check a guild name, return the name of the system message that refuses it, empty when it is valid.
+	/// The name renamedGuild has is free for it, but only written in another way
+	std::string checkGuildName(const ucstring & name, const CGuild *renamedGuild = NULL) const;
+	/// check a guild description, return the name of the system message that refuses it, empty when it is valid
+	std::string checkGuildDescription(const ucstring & description) const;
+
+	/// save guild
+	void saveGuild( CGuild* guild );
+
 	/// guild deletion
 	void deleteGuild(uint32 id);
 	/// a player deletes one of his character
@@ -187,8 +205,6 @@ private:
 	void checkMemberConsistency(CGuild *guildToCheck);
 	// utility used during loading or importing of guild
 	void registerGuildAfterLoading(CGuild *guildToRegister);
-	/// save guild
-	void saveGuild( CGuild* guild );
 
 	/// A member have been changed in some way
 	void guildMemberChanged(EGSPD::CGuildMemberPD *guildMemberPd) NL_OVERRIDE;
@@ -257,6 +273,8 @@ private:
 	typedef std::map<uint32, TPendingGuildCreate>	TPendingGuildCreateInfos;
 	TPendingGuildCreateInfos	_PendingGuildCreates;
 
+	/// guilds whose rename waits for the answer of the SU
+	std::set<uint32>			_PendingRenames;
 
 	typedef uint32	TGuildId;
 	// Guild unification management

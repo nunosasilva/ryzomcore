@@ -2057,7 +2057,7 @@ void getItemText (CDBCtrlSheet *item, string &itemText, const CItemSheet*pIS)
 	std::string text;
 	if (getInventory().isItemInfoUpToDate(itemSlotId))
 		text = itemInfo.CustomText.toUtf8();
-	if (pIS->Family != ITEMFAMILY::SCROLL && !text.empty())
+	if ((pIS->Family != ITEMFAMILY::SCROLL || getInventory().isItemLinkSlot(itemSlotId)) && !text.empty())
 	{
 		if (text.size() > 3 && text[0]=='@' && ((text[1]=='W' && text[2]=='E' && text[3]=='B') || (text[1]=='L' && text[2]=='U' && text[3]=='A')))
 		{

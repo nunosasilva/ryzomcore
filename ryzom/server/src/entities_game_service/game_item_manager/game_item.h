@@ -344,12 +344,14 @@ public :
 	struct CPersistentApplyArg
 	{
 		/// ctor
-		explicit CPersistentApplyArg(CCharacter * owner = NULL) : Owner(owner), InventorySlot(INVENTORIES::INVALID_INVENTORY_SLOT) {}
+		explicit CPersistentApplyArg(CCharacter * owner = NULL) : Owner(owner), InventorySlot(INVENTORIES::INVALID_INVENTORY_SLOT), RefInventoryId(INVENTORIES::NUM_INVENTORY) {}
 
 		/// input param
 		CCharacter * Owner;
 		/// output param
 		uint32 InventorySlot;
+		/// output param: where the item is worn, an item without an owner loses it
+		uint32 RefInventoryId;
 	};
 
 	DECLARE_PERSISTENCE_METHODS_WITH_APPLY_ARG(CPersistentApplyArg & applyArgs);

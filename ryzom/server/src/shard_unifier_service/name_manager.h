@@ -74,6 +74,9 @@ public:
 	// return true if name is free or usable
 	CHARSYNC::TCharacterNameResult isGuildNameUsable(const ucstring & ucName, uint32 guildId);
 
+	// return true if a character of any shard has the name, in any case
+	bool isCharacterName(const ucstring & ucName) const;
+
 	// register a list of loaded guild, update the name table accordingly and fill an output
 	// vector with renamed guild (because of name conflict).
 	void registerLoadedGuildNames(uint32 shardId, const std::map<uint32, ucstring> &guilds, std::vector<uint32> &renamedGuildIds);

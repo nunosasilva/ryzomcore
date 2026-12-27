@@ -832,8 +832,9 @@ void CChatManager::onServiceDown(const std::string &serviceShortName)
 
 		}
 
-		// clear muted players table
+		// clear muted players tables
 		_MutedUsers.clear();
+		_MutedUniverseUsers.clear();
 
 		// clear the dyn chats
 		_DynChat.removeAllChannels();

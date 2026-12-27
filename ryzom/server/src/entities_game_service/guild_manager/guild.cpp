@@ -1551,6 +1551,28 @@ void CGuild::deleteMember( CGuildMember* member )
 }
 
 //----------------------------------------------------------------------------
+void CGuild::kickMember( CGuildMember* member, const NLMISC::CEntityId &kicker )
+{
+	// if the user is online reset its guild id
+	CGuildMemberModule * module = NULL;
+	if (member->getReferencingModule(module))
+	{
+		module->clearOnlineGuildProperties();
+	}
+
+	// send system message
+	if (kicker != CEntityId::Unknown)
+	{
+		SM_STATIC_PARAMS_2(params,STRING_MANAGER::player,STRING_MANAGER::string_id);
+		params[0].setEIdAIAlias( kicker, CAIAliasTranslator::getInstance()->getAIAlias(kicker) );
+		params[1].StringId = CEntityIdTranslator::getInstance()->getEntityNameStringId(member->getIngameEId());
+		sendMessageToGuildMembers("GUILD_KICK_MEMBER",params);
+	}
+
+	deleteMember( member );
+}
+
+//----------------------------------------------------------------------------
 uint16 CGuild::getMaxGradeCount(EGSPD::CGuildGrade::TGuildGrade grade)const
 {
 	const uint size = _GradeCounts.size();
@@ -2266,6 +2288,36 @@ CGuild::TAllegiances CGuild::getAllegiance() const
 }
 
 //-----------------------------------------------------------------------------
+bool CGuild::mayJoin(const TAllegiances &guildAllegiance, const TAllegiances &allegiance, uint32 organization, PVP_CLAN::TPVPClan &refusedClan)
+{
+	// the test the character passes again when it joins (CCharacter::canBelongToGuild)
+	if (!isAllegianceCompatible(guildAllegiance.first, allegiance.first))
+	{
+		refusedClan = allegiance.first;
+		return false;
+	}
+
+	if (!isAllegianceCompatible(guildAllegiance.second, allegiance.second))
+	{
+		refusedClan = allegiance.second;
+		return false;
+	}
+
+	// check marauders case (character is neutral/neutral)
+	if (allegiance.first == PVP_CLAN::Neutral && allegiance.second == PVP_CLAN::Neutral && organization == 5)
+	{
+		// check if the guild is neutral (only neutral guilds can guild marauders)
+		if (guildAllegiance.first != PVP_CLAN::Neutral || guildAllegiance.second != PVP_CLAN::Neutral)
+		{
+			refusedClan = PVP_CLAN::Neutral;
+			return false;
+		}
+	}
+
+	return true;
+}
+
+//-----------------------------------------------------------------------------
 bool CGuild::setDeclaredCult(PVP_CLAN::TPVPClan newClan, bool noCheck)
 {
 	if (newClan == PVP_CLAN::None || newClan == PVP_CLAN::Neutral
@@ -2499,12 +2551,6 @@ IGuild *IGuild::getGuildInterface(CGuild *guild)
 IGuild *IGuild::getGuildInterface(EGSPD::CGuildPD *guildPd)
 {
 	return EGS_PD_CAST<CGuild*>(guildPd);
-}
-
-//-----------------------------------------------------------------------------
-void IGuild::setNameWrap(const ucstring &name)
-{
-	static_cast<CGuild*>(this)->setName(name);
 }
 
 //-----------------------------------------------------------------------------

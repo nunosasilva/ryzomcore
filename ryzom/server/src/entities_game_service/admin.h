@@ -28,6 +28,7 @@
 
 #include "nel/misc/log.h"
 #include "server_share/log_character_gen.h"
+#include "player_manager/gm_rights.h"
 
 struct CAdminCommand
 {
@@ -60,6 +61,8 @@ extern std::string CallerPriv;
 bool checkCallerGrade(const NLMISC::CEntityId &target, NLMISC::CLog &log, bool mustBeOnline = false);
 
 extern void GET_CHARACTER_Helper(std::string& command, const NLMISC::CEntityId& id, const std::string& adminCommand);
+/// Tells the caller of the command that the character is not in the game
+void tellOfflinePlayer(const NLMISC::CEntityId& id);
 
 #define GET_ENTITY \
 	if (args.size() < 1) { nlwarning ("Missing argument number 0 that should be the eid"); return false; } \
@@ -111,6 +114,36 @@ extern void GET_CHARACTER_Helper(std::string& command, const NLMISC::CEntityId& 
 		return true; \
 	} \
 	end: 
+
+// As GET_CHARACTER, for a command that checks the grade of the caller: it is not stored for the next login, where nobody calls it
+#define GET_ONLINE_CHARACTER \
+	if (args.size() < 1) { nlwarning ("Missing argument number 0 that should be the eid"); return false; } \
+	CEntityId eid(args[0]); \
+	if (eid == CEntityId::Unknown) \
+		return true; \
+	TLogContext_Character_AdminCommand commandContext(eid); \
+	CCharacter *c = PlayerManager.getChar(eid); \
+	if(c == 0 || !c->getEnterFlag() || !TheDataset.isAccessible(c->getEntityRowId())) \
+	{ \
+		log.displayNL ("'%s' is not in the game", eid.toString().c_str()); \
+		tellOfflinePlayer(eid); \
+		return true; \
+	}
+
+// The rights that count are those of the character who typed the command. csr is taken when nobody typed it (console, web
+// command). Nobody needs a grade for himself.
+#define CHECK_RIGHT( csr, target ) \
+	{\
+		CCharacter *caller = CGmCaller::get();\
+		if ( !caller )\
+			caller = csr;\
+		if ( caller != target && !PlayerManager.hasBetterCSRGrade( caller, target ) )\
+		{\
+			if ( caller )\
+				CCharacter::sendDynamicSystemMessage( caller->getEntityRowId(), "CSR_BAD_RIGHTS" );\
+			return false;\
+		}\
+	}
 
 #define GET_ACTIVE_CHARACTER \
 	if (args.size() < 1) { nlwarning ("ERR: Missing argument number 0 that should be the uid"); return false; } \

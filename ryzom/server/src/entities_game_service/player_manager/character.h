@@ -2996,6 +2996,10 @@ public:
 	/// send item infos. For slotId (combination of inventory and slot), see explanation in CItemInfos
 	void sendItemInfos(uint32 slotId);
 	bool buildItemInfos(uint32 slotId, CChatMessageItem &chatItem, bool sendToClient);
+	/// fill what the help of an item shows, skills are those its damage is computed with
+	static void fillItemInfos(const CGameItemPtr &item, const CSkills &skills, TSessionId sessionId, CChatMessageItem &chatItem);
+	/// fill what a link to an item has besides, without its slot and private text
+	static void fillItemLink(const CGameItemPtr &item, CChatMessageItem &chatItem);
 
 	/// return true if the player wears an item with the specified sheetId
 	bool doesWear(const NLMISC::CSheetId &sheetId) const;

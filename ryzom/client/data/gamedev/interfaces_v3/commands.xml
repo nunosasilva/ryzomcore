@@ -111,6 +111,11 @@
 	<command name="leagueinvite" action="command" params="a leagueInvite $" />
 	<command name="league" action="command" params='a setLeague $' />
 
+	<command name="playerinfo" action="gm_window_command" params="command=playerinfo" />
+	<command name="playerinfo" action="gm_window_command" params="command=playerinfo|text=+" />
+	<command name="guildinfo" action="gm_window_command" params="command=guildinfo" />
+	<command name="guildinfo" action="gm_window_command" params="command=guildinfo|text=+" />
+
 	<command name="resetname" action="command" params="a resetName"/>
 
 	<command name="chatlog" action="command" params="chatLog"/>

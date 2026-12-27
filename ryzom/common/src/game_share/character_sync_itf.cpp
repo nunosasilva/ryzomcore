@@ -493,6 +493,14 @@ namespace CHARSYNC
 			// if this assert, you have a doubly message name in your interface definition !
 			nlassert(res.second);
 
+			res = handlers.insert(std::make_pair(std::string("NU_CSRRC"), &CNameUnifierSkel::csrRenameCharacter_skel));
+			// if this assert, you have a doubly message name in your interface definition !
+			nlassert(res.second);
+
+			res = handlers.insert(std::make_pair(std::string("NU_CSRRG"), &CNameUnifierSkel::csrRenameGuild_skel));
+			// if this assert, you have a doubly message name in your interface definition !
+			nlassert(res.second);
+
 			init = true;
 		}
 
@@ -596,6 +604,36 @@ namespace CHARSYNC
 		uint32	guildId;
 			nlRead(__message, serial, guildId);
 		removeGuild(sender, shardId, guildId);
+	}
+
+	void CNameUnifierSkel::csrRenameCharacter_skel(NLNET::IModuleProxy *sender, const NLNET::CMessage &__message)
+	{
+		H_AUTO(CNameUnifierSkel_csrRenameCharacter_NU_CSRRC);
+		uint32	requestId;
+			nlRead(__message, serial, requestId);
+		uint32	charId;
+			nlRead(__message, serial, charId);
+		ucstring	oldName;
+			nlRead(__message, serial, oldName);
+		ucstring	newName;
+			nlRead(__message, serial, newName);
+		csrRenameCharacter(sender, requestId, charId, oldName, newName);
+	}
+
+	void CNameUnifierSkel::csrRenameGuild_skel(NLNET::IModuleProxy *sender, const NLNET::CMessage &__message)
+	{
+		H_AUTO(CNameUnifierSkel_csrRenameGuild_NU_CSRRG);
+		uint32	requestId;
+			nlRead(__message, serial, requestId);
+		uint32	shardId;
+			nlRead(__message, serial, shardId);
+		uint32	guildId;
+			nlRead(__message, serial, guildId);
+		ucstring	oldName;
+			nlRead(__message, serial, oldName);
+		ucstring	newName;
+			nlRead(__message, serial, newName);
+		csrRenameGuild(sender, requestId, shardId, guildId, oldName, newName);
 	}
 		// EGS register it's name unifier in order to receive
 		// an updated eid to name translation table
@@ -751,6 +789,44 @@ namespace CHARSYNC
 			_ModuleProxy->sendModuleMessage(sender, __message);
 		}
 	}
+		// A CSR renames a character. EGS has checked his rights, the unifier checks the names.
+		// Refused when the character has no more the old name. Answered by csrRenameResult.
+	void CNameUnifierProxy::csrRenameCharacter(NLNET::IModule *sender, uint32 requestId, uint32 charId, const ucstring &oldName, const ucstring &newName)
+	{
+		if (_LocalModuleSkel && _LocalModule->isImmediateDispatchingSupported())
+		{
+			// immediate local synchronous dispatching
+			_LocalModuleSkel->csrRenameCharacter(_ModuleProxy->getModuleGateway()->getPluggedModuleProxy(sender), requestId, charId, oldName, newName);
+		}
+		else
+		{
+			// send the message for remote dispatching and execution or local queing
+			NLNET::CMessage __message;
+
+			buildMessageFor_csrRenameCharacter(__message, requestId, charId, oldName, newName);
+
+			_ModuleProxy->sendModuleMessage(sender, __message);
+		}
+	}
+		// A CSR renames a guild. EGS has checked his rights, the unifier checks the new name.
+		// The old name is the one EGS has. Answered by guildRenamed when it is done, then by csrRenameResult.
+	void CNameUnifierProxy::csrRenameGuild(NLNET::IModule *sender, uint32 requestId, uint32 shardId, uint32 guildId, const ucstring &oldName, const ucstring &newName)
+	{
+		if (_LocalModuleSkel && _LocalModule->isImmediateDispatchingSupported())
+		{
+			// immediate local synchronous dispatching
+			_LocalModuleSkel->csrRenameGuild(_ModuleProxy->getModuleGateway()->getPluggedModuleProxy(sender), requestId, shardId, guildId, oldName, newName);
+		}
+		else
+		{
+			// send the message for remote dispatching and execution or local queing
+			NLNET::CMessage __message;
+
+			buildMessageFor_csrRenameGuild(__message, requestId, shardId, guildId, oldName, newName);
+
+			_ModuleProxy->sendModuleMessage(sender, __message);
+		}
+	}
 
 	// Message serializer. Return the message received in reference for easier integration
 	const NLNET::CMessage &CNameUnifierProxy::buildMessageFor_registerNameUnifierClient(NLNET::CMessage &__message)
@@ -841,6 +917,33 @@ namespace CHARSYNC
 		return __message;
 	}
 
+	// Message serializer. Return the message received in reference for easier integration
+	const NLNET::CMessage &CNameUnifierProxy::buildMessageFor_csrRenameCharacter(NLNET::CMessage &__message, uint32 requestId, uint32 charId, const ucstring &oldName, const ucstring &newName)
+	{
+		__message.setType("NU_CSRRC");
+			nlWrite(__message, serial, requestId);
+			nlWrite(__message, serial, charId);
+			nlWrite(__message, serial, const_cast < ucstring& > (oldName));
+			nlWrite(__message, serial, const_cast < ucstring& > (newName));
+
+
+		return __message;
+	}
+
+	// Message serializer. Return the message received in reference for easier integration
+	const NLNET::CMessage &CNameUnifierProxy::buildMessageFor_csrRenameGuild(NLNET::CMessage &__message, uint32 requestId, uint32 shardId, uint32 guildId, const ucstring &oldName, const ucstring &newName)
+	{
+		__message.setType("NU_CSRRG");
+			nlWrite(__message, serial, requestId);
+			nlWrite(__message, serial, shardId);
+			nlWrite(__message, serial, guildId);
+			nlWrite(__message, serial, const_cast < ucstring& > (oldName));
+			nlWrite(__message, serial, const_cast < ucstring& > (newName));
+
+
+		return __message;
+	}
+
 	/////////////////////////////////////////////////////////////////
 	// WARNING : this is a generated file, don't change it !
 	/////////////////////////////////////////////////////////////////
@@ -892,6 +995,10 @@ namespace CHARSYNC
 			nlassert(res.second);
 
 			res = handlers.insert(std::make_pair(std::string("NUC_RCFG"), &CNameUnifierClientSkel::removeCharFromGuild_skel));
+			// if this assert, you have a doubly message name in your interface definition !
+			nlassert(res.second);
+
+			res = handlers.insert(std::make_pair(std::string("NUC_CSRRR"), &CNameUnifierClientSkel::csrRenameResult_skel));
 			// if this assert, you have a doubly message name in your interface definition !
 			nlassert(res.second);
 
@@ -991,9 +1098,11 @@ namespace CHARSYNC
 		H_AUTO(CNameUnifierClientSkel_guildRenamed_NUC_GR);
 		uint32	guildId;
 			nlRead(__message, serial, guildId);
+		ucstring	oldName;
+			nlRead(__message, serial, oldName);
 		ucstring	newName;
 			nlRead(__message, serial, newName);
-		guildRenamed(sender, guildId, newName);
+		guildRenamed(sender, guildId, oldName, newName);
 	}
 
 	void CNameUnifierClientSkel::validateGuildNameResult_skel(NLNET::IModuleProxy *sender, const NLNET::CMessage &__message)
@@ -1016,6 +1125,22 @@ namespace CHARSYNC
 		uint32	guildId;
 			nlRead(__message, serial, guildId);
 		removeCharFromGuild(sender, charId, guildId);
+	}
+
+	void CNameUnifierClientSkel::csrRenameResult_skel(NLNET::IModuleProxy *sender, const NLNET::CMessage &__message)
+	{
+		H_AUTO(CNameUnifierClientSkel_csrRenameResult_NUC_CSRRR);
+		uint32	requestId;
+			nlRead(__message, serial, requestId);
+		bool	guild;
+			nlRead(__message, serial, guild);
+		uint32	id;
+			nlRead(__message, serial, id);
+		ucstring	newName;
+			nlRead(__message, serial, newName);
+		TCharacterNameResult	result;
+			nlRead(__message, serial, result);
+		csrRenameResult(sender, requestId, guild, id, newName, result);
 	}
 		// The name unifier send the initial content for the Eid translator.
 		// EGS need to wait until it receive this message before continuing
@@ -1158,20 +1283,21 @@ namespace CHARSYNC
 			_ModuleProxy->sendModuleMessage(sender, __message);
 		}
 	}
-		// The name unifier has renamed a guild to resolve a name conflict
-	void CNameUnifierClientProxy::guildRenamed(NLNET::IModule *sender, uint32 guildId, const ucstring &newName)
+		// The name unifier has renamed a guild, to resolve a name conflict or for a CSR
+		// oldName is the name EGS gave for the guild
+	void CNameUnifierClientProxy::guildRenamed(NLNET::IModule *sender, uint32 guildId, const ucstring &oldName, const ucstring &newName)
 	{
 		if (_LocalModuleSkel && _LocalModule->isImmediateDispatchingSupported())
 		{
 			// immediate local synchronous dispatching
-			_LocalModuleSkel->guildRenamed(_ModuleProxy->getModuleGateway()->getPluggedModuleProxy(sender), guildId, newName);
+			_LocalModuleSkel->guildRenamed(_ModuleProxy->getModuleGateway()->getPluggedModuleProxy(sender), guildId, oldName, newName);
 		}
 		else
 		{
 			// send the message for remote dispatching and execution or local queing
 			NLNET::CMessage __message;
 
-			buildMessageFor_guildRenamed(__message, guildId, newName);
+			buildMessageFor_guildRenamed(__message, guildId, oldName, newName);
 
 			_ModuleProxy->sendModuleMessage(sender, __message);
 		}
@@ -1209,6 +1335,24 @@ namespace CHARSYNC
 			NLNET::CMessage __message;
 
 			buildMessageFor_removeCharFromGuild(__message, charId, guildId);
+
+			_ModuleProxy->sendModuleMessage(sender, __message);
+		}
+	}
+		// The name unifier respond to EGS about csrRenameCharacter and csrRenameGuild
+	void CNameUnifierClientProxy::csrRenameResult(NLNET::IModule *sender, uint32 requestId, bool guild, uint32 id, const ucstring &newName, TCharacterNameResult result)
+	{
+		if (_LocalModuleSkel && _LocalModule->isImmediateDispatchingSupported())
+		{
+			// immediate local synchronous dispatching
+			_LocalModuleSkel->csrRenameResult(_ModuleProxy->getModuleGateway()->getPluggedModuleProxy(sender), requestId, guild, id, newName, result);
+		}
+		else
+		{
+			// send the message for remote dispatching and execution or local queing
+			NLNET::CMessage __message;
+
+			buildMessageFor_csrRenameResult(__message, requestId, guild, id, newName, result);
 
 			_ModuleProxy->sendModuleMessage(sender, __message);
 		}
@@ -1291,10 +1435,11 @@ namespace CHARSYNC
 	}
 
 	// Message serializer. Return the message received in reference for easier integration
-	const NLNET::CMessage &CNameUnifierClientProxy::buildMessageFor_guildRenamed(NLNET::CMessage &__message, uint32 guildId, const ucstring &newName)
+	const NLNET::CMessage &CNameUnifierClientProxy::buildMessageFor_guildRenamed(NLNET::CMessage &__message, uint32 guildId, const ucstring &oldName, const ucstring &newName)
 	{
 		__message.setType("NUC_GR");
 			nlWrite(__message, serial, guildId);
+			nlWrite(__message, serial, const_cast < ucstring& > (oldName));
 			nlWrite(__message, serial, const_cast < ucstring& > (newName));
 
 
@@ -1319,6 +1464,20 @@ namespace CHARSYNC
 		__message.setType("NUC_RCFG");
 			nlWrite(__message, serial, charId);
 			nlWrite(__message, serial, guildId);
+
+
+		return __message;
+	}
+
+	// Message serializer. Return the message received in reference for easier integration
+	const NLNET::CMessage &CNameUnifierClientProxy::buildMessageFor_csrRenameResult(NLNET::CMessage &__message, uint32 requestId, bool guild, uint32 id, const ucstring &newName, TCharacterNameResult result)
+	{
+		__message.setType("NUC_CSRRR");
+			nlWrite(__message, serial, requestId);
+			nlWrite(__message, serial, guild);
+			nlWrite(__message, serial, id);
+			nlWrite(__message, serial, const_cast < ucstring& > (newName));
+			nlWrite(__message, serial, result);
 
 
 		return __message;

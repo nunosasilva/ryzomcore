@@ -27,6 +27,7 @@
 
 #include "server_share/pet_interface_msg.h"
 #include "player_manager/character.h"
+#include "player_manager/gm_actions.h"
 #include "player_manager/player_manager.h"
 #include "player_manager/player.h"
 #include "phrase_manager/phrase_manager.h"
@@ -547,12 +548,12 @@ NLMISC_COMMAND(removeMission,"Remove mission of character","<character_id> <miss
 	if (args.size() != 2)
 		return false;
 
-	GET_CHARACTER
+	GET_ONLINE_CHARACTER
 
 	TAIAlias missionAlias;
 	NLMISC::fromString(args[1], missionAlias);
-	c->removeMission(missionAlias, 0);
-	c->removeMissionFromHistories(missionAlias);
+	if (!GM_PLAYER::removeMission(GM_PLAYER::getTypedRequest("removeMission", eid), eid, missionAlias, GM_PLAYER::AnyMissionStep))
+		return true;
 
 	log.displayNL("Mission '%s' \t(alias %10u)  removed from character %s",
 	CAIAliasTranslator::getInstance()->getMissionNameFromUniqueId(missionAlias).c_str(),
@@ -570,13 +571,20 @@ NLMISC_COMMAND(addMission,"Add mission to character", "<character_id> <Mission g
 	if (args.size() != 3)
 		return false;
 
-	GET_CHARACTER
+	GET_ONLINE_CHARACTER
+	CHECK_RIGHT( c, c );
 
 	TAIAlias giverAlias;
 	NLMISC::fromString(args[1], giverAlias);
 
 	TAIAlias missionAlias;
 	NLMISC::fromString(args[2], missionAlias);
+
+	// a guild mission is added to the guild of the character
+	const CMissionTemplate *templ = CMissionManager::getInstance()->getTemplate(missionAlias);
+	CGuild *guild = CGuildManager::getInstance()->getGuildFromId(c->getGuildId());
+	if (templ != NULL && templ->Type == MISSION_DESC::Guild && guild != NULL && !callerMayEditGuild(guild))
+		return true;
 
 	c->endBotChat();
 	c->setAfkState(false);
@@ -3171,7 +3179,7 @@ NLMISC_COMMAND(setName, "rename a player", "<uid> <old name> <new name>")
 
 	string arg = args[1]+" "+args[2];
 	if (IClientCommandForwader::getInstance())
-		IClientCommandForwader::getInstance()->sendCommand("su", "renamePlayer", c->getId(), false, CEntityId::Unknown, arg);
+		IClientCommandForwader::getInstance()->sendCommand("SU", "renamePlayer", c->getId(), false, CEntityId::Unknown, arg);
 
 	return true;
 }

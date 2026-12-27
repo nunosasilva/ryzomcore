@@ -140,10 +140,11 @@ private:
 	/// users curesed by a GM
 	struct CUserCursedByGM
 	{
-		CUserCursedByGM( const NLMISC::CEntityId & id, NLMISC::TGameCycle	endDate )
-			:Id(id),EndDate(endDate){}
+		CUserCursedByGM( const NLMISC::CEntityId & id, NLMISC::TGameCycle	endDate, const std::string & gmName )
+			:Id(id),EndDate(endDate),GMName(gmName){}
 		NLMISC::CEntityId	Id;
 		NLMISC::TGameCycle	EndDate;	
+		std::string			GMName;		// empty for a penalty from app_admin
 	};
 	std::list< CUserCursedByGM >	_UsersRootedByGM;
 	std::list< CUserCursedByGM >	_UsersMutedByGM;
@@ -518,18 +519,26 @@ public :
 	/// add a GM root power on a user
 	void addGMRoot( const NLMISC::CEntityId & gmId , const NLMISC::CEntityId & targetId, NLMISC::TGameCycle endDateInTicks );
 	
-	/// remove a GM root power on a user
-	void removeGMRoot( const NLMISC::CEntityId & gmId , const NLMISC::CEntityId & targetId );
+	/// remove a GM root power on a user, return false if there was none
+	bool removeGMRoot( const NLMISC::CEntityId & gmId , const NLMISC::CEntityId & targetId );
 
 	/// add a GM mute power on a user
 	void addGMMute( const NLMISC::CEntityId & gmId , const NLMISC::CEntityId & targetId, NLMISC::TGameCycle endDateInTicks );
-	/// remove a GM mute power on a user
-	void removeGMMute( const NLMISC::CEntityId & gmId , const NLMISC::CEntityId & targetId );
+	/// remove a GM mute power on a user, return false if there was none
+	bool removeGMMute( const NLMISC::CEntityId & gmId , const NLMISC::CEntityId & targetId );
 
 	// mute the universe channel for a duration
 	void muteUniverse( const NLMISC::CEntityId & gmId, NLMISC::TGameCycle endDateInTicks, const NLMISC::CEntityId & targetId );
-	// un-mute the universe channel
-	void unmuteUniverse( const NLMISC::CEntityId & gmId, const NLMISC::CEntityId & targetId );
+	// un-mute the universe channel, return false if it was not muted
+	bool unmuteUniverse( const NLMISC::CEntityId & gmId, const NLMISC::CEntityId & targetId );
+
+	/// tell the running mutes to an IOS that has just started
+	void sendMutesToIOS();
+
+	/// return the seconds that are left of a GM power on a user, 0 if there is none, and the name of the GM
+	uint32 getGMRootTime( const NLMISC::CEntityId & userId, std::string & gmName ) const { return getGMCurseTime( _UsersRootedByGM, userId, gmName ); }
+	uint32 getGMMuteTime( const NLMISC::CEntityId & userId, std::string & gmName ) const { return getGMCurseTime( _UsersMutedByGM, userId, gmName ); }
+	uint32 getUniverseMuteTime( const NLMISC::CEntityId & userId, std::string & gmName ) const { return getGMCurseTime( _UsersUniversChatMutedByGM, userId, gmName ); }
 
 	/// return true if first param character has better CSR rights
 	bool hasBetterCSRGrade( const NLMISC::CEntityId& entityId1, const NLMISC::CEntityId& entityId2, bool devIsNormalPlayer=false );
@@ -644,6 +653,9 @@ public :
 	// disconnect all users without privileges due to technical pb on server (as backup service can't save player)
 	void forceDisconnectUserWithoutPrivileges();
 
+	// disconnect the client of a user, then save and remove the user
+	void forceDisconnectUser( uint32 userId );
+
 	// add character must be disconnected
 	void addPlayerMustBeDisconnected( uint32 userId ) { _PlayerMustBeDisconnected.push_back( userId ); }
 
@@ -659,6 +671,8 @@ public :
 private:
 	// init called after addAllCharForStringIdRequest(), when eid translator is ready (ie all char names have been registered)
 	void initWhenEIdTranslatorReady();
+
+	static uint32 getGMCurseTime( const std::list< CUserCursedByGM > & users, const NLMISC::CEntityId & userId, std::string & gmName );
 
 	/// see savePlayerChar. Recurse because of the graph of players who made a exchange (must save the whole graph)
 	void savePlayerCharRecurs( uint32 userId, sint32 idx, std::set<CCharacter*> &charAlreadySaved, const std::string *filename = 0);
