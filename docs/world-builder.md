@@ -35,6 +35,7 @@ The client (`CWorldBuilder::allows()`) only hides what Ark would refuse. Ark che
 - Players: only from their scene in Ark, which runs the action handler `world_builder` with `open`.
 - It does not open in Ring sessions or while the character is dead. Death closes it.
 - A teleport closes it for everybody who does not edit as team in the scene. Players lose unsaved changes and open it again from Ark, SGM and GM with `/builder`.
+- With unsaved changes the close asks first, the team only when they can be saved now. **Save** closes it once Ark has stored them, **Close** closes it at once. The team finds its changes again when it opens the builder, players lose them.
 - While it is open the other game windows are hidden, and the interface cannot be reset or switched to another desktop.
 
 ## Windows
@@ -44,7 +45,7 @@ The client (`CWorldBuilder::allows()`) only hides what Ark would refuse. Ark che
 | Toolbar | tools, World or Local axes, pivot (Center, Last, Point), Grid, steps, Ground, Slope, Pivots, Vertices, undo, redo, duplicate, delete, free camera, Save, **?** |
 | **Shapes**, while a group is in edit | search, categories, favourites, recent shapes, tags, brush, **Keep size**, **Keep rotation**, file switches |
 | **Scene** | **Add group**, the next step, the recent changes, the groups of the scene with their color, Show, Hide, Edit and Remove, **Reload scene**, **Guild islands**, **Leave scene**, **Open Ark**, builder groups, conflicts, **Create group** |
-| **Properties** | position, rotation, scale, collision and link of the selection |
+| **Properties** | name with a sign that copies it, position, rotation, scale, collision and link of the selection |
 | **Team tools** | **Move character here** and the fixed decor |
 | Status bar | tool, messages, cursor position, group in edit |
 | **Help** | a short guide and all keys and mouse actions; **?** in the toolbar opens and closes it, Esc closes it |
@@ -136,6 +137,8 @@ Each group in **Scene** has a small field before its name. A click on it opens t
 
 The arrow before it folds the rows of a group of the scene in edit, a builder group or a decor file. A folded group keeps its actions and its line of changes, and its name is marked while the selection is in it. The client keeps this for the character and the scene, too.
 
+A group that is only shown lists its shapes as well. It is folded when the scene opens and unfolded after a click on **Show**. A click on one of its shapes frames it and shows its values in **Properties**, F flies to it. Nothing of it can be changed.
+
 **Recent changes** above the groups lists the ten objects placed or changed last, as far as Undo goes back. A builder group changed as a whole is one of them.
 
 A right click on the head of a group offers **Select all**, **Focus** and **Hide**. What is hidden offers only **Show**. A group that is not in edit has no **Select all**.
@@ -218,7 +221,7 @@ Registered in `CLuaIHMRyzom::RegisterRyzomFunctions`. `worldBuilderAllows` takes
 | Purpose | Functions |
 |---|---|
 | Rights and state | `worldBuilderAllows`, `canEditWorldBuilder`, `getWorldBuilderEditGroup`, `isWorldBuilderHeld`, `isWorldBuilderDragging`, `isWorldBuilderBrowsing`, `isWorldBuilderGroupStale`, `hasWorldBuilderMergeBlockers`, `readWorldBuilderScene`, `removeWorldBuilderEditShapes` |
-| Objects and groups | `getWorldBuilderObjects`, `selectWorldBuilderObject`, `selectWorldBuilderMenuObject`, `selectWorldBuilderGroup`, `focusWorldBuilderGroup`, `resetWorldBuilderObject`, `setWorldBuilderObjectVisible`, `setWorldBuilderGroupVisible`, `editWorldBuilderGroup`, `getWorldBuilderFreeGroupName`, `setWorldBuilderGroupColor`, `worldBuilderAddedShapes` |
+| Objects and groups | `getWorldBuilderObjects`, `selectWorldBuilderObject`, `viewWorldBuilderShape`, `getWorldBuilderViewedShape`, `selectWorldBuilderMenuObject`, `selectWorldBuilderGroup`, `focusWorldBuilderGroup`, `resetWorldBuilderObject`, `setWorldBuilderObjectVisible`, `setWorldBuilderGroupVisible`, `editWorldBuilderGroup`, `getWorldBuilderFreeGroupName`, `setWorldBuilderGroupColor`, `worldBuilderAddedShapes` |
 | Position and collision | `getWorldBuilderTransform`, `setWorldBuilderTransform`, `changeWorldBuilderSelection`, `getWorldBuilderCollision`, `setWorldBuilderCollision`, `showWorldBuilderCollisions`, `setWorldBuilderSnap` |
 | Placing and brush | `setWorldBuilderPlacing`, `getWorldBuilderPlacePos`, `setWorldBuilderKeep`, `poseWorldBuilderPlaced`, `fitWorldBuilderPlaced`, `getWorldBuilderShapeFiles`, `getWorldBuilderShapeWidth`, `setWorldBuilderBrush`, `startWorldBuilderStroke`, `getWorldBuilderStroke`, `poseWorldBuilderStroke` |
 | Save and conflicts | `worldBuilderSavePosted`, `worldBuilderSaveMerged`, `worldBuilderSaveDropped`, `worldBuilderOwnsSave`, `worldBuilderEditsLapsed`, `worldBuilderRowsStored`, `worldBuilderRestoreAsked`, `worldBuilderGroupsListed`, `worldBuilderSceneOpened`, `worldBuilderMergeReplyEnded`, `getWorldBuilderConflicts`, `resolveWorldBuilderConflict`, `worldBuilderDecideConflicts`, `worldBuilderDropConflicts` |

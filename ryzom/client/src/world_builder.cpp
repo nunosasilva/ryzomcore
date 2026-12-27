@@ -208,6 +208,8 @@ static const float PositionMatch = 0.01f;
 // Changes below these count as none: the Euler, quaternion and text round trips are not exact.
 static const float TransformMatch = 0.001f;
 static const float AngleMatch = 0.001f; // radians
+// Ark stores millimeters, and the float of a large coordinate is off by up to another one
+static const float StoredPosMatch = 0.002f;
 // Angles are written in degrees with three decimals (vectorToString): half the last one.
 static const float WrittenDegreeHalf = 0.0005f;
 // A scale along an axis scales an object's own axis only when they are this parallel (sine of the angle); along
@@ -979,8 +981,8 @@ CWorldBuilder::CWorldBuilder()
 	  _ShapesRead(false), _ShapesVersion(0), _ShapesPlayer(false), _WindowScene(false), _ArkEditing(false),
 	  _CatalogStaff(false), _CatalogAnyIsland(false), _CatalogAnyFile(false), _CatalogFlagActive(false),
 	  _CatalogFlagGi(false), _CatalogLinks(false), _EditGroupGone(false), _ArkBrowsing(false), _RefreshBrowsing(false),
-	  _Teleported(false), _DragLost(false), _ResolveDue(false), _TeleportHold(0),
-	  _LastContinent(NULL), _IGAdded(false), _IGStreamed(false), _IGRevision(0), _DisplayIGRevision(0), _MergeRowId(0),
+	  _RequestBrowsing(false), _Teleported(false), _DragLost(false), _ResolveDue(false), _TeleportHold(0),
+	  _LastContinent(NULL), _ViewedShape(0), _ViewedStamp(0), _IGAdded(false), _IGStreamed(false), _IGRevision(0), _DisplayIGRevision(0), _MergeRowId(0),
 	  _MergeReply(false), _Drag(NoDrag), _DragAxis(-1), _DragStartX(0), _DragStartY(0), _SecondClick(false),
 	  _DragGizmoSize(0.f), _DragStartParam(0.f), _DragTurn(0.f), _DragTurnX(0), _DragTurnY(0), _DragTurnLine(CVector2f::Null),
 	  _DragKey(KeyCount), _DragKeyStep(0.f), _DragKeySteps(0), _RefreshDue(false),
@@ -1345,7 +1347,7 @@ void CWorldBuilder::toggle()
 {
 	if (_Active)
 	{
-		// as the close button, which asks a player with unsaved changes first; no drag goes on under the question
+		// as the close button, which asks about unsaved changes first; no drag goes on under the question
 		stopDrag();
 		callWorldBuilderLua("close");
 	}
@@ -1425,6 +1427,7 @@ void CWorldBuilder::release()
 	_EditGroupGone = false;
 	_ArkBrowsing = false;
 	_RefreshBrowsing = false;
+	_RequestBrowsing = false;
 	_HiddenGroups.clear();
 	_HiddenObjects.clear();
 	_ClosedHiddenObjects.clear();
@@ -2913,7 +2916,10 @@ void CWorldBuilder::decideEditTables(std::set<std::string> &asked)
 					if (!getStartTransform(igs, member->first, start))
 						continue;
 					known = true;
-					stored = stored && sameTransform(start, member->second);
+					CTransform put = member->second;
+					if ((start.Pos - put.Pos).norm() <= StoredPosMatch)
+						put.Pos = start.Pos;
+					stored = stored && sameTransform(start, put);
 				}
 				if (p != _Pivots.end() && known && stored)
 					p->second.Loaded = pivot->second.Pivot;
@@ -5184,8 +5190,36 @@ bool CWorldBuilder::isSelected(const CObjectId &id) const
 	return std::find(_Selection.begin(), _Selection.end(), id) != _Selection.end();
 }
 
+void CWorldBuilder::viewShape(uint32 idx)
+{
+	clearSelection();
+	_ViewedShape = idx;
+	_ViewedStamp = EntitiesMngr.getInstanceStamp(idx);
+	onChange();
+}
+
+sint32 CWorldBuilder::getViewedShape() const
+{
+	CObjectRef viewed;
+	return getViewed(viewed) ? (sint32)_ViewedShape : -1;
+}
+
+// a shape of getOtherShapes; one hidden or loaded again since is another instance
+bool CWorldBuilder::getViewed(CObjectRef &dest) const
+{
+	if (_ViewedStamp == 0 || _ViewedStamp != EntitiesMngr.getInstanceStamp(_ViewedShape))
+		return false;
+	dest.Id = CObjectId(SceneShape, std::string(), CVector::Null, _ViewedShape);
+	dest.Instance = EntitiesMngr.getInstance(_ViewedShape);
+	dest.IG = NULL;
+	return true;
+}
+
 void CWorldBuilder::onChange()
 {
+	// an object added to the selection by Ctrl or placed ends it too
+	if (!_Selection.empty())
+		_ViewedStamp = 0;
 	_RefreshDue = false;
 	// a shape moved, hidden or shown by the builder raises no revision
 	_PointerSurface.Asked = false;
@@ -5259,6 +5293,7 @@ void CWorldBuilder::selectMenuLayer()
 void CWorldBuilder::clearSelection()
 {
 	_Selection.clear();
+	_ViewedStamp = 0;
 	_HasCustomPivot = false;
 	if (_PivotMode == PivotCustom)
 		setPivotMode(_ChosenPivotMode);
@@ -8752,8 +8787,12 @@ void CWorldBuilder::focusSelection()
 {
 	CVector center;
 	float radius;
+	std::vector<CObjectRef> viewed(1);
+	CAABBox bounds;
 	if (getSelectionSphere(center, radius))
 		focus(center, radius);
+	else if (getViewed(viewed[0]) && getBounds(viewed, bounds))
+		focus(bounds.getCenter(), bounds.getRadius());
 }
 
 void CWorldBuilder::focusGroup(TObjectType type, const std::string &group, const std::set<uint32> &shapes)
@@ -10507,9 +10546,11 @@ bool CWorldBuilder::handleEvent(const CEventDescriptor &event, bool repeat)
 		}
 		return false;
 	}
-	// with nothing to edit only what moves the free camera is the builder's; input comes before the frame's update()
+	// with nothing to edit only what moves the free camera is the builder's, and F for a shape viewed; input comes before
+	// the frame's update()
 	const bool edits = canEdit();
-	if (!edits && !_EyeAtViewPos)
+	const bool viewing = getViewedShape() >= 0;
+	if (!edits && !_EyeAtViewPos && !(viewing && event.getType() == CEventDescriptor::key))
 		return false;
 
 	if (event.getType() == CEventDescriptor::key)
@@ -10533,7 +10574,7 @@ bool CWorldBuilder::handleEvent(const CEventDescriptor &event, bool repeat)
 			held = true;
 			return true;
 		}
-		if (!edits || key.getKeyEventType() != CEventDescriptorKey::keydown || isKeyboardTaken())
+		if (!(edits || (viewing && k == KeyF)) || key.getKeyEventType() != CEventDescriptorKey::keydown || isKeyboardTaken())
 			return false;
 		// Ctrl+Alt+Z, Ctrl+Alt+D and Ctrl+Shift+D keep their game actions (keys.xml)
 		bool ctrlKey = (k == KeyZ || k == KeyY || k == KeyD) && !key.getKeyAlt() && !key.getKeyShift();
@@ -10542,7 +10583,7 @@ bool CWorldBuilder::handleEvent(const CEventDescriptor &event, bool repeat)
 		// a digit with Shift, Ctrl or Alt keeps its game action (shortcuts, shortcut bars, hotbar, 3d filters: keys.xml)
 		bool modeKey = (k == Key0 || k == Key1 || k == Key2 || k == Key3 || k == Key4) && plain;
 		// with the game camera and nothing to focus on, F stays the game's (contact list); Shift+F and Alt+F always do
-		bool focusKey = k == KeyF && plain && (_EyeAtViewPos || !_Selection.empty());
+		bool focusKey = k == KeyF && plain && (_EyeAtViewPos || !_Selection.empty() || viewing);
 		bool builderKey = k == KeyDELETE || k == KeyEND || modeKey || (k == KeyH && !key.getKeyCtrl()) || focusKey || gridKey;
 		// a step key held since before the selection goes on walking, and flies while a mouse button is held
 		bool stepKey = isStepKey(k) && !repeat && !key.getKeyCtrl() && !key.getKeyAlt() && _GizmoMode != Select && !_Placing
@@ -10569,7 +10610,7 @@ bool CWorldBuilder::handleEvent(const CEventDescriptor &event, bool repeat)
 				return false;
 		}
 		// a player keeps the game's auto walk, run / walk and action bars (keys.xml) where the builder has nothing to do
-		if (isPlayer() && (((k == KeyEND || k == KeyF || modeKey || k == KeyDELETE || k == KeyD) && _Selection.empty())
+		if (isPlayer() && (((k == KeyEND || (k == KeyF && !viewing) || modeKey || k == KeyDELETE || k == KeyD) && _Selection.empty())
 			|| (k == KeyZ && _Undo.empty()) || (k == KeyY && _Redo.empty())))
 			return false;
 		// held since before the builder could take it (repeatsTakenKey)
@@ -10694,7 +10735,7 @@ bool CWorldBuilder::handleEvent(const CEventDescriptor &event, bool repeat)
 			R2::CTool::getScreenSize(w, h);
 			sint32 idx;
 			CShapeInstanceReference ref = EntitiesMngr.getShapeInstanceUnderPos((float)x / (float)w, (float)y / (float)h, idx);
-			if (!ref.Instance.empty() && !ref.ContextURL.empty() && idx >= 0 && !_ShapeIds.count((uint32)idx))
+			if (!ref.Instance.empty() && !ref.ContextURL.empty())
 			{
 				_OwnsClick = false;
 				return false;
@@ -13925,6 +13966,7 @@ void CWorldBuilder::update()
 	// one go on from its end, so a Remove's question gets its form also then
 	updateArkPage(_ArkPage, _ArkBrowsing, "HtmlId");
 	updateArkPage(_RefreshPage, _RefreshBrowsing, "RefreshId");
+	updateArkPage(_RequestPage, _RequestBrowsing, "RequestId");
 
 	if (!_Active)
 	{
@@ -14068,6 +14110,10 @@ void CWorldBuilder::display()
 		drawGrid();
 	if (_Placing && _BrushOn && _Brush.getWidth() > 0.f && _StrokeSample.OnGround && !_StrokeAway && !R2::CTool::isMouseOnUI())
 		drawBrushCircle();
+	CObjectRef viewed;
+	CMatrix viewedBox;
+	if (getViewed(viewed) && getWorldBox(viewed, viewedBox))
+		drawBox(viewedBox, CRGBA::White);
 	// with nothing selected, no decor change and no box selection there is nothing else to draw
 	const TDecorChanges *changes = findContinentDecorChanges();
 	if (_Selection.empty() && !changes && _Drag != BoxSelect && !_CollisionsShown)

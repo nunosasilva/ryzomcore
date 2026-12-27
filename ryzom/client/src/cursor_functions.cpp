@@ -919,7 +919,9 @@ void contextWebIG(bool rightClick, bool dblClick)
 		}
 		else
 		{
-			CAHManager::getInstance()->runActionHandler("browse", NULL, "name=ui:interface:webig:content:html|url="+selectedInstanceURL);
+			// a "|" would end the url parameter
+			CAHManager::getInstance()->runActionHandler("browse", NULL, "name=ui:interface:webig:content:html|url="
+				+strFindReplaceAll(selectedInstanceURL, string("|"), string("%7C")));
 		}
 	}
 	

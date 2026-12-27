@@ -49,6 +49,7 @@
 #include "interface_v3/bar_manager.h"
 #include "interface_v3/group_compas.h"
 #include "misc.h"
+#include "world_builder.h"
 // 3D
 #include "nel/3d/quad_tree.h"
 // Interface 3D
@@ -1159,6 +1160,8 @@ CShapeInstanceReference CEntityManager::getShapeInstanceUnderPos(float x, float 
 			}
 		}
 	}
+	if (idx != -1 && WorldBuilder.selectsShape((uint32)idx))
+		selectedInstance.ContextURL.clear();
 	return	selectedInstance;
 }
 

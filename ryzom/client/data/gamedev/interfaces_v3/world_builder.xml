@@ -134,6 +134,25 @@
 		<ctrl type="button" id="#id_whole" posparent="#id" sizeparent="#id" posref="MM MM" sizeref="wh" w="0" h="0" scale="true" button_type="push_button" tx_normal="blank.tga" tx_pushed="blank.tga" tx_over="blank.tga" color="0 0 0 0" col_over="0 0 0 0" col_pushed="0 0 0 0" global_color_normal="false" global_color_over="false" global_color_pushed="false" tooltip="" />
 	</template>
 
+	<!-- the sign for copying: the game's icon, or in the clean style two sheets of lines, those of the one behind ending
+	     where the other lies on it -->
+	<template name="world_builder_copy_sign" id="" icon="" lines="" active="true">
+		<group id="#id" posref="TL TL" sizeref="wh" w="0" h="0" active="#active">
+			<view type="bitmap" id="ryzom" posref="MM MM" w="18" h="16" scale="true" texture="r2ed_tool_copy.tga" color="#icon" global_color="false" />
+			<group id="modern" posref="MM MM" w="12" h="12">
+				<view type="bitmap" id="t" posref="TL TL" w="8" h="1" scale="true" texture="blank.tga" color="#lines" global_color="false" />
+				<view type="bitmap" id="l" posref="TL TL" w="1" h="9" scale="true" texture="blank.tga" color="#lines" global_color="false" />
+				<view type="bitmap" id="r" posref="TL TL" x="7" w="1" h="3" scale="true" texture="blank.tga" color="#lines" global_color="false" />
+				<view type="bitmap" id="b" posref="TL TL" y="-8" w="4" h="1" scale="true" texture="blank.tga" color="#lines" global_color="false" />
+				<group id="front" posref="BR BR" w="8" h="9">
+					<instance template="world_builder_frame" color="0 0 0 0" border="#lines" />
+				</group>
+			</group>
+			<link expr="not(@UI:SAVE:WORLD_BUILDER:WINDOW_STYLE)" target="ryzom:active" />
+			<link expr="@UI:SAVE:WORLD_BUILDER:WINDOW_STYLE" target="modern:active" />
+		</group>
+	</template>
+
 	<!-- the amber mark of an active tool, shown by a link on the tool's leaf; on: always shown -->
 	<template name="world_builder_on" on="false">
 		<group id="on" posref="TL TL" sizeref="wh" w="0" h="0" active="#on">
@@ -176,10 +195,10 @@
 	</template>
 
 	<!-- a flat text field -->
-	<template name="world_builder_field" id="" posparent="parent" posref="TL TL" x="0" y="0" w="0" sizeref="w" active="true" text_x="6" text_w="-12" tooltip="" onenter="" onchange="" continuous_text_update="false" max_num_chars="255" select_all="true">
+	<template name="world_builder_field" id="" posparent="parent" posref="TL TL" x="0" y="0" w="0" sizeref="w" active="true" text_x="6" text_w="-12" tooltip="" onenter="" on_focus="" on_focus_lost="" onchange="" continuous_text_update="false" max_num_chars="255" max_chars_size="32768" select_all="true">
 		<group id="#id" posparent="#posparent" posref="#posref" x="#x" y="#y" sizeref="#sizeref" w="#w" h="24" active="#active">
 			<instance template="world_builder_frame" id="back" color="255 255 255 15" border="255 255 255 31" />
-			<group type="edit_box" id="eb" posref="ML ML" x="#text_x" y="0" select_all_on_click="#select_all" sizeref="w" w="#text_w" child_resize_h="true" onenter="lua" params="#onenter" onchange="lua" onchange_params="#onchange" max_num_chars="#max_num_chars" prompt="" enter_loose_focus="true" enter_recover_focus="false" entry_type="text" max_historic="0" tooltip="#tooltip">
+			<group type="edit_box" id="eb" posref="ML ML" x="#text_x" y="0" select_all_on_click="#select_all" sizeref="w" w="#text_w" child_resize_h="true" onenter="lua" params="#onenter" on_focus="lua" on_focus_params="#on_focus" on_focus_lost="lua" on_focus_lost_params="#on_focus_lost" onchange="lua" onchange_params="#onchange" max_num_chars="#max_num_chars" max_chars_size="#max_chars_size" prompt="" enter_loose_focus="true" enter_recover_focus="false" entry_type="text" max_historic="0" tooltip="#tooltip">
 				<view id="edit_text" type="text" continuous_update="#continuous_text_update" posref="BL BL" fontsize="11" color="255 255 255 255" shadow="false" hardtext="" global_color="false" />
 			</group>
 		</group>
@@ -476,10 +495,20 @@
 				<instance template="world_builder_panel" titled="true" top="0" more="3" />
 			</group>
 			<instance template="world_builder_head_note" id="properties_title" posparent="properties_panel" hardtext="uiWbProperties" note_id="properties_note" />
-			<instance template="world_builder_whole" id="properties_note" />
 			<!-- the blocks under the head, stacked by layoutProperties; on a short screen the panel is lower than they
 			     are and they scroll -->
 			<group id="properties_body" posparent="properties_panel" posref="TL TL" x="0" y="-30" sizeref="w" w="0" h="0" max_sizeparent="properties_panel" max_sizeref="h" max_h="-36">
+				<!-- the name of the one object shown and the sign that copies it (showObjectName), as high as a row of numbers
+				     with the space under it -->
+				<group id="name" posref="TL TL" x="0" y="0" sizeref="w" w="0" h="26" active="false">
+					<view type="text" id="text" posref="TL TL" x="10" y="-6" fontsize="11" color="223 229 234 255" global_color="false" localize="false" />
+					<instance template="world_builder_whole" id="text" />
+					<group id="copy" posparent="text" posref="MR ML" x="4" y="0" w="20" h="20">
+						<instance template="world_builder_grip" id="button" sizeref="wh" tooltip="uiEditCopy" onclick_l="lua" params_l="WorldBuilder:copyName()" />
+						<instance template="world_builder_copy_sign" id="sign" icon="223 229 234 255" lines="143 154 163 255" />
+						<instance template="world_builder_copy_sign" id="copied" icon="232 163 58 255" lines="232 163 58 255" active="false" />
+					</group>
+				</group>
 				<!-- the selection, shown by showTransform -->
 				<group id="transform" posref="TL TL" x="0" y="0" sizeref="w" w="0" h="76" active="false">
 					<instance template="world_builder_axes" id="pos" hardtext="uiWbPosition" part="pos" />
@@ -506,14 +535,15 @@
 						</group>
 					</group>
 				</group>
-				<!-- Ark's link of a stored scene shape, shown by showLinks; the fields span the three number fields. askLink posts
-				     them, so the url is not held to the length of a request line -->
+				<!-- Ark's link of a stored scene shape, shown by showLinks; the fields span the three number fields. sendLinks posts
+				     them, so the url is not held to the length of a request line, and a limit would cut a longer one pasted, or shown only
+				     when it is that of the width in pixels (CGroupEditBox::updateCoords) -->
 				<group id="links" posref="TL TL" x="0" y="0" sizeref="w" w="0" h="76" active="false">
 					<instance template="world_builder_block_title" hardtext="uiWbLink" />
 					<view type="text" id="context_label" posref="TL TL" x="10" y="-32" fontsize="11" color="143 154 163 255" global_color="false" hardtext="uiWbLinkText" />
-					<instance template="world_builder_field" id="context" x="%wb_axis_x" y="-26" sizeref="" w="%wb_axes_w" tooltip="uittWbLinkText" onenter="WorldBuilder:askLink()" select_all="false" />
+					<instance template="world_builder_field" id="context" x="%wb_axis_x" y="-26" sizeref="" w="%wb_axes_w" tooltip="uittWbLinkText" onenter="WorldBuilder:applyTransform('links')" on_focus="WorldBuilder:editTransform('links')" on_focus_lost="WorldBuilder:leaveRow('links')" onchange="WorldBuilder:onTyping('links')" max_num_chars="65535" max_chars_size="2000000" select_all="false" />
 					<view type="text" id="url_label" posref="TL TL" x="10" y="-58" fontsize="11" color="143 154 163 255" global_color="false" hardtext="uiWbLinkUrl" />
-					<instance template="world_builder_field" id="url" x="%wb_axis_x" y="-52" sizeref="" w="%wb_axes_w" tooltip="uittWbLinkUrl" onenter="WorldBuilder:askLink()" max_num_chars="1024" select_all="false" />
+					<instance template="world_builder_field" id="url" x="%wb_axis_x" y="-52" sizeref="" w="%wb_axes_w" tooltip="uittWbLinkUrl" onenter="WorldBuilder:applyTransform('links')" on_focus="WorldBuilder:editTransform('links')" on_focus_lost="WorldBuilder:leaveRow('links')" onchange="WorldBuilder:onTyping('links')" max_num_chars="65535" max_chars_size="2000000" select_all="false" />
 				</group>
 				<!-- the selection's other values and objects; layoutProperties makes the list as high as its rows -->
 				<group id="info" posref="TL TL" x="0" y="0" sizeref="w" w="0" h="0">
@@ -579,6 +609,12 @@
 		<!-- a category's name (WorldBuilder:askCategoryName) -->
 		<instance template="world_builder_field" id="name" posparent="text" posref="BL TL" y="-8" sizeref="" w="270" active="false" onenter="WorldBuilder:runConfirmed()" />
 		<instance template="button_ok_cancel" posref="BM BM" x="0" y="8" onclick_ok="lua" onclick_ok_param="WorldBuilder:runConfirmed()" onclick_cancel="leave_modal" onclick_cancel_param="" avoid_resize_parent="true" />
+		<!-- in its place with unsaved work at the builder's close (WorldBuilder:offerSave) -->
+		<group id="save_close" posref="BM BM" x="0" y="8" child_resize_w="true" child_resize_h="true" avoid_resize_parent="true" active="false">
+			<ctrl style="button_ok" id="save" posref="TL TL" x="0" y="0" onclick_l="lua" params_l="WorldBuilder:runConfirmed()" hardtext="uiSaveUI" />
+			<ctrl style="button_ok" id="close" posparent="save" posref="TR TL" x="4" y="0" onclick_l="lua" params_l="WorldBuilder:runUnsaved()" hardtext="uiClose" />
+			<ctrl style="button_cancel" posparent="close" posref="TR TL" x="4" y="0" onclick_l="leave_modal" params_l="" hardtext="uittCancel" />
+		</group>
 	</group>
 
 	<tree node="world_builder_toolbar" />

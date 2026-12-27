@@ -9,8 +9,8 @@ WorldBuilder = WorldBuilder or {}
 WorldBuilder.moveStep = WorldBuilder.moveStep or 1
 WorldBuilder.rotateStep = WorldBuilder.rotateStep or 0
 WorldBuilder.objects = WorldBuilder.objects or {}
--- a reload makes the fields of a link anew, empty (showLinks)
-WorldBuilder.linkShape = nil
+-- a reload makes the fields of a link anew, empty (showLinks); linkRow: the row whose link they show
+WorldBuilder.linkRow = nil
 -- the text and value of each number field, by part and axis
 WorldBuilder.shown = WorldBuilder.shown or {}
 WorldBuilder.arkGroups = WorldBuilder.arkGroups or {}
@@ -33,6 +33,11 @@ WorldBuilder.browseQueue = WorldBuilder.browseQueue or {}
 WorldBuilder.savedRevs = WorldBuilder.savedRevs or {}
 -- by the group's row in Ark and by db_id: the links Ark stored, until a load read after them comes (restoreLinks)
 WorldBuilder.storedLinks = WorldBuilder.storedLinks or {}
+-- by linkKey: the links typed that Ark has not stored yet. sent: once at least; failed: refused, not answered or not
+-- complete, so it goes again only from its fields
+WorldBuilder.newLinks = WorldBuilder.newLinks or {}
+-- by group Ark only shows: the opening of the scene its rows are unfolded in (unfoldShown)
+WorldBuilder.unfolded = WorldBuilder.unfolded or {}
 -- by group: true for a Show to ask again as rows of an older answer were refused (keepRows), "queued" once it waits
 -- (refreshMarked); a Show or a Hide or Edit asked and not answered yet. flagsUnknown: by file, the flags a refused or
 -- lost request may have switched, hidden until the next catalogue (onArkRefused, requestLost).
@@ -76,8 +81,12 @@ local ToolbarRowGap = 5
 local InfoLayoutFrames = 2
 -- tree rows of one layer or builder group on a page: a box select over a town selects thousands
 local LayerLines = 200
--- a panel's title and the note on its right keep this from its edges (world_builder_head_note) and from each other
-local TitleInset = 10
+-- the name of the object shown keeps this from the panel's edges, and the copy sign behind it takes this
+-- (world_builder.xml)
+local NameInset = 10
+local CopySign = 24
+-- how long the copy sign stays lit after its click, in milliseconds
+local CopiedTime = 600
 -- the gap between two rows of the scene panel's buttons
 local SceneButtonGap = 2
 -- the steps the toolbar offers, in meters and degrees; 0 degrees: a rotation goes without steps
@@ -204,6 +213,12 @@ end
 local function rowFile(shape_id)
 	local file = SceneEditor.Shapes[shape_id].file
 	return type(file) == "string" and file or ""
+end
+
+-- whether the instance of that id is still the one of its row
+local function isLoaded(shape_id)
+	local shape = SceneEditor.Shapes[shape_id]
+	return shape ~= nil and shape.stamp == getShapeStamp(shape_id)
 end
 
 -- the number of a group's shapes: of a group shown the rows the client has, of a hidden one those of Ark's last answer
@@ -347,7 +362,7 @@ local Shapes = "ui:interface:world_builder_shapes:content:"
 local Window = "ui:interface:world_builder:content:"
 local Properties = Window.."properties_body:"
 local Status = "ui:interface:world_builder_status:content:"
-local ArkRequest = Shapes.."ark_request"
+local ArkRequest = SceneEditor.RequestId
 local Question = "ui:interface:world_builder_question"
 local Help = "ui:interface:world_builder_help"
 -- the columns' layout leaves (world_builder.xml), by side; inner is the direction of the column's edge to the world,
@@ -617,14 +632,7 @@ function WorldBuilder:showCursor()
 		return
 	end
 	self.cursorTime = now
-	-- the scene Ark has open now asks its catalogue once the request of the one before has gone
-	if self:releaseEndedRequest() then
-		self:requestCatalog()
-	end
-	-- a request Ark leaves unanswered shows its message without a click
-	if self:requestLost() then
-		self:paletteChanged()
-	end
+	self:nextArkRequest()
 	local x, y, z = getWorldBuilderPlacePos()
 	getUI(Status.."status_cursor").hardtext = x and string.format(T("uiWbCursor"), string.format("%.1f / %.1f / %.1f", x, y, z)) or ""
 end
@@ -714,7 +722,7 @@ end
 -- its rows (onDraw measures them); the panel takes the height of all (layoutColumn)
 function WorldBuilder:layoutProperties()
 	local y = 0
-	for _, id in ipairs({"transform", "links"}) do
+	for _, id in ipairs({"name", "transform", "links"}) do
 		local block = getUI(Properties..id)
 		if block.active then
 			block.y = y
@@ -1009,6 +1017,10 @@ end
 -- CWorldBuilder::update saw one of Ark's pages end, also while the builder is closed. The window is drawn after the
 -- next request went out, so Save shows the state the lock is in.
 function WorldBuilder:onPageEnd(page)
+	if page == ArkRequest then
+		self:nextArkRequest(true)
+		return
+	end
 	local held = SceneEditor.ReloadAsked
 	local text
 	if page == SceneEditor.HtmlId then
@@ -1021,6 +1033,7 @@ function WorldBuilder:onPageEnd(page)
 	if text or (held and not SceneEditor.ReloadAsked) then
 		self:showArkText(text or "")
 	end
+	self:closeSaved()
 end
 
 -- Every browse of Ark's scene panel goes here, so that its end can tell whether Ark said anything (onArkPage).
@@ -1430,22 +1443,90 @@ function WorldBuilder:showPanels(visible)
 	end
 end
 
--- The close button. A player's window opens again only with Ark's start, which resets the scene (SceneEditor:reset),
--- so closing ends the scene's window and their unsaved changes go with it; the reset need not say so again.
+-- a save that Ark still answers, or that waits for its turn
+local function isUnderWay(save)
+	return save.out or WorldBuilder:isQueued("save", save)
+end
+
+-- whether Save has something to send now: the changes of the group in edit, or a save Ark did not take in yet
+function WorldBuilder:canSaveNow()
+	local save = SceneEditor.PendingSave
+	if save then
+		return not save.tooLarge and self:ownsSave(save) and not self:removeWaits()
+	end
+	readWorldBuilderScene()
+	return SceneEditor:saveRows() ~= nil
+end
+
+-- the group in edit in the status bar and in the question at the close
+local function editText(group, modified)
+	local text = string.format(T("uiWbArkGroup"), group)
+	return modified and text.." "..T("uiWbUnsavedChanges") or text
+end
+
+-- The close button, /builder and its key. The team opens the builder again as it was left, so it is asked only about
+-- work that can be saved. A player's window opens again only with Ark's start, which resets the scene
+-- (SceneEditor:reset), so closing ends the scene's window and their unsaved changes go with it; the reset need not say
+-- so again.
 function WorldBuilder:close()
 	self:leaveDrag()
 	-- a value typed into a box that keeps the keyboard over the click is unsaved work too
 	self:applyTyping()
+	self.closing = nil
+	local save = SceneEditor.PendingSave
+	local canSave = self:canSaveNow()
+	if not worldBuilderAllows("OpenAnywhere") then
+		self:confirmLoss(function() self:closePlayerWindow() end, canSave)
+	elseif canSave and not (save and isUnderWay(save)) then
+		self:confirm(editText(save and save.group or SceneEditor.LastEditedGroup, true), function() self:closeWindow() end)
+		self:offerSave()
+	else
+		self:closeWindow()
+	end
+end
+
+function WorldBuilder:closeWindow()
 	if worldBuilderAllows("OpenAnywhere") then
 		runAH(nil, "world_builder", "close")
 	else
-		self:confirmLoss(function() self:closePlayerWindow() end)
+		self:closePlayerWindow()
+	end
+end
+
+-- Save of the question at the close: the builder closes once Ark has stored it (closeSaved)
+function WorldBuilder:saveAndClose()
+	local save = SceneEditor.PendingSave
+	if save == nil then
+		SceneEditor:saveMerge()
+	elseif not isUnderWay(save) then
+		SceneEditor:sendPendingSave()
+	end
+	self.closing = SceneEditor.PendingSave
+	if self.closing then
+		-- NeL may have ended its page at once (sendQueuedBrowses)
+		self:closeSaved()
+	elseif self.lastStored and not self:hasOpenChanges() then
+		-- Ark answered a save under way while the question was open
+		self:closeWindow()
+	end
+end
+
+-- A page of Ark's ended: with the save stored and no other change open the builder closes, while a link waits on; refused,
+-- unanswered or with conflicts it stays open under Ark's message
+function WorldBuilder:closeSaved()
+	local save = self.closing
+	if save == nil or (SceneEditor.PendingSave == save and isUnderWay(save)) then
+		return
+	end
+	self.closing = nil
+	if save.stored and not self:hasOpenChanges() then
+		self:closeWindow()
 	end
 end
 
 -- action runs at once without unsaved work or waiting conflicts; with them after a question, and only for the scene
--- asked about
-function WorldBuilder:confirmLoss(action)
+-- asked about. canSave: the question offers to save first
+function WorldBuilder:confirmLoss(action, canSave)
 	if not self:wouldLoseWork() then
 		action()
 		return
@@ -1456,6 +1537,9 @@ function WorldBuilder:confirmLoss(action)
 			action()
 		end
 	end)
+	if canSave then
+		self:offerSave()
+	end
 end
 
 -- remove_shapes of Ark's pages and other interfaces (CWorldBuilder::removeShapes): whether the group in edit keeps its
@@ -1560,6 +1644,7 @@ function WorldBuilder:onClose()
 	if self.confirmed then
 		disableModalWindow()
 	end
+	self.closing = nil
 	self.placing = nil
 	self:leaveSorting()
 	for row in pairs(NamingRows) do
@@ -1661,14 +1746,11 @@ function WorldBuilder:showStatus()
 	local text = ""
 	local modified = false
 	if group and SceneEditor.Groups[group] then
-		text = string.format(T("uiWbArkGroup"), group)
 		modified = SceneEditor.Groups[group].props.modified
-		if modified then
-			text = text.." "..T("uiWbUnsavedChanges")
-			-- every teleport ends a player's scene window, also one within the island (onTeleportClose)
-			if not worldBuilderAllows("OpenAnywhere") and not (self.catalog and self.catalog.canAnyIsland) then
-				text = text.." "..T("uiWbTeleportDiscards")
-			end
+		text = editText(group, modified)
+		-- every teleport ends a player's scene window, also one within the island (onTeleportClose)
+		if modified and not worldBuilderAllows("OpenAnywhere") and not (self.catalog and self.catalog.canAnyIsland) then
+			text = text.." "..T("uiWbTeleportDiscards")
 		end
 	end
 	ui = getUI(Status.."status_group")
@@ -1726,11 +1808,12 @@ function WorldBuilder:createShape(record, restore)
 		return nil
 	end
 	rotateShape(id, tostring(record.rot[1]), tostring(record.rot[2]), tostring(record.rot[3]))
-	-- url and context stay in the record only: the instance runs an url as Lua on a click, and a scene file can carry any.
-	-- The client reads a key up to a zero byte, so only keys of letters and spaces, as setupInstance knows them, pass.
+	-- url and context stay in the record only, as the instance runs an url as Lua on a click and a scene file can carry
+	-- any; a restored shape has the ones Ark stored. The client reads a key up to a zero byte, so only keys of letters
+	-- and spaces, as setupInstance knows them, pass.
 	local setup = {}
 	for k, v in pairs(record.setup) do
-		if k ~= "url" and k ~= "context" and k:find("^[%a ]+$") then
+		if (restore or k ~= "url" and k ~= "context") and k:find("^[%a ]+$") then
 			setup[k] = v
 		end
 	end
@@ -1778,8 +1861,7 @@ end
 -- Called by the builder for delete and undo; returns the record that restoreShape takes back.
 function WorldBuilder:removeShape(id)
 	local record = self:shapeRecord(id)
-	-- json writes 3 decimals: the numbers go along as text too, so the undo puts back the values the shape had and a
-	-- change below that precision stays (SceneEditor:mergeRows)
+	-- json writes 3 decimals: the numbers go along in full as text too, so the undo puts back the values the shape had
 	record.exact = {}
 	for _, part in ipairs({"pos", "rot", "setup"}) do
 		record.exact[part] = {}
@@ -2091,6 +2173,7 @@ function WorldBuilder:groupAction(param, name, request)
 		self.hideAsked[name] = param
 	elseif request.show then
 		self.showAsked[name] = true
+		self:unfoldShown(name, true)
 	end
 	local id = request.removing and "&group_id="..math.floor(request.removing.id) or ""
 	self:browseArk(SceneEditor.baseUrl.."_SaveShapes&"..param.."="..encodeURLParam(name)..id, request)
@@ -2507,14 +2590,35 @@ function WorldBuilder:hasWaitingConflicts()
 	return false
 end
 
+-- changes and conflicts no save has settled
+function WorldBuilder:hasOpenChanges()
+	return self:hasUnsavedWork() or self:hasWaitingConflicts()
+end
+
+-- a link typed that Ark has not stored, of a shape that is still there; a hidden group's shapes are not loaded, and its
+-- row is known from the list only
+function WorldBuilder:hasNewLink()
+	for _, typed in pairs(self.newLinks) do
+		local group = SceneEditor.Groups[typed.group]
+		if group and (group.props.groupId or SceneEditor.GroupIds[typed.group]) == typed.groupId and
+			(not group.props.show or SceneEditor:findShape(typed.group, typed.dbId)) then
+			return true
+		end
+	end
+	return false
+end
+
 -- what another scene or a reset would end
 function WorldBuilder:wouldLoseWork()
-	return self:hasUnsavedWork() or self:hasWaitingConflicts()
+	return self:hasOpenChanges() or self:hasNewLink()
 end
 
 -- a value typed into a row and not applied yet (applyTyping)
 function WorldBuilder:hasTypedValue()
 	local part = self.editing or self.leaving
+	if part == "links" then
+		return self:typedLink() ~= nil
+	end
 	if part and self.editingTarget == self:typingTarget() then
 		local value, _, typed = self:typedValues(part)
 		return value ~= nil and typed ~= nil
@@ -2543,6 +2647,7 @@ function WorldBuilder:endCharacterSession()
 	SceneEditor.SkippedSpawnId = nil
 	SceneEditor.SpawnRetry = nil
 	self.refreshSpawn = nil
+	self.newLinks = {}
 end
 
 -- Ark's reply to the merge save with that save_id, after its group list (onGroupIds); the reload into edit (editGroup)
@@ -2624,6 +2729,10 @@ function WorldBuilder:onSaveMerge(t)
 	-- nothing to ask about (unsavedGroups).
 	self.editGroupGone = save.group
 	self.saveReceived = save.group
+	-- a change of a shape someone else changed or deleted meanwhile is not: the question's Save keeps the builder open
+	-- (closeSaved)
+	save.stored = #t.gone == 0 and #t.conflicts == 0
+	self.lastStored = save.stored
 	-- the scene panel lists the conflicts with Keep mine and Take theirs
 	if #t.conflicts > 0 or #t.gone > 0 then
 		message("uiWbSaveConflicts")
@@ -2810,6 +2919,10 @@ function WorldBuilder:onDraw()
 		self:refresh()
 	end
 	self:pulseStep()
+	if self.copiedTime and nltime.getLocalTime() - self.copiedTime > CopiedTime then
+		self.copiedTime = nil
+		self:showCopied(false)
+	end
 	if self.infoFrames > 0 then
 		self.infoFrames = self.infoFrames - 1
 		local height = getUI(Properties.."info:list:text_list:GLA").h_real
@@ -2960,7 +3073,12 @@ function WorldBuilder:lapseRows(group, rows)
 	return conflict, other
 end
 
--- the link of a row of Ark's, for its shape and the link fields
+-- a shape's row in Ark: a group added again under its name has another
+local function linkKey(groupId, dbId)
+	return string.format("%d;%d", groupId or 0, dbId)
+end
+
+-- the link of a row of Ark's, for its shape
 local function takeLink(group, dbId, context, url)
 	-- a stored row only: in the group in edit a shape placed after a reload that dropped dbId can have taken its number.
 	-- A row that no longer loads (a negative id) has no setup to take the link.
@@ -2971,18 +3089,10 @@ local function takeLink(group, dbId, context, url)
 		local setup = SceneEditor.Shapes[id].setup
 		setup.context = context
 		setup.url = url
-		SceneEditor.Shapes[id].linkUnknown = nil
-		-- the shape of a group only shown opens its link on a click (addFromDb); another interface can have its slot since
-		-- (SceneEditor:deleteShape)
-		if not edit and SceneEditor.Shapes[id].stamp == getShapeStamp(id) then
+		-- another interface can have the shape's slot since (SceneEditor:deleteShape)
+		if SceneEditor.Shapes[id].stamp == getShapeStamp(id) then
 			setupShape(id, {context = context, url = url})
 		end
-	end
-	-- the link fields of the shape show it as stored; another shape selected since keeps what is typed there, and so does
-	-- the shape itself
-	local shown = WorldBuilder.linkShape and SceneEditor.Shapes[WorldBuilder.linkShape]
-	if shown and shown.group == group and shown.db_id == dbId and WorldBuilder:linkTexts() == WorldBuilder.linkShown then
-		WorldBuilder.linkShape = nil
 	end
 end
 
@@ -2994,6 +3104,17 @@ function WorldBuilder:restoreLinks(group, groupId, reply)
 			takeLink(group, dbId, link.context, link.url)
 		else
 			links[dbId] = nil
+		end
+	end
+	-- a link whose answer did not come was stored all the same when Ark's row has it; with one on its way the answer tells
+	local asked = self.request and self.request.kind == "link" and self.request.open == SceneEditor.openId
+	for key, typed in pairs(self.newLinks) do
+		if typed.sent and not asked and typed.group == group and typed.groupId == groupId then
+			local _, id = SceneEditor:findShape(group, typed.dbId)
+			local setup = id and SceneEditor.Shapes[id].setup
+			if setup and typed.context == (setup.context or "") and typed.url == (setup.url or "") then
+				self.newLinks[key] = nil
+			end
 		end
 	end
 end
@@ -3217,7 +3338,7 @@ function WorldBuilder:refreshMarked()
 	local added = self.added
 	self.added = nil
 	if added and added.name and added.open == SceneEditor.openId and getUI("ui:interface:world_builder").active and SceneEditor:isWindowScene() and
-		self:editGroup() == nil and not SceneEditor.ReloadAsked and SceneEditor.Groups[added.name] and not self:wouldLoseWork() then
+		self:editGroup() == nil and not SceneEditor.ReloadAsked and SceneEditor.Groups[added.name] and not self:hasOpenChanges() then
 		self:groupAction("edit_group", added.name)
 	end
 	for _, group in ipairs(markedGroups(self.refreshGroups, true)) do
@@ -3305,8 +3426,14 @@ local function clickTree(self, i, action)
 	end
 end
 
+-- a click on the row of an object; a shape of a group only shown is no selection (shownRows)
 function WorldBuilder:selectObject(i)
 	clickTree(self, i, function(object)
+		if object.shown then
+			-- another shape may have the slot since the list was drawn
+			viewWorldBuilderShape(isLoaded(object.shape_id) and object.shape_id or -1)
+			return
+		end
 		selectWorldBuilderObject(object.type, object.group, object.place.x, object.place.y, object.place.z, object.index, isCtrlDown() or isShiftDown())
 	end)
 end
@@ -3367,6 +3494,15 @@ function WorldBuilder:sceneMenu()
 		return
 	end
 	local object = self.objects[i]
+	if object.shown then
+		if object.shape_id >= 0 then
+			self:selectObject(i)
+			self:rowMenu({{"uiWbFocus", function()
+				runAH(nil, "world_builder_edit", "focus")
+			end}})
+		end
+		return
+	end
 	if object.hidden or object.group_hidden then
 		self:rowMenu({{"uiWbShow", function()
 			self:showObject(object)
@@ -3431,8 +3567,7 @@ function WorldBuilder:groupMenu(kind, i)
 		offer("uiWbFocus", function()
 			local ids = {}
 			for _, k in pairs(group and group.props.slots or {}) do
-				local shape = SceneEditor.Shapes[group[k]]
-				if shape and shape.stamp == getShapeStamp(group[k]) then
+				if isLoaded(group[k]) then
 					table.insert(ids, group[k])
 				end
 			end
@@ -3625,7 +3760,7 @@ function WorldBuilder:objectRow(i, withEye, again)
 	local object = self.objects[i]
 	local name, title = self:objectName(object, self.sceneRow - (withEye and EyeSize or 0))
 	local hidden = object.hidden or object.group_hidden
-	local action = hidden and "" or "WorldBuilder:selectObject("..i..")"
+	local action = (hidden or object.shown and isMissing(object)) and "" or "WorldBuilder:selectObject("..i..")"
 	return self:rowHtml(i, link(name, action, title),
 		withEye and not isMissing(object) and eye(not hidden, "WorldBuilder:setObjectVisible("..i..", "..tostring(hidden)..")") or "", again)
 end
@@ -3691,7 +3826,7 @@ function WorldBuilder:layers()
 	local layers = {}
 	local order = {}
 	for i, object in ipairs(self.objects) do
-		if object.type ~= "pivot" then
+		if object.type ~= "pivot" and not object.shown then
 			local key = layerKey(object)
 			if layers[key] == nil then
 				layers[key] = {type = object.type, group = object.group, first = i, hidden = object.group_hidden, rows = {}}
@@ -3709,6 +3844,22 @@ function WorldBuilder:layers()
 		end
 	end
 	return layers, order
+end
+
+-- a stored shape of a group Ark only shows, as an object of the list: to look at, no edit takes it
+local function shownObject(group, db_id, shape_id)
+	return {type = "scene", group = group, place = {x = 0, y = 0, z = 0}, index = db_id, shape = shape_id and rowFile(shape_id) or "",
+		shape_id = isLoaded(shape_id) and shape_id or -1, shown = true}
+end
+
+-- the shapes of such a group, put into the list for their rows
+function WorldBuilder:shownRows(group)
+	local rows = {}
+	for _, db_id in ipairs(self.sortedKeys(SceneEditor:groupSlots(group))) do
+		table.insert(self.objects, shownObject(group, db_id, select(2, SceneEditor:findShape(group, db_id))))
+		table.insert(rows, #self.objects)
+	end
+	return rows
 end
 
 -- What the tree marks of the group in edit, from the rows a save would post (SceneEditor:mergeRows): the colour of each
@@ -3809,7 +3960,7 @@ function WorldBuilder:openGuildIsland(i)
 	local guild = self.guilds[i]
 	-- what is typed into a box counts for hasUnsavedWork
 	self:applyTyping()
-	if guild and not self:wouldLoseWork() then
+	if guild and not self:hasOpenChanges() then
 		SceneEditor.ReloadAsked = true
 		self.redraw = true
 		self:browseArk(SceneEditor.baseUrl.."_OpenEdition&guild_id="..guild.id)
@@ -4012,9 +4163,16 @@ function WorldBuilder:sceneTreeHtml()
 			html = html..self:layerHtml(layer, sizeText(group.props), actions, i)
 		else
 			-- also the group in edit with every shape deleted
+			local listed = group.props.show and not group.props.edit and next(group.props.slots) ~= nil
 			html = html..self:tinted(self:arkGroupColor(i), function()
-				return headRow(self, "ark", i, name, sizeText(group.props), actions)
+				return headRow(self, "ark", i, name, sizeText(group.props), actions, nil, listed and {type = "scene", group = name})
 			end, function()
+				if listed and not self:isFolded("ark", i) then
+					local rows = self:shownRows(name)
+					return self:pagedRows(rows[1], rows, function(k)
+						return self:objectRow(k, false)
+					end)
+				end
 				return self:changesHtml(name)
 			end)
 		end
@@ -4197,9 +4355,9 @@ function WorldBuilder:editTransform(part)
 	self.editing = part
 end
 
--- The focus loss of an axis box: the next box NeL gives the keyboard to comes right after it (CWidgetManager::
--- setCaptureKeyboard), so the row is applied only once the keyboard left it (applyLeftRow): three scale fields typed
--- one after the other are one scale, which a pivot gives its turned members on every axis alike.
+-- The focus loss of an axis box or a link field: the next box NeL gives the keyboard to comes right after it
+-- (CWidgetManager::setCaptureKeyboard), so the row is applied only once the keyboard left it (applyLeftRow): three scale
+-- fields typed one after the other are one scale, which a pivot gives its turned members on every axis alike.
 function WorldBuilder:leaveRow(part)
 	self.editing = nil
 	self.leaving = part
@@ -4344,10 +4502,20 @@ end
 -- the shown values back, and so does a change of the selection while typing (an Ark reload, a pick): the setter would
 -- move other objects than the ones shown.
 function WorldBuilder:applyTransform(part)
+	-- with the chat option to stay in the field after Enter the box still has it: keys would go into the next shape's
+	if self.editing == part then
+		resetCaptureKeyboard()
+	end
 	self.editing = nil
 	-- Enter takes the keyboard from the box before it applies (CGroupEditBox::handleEvent): the row is not left
 	-- to be applied again
 	self.leaving = nil
+	-- a link knows the row it was typed for
+	if part == "links" then
+		self:takeTypedLink()
+		self:typedCleared()
+		return
+	end
 	if self.editingTarget ~= self:typingTarget() then
 		self:showTransform()
 		self:typedCleared()
@@ -4444,6 +4612,25 @@ local function boxesOf(objects)
 	return boxes, all
 end
 
+-- The shape viewed in place of a selection (selectObject) as its row has it, with the values the properties show; nil
+-- without one
+local function viewedObject()
+	local id = getWorldBuilderViewedShape()
+	local shape = SceneEditor.Shapes[id]
+	if shape == nil then
+		return
+	end
+	local function xyz(x, y, z)
+		return {x = x, y = y, z = z}
+	end
+	local object = shownObject(shape.group, shape.db_id, id)
+	local rx, ry, rz = getShapeRot(id)
+	object.pos, object.scale = xyz(getShapePos(id)), xyz(getShapeScale(id))
+	object.rot = xyz(fromAngle(math.deg(rx), 0), fromAngle(math.deg(ry), 0), fromAngle(math.deg(rz), 0))
+	object.setup = shape.setup or {}
+	return object
+end
+
 -- The values of the selection under the number fields: what it is and, as those fields only say how several objects
 -- change, what these have alike, those of a builder group for the group. One object's own are in the fields.
 function WorldBuilder:propertiesHtml(selection)
@@ -4464,12 +4651,18 @@ function WorldBuilder:propertiesHtml(selection)
 	else
 		html = html..row(T("uiWbType"), Mixed)
 	end
-	local objects = selection
-	if self.several then
-		objects = getWorldBuilderObjects(true, true)
+	if kind == "scene" and not self.several then
+		html = html..row("db_id", selection[1].index)
+	elseif kind == "decor" and not self.several then
+		html = html..row("ig_pos", vector(selection[1].place))..wideRow("instance_index", selection[1].index)
+	end
+	local objects = self.several and getWorldBuilderObjects(true, true) or selection
+	-- a shape viewed has no fields either
+	if self.several or selection[1].shown then
 		if #objects > 0 then
-			html = html..nameRow(T("uiWbShape"), shownFile(sharedField(objects, "shape")))..row(T("uiWbPosition"), sharedAxes(objects, "pos"))..
-				row(T("uiWbRotation"), sharedAxes(objects, "rot"))..row(T("uiWbScale"), sharedAxes(objects, "scale"))
+			html = html..(self.several and nameRow(T("uiWbShape"), shownFile(sharedField(objects, "shape"))) or "")..
+				row(T("uiWbPosition"), sharedAxes(objects, "pos"))..row(T("uiWbRotation"), sharedAxes(objects, "rot"))..
+				row(T("uiWbScale"), sharedAxes(objects, "scale"))
 		end
 		local boxes, all = boxesOf(objects)
 		if #boxes > 0 then
@@ -4483,10 +4676,12 @@ function WorldBuilder:propertiesHtml(selection)
 		if #boxes > 0 and (values[10] or 0) > 0 then
 			html = html..row("", string.format(T("uiWbCollisionPartly"), values[10], values[9]))
 		end
-	elseif kind == "scene" then
-		html = html..row("db_id", selection[1].index)
-	elseif kind == "decor" then
-		html = html..row("ig_pos", vector(selection[1].place))..wideRow("instance_index", selection[1].index)
+		-- as the fields of a link, for those who set them
+		local setup = selection[1].shown and worldBuilderAllows("EditShapeLink") and selection[1].setup or {}
+		-- Ark's reply for a link taken away holds empty texts
+		if (setup.url or "") ~= "" then
+			html = html..nameRow(T("uiWbLinkText"), setup.context or "")..nameRow(T("uiWbLinkUrl"), setup.url)
+		end
 	end
 	local removed = 0
 	for _, object in ipairs(objects) do
@@ -4498,22 +4693,46 @@ function WorldBuilder:propertiesHtml(selection)
 	return html.."</table><br>"
 end
 
+-- The name of the one object shown, as the lists have it, in a row of its own with the sign that copies it; a builder
+-- group and a shape that did not load have none
+function WorldBuilder:showObjectName(object)
+	self.shownShape = object and object.shape or ""
+	getUI(Properties.."name").active = self.shownShape ~= ""
+	showName(Properties.."name:text", shownFile(self.shownShape), getUI("ui:interface:world_builder").w - 2 * NameInset - CopySign)
+end
+
+-- An effect goes with its ending: the search and Ark tell it from a shape of the same name by that
+function WorldBuilder:copyName()
+	runAH(nil, "copy_to_clipboard", isEffect(self.shownShape) and self.shownShape or shownFile(self.shownShape))
+	self.copiedTime = nltime.getLocalTime()
+	self:showCopied(true)
+end
+
+-- the copy sign stays lit for a moment as the answer to its click
+function WorldBuilder:showCopied(lit)
+	getUI(Properties.."name:copy:sign").active = not lit
+	getUI(Properties.."name:copy:copied").active = lit
+end
+
 function WorldBuilder:refresh()
 	local tree = getUI(Window.."scene", false)
 	if tree == nil or not getUI("ui:interface:world_builder").active then
 		return
 	end
 	local selection = getWorldBuilderObjects(true)
-	self.selection = selection
+	-- a shape viewed is marked and shown as a selection, but it is none
+	local viewed = viewedObject()
+	local marked = viewed and {viewed} or selection
+	self.selection = marked
 	self.selected = {}
 	local keys = {}
-	for _, object in ipairs(selection) do
+	for _, object in ipairs(marked) do
 		local key = objectKey(object)
 		self.selected[key] = true
 		table.insert(keys, key)
 	end
 	local selectionKey = table.concat(keys, ";")
-	self.lastSelected = #selection > 0 and objectKey(selection[#selection]) or nil
+	self.lastSelected = keys[#keys]
 	self.selectedCount = #selection
 	self:showShapes()
 	-- the number fields change several objects as one, and a builder group is several
@@ -4561,22 +4780,21 @@ function WorldBuilder:refresh()
 	if self.picked then
 		tree:browse("#wbsel")
 	end
-	local html = self:propertiesHtml(selection)
+	self:showObjectName(#marked == 1 and marked[1])
+	local html = self:propertiesHtml(marked)
 	-- shows the transform group the layout sizes
 	self:showTransform()
 	self:layoutTransform()
 	-- Ark keeps one link per shape
-	if self:showLinks(#selection == 1 and selection[1]) then
-		html = Rows..row(T("uiWbLink"), grey(T("uiWbLinkSaveFirst"))).."</table>"..html
+	local linkLine = self:showLinks(#selection == 1 and selection[1])
+	if linkLine then
+		html = Rows..row(T("uiWbLink"), linkLine).."</table>"..html
 	end
 	getUI(Properties.."info:list"):renderHtml(html)
 	self:layoutProperties()
 	-- the list's rows have their height after the next layout of the interface (onDraw)
 	self.infoFrames = InfoLayoutFrames
-	-- a file named "ui..." is no translation key (CViewText::setHardText localizes)
-	getUI(Window.."properties_note").localize = false
-	local note = #selection == 1 and shownFile(selection[1].shape) or #selection > 1 and string.format(T("uiWbSelectedCount"), #selection) or ""
-	showName(Window.."properties_note", note, getUI("ui:interface:world_builder").w - getUI(Window.."properties_title").w_real - 3 * TitleInset)
+	getUI(Window.."properties_note").text = #selection > 1 and string.format(T("uiWbSelectedCount"), #selection) or ""
 	self:showSceneTools()
 	self:showStatus()
 	self:requestCatalog()
@@ -4712,17 +4930,34 @@ function WorldBuilder:releaseEndedRequest()
 	-- the picker waits for nothing either
 	if self.request.kind == "guilds" then
 		self.guildPicker = false
+	elseif self.request.kind == "link" and self.request.asked.scene == SceneEditor.sceneId then
+		-- Ark may have stored it, and someone else another since: it goes again only by hand (restoreLinks)
+		self.request.asked.failed = true
 	end
 	self.request = nil
 	return true
 end
 
--- a request Ark did not answer in time; Retry sends the catalogue's again. One of an opening that ended has no time
--- (releaseEndedRequest).
-function WorldBuilder:requestLost()
+-- Lets the next request go once the one out is over: with the cursor's line, and at the end of its page (ended) also
+-- while the builder is closed
+function WorldBuilder:nextArkRequest(ended)
+	-- the scene Ark has open now asks its catalogue once the request of the one before has gone
+	if self:releaseEndedRequest() then
+		self:requestCatalog()
+	end
+	-- a request Ark leaves unanswered shows its message without a click
+	if self:requestLost(ended) then
+		self:paletteChanged()
+	end
+	self:sendLinks()
+end
+
+-- a request Ark did not answer in time, or whose page ended without an answer (ended); Retry sends the catalogue's
+-- again. One of an opening that ended has no time (releaseEndedRequest).
+function WorldBuilder:requestLost(ended)
 	-- a transfer still running brings its reply before that of any request sent after it, on the same page
-	if self.request == nil or self.request.open ~= SceneEditor.openId or nltime.getLocalTime() - self.request.time < ArkRequestTimeout or
-		isWorldBuilderBrowsing(ArkRequest) then
+	if self.request == nil or self.request.open ~= SceneEditor.openId or
+		not ended and nltime.getLocalTime() - self.request.time < ArkRequestTimeout or isWorldBuilderBrowsing(ArkRequest) then
 		return false
 	end
 	if self.request.kind == "catalog" then
@@ -4734,12 +4969,12 @@ function WorldBuilder:requestLost()
 		self.guildPicker = false
 	end
 	-- Ark may have stored the change all the same: the flags wait for the next catalogue as after a refusal that could not
-	-- read them back (onArkRefused), a link may be sent again as it was (askLink)
+	-- read them back (onArkRefused), a link may be sent again as it was (typedLink)
 	if self.request.kind == "flags" then
 		self.flagsUnknown[self.request.asked.file] = true
 		self.catalogStale = SceneEditor.baseUrl
 	elseif self.request.kind == "link" then
-		self.request.asked.shape.linkUnknown = true
+		self.request.asked.failed = true
 	end
 	self.request = nil
 	self.redraw = true
@@ -4748,11 +4983,12 @@ function WorldBuilder:requestLost()
 end
 
 -- A reply ends a request of its own kind only, which it returns: the reply of an older request that lost its slot leaves
--- the one sent since waiting
+-- the one sent since waiting. A link that waited takes the slot.
 function WorldBuilder:endRequest(kind)
 	local request = self.request
 	if request and request.kind == kind then
 		self.request = nil
+		self:sendLinks()
 		return request
 	end
 end
@@ -4775,6 +5011,13 @@ function WorldBuilder:requestCatalog()
 	-- the palette waits for it, and leaves the list of another scene
 	self.categoryList = nil
 	self:showPalette()
+end
+
+-- why Ark's list did not come, with the link that asks for it again; nil while it may still come
+function WorldBuilder:catalogRetry()
+	if self.catalogLost == SceneEditor.baseUrl then
+		return warning(escape(self.catalogRefusal or T("uiWbArkNoAnswer"))).." "..link(T("uiWbRetry"), "WorldBuilder:retryCatalog()")
+	end
 end
 
 function WorldBuilder:retryCatalog()
@@ -4819,6 +5062,8 @@ function WorldBuilder:onShapeCatalog(t)
 		self:setPlacing(nil)
 	end
 	self:paletteChanged()
+	-- the link fields of the selection wait for it (showLinks)
+	self.redraw = true
 end
 
 -- the catalogue of the scene Ark has open; its url outlives the opening (endCharacterSession, Ark's _Exit)
@@ -5403,16 +5648,30 @@ function WorldBuilder:resetCategory()
 	end
 end
 
--- The question's buttons run action handlers, so what it confirms waits here, and what its cancel undoes (cancel); the
--- question keeps its case, as it names groups, files and Ark
-function WorldBuilder:confirm(text, action, cancel)
+-- The question's buttons run action handlers, so what it confirms waits here; the question keeps its case, as it names
+-- groups, files and Ark
+function WorldBuilder:confirm(text, action)
 	runAH(nil, "enter_modal", "group="..Question)
 	self.confirmed = action
-	self.cancelled = cancel
 	local question = ucstring()
 	question:fromUtf8(text)
 	getUI(Question..":text").uc_hardtext = question
 	getUI(Question..":name").active = false
+	getUI(Question..":ok_cancel").active = true
+	getUI(Question..":save_close").active = false
+end
+
+-- The question just asked is the one before a close: Save and Enter save first, Close runs what it confirms
+function WorldBuilder:offerSave()
+	self.unsaved = self.confirmed
+	self.confirmed = function() self:saveAndClose() end
+	getUI(Question..":ok_cancel").active = false
+	getUI(Question..":save_close").active = true
+end
+
+function WorldBuilder:runUnsaved()
+	self.confirmed = self.unsaved
+	self:runConfirmed()
 end
 
 -- the question with a field for a category's name, which goes to the action
@@ -5446,9 +5705,6 @@ function WorldBuilder:cancelConfirmed()
 		return
 	end
 	self.confirmed = nil
-	if self.cancelled then
-		self.cancelled()
-	end
 	self:refresh()
 end
 
@@ -5587,11 +5843,7 @@ function WorldBuilder:treeHtml(categories, words, catWord)
 	-- by row: the category of each header and which of paletteRows a shape is (paletteRowAt)
 	self.categoryRows, self.shapeRows = {}, {}
 	if SceneEditor.openId and (not self:hasCatalog() or self.catalogStale == SceneEditor.baseUrl) then
-		local retry = ""
-		if self.catalogLost == SceneEditor.baseUrl then
-			retry = " "..warning(escape(self.catalogRefusal or T("uiWbArkNoAnswer"))).." "..link(T("uiWbRetry"), "WorldBuilder:retryCatalog()")
-		end
-		table.insert(rows, listRow(T("uiWbWaitingArk")..retry))
+		table.insert(rows, listRow(T("uiWbWaitingArk").." "..(self:catalogRetry() or "")))
 	end
 	local first = headsOnly and 0 or (self.page - 1) * PaletteLines
 	local total = 0
@@ -5880,6 +6132,10 @@ function WorldBuilder:onArkRefused(text, catalogStale, kind)
 	if kind == "catalog" and not (self.request and self.request.kind == kind and self.request.open == SceneEditor.openId) then
 		return
 	end
+	-- before the slot is free, which would send it again
+	if kind == "link" and self.request and self.request.kind == kind then
+		self.request.asked.failed = true
+	end
 	local request = self:endRequest(kind)
 	if kind == "catalog" then
 		-- Ark could not read the catalogue: Retry asks again, as after a lost request, instead of a request per refusal
@@ -5902,80 +6158,117 @@ function WorldBuilder:onArkRefused(text, catalogStale, kind)
 end
 
 -- The link rows of a scene shape selected alone, for a shape stored in Ark only: Ark keeps a stored link at every
--- save, so a change goes to Ark at once, and Ark needs a row for it. Returns whether the selected shape could have a
--- link once its group is saved.
+-- save, so a change goes to Ark at once, and Ark needs a row for it. Returns what the line above the selection's values
+-- says of the link, nil without a line.
 function WorldBuilder:showLinks(object)
 	local shape = object and object.type == "scene" and object.shape_id >= 0 and SceneEditor.Shapes[object.shape_id]
 	local allowed = shape and self:hasCatalog() and self.catalog.canLinks and self.catalog.token and worldBuilderAllows("EditShapeLink")
 	local links = getUI(Properties.."links")
 	links.active = (allowed and shape.modified ~= "added") == true
-	if not links.active then
-		self.linkShape = nil
-	elseif self.linkShape ~= object.shape_id or self.linkRecord ~= shape then
-		-- filled when the selection changes, so a refresh keeps what is being typed; also when a load of the group,
-		-- which brings another editor's link, gave the shape a new record under the same runtime id (addFromDb)
-		self.linkShape = object.shape_id
-		self.linkRecord = shape
-		getUI(Properties.."links:context:eb").input_string = shape.setup.context or ""
-		getUI(Properties.."links:url:eb").input_string = shape.setup.url or ""
+	local groupId = links.active and SceneEditor.Groups[shape.group].props.groupId or nil
+	local key = links.active and linkKey(groupId, shape.db_id) or nil
+	-- the fields go to another shape before the keyboard's leaving was seen: a link typed goes to Ark all the same, one
+	-- still being typed waits for its shape
+	if self.linkRow and self.linkRow.key ~= key and self:linkTexts() ~= self.linkShown then
+		self:takeTypedLink(self.editing == "links")
+	end
+	local typed = self.newLinks[key]
+	-- a text being typed stays over a refresh and a load of the group; one left alone shows what the row has now
+	if key and (self.linkRow == nil or self.linkRow.key ~= key or self:linkTexts() == self.linkShown) then
+		local setup = typed or shape.setup
+		getUI(Properties.."links:context:eb").input_string = setup.context or ""
+		getUI(Properties.."links:url:eb").input_string = setup.url or ""
 		self.linkShown = self:linkTexts()
 	end
-	return allowed and not links.active
+	self.linkRow = key and {key = key, shape = shape, group = shape.group, groupId = groupId, dbId = shape.db_id}
+	if typed then
+		return typed.failed and warning(T("uiWbUnsavedChanges")) or grey(T("uiWbArkBusy"))
+	elseif allowed and not links.active then
+		return grey(T("uiWbLinkSaveFirst"))
+	elseif shape and not self:hasCatalog() and worldBuilderAllows("OpenAnywhere") then
+		return self:catalogRetry()
+	end
 end
 
--- what the link fields hold; linkShown: as they were filled or last sent to Ark
+-- what the link fields hold; linkShown: as they were filled or last taken
 function WorldBuilder:linkTexts()
 	return getUI(Properties.."links:context:eb").input_string.."\n"..getUI(Properties.."links:url:eb").input_string
 end
 
--- Enter in a link field; Ark checks the link itself, this only keeps an obvious slip from a change without undo
-function WorldBuilder:askLink()
-	local shape = self.linkShape and SceneEditor.Shapes[self.linkShape]
-	if not shape then
+-- The link in the fields when it is one for Ark: typed anew, or not taken by Ark so far
+function WorldBuilder:typedLink()
+	if self.linkRow == nil then
 		return
 	end
-	local context = getUI(Properties.."links:context:eb").input_string
-	local url = getUI(Properties.."links:url:eb").input_string
-	-- after a change without an answer Ark may hold another link than the shape
-	if not shape.linkUnknown and context == (shape.setup.context or "") and url == (shape.setup.url or "") then
+	local before = self.newLinks[self.linkRow.key]
+	if self:linkTexts() ~= self.linkShown or before and before.failed then
+		return {context = getUI(Properties.."links:context:eb").input_string, url = getUI(Properties.."links:url:eb").input_string,
+			sent = before and before.sent}
+	end
+end
+
+-- Keeps a link typed until Ark has stored it, and sends it. typing: the shape went while its link was still being typed
+function WorldBuilder:takeTypedLink(typing)
+	local typed = self:typedLink()
+	if typed == nil then
 		return
 	end
-	-- the text stays in the fields to be put right. The client runs the url of a link without a text as a script
-	-- (contextARKitect).
-	if (url == "") ~= (context == "") or (url ~= "" and not url:find("^https?://") and not url:find("^@LUA ")) then
+	local row = self.linkRow
+	self.linkShown = self:linkTexts()
+	self.redraw = true
+	-- put back to the one of before; after a request without an answer Ark may hold another than the shape
+	if not typed.sent and typed.context == (row.shape.setup.context or "") and typed.url == (row.shape.setup.url or "") then
+		self.newLinks[row.key] = nil
+		return
+	end
+	typed.scene, typed.group, typed.groupId, typed.dbId = SceneEditor.sceneId, row.group, row.groupId, row.dbId
+	typed.failed = typing
+	self.newLinks[row.key] = typed
+	-- Ark checks the link itself, this only keeps an obvious slip from a change without undo. The client runs the url of
+	-- a link without a text as a script (contextARKitect).
+	if not typing and ((typed.url == "") ~= (typed.context == "") or
+		(typed.url ~= "" and not typed.url:find("^https?://%S") and not typed.url:find("^@LUA +%S"))) then
+		typed.failed = true
 		message("uiWbBadLink")
-		return
 	end
-	-- the row the shape was loaded from, so Ark refuses the link on a group added again under its name; without one
-	-- Ark asks for a reload
-	local groupId = SceneEditor.Groups[shape.group].props.groupId
-	-- posted as the merge save: in the address a long link, encoded, would pass the length of a request line
-	local fields = {{"scene_id", SceneEditor.sceneId}, {"group", shape.group}, {"group_id", groupId and math.floor(groupId) or ""},
-		{"db_id", math.floor(shape.db_id)}, {"context", context}, {"url", url}}
-	local action = SceneEditor.baseUrl.."_EditShapeLink"
-	-- the link is for the opening asked about, also when Ark opens the scene again while the question is open
-	local open = SceneEditor.openId
-	self:confirm(T("uiWbConfirmLink"), function()
-		if open == SceneEditor.openId then
-			-- one refused as busy stays the text being typed, which the reply to the running one leaves alone
-			if self:sendArkRequest(action, "link", false, {group = shape.group, id = groupId, db_id = shape.db_id, shape = shape}, fields) then
-				self.linkShown = context.."\n"..url
+	self:sendLinks()
+end
+
+-- Sends the next link that waits once no other request is out: after each reply (endRequest) and with the cursor's
+-- line. The scene it was typed in may have been opened again since.
+function WorldBuilder:sendLinks()
+	for key, typed in pairs(self.newLinks) do
+		if SceneEditor.openId == nil or typed.scene ~= SceneEditor.sceneId then
+			self.newLinks[key] = nil
+			-- one Ark did not take was asked about, or its shape is gone (hasNewLink)
+			if not typed.failed then
+				message("uiWbSaveUnconfirmedLeft")
 			end
+		elseif not typed.failed and self.request == nil then
+			typed.sent = true
+			-- the row the shape was loaded from, so Ark refuses the link on a group added again under its name; without
+			-- one Ark asks for a reload. Posted as the merge save: in the address a long link, encoded, would pass the
+			-- length of a request line.
+			self:sendArkRequest(SceneEditor.baseUrl.."_EditShapeLink", "link", true, typed, {{"scene_id", typed.scene}, {"group", typed.group},
+				{"group_id", typed.groupId and math.floor(typed.groupId) or ""}, {"db_id", math.floor(typed.dbId)},
+				{"context", typed.context}, {"url", typed.url}})
 		end
-	end, function()
-		-- the fields show the stored link again
-		self.linkShape = nil
-	end)
+	end
 end
 
 -- Ark's reply to _EditShapeLink: the link it stored; reply: Ark's id of the answer
 function WorldBuilder:onShapeLink(group, dbId, context, url, groupId, reply)
 	-- Ark refuses the link of a group added again under the name (onArkRefused), so a reply for another row is one of
-	-- an older request: the running one and the fields being typed in stay. The reply to the running one ends it,
-	-- also when its group was hidden since.
+	-- an older request: the running one stays. The reply to the running one ends it, also when its group was hidden
+	-- since. A link typed for the row meanwhile stays and goes next.
+	local key = linkKey(groupId, dbId)
 	local asked = self.request and self.request.kind == "link" and self.request.asked
-	if asked and asked.group == group and asked.id == groupId and asked.db_id == dbId then
-		self.request = nil
+	local typed = self.newLinks[key]
+	if typed and (typed == asked or typed.context == context and typed.url == url) then
+		self.newLinks[key] = nil
+	end
+	if asked and linkKey(asked.groupId, asked.dbId) == key then
+		self:endRequest("link")
 		self:clearRefusal()
 	end
 	self.storedLinks[groupId] = self.storedLinks[groupId] or {}

@@ -159,6 +159,8 @@ private:
 	static int getWorldBuilderObjects(CLuaState &ls);
 	static int selectWorldBuilderObject(CLuaState &ls);
 	static int selectWorldBuilderMenuObject(CLuaState &ls);
+	static int viewWorldBuilderShape(CLuaState &ls);
+	static int getWorldBuilderViewedShape(CLuaState &ls);
 	static int resetWorldBuilderObject(CLuaState &ls);
 	static int setWorldBuilderSnap(CLuaState &ls);
 	static int setWorldBuilderGroupVisible(CLuaState &ls);
