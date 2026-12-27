@@ -63,6 +63,7 @@ class CCharIdReplaced
 public:
 	uint32	CharIndex;
 	std::string	Filename;
+	std::string	CallerPriv;
 
 	CCharIdReplaced() { CharIndex = ~0; }
 };
@@ -538,6 +539,9 @@ public :
 
 	/// return true if first param character has better CSR rights (pointers must be non-null)
 	bool hasBetterCSRGrade( CPlayer* p1, CPlayer * p2, bool devIsNormalPlayer=false );
+
+	/// the same for the privilege texts of two accounts
+	bool hasBetterCSRGrade( const std::string& userPriv1, const std::string& userPriv2, bool devIsNormalPlayer=false );
 
 	/// return true if player xp gain log is ON
 	inline bool logXPGain(const TDataSetRow &rowId )

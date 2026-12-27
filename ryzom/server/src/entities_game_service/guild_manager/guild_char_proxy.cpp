@@ -122,9 +122,9 @@ bool CGuildCharProxy::getTarget(CGuildCharProxy & proxy)
 }
 
 //----------------------------------------------------------------------------
-void CGuildCharProxy::setGuildId(uint32 guildId )
+bool CGuildCharProxy::setGuildId(uint32 guildId )
 {
-	_ModuleCore->setGuildId( guildId );
+	return _ModuleCore->setGuildId( guildId );
 }
 
 //----------------------------------------------------------------------------

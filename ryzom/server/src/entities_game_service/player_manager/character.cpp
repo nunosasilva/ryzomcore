@@ -20039,7 +20039,9 @@ void CCharacter::launchCommandTicket(const CStaticItem * form)
 
 		nlinfo ("Character %s will execute command '%s' from command ticket '%s'", _Id
 			.toString().c_str(), res.c_str(), form->SheetId.toString().c_str());
+		CallerPriv = PlayerManager.getPlayer(PlayerManager.getPlayerId(_Id))->getUserPriv();
 		NLMISC::ICommand::execute(res, *InfoLog);
+		CallerPriv.clear();
 	}
 }
 

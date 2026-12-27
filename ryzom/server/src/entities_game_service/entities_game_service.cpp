@@ -3131,9 +3131,16 @@ NLMISC_COMMAND(savePlayerActiveChar," save player with regular character filenam
 	{
 		uint32 userId;
 		NLMISC::fromString(args[0], userId);
+		if (!checkCallerGrade(CEntityId(RYZOMID::player, uint64(userId) << 4), log))
+			return true;
 		if(args.size() == 2)
 		{
 			string filename = args[1];
+			if (!CallerPriv.empty() && (!CFile::isSafeFilename(filename, false) || startsWithCaseInsensitiveAscii(filename, "account_")))
+			{
+				log.displayNL("'%s' is not a valid file name or is the name of a regular character file", filename.c_str());
+				return true;
+			}
 			PlayerManager.savePlayerActiveChar( userId, &filename );
 		}
 		else
@@ -3194,10 +3201,16 @@ NLMISC_COMMAND(reloadPlayer," reload a connected player character, a previous sa
 	{
 		uint32 userId;
 		NLMISC::fromString(args[0], userId);
+		if (!checkCallerGrade(CEntityId(RYZOMID::player, uint64(userId) << 4), log))
+			return true;
 		if(args.size() == 3)
 		{
 			uint32 charIndex;
-			NLMISC::fromString(args[1], charIndex);
+			if (!NLMISC::fromString(args[1], charIndex) || charIndex >= MaxCharacterCountPerPlayer)
+			{
+				log.displayNL("'%s' is not a valid char index", args[1].c_str());
+				return true;
+			}
 			string filename = args[2];
 			PlayerManager.reloadPlayerActiveChar( userId, charIndex, &filename );
 		}

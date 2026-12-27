@@ -583,7 +583,7 @@ void finalizeClientReady( uint32 userId, uint32 index )
 		}
 		else
 		{
-			nlwarning("<cbclientReady : user %s is not in his guild>");
+			nlwarning("<cbclientReady : user %s is not in his guild>", c->getId().toString().c_str());
 		}
 	}
 
