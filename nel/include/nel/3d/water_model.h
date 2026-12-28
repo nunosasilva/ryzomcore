@@ -135,9 +135,10 @@ public:
 	  * visibility, a computed world matrix), with its clipped polygon. */
 	bool isInView(const std::vector<NLMISC::CPlane> &worldPyramid, NLMISC::CPolygon &clippedPoly) const;
 	/** The area and box in [0,1] of the view of a clipped polygon of the
-	  * surface, for a view matrix and frustum. */
+	  * surface, for a view matrix and frustum, and its world XY vertices. */
 	void computeScreenSurface(const NLMISC::CPolygon &clippedPoly, const NLMISC::CMatrix &viewMat, const CFrustum &frustum,
-	    float &area, NLMISC::CVector2f &screenMin, NLMISC::CVector2f &screenMax) const;
+	    float &area, NLMISC::CVector2f &screenMin, NLMISC::CVector2f &screenMax,
+	    std::vector<NLMISC::CVector2f> &worldPoints) const;
 	/** Lets the shared water material drop the last realtime reflection
 	  * texture it holds, so that freed render targets are released at once
 	  * (every water draw sets that stage again before use). */

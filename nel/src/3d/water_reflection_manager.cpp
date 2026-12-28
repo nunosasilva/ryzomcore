@@ -30,6 +30,7 @@
 #include "nel/misc/hierarchical_timer.h"
 #include "nel/misc/path.h"
 #include "nel/misc/plane.h"
+#include "nel/misc/time_nl.h"
 
 #include "nel/3d/camera.h"
 #include "nel/3d/clip_trav.h"
@@ -43,6 +44,8 @@
 #include "nel/3d/viewport.h"
 
 #include <algorithm>
+#include <cstdlib>
+#include <cstring>
 #include <limits>
 
 using namespace NLMISC;
@@ -65,12 +68,29 @@ static const float WATER_REFLECTION_CLIP_BIAS = 0.5f;
 static const float WATER_REFLECTION_FAR_CLIP_BIAS = 2.5f;
 // Screen-space margin around the water AABB for UV wobble, fraction of screen
 static const float WATER_REFLECTION_MARGIN = 0.02f;
+// Extra screen-space margin planned around the water in reflection tiles so
+// cached reflections can be reused while the view moves and the water still
+// keeps WATER_REFLECTION_MARGIN inside the tile. Horizontal movement of near
+// water moves the most in screen space, so the horizontal guard is larger.
+// The guard is part of the tile's sub-frustum, not padding between tiles.
+static const float WATER_REFLECTION_TILE_MARGIN_H = WATER_REFLECTION_MARGIN + 0.08f;
+static const float WATER_REFLECTION_TILE_MARGIN_V = WATER_REFLECTION_MARGIN + 0.04f;
 // RT dimension snap in pixels, avoids active-region churn
 static const uint WATER_REFLECTION_SNAP = 32;
 // Minimum height of the camera above the plane for a reflection
 static const float WATER_REFLECTION_MIN_CAM_HEIGHT = 0.05f;
 // Hysteresis: a challenger plane must beat an incumbent by this factor
 static const float WATER_REFLECTION_HYSTERESIS = 1.25f;
+// Reflections are reused across frames while their water reprojects within
+// this fraction of the viewport height between the cached and current
+// reflected cameras, and for at most this long (milliseconds) so animated
+// content is refreshed at least a few times a second. Walking moves the near
+// water by tens of pixels per frame, so the motion gate catches cuts,
+// teleports and fast turns while the staleness cap bounds ordinary walking
+// lag (which the water waves hide). The reuse is a CPU optimization for the
+// Vulkan renderer's repeated reflection scene traversal.
+static const float WATER_REFLECTION_REUSE_MAX_MOTION = 0.12f;
+static const uint WATER_REFLECTION_REUSE_MAX_MS = 150;
 // The frame of no plan (frame ids count up from 0)
 static const uint64 WATER_REFLECTION_NO_PLAN = std::numeric_limits<uint64>::max();
 // Packed tiles are NOT padded apart, deliberately: each tile's outermost
@@ -106,6 +126,45 @@ static void getPassWindowSize(IDriver *drv, uint32 &winW, uint32 &winH)
 	}
 }
 
+// Mirror a main camera matrix across the horizontal water plane. The
+// reflected camera basis is mirrored in z and I is negated afterwards to
+// restore right-handedness, as the reflection UV projection expects.
+static void mirrorWaterCamera(const NLMISC::CMatrix &camWorld, float planeZ, NLMISC::CMatrix &reflCamWorld)
+{
+	NLMISC::CVector I = camWorld.getI(), J = camWorld.getJ(), K = camWorld.getK(), P = camWorld.getPos();
+	NLMISC::CVector Im(-I.x, -I.y, I.z);
+	NLMISC::CVector Jm(J.x, J.y, -J.z);
+	NLMISC::CVector Km(K.x, K.y, -K.z);
+	NLMISC::CVector Pm(P.x, P.y, 2.f * planeZ - P.z);
+	reflCamWorld.identity();
+	reflCamWorld.setRot(Im, Jm, Km);
+	reflCamWorld.setPos(Pm);
+}
+
+// Project a world point through a reflected camera view matrix and frustum,
+// returning screen [0,1] coordinates. False when the point is behind the
+// camera (the conservative answer for reuse checks).
+static bool projectWaterPoint(const NLMISC::CMatrix &viewMatrix, const CFrustum &frustum,
+	const NLMISC::CVector &worldPoint, NLMISC::CVector &screen)
+{
+	if (!frustum.Perspective)
+		return false;
+	NLMISC::CVector q = viewMatrix * worldPoint;
+	if (q.y <= 1e-3f)
+		return false;
+	screen = frustum.project(q);
+	return true;
+}
+
+// The reflected render target was reused for this long only a little while:
+// the reflection is a static-ish image and the water line can stand small
+// parallax errors, but not unbounded drift.
+static bool waterReflectionReuseEnabled()
+{
+	static const bool enabled = getenv("NLVK_NO_WATER_REFLECTION_REUSE") == nullptr;
+	return enabled;
+}
+
 // ***************************************************************************
 // clang-format off
 CWaterReflectionManager::CWaterReflectionManager()
@@ -126,10 +185,17 @@ CWaterReflectionManager::CWaterReflectionManager()
 	, _CurrentView(0)
 	, m_PlanFrameId(WATER_REFLECTION_NO_PLAN)
 	, m_PlanStale(false)
+	, m_PlanRevision(0)
 	, m_NeedsSceneWaterEnvMap(false)
 	, m_FrameViews(0)
 	, m_LastFrameViews(0)
 	, m_NumRootPyramids(0)
+	, m_CacheValid(false)
+	, m_CacheTime(0)
+	, m_CacheRevision(0)
+	, m_CacheTileSlots(0)
+	, m_CacheTileAllocW(0)
+	, m_CacheTileAllocH(0)
 	, m_PassesFixedSize(true)
 	, m_TileSlots(0)
 	, m_TileAllocW(0)
@@ -160,9 +226,18 @@ void CWaterReflectionManager::release()
 	_HadReflections = false;
 	_CurrentView = 0;
 	m_PlanFrameId = WATER_REFLECTION_NO_PLAN;
+	m_PlanRevision = 0;
 	m_NeedsSceneWaterEnvMap = false;
 	m_FrameViews = 0;
 	m_LastFrameViews = 0;
+	m_CacheValid = false;
+	m_CacheTime = 0;
+	m_CacheRevision = 0;
+	m_CacheTileSlots = 0;
+	m_CacheTileAllocW = 0;
+	m_CacheTileAllocH = 0;
+	m_CachePlanKeys.clear();
+	m_CachePlanTiles.clear();
 	if (_ReflCamera)
 	{
 		if (_Scene)
@@ -188,6 +263,7 @@ void CWaterReflectionManager::setEnabled(bool enabled)
 			_Views[i].Active.clear();
 			_Views[i].Slots.clear();
 		}
+		m_CacheValid = false;
 		// the shared water material still holds the last reflection drawn
 		CWaterModel::releasePlanarReflectionTexture();
 		_Collected.clear();
@@ -237,18 +313,21 @@ CCamera *CWaterReflectionManager::getReflCamera()
 
 // ***************************************************************************
 void CWaterReflectionManager::reportVisibleSurface(float planeZ, float screenArea,
-	const CVector2f &screenMin, const CVector2f &screenMax, bool shapeAllows)
+	const CVector2f &screenMin, const CVector2f &screenMax, bool shapeAllows,
+	const std::vector<CVector2f> *worldPoints)
 {
 	if (!wantsSurfaceReports()) return; // stats only from the main render, when the app renders reflections
-	mergeSurface(_Collected, planeZ, screenArea, screenMin, screenMax, shapeAllows);
+	mergeSurface(_Collected, planeZ, screenArea, screenMin, screenMax, shapeAllows, worldPoints);
 }
 
 // ***************************************************************************
 void CWaterReflectionManager::mergeSurface(std::vector<CPlaneStats> &planes, float planeZ, float screenArea,
-	const CVector2f &screenMin, const CVector2f &screenMax, bool shapeAllows)
+	const CVector2f &screenMin, const CVector2f &screenMax, bool shapeAllows,
+	const std::vector<CVector2f> *worldPoints)
 {
 	if (screenArea <= 0.f) return;
 
+	const bool hasWorld = worldPoints != nullptr && !worldPoints->empty();
 	sint32 key = planeKey(planeZ);
 	CPlaneStats *collected = findPlane(planes, key);
 	if (!collected)
@@ -259,6 +338,9 @@ void CWaterReflectionManager::mergeSurface(std::vector<CPlaneStats> &planes, flo
 		st.Area = screenArea;
 		st.Min = screenMin;
 		st.Max = screenMax;
+		if (hasWorld)
+			st.WorldPoints = *worldPoints;
+		st.HasWorldPoints = hasWorld;
 		st.Allowed = shapeAllows;
 		planes.push_back(st);
 	}
@@ -270,6 +352,15 @@ void CWaterReflectionManager::mergeSurface(std::vector<CPlaneStats> &planes, flo
 		st.Min.y = std::min(st.Min.y, screenMin.y);
 		st.Max.x = std::max(st.Max.x, screenMax.x);
 		st.Max.y = std::max(st.Max.y, screenMax.y);
+		if (st.HasWorldPoints && hasWorld)
+		{
+			st.WorldPoints.insert(st.WorldPoints.end(), worldPoints->begin(), worldPoints->end());
+		}
+		else
+		{
+			st.HasWorldPoints = false;
+			st.WorldPoints.clear();
+		}
 		st.Allowed = st.Allowed || shapeAllows;
 	}
 }
@@ -317,6 +408,144 @@ CWaterReflectionManager::CView &CWaterReflectionManager::ensureCurrentView()
 }
 
 // ***************************************************************************
+bool CWaterReflectionManager::canReuseReflections(IDriver *drv) const
+{
+	if (!waterReflectionReuseEnabled())
+		return false;
+	if (!drv || !m_CacheValid || _Passes.empty() || !m_PassesFixedSize || _ForceReflections)
+		return false;
+	const char *driverInfo = drv->getDriverInformation();
+	if (!driverInfo || strcmp(driverInfo, "Vulkan") != 0)
+		return false;
+	// The reuse is global: with one atlas (MaxWaterReflectionTextures = 1) all
+	// planes' tiles share the render targets, so refreshing one plane means
+	// rendering every pass. A single view keeps the cached camera and the
+	// atlas unambiguous; a view count change falls back to a fresh render.
+	if (_Views.size() != 1 || m_LastFrameViews != 1)
+		return false;
+	const CView &view = _Views[0];
+	if (view.Active.size() != _Passes.size() || m_CachePlanKeys.size() != _Passes.size()
+		|| m_CachePlanTiles.size() != _Passes.size())
+		return false;
+	if (m_CacheRevision != m_PlanRevision)
+		return false;
+	if (m_CacheTileSlots != m_TileSlots || m_CacheTileAllocW != m_TileAllocW || m_CacheTileAllocH != m_TileAllocH)
+		return false;
+	const TTime now = CTime::getLocalTime();
+	const TTime elapsed = now - m_CacheTime;
+	if (elapsed < 0 || (uint64)elapsed > WATER_REFLECTION_REUSE_MAX_MS)
+		return false;
+	const CCamera *cam = _Scene->getCam();
+	if (!cam)
+		return false;
+	const CMatrix &camMatrix = cam->getMatrix();
+	const CFrustum &camFrustum = cam->getFrustum();
+	if (!camFrustum.Perspective)
+		return false;
+	uint32 winW = 0, winH = 0;
+	getPassWindowSize(drv, winW, winH);
+	const CViewport viewport = _Scene->getViewport();
+	const float vpPixW = (float)winW * viewport.getWidth();
+	const float vpPixH = (float)winH * viewport.getHeight();
+	if (vpPixW <= 0.f || vpPixH <= 0.f)
+		return false;
+	const float maxMotionPx = WATER_REFLECTION_REUSE_MAX_MOTION * vpPixH;
+
+	for (uint i = 0; i < _Passes.size(); ++i)
+	{
+		const CPassData &pass = _Passes[i];
+		if (m_CachePlanKeys[i] != pass.Key)
+			return false;
+		const CTile &tile = pass.Tile;
+		const CTile &cachedTile = m_CachePlanTiles[i];
+		if (tile.Slot != cachedTile.Slot || tile.X != cachedTile.X || tile.Y != cachedTile.Y
+			|| tile.W != cachedTile.W || tile.H != cachedTile.H)
+			return false;
+		if (tile.Slot >= view.Slots.size() || !pass.Stats.HasWorldPoints || pass.Stats.WorldPoints.empty())
+			return false;
+		const CSlot &slot = view.Slots[tile.Slot];
+		if (!slot.Texture || slot.AllocW != m_TileAllocW || slot.AllocH != m_TileAllocH)
+			return false;
+
+		const CPublishedReflection *cached = nullptr;
+		for (uint a = 0; a < view.Active.size(); ++a)
+		{
+			if (view.Active[a].Key == pass.Key)
+			{
+				cached = &view.Active[a];
+				break;
+			}
+		}
+		if (!cached || cached->Refl.Texture != slot.Texture)
+			return false;
+		if (cached->Tile.Slot != tile.Slot || cached->Tile.X != tile.X || cached->Tile.Y != tile.Y
+			|| cached->Tile.W != tile.W || cached->Tile.H != tile.H)
+			return false;
+		if (fabsf(cached->Refl.PlaneZ - pass.Stats.PlaneZ) > 0.001f)
+			return false;
+
+		// New mirrored camera for this plane, and the cached reflected camera
+		// (stored main camera + frustum mirrored again across the cached plane).
+		CMatrix oldWorld, newWorld;
+		mirrorWaterCamera(view.Camera, cached->Refl.PlaneZ, oldWorld);
+		mirrorWaterCamera(camMatrix, pass.Stats.PlaneZ, newWorld);
+		CMatrix oldView = oldWorld;
+		CMatrix newView = newWorld;
+		oldView.invert();
+		newView.invert();
+		const CFrustum &oldFrustum = view.Frustum;
+		const CActiveReflection &refl = cached->Refl;
+		const CFrustum &sf = refl.ReflFrustum;
+		const float fw = sf.Right - sf.Left;
+		const float fh = sf.Top - sf.Bottom;
+		if (!(fw > 0.f) || !(fh > 0.f))
+			return false;
+		// The cached tile was rendered with WATER_REFLECTION_MARGIN (plus the
+		// reuse guard) of the old main view around the water: the current
+		// water must stay at least WATER_REFLECTION_MARGIN inside the cached
+		// sub-frustum so its UV wobble has the designed margin.
+		const float tileMarginU = WATER_REFLECTION_MARGIN * (oldFrustum.Right - oldFrustum.Left) / fw;
+		const float tileMarginV = WATER_REFLECTION_MARGIN * (oldFrustum.Top - oldFrustum.Bottom) / fh;
+		const float marginEps = 1e-3f;
+		const CPlaneStats &stats = pass.Stats;
+		const std::vector<CVector2f> &points = stats.WorldPoints;
+		float minU = std::numeric_limits<float>::max(), maxU = -std::numeric_limits<float>::max();
+		float minV = std::numeric_limits<float>::max(), maxV = -std::numeric_limits<float>::max();
+		for (uint p = 0; p < points.size(); ++p)
+		{
+			const CVector point(points[p].x, points[p].y, stats.PlaneZ);
+			// Motion threshold: project the visible water through the cached
+			// and the new reflected camera. Keep the cached image while the
+			// parallax shift stays below the threshold.
+			CVector oldFull, newFull;
+			if (!projectWaterPoint(oldView, oldFrustum, point, oldFull)
+				|| !projectWaterPoint(newView, camFrustum, point, newFull))
+				return false;
+			const float dx = fabsf(oldFull.x - newFull.x) * vpPixW;
+			const float dy = fabsf(oldFull.y - newFull.y) * vpPixH;
+			if (dx > maxMotionPx || dy > maxMotionPx)
+				return false;
+
+			// Coverage test: the new water must still fall inside the cached tile
+			// with its wobble margin, or the water would sample the neighbouring
+			// tile (tiles are intentionally unpadded).
+			CVector q = refl.ReflViewMatrix * point;
+			if (q.y <= 1e-3f)
+				return false;
+			const float invY = sf.Near / q.y;
+			const float u = (q.x * invY - sf.Left) / fw;
+			const float v = (q.z * invY - sf.Bottom) / fh;
+			minU = std::min(minU, u); maxU = std::max(maxU, u);
+			minV = std::min(minV, v); maxV = std::max(maxV, v);
+		}
+		if (minU < tileMarginU - marginEps || maxU > 1.f - tileMarginU + marginEps
+			|| minV < tileMarginV - marginEps || maxV > 1.f - tileMarginV + marginEps)
+			return false;
+	}
+	return true;
+}
+
+// ***************************************************************************
 uint CWaterReflectionManager::beginPasses()
 {
 	nlassert(_Scene);
@@ -337,6 +566,9 @@ uint CWaterReflectionManager::beginPasses()
 
 	planFrame();
 
+	if (canReuseReflections(gateDrv))
+		return 0;
+
 	for (uint i = 0; i < _Views.size(); ++i)
 	{
 		_Views[i].Active.clear();
@@ -346,6 +578,32 @@ uint CWaterReflectionManager::beginPasses()
 			_Views[i].Slots.resize(_MaxTextures);
 		for (uint s = 0; s < _Views[i].Slots.size(); ++s)
 			_Views[i].Slots[s].Touched = false;
+	}
+	// A view count that went down leaves unused per-view state behind
+	if (m_LastFrameViews >= 1 && _Views.size() > m_LastFrameViews)
+		_Views.resize(m_LastFrameViews);
+
+	// Snapshot the plan for the next frame's reuse checks. A non-fixed or
+	// empty plan has no tile atlas to reuse.
+	if (m_PassesFixedSize && !_Passes.empty())
+	{
+		m_CacheValid = true;
+		m_CacheTime = CTime::getLocalTime();
+		m_CacheRevision = m_PlanRevision;
+		m_CacheTileSlots = m_TileSlots;
+		m_CacheTileAllocW = m_TileAllocW;
+		m_CacheTileAllocH = m_TileAllocH;
+		m_CachePlanKeys.resize(_Passes.size());
+		m_CachePlanTiles.resize(_Passes.size());
+		for (uint i = 0; i < _Passes.size(); ++i)
+		{
+			m_CachePlanKeys[i] = _Passes[i].Key;
+			m_CachePlanTiles[i] = _Passes[i].Tile;
+		}
+	}
+	else
+	{
+		m_CacheValid = false;
 	}
 
 	return (uint)_Passes.size();
@@ -360,6 +618,7 @@ void CWaterReflectionManager::planFrame()
 	if (m_PlanFrameId == frameId && !m_PlanStale)
 		return;
 
+	const bool planSettingChanged = m_PlanStale;
 	// A new frame takes the merged stats of the last main render (the two
 	// lists change places, and both keep their memory). A plan made again
 	// in the same frame after a setter keeps them: _Collected is empty by
@@ -373,6 +632,8 @@ void CWaterReflectionManager::planFrame()
 	}
 	m_PlanFrameId = frameId;
 	m_PlanStale = false;
+	if (planSettingChanged)
+		++m_PlanRevision;
 
 	testCameraView();
 	selectPasses();
@@ -430,6 +691,7 @@ void CWaterReflectionManager::testCameraView()
 	CMatrix viewMat = cam->getMatrix();
 	viewMat.invert();
 	const CFrustum &frustum = cam->getFrustum();
+	m_ScreenWorldPoints.clear();
 	CWaterModel **models = m_WaterModels.begin();
 	for (uint i = 0; i < m_WaterModels.size(); ++i)
 	{
@@ -476,8 +738,8 @@ void CWaterReflectionManager::testCameraView()
 		{
 			float area;
 			CVector2f screenMin, screenMax;
-			water->computeScreenSurface(m_CameraPoly, viewMat, frustum, area, screenMin, screenMax);
-			mergeSurface(m_PlanStats, water->getWorldMatrix().getPos().z, area, screenMin, screenMax, true);
+			water->computeScreenSurface(m_CameraPoly, viewMat, frustum, area, screenMin, screenMax, m_ScreenWorldPoints);
+			mergeSurface(m_PlanStats, water->getWorldMatrix().getPos().z, area, screenMin, screenMax, true, &m_ScreenWorldPoints);
 		}
 	}
 }
@@ -531,6 +793,16 @@ void CWaterReflectionManager::selectPasses()
 			seen->Min.y = std::min(seen->Min.y, reported.Min.y);
 			seen->Max.x = std::max(seen->Max.x, reported.Max.x);
 			seen->Max.y = std::max(seen->Max.y, reported.Max.y);
+			if (seen->HasWorldPoints && reported.HasWorldPoints)
+			{
+				seen->WorldPoints.insert(seen->WorldPoints.end(),
+					reported.WorldPoints.begin(), reported.WorldPoints.end());
+			}
+			else
+			{
+				seen->HasWorldPoints = false;
+				seen->WorldPoints.clear();
+			}
 		}
 	}
 
@@ -619,10 +891,10 @@ void CWaterReflectionManager::computePassRegion(const CPlaneStats &stats, float 
 	clamp(maxX, 0.f, 1.f);
 	clamp(minY, 0.f, 1.f);
 	clamp(maxY, 0.f, 1.f);
-	minX -= WATER_REFLECTION_MARGIN;
-	maxX += WATER_REFLECTION_MARGIN;
-	minY -= WATER_REFLECTION_MARGIN;
-	maxY += WATER_REFLECTION_MARGIN;
+	minX -= WATER_REFLECTION_TILE_MARGIN_H;
+	maxX += WATER_REFLECTION_TILE_MARGIN_H;
+	minY -= WATER_REFLECTION_TILE_MARGIN_V;
+	maxY += WATER_REFLECTION_TILE_MARGIN_V;
 
 	// --- RT sizing (fixed/dynamic mode; see planar_reflection sample) ---
 	// The reported AABB is relative to the camera viewport, which may be a
@@ -659,9 +931,10 @@ void CWaterReflectionManager::computePassRegion(const CPlaneStats &stats, float 
 	uint allocW, allocH;
 	if (m_PassesFixedSize)
 	{
-		uint marginPx = (uint)ceilf(WATER_REFLECTION_MARGIN * (float)std::max(winW, winH));
-		allocW = snapUp(winW + 2 * marginPx, WATER_REFLECTION_SNAP);
-		allocH = snapUp(winH + 2 * marginPx, WATER_REFLECTION_SNAP);
+		uint marginPxH = (uint)ceilf(WATER_REFLECTION_TILE_MARGIN_H * (float)winW);
+		uint marginPxV = (uint)ceilf(WATER_REFLECTION_TILE_MARGIN_V * (float)winH);
+		allocW = snapUp(winW + 2 * marginPxH, WATER_REFLECTION_SNAP);
+		allocH = snapUp(winH + 2 * marginPxV, WATER_REFLECTION_SNAP);
 		if (_HalfRes)
 		{
 			allocW = std::max(1u, allocW / 2);
@@ -788,15 +1061,10 @@ void CWaterReflectionManager::beginPass(uint pass, CActiveReflection &out)
 	// matrix is the currently committed camera, immediately, for every
 	// pass. Cameras are root-level transforms, so local == world.
 	const CMatrix &camWorld = mainCam->getMatrix();
-	CVector I = camWorld.getI(), J = camWorld.getJ(), K = camWorld.getK(), P = camWorld.getPos();
-	CVector Im(-I.x, -I.y, I.z);
-	CVector Jm(J.x, J.y, -J.z);
-	CVector Km(K.x, K.y, -K.z);
-	CVector Pm(P.x, P.y, 2.f * planeZ - P.z);
 	CMatrix reflCamWorld;
-	reflCamWorld.identity();
-	reflCamWorld.setRot(Im, Jm, Km);
-	reflCamWorld.setPos(Pm);
+	mirrorWaterCamera(camWorld, planeZ, reflCamWorld);
+	const CVector P = camWorld.getPos();
+	const CVector Pm = reflCamWorld.getPos();
 
 	// --- Region of the reflected view to render ---
 	float fl, fr, fb, ft, fnear, ffar;
@@ -991,7 +1259,15 @@ void CWaterReflectionManager::endPass(uint pass)
 
 	// Publish for the coming main render of the current view
 	// (the list is in the order of the keys)
-	std::vector<CPublishedReflection> &active = ensureCurrentView().Active;
+	CView &view = ensureCurrentView();
+	std::vector<CPublishedReflection> &active = view.Active;
+	if (active.empty())
+	{
+		// The cache reuse checks project the water through the camera that
+		// rendered the cached reflection atlas.
+		view.Camera = _SaveCam->getMatrix();
+		view.Frustum = _SaveCam->getFrustum();
+	}
 	const sint32 key = _Passes[pass].Key;
 	uint at = 0;
 	while (at < active.size() && active[at].Key < key)
@@ -999,12 +1275,14 @@ void CWaterReflectionManager::endPass(uint pass)
 	if (at < active.size() && active[at].Key == key)
 	{
 		active[at].Refl = _Passes[pass].Refl;
+		active[at].Tile = _Passes[pass].Tile;
 	}
 	else
 	{
 		CPublishedReflection published;
 		published.Key = key;
 		published.Refl = _Passes[pass].Refl;
+		published.Tile = _Passes[pass].Tile;
 		active.insert(active.begin() + at, published);
 	}
 

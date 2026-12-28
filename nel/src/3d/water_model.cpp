@@ -214,7 +214,8 @@ bool CWaterModel::isInView(const std::vector<CPlane> &worldPyramid, NLMISC::CPol
 
 //=======================================================================
 void CWaterModel::computeScreenSurface(const NLMISC::CPolygon &clippedPoly, const NLMISC::CMatrix &viewMat, const CFrustum &frustum,
-	float &area, NLMISC::CVector2f &screenMin, NLMISC::CVector2f &screenMax) const
+	float &area, NLMISC::CVector2f &screenMin, NLMISC::CVector2f &screenMax,
+	std::vector<NLMISC::CVector2f> &worldPoints) const
 {
 	// Vertices are frustum-clipped already, so no behind-camera guard needed.
 	const NLMISC::CMatrix &worldMat = getWorldMatrix();
@@ -223,11 +224,15 @@ void CWaterModel::computeScreenSurface(const NLMISC::CPolygon &clippedPoly, cons
 	const uint numVerts = (uint)clippedPoly.Vertices.size();
 	static std::vector<NLMISC::CVector2f> scr; // scratch, avoids per-frame alloc
 	scr.resize(numVerts);
+	worldPoints.clear();
+	worldPoints.reserve(numVerts);
 	screenMin.set(1.f, 1.f);
 	screenMax.set(0.f, 0.f);
 	for (uint k = 0; k < numVerts; ++k)
 	{
-		NLMISC::CVector p = viewMat * (worldMat * clippedPoly.Vertices[k]);
+		NLMISC::CVector w = worldMat * clippedPoly.Vertices[k];
+		worldPoints.push_back(NLMISC::CVector2f(w.x, w.y));
+		NLMISC::CVector p = viewMat * w;
 		float invDepth = 1.f / std::max(p.y, frustum.Near);
 		scr[k].set(
 			(frustum.Near * p.x * invDepth - frustum.Left) * ooW,
@@ -1508,8 +1513,9 @@ uint CWaterModel::getNumWantedVertices()
 				renderTrav.Near, renderTrav.Far, renderTrav.Perspective);
 			float area;
 			NLMISC::CVector2f scrMin, scrMax;
-			computeScreenSurface(_ClippedPoly, renderTrav.ViewMatrix, frustum, area, scrMin, scrMax);
-			reflMgr.reportVisibleSurface(planeZ, area, scrMin, scrMax, true);
+			static std::vector<NLMISC::CVector2f> worldPoints;
+			computeScreenSurface(_ClippedPoly, renderTrav.ViewMatrix, frustum, area, scrMin, scrMax, worldPoints);
+			reflMgr.reportVisibleSurface(planeZ, area, scrMin, scrMax, true, &worldPoints);
 
 			// Use this frame's reflection if our plane got one
 			_PlanarReflection = reflMgr.getActiveReflection(planeZ);

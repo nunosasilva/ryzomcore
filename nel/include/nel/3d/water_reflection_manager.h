@@ -91,6 +91,13 @@ class CCluster;
  * bound memory on large screens), while a per-frame active sub-region
  * sized to the water's screen AABB bounds fill rate. UVs are scaled by
  * (active / allocation) to address the sub-region.
+ *
+ * On Vulkan the published reflection atlas is also reused across frames:
+ * while the plan, tile layout and view count are unchanged, the cached
+ * reflections are young enough (staleness cap) and the visible water still
+ * reprojects within the motion threshold inside the cached tiles with its
+ * wobble margin, the reflection passes (and their scene traversals) are
+ * skipped for the frame. See canReuseReflections().
  */
 class CWaterReflectionManager
 {
@@ -182,10 +189,13 @@ public:
 
 	/** Report a visible water surface. Called by CWaterModel during the
 	 * main scene render. Screen coordinates are in [0,1] of the main
-	 * camera viewport. */
+	 * camera viewport. The world XY vertices of the visible water polygon
+	 * on the plane are used to validate the reuse of a cached reflection
+	 * between frames. */
 	void			reportVisibleSurface(float planeZ, float screenArea,
 						const NLMISC::CVector2f &screenMin, const NLMISC::CVector2f &screenMax,
-						bool shapeAllows);
+						bool shapeAllows,
+						const std::vector<NLMISC::CVector2f> *worldPoints = nullptr);
 
 	/// \name Reflection render passes
 	// @{
@@ -306,6 +316,8 @@ private:
 		float				PlaneZ;
 		float				Area;		// summed projected screen area
 		NLMISC::CVector2f	Min, Max;	// united screen AABB, [0,1]
+		std::vector<NLMISC::CVector2f> WorldPoints;	// world XY vertices of the visible water on the plane
+		bool				HasWorldPoints;	// WorldPoints cover every surface reported for the plane
 		bool				Allowed;	// at least one reflection-capable surface (artist flag or reflection shape list)
 	};
 	// clang-format on
@@ -342,14 +354,19 @@ private:
 	{
 		sint32 Key;
 		CActiveReflection Refl;
+		CTile Tile;	// tile geometry the reflection was rendered into
 	};
 
-	// Per-view (per-eye) reflection state
+	// Per-view (per-eye) reflection state. The camera and frustum are those
+	// of the view's main render when the cached reflections were rendered;
+	// the cache is only reused for a single view (see canReuseReflections).
 	// clang-format off
 	struct CView
 	{
 		std::vector<CPublishedReflection>	Active;	// published reflections for the current main render, in the order of their keys
 		std::vector<CSlot>					Slots;
+		NLMISC::CMatrix						Camera;	// main camera matrix of the cached reflection
+		CFrustum							Frustum;	// main camera frustum of the cached reflection
 	};
 	// clang-format on
 
@@ -377,9 +394,10 @@ private:
 	// of planes.
 	static CPlaneStats *findPlane(std::vector<CPlaneStats> &planes, sint32 key);
 	// Add a surface to the stats of its plane in a list: areas are summed,
-	// boxes united
+	// boxes united, world points appended
 	static void mergeSurface(std::vector<CPlaneStats> &planes, float planeZ, float screenArea,
-	    const NLMISC::CVector2f &screenMin, const NLMISC::CVector2f &screenMax, bool shapeAllows);
+	    const NLMISC::CVector2f &screenMin, const NLMISC::CVector2f &screenMax, bool shapeAllows,
+	    const std::vector<NLMISC::CVector2f> *worldPoints = nullptr);
 
 	// The water models the scene camera sees now: their planes into
 	// m_PlanStats, the models into m_SeenWater
@@ -390,6 +408,10 @@ private:
 	// The passes of the frame (fixed mode: with their tiles), from the planes
 	// the camera sees and the planes of the last main render
 	void selectPasses();
+	// Whether the reflection atlas rendered on a previous frame can be used
+	// again this frame: same plan/tiles/view, within the staleness cap, and the
+	// water still reprojects inside the motion threshold and cached tiles.
+	bool canReuseReflections(IDriver *drv) const;
 
 	CCamera			*getReflCamera();
 	const CView		*currentView() const { return _CurrentView < _Views.size() ? &_Views[_CurrentView] : nullptr; }
@@ -431,6 +453,7 @@ private:
 	CFastPtrList<CWaterModel>			m_WaterModels;	// the water models of the scene
 	uint64								m_PlanFrameId;	// the frame of the plan in _Passes, or none (see planFrame)
 	bool								m_PlanStale;	// a setting of the plan changed: plan again, with the same stats
+	uint								m_PlanRevision;	// incremented when a setting changed the plan (not on a new frame's stats)
 	bool								m_NeedsSceneWaterEnvMap;
 	uint								m_FrameViews;	// the views set during the frame (setCurrentView)
 	uint								m_LastFrameViews;	// the views of the main render the stats come from
@@ -439,6 +462,7 @@ private:
 	std::vector<NLMISC::CPlane>			m_CameraPyramid;	// working memory of testCameraView
 	NLMISC::CPolygon					m_CameraPoly;	// idem
 	NLMISC::CPolygon					m_OpeningPoly;	// idem
+	std::vector<NLMISC::CVector2f>		m_ScreenWorldPoints;	// idem
 	std::vector<CCluster *>				m_CameraClusters;	// idem
 	std::vector<NLMISC::CPlane>			m_WalkPyramid;	// idem
 	std::vector<std::vector<NLMISC::CPlane> >	m_RootPyramids;	// the views into the RootCluster of a camera in a cluster, slots keep their memory
@@ -447,6 +471,15 @@ private:
 	std::vector<CView>					_Views;		// per-view published reflections and render targets
 	std::vector<sint32>					_PrevAdmitted; // hysteresis: planes admitted last frame
 	std::vector<CPassData>				_Passes;	// selected passes between beginPasses and endPasses
+	// Snapshot of the plan the cached reflections were rendered with, for
+	// canReuseReflections: plan/settings revision, tile layout, time.
+	bool								m_CacheValid;
+	NLMISC::TTime							m_CacheTime;
+	uint								m_CacheRevision;
+	uint								m_CacheTileSlots;
+	uint								m_CacheTileAllocW, m_CacheTileAllocH;
+	std::vector<sint32>					m_CachePlanKeys;
+	std::vector<CTile>					m_CachePlanTiles;
 	bool								m_PassesFixedSize;	// the allocation mode of these passes, as beginPasses found it
 	uint								m_TileSlots;	// fixed mode: the textures per view that their tiles are in
 	uint								m_TileAllocW, m_TileAllocH;	// fixed mode: the size of these textures
