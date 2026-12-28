@@ -141,6 +141,17 @@ static void mirrorWaterCamera(const NLMISC::CMatrix &camWorld, float planeZ, NLM
 	reflCamWorld.setPos(Pm);
 }
 
+// Sample the cached reflection as a function of view direction: keep the
+// cached reflected camera orientation (the cached tile's axes) and put its
+// origin at the current mirrored camera position. Distant reflected content
+// then keeps the correct direction while the camera moves between refreshes.
+static void reaimReflectionView(const NLMISC::CMatrix &cachedView, const NLMISC::CVector &newCameraPos,
+	NLMISC::CMatrix &samplingView)
+{
+	samplingView = cachedView;
+	samplingView.setPos(-samplingView.mulVector(newCameraPos));
+}
+
 // Project a world point through a reflected camera view matrix and frustum,
 // returning screen [0,1] coordinates. False when the point is behind the
 // camera (the conservative answer for reuse checks).
@@ -495,6 +506,8 @@ bool CWaterReflectionManager::canReuseReflections(IDriver *drv) const
 		newView.invert();
 		const CFrustum &oldFrustum = view.Frustum;
 		const CActiveReflection &refl = cached->Refl;
+		CMatrix samplingView;
+		reaimReflectionView(refl.ReflViewMatrix, newWorld.getPos(), samplingView);
 		const CFrustum &sf = refl.ReflFrustum;
 		const float fw = sf.Right - sf.Left;
 		const float fh = sf.Top - sf.Bottom;
@@ -526,10 +539,11 @@ bool CWaterReflectionManager::canReuseReflections(IDriver *drv) const
 			if (dx > maxMotionPx || dy > maxMotionPx)
 				return false;
 
-			// Coverage test: the new water must still fall inside the cached tile
+			// Coverage test: the new water directions (re-aimed at the current
+			// mirrored camera position) must still fall inside the cached tile
 			// with its wobble margin, or the water would sample the neighbouring
 			// tile (tiles are intentionally unpadded).
-			CVector q = refl.ReflViewMatrix * point;
+			CVector q = samplingView * point;
 			if (q.y <= 1e-3f)
 				return false;
 			const float invY = sf.Near / q.y;
@@ -543,6 +557,24 @@ bool CWaterReflectionManager::canReuseReflections(IDriver *drv) const
 			return false;
 	}
 	return true;
+}
+
+// ***************************************************************************
+void CWaterReflectionManager::updateReusedReflectionSampling()
+{
+	nlassert(_Scene);
+	const CCamera *cam = _Scene->getCam();
+	if (!cam || _Views.size() != 1)
+		return;
+	const CMatrix &camMatrix = cam->getMatrix();
+	CView &view = _Views[0];
+	for (uint a = 0; a < view.Active.size(); ++a)
+	{
+		CActiveReflection &refl = view.Active[a].Refl;
+		CMatrix newWorld;
+		mirrorWaterCamera(camMatrix, refl.PlaneZ, newWorld);
+		reaimReflectionView(refl.ReflViewMatrix, newWorld.getPos(), refl.SamplingViewMatrix);
+	}
 }
 
 // ***************************************************************************
@@ -567,7 +599,10 @@ uint CWaterReflectionManager::beginPasses()
 	planFrame();
 
 	if (canReuseReflections(gateDrv))
+	{
+		updateReusedReflectionSampling();
 		return 0;
+	}
 
 	for (uint i = 0; i < _Views.size(); ++i)
 	{
@@ -1199,6 +1234,7 @@ void CWaterReflectionManager::beginPass(uint pass, CActiveReflection &out)
 	pd.Refl.Texture = slot->Texture;
 	pd.Refl.ReflViewMatrix = reflCamWorld;
 	pd.Refl.ReflViewMatrix.invert();
+	pd.Refl.SamplingViewMatrix = pd.Refl.ReflViewMatrix;
 	pd.Refl.ReflFrustum = subFrustum;
 	pd.Refl.UVScale.U = vpW;
 	pd.Refl.UVScale.V = vpH;

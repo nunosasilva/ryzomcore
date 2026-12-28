@@ -1877,8 +1877,10 @@ public:
 			? (uint) _FresnelPower : 0;
 		if (planarRefl)
 		{
-			// Fold the model position into the world -> reflected camera transform
-			_ToRefl = planarRefl->ReflViewMatrix;
+			// Fold the model position into the world -> reflected camera transform.
+			// The sampling view is re-aimed at the current mirrored camera position
+			// between refreshes while keeping the cached tile orientation.
+			_ToRefl = planarRefl->SamplingViewMatrix;
 			_ToRefl.translate(modelPos);
 			const CFrustum &f = planarRefl->ReflFrustum;
 			_UScale = f.Near / (f.Right - f.Left) * planarRefl->UVScale.U;

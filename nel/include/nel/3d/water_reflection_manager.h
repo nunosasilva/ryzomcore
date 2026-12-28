@@ -97,7 +97,9 @@ class CCluster;
  * reflections are young enough (staleness cap) and the visible water still
  * reprojects within the motion threshold inside the cached tiles with its
  * wobble margin, the reflection passes (and their scene traversals) are
- * skipped for the frame. See canReuseReflections().
+ * skipped for the frame. The cached orientation is kept while the sampling
+ * origin follows the current mirrored camera, so the reflected directions
+ * track the camera smoothly between refreshes. See canReuseReflections().
  */
 class CWaterReflectionManager
 {
@@ -106,7 +108,8 @@ public:
 	struct CActiveReflection
 	{
 		NLMISC::CSmartPtr<ITexture>	Texture;
-		NLMISC::CMatrix				ReflViewMatrix;	// world -> reflected camera space
+		NLMISC::CMatrix				ReflViewMatrix;	// world -> reflected camera space the tile was rendered with
+		NLMISC::CMatrix				SamplingViewMatrix;	// world -> view for the UV lookup: cached orientation, current mirrored camera position
 		CFrustum					ReflFrustum;	// off-center sub-frustum used for the reflection render
 		NLMISC::CUV					UVScale;		// maps sub-frustum [0,1] projection to the active RT sub-region
 		NLMISC::CUV					UVBias;			// origin of the sub-region (tile) within the render target
@@ -412,6 +415,9 @@ private:
 	// again this frame: same plan/tiles/view, within the staleness cap, and the
 	// water still reprojects inside the motion threshold and cached tiles.
 	bool canReuseReflections(IDriver *drv) const;
+	// Re-aim the sampling view of the reused reflections at the current
+	// mirrored camera position (keeping the cached tile camera orientation).
+	void updateReusedReflectionSampling();
 
 	CCamera			*getReflCamera();
 	const CView		*currentView() const { return _CurrentView < _Views.size() ? &_Views[_CurrentView] : nullptr; }
