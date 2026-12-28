@@ -823,7 +823,7 @@ void CDriverVulkan::stageMegaObjectUBO(CVertexBuffer &vb, CObjectUBOData &data)
 	}
 }
 
-void CDriverVulkan::stageMegaMaterialUBO(CMaterial &mat, CMaterialUBOData &data)
+void CDriverVulkan::stageMegaMaterialUBO(CMaterial &mat, CMaterialUBOData &data, uint32 textureActive)
 {
 	SMaterialStateCache &entry = _MaterialStateCache[materialStateCacheSlot(mat)];
 	if (entry.Material == &mat)
@@ -835,6 +835,7 @@ void CDriverVulkan::stageMegaMaterialUBO(CMaterial &mat, CMaterialUBOData &data)
 		{
 			buildStaticMaterialUBO(mat, entry.MaterialUBO);
 			entry.MaterialUBOValid = 1;
+			entry.MaterialUBOOffsetValid = 0;
 		}
 		memcpy(&data, &entry.MaterialUBO, sizeof(data));
 	}
@@ -845,12 +846,6 @@ void CDriverVulkan::stageMegaMaterialUBO(CMaterial &mat, CMaterialUBOData &data)
 		buildStaticMaterialUBO(mat, data);
 	}
 
-	uint32 textureActive = 0;
-	for (uint stage = 0; stage < NL_VK_MEGA_SAMPLER_COUNT; ++stage)
-	{
-		if (_StageTextures[stage])
-			textureActive |= (1 << stage);
-	}
 	data.nlTextureActive = (sint32)textureActive;
 
 	if (_MegaPassOverrideActive)
@@ -888,6 +883,9 @@ uint32 CDriverVulkan::allocUniformBlock(const void *data, uint32 size)
 	if (data)
 		memcpy((uint8 *)_UniformRingMapped + offset, data, size);
 	_UniformRingOffset = offset + size;
+	const uint64 used = (uint64)(_UniformRingOffset - _UniformRingFrameBase);
+	if (used > _UniformRingFramePeak)
+		_UniformRingFramePeak = used;
 	return offset;
 }
 
@@ -914,22 +912,12 @@ bool CDriverVulkan::reserveUniformBlock(uint32 bytes, uint32 blocks)
 	return growUniformRing((uint32)span);
 }
 
-bool CDriverVulkan::growUniformRing(uint32 required)
+bool CDriverVulkan::createUniformRing(uint32 size)
 {
-	// Capped and 64-bit, like the vertex/index rings: a 2 GiB ring used to
-	// overflow the doubling loop and hang the client (see nextRingSize()).
-	const uint32 newSize = nextRingSize(_UniformRingSize, 4u * 1024u * 1024u, required, NL_VK_UNIFORM_RING_MAX);
-	if (newSize == 0)
-	{
-		nlwarning("Vulkan: uniform ring would exceed %u MiB for a %u-byte upload (ring %u MiB)",
-			NL_VK_UNIFORM_RING_MAX / (1024u * 1024u), required, _UniformRingSize / (1024u * 1024u));
-		return false;
-	}
-
 	VkBufferCreateInfo bci;
 	memset(&bci, 0, sizeof(bci));
 	bci.sType = VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO;
-	bci.size = newSize;
+	bci.size = size;
 	bci.usage = VK_BUFFER_USAGE_UNIFORM_BUFFER_BIT;
 	bci.sharingMode = VK_SHARING_MODE_EXCLUSIVE;
 	VkBuffer buffer = VK_NULL_HANDLE;
@@ -963,10 +951,11 @@ bool CDriverVulkan::growUniformRing(uint32 required)
 	_UniformRing = buffer;
 	_UniformRingMemory = memory;
 	_UniformRingMapped = mapped;
-	_UniformRingSize = newSize;
-	_UniformRingHalf = newSize / 2;
+	_UniformRingSize = size;
+	_UniformRingHalf = size / 2;
 	_UniformRingFrameBase = _FrameIndex * _UniformRingHalf;
 	_UniformRingOffset = _UniformRingFrameBase;
+	++_UniformRingGeneration;
 	// Cached user-block offsets referred to the old buffer.
 	memset(_UserUBStageCache, 0, sizeof(_UserUBStageCache));
 	memset(_UserUBStageSize, 0, sizeof(_UserUBStageSize));
@@ -976,8 +965,27 @@ bool CDriverVulkan::growUniformRing(uint32 required)
 	_MegaCameraBlockValid = false;
 	_MegaCameraBlockFogBlackValid = false;
 	// Cached mega descriptor sets reference the old ring buffer; they must not
-	// be reused with offsets into the new ring.
+	// be reused with offsets into the new ring, nor may cached material UBO
+	// offsets from the previous ring generation.
 	invalidateMegaDescriptorCache();
+	_UniformRingIdleFrames = 0;
+	_UniformRingIdlePeak = 0;
+	return true;
+}
+
+bool CDriverVulkan::growUniformRing(uint32 required)
+{
+	// Capped and 64-bit, like the vertex/index rings: a 2 GiB ring used to
+	// overflow the doubling loop and hang the client (see nextRingSize()).
+	const uint32 newSize = nextRingSize(_UniformRingSize, 4u * 1024u * 1024u, required, NL_VK_UNIFORM_RING_MAX);
+	if (newSize == 0)
+	{
+		nlwarning("Vulkan: uniform ring would exceed %u MiB for a %u-byte upload (ring %u MiB)",
+			NL_VK_UNIFORM_RING_MAX / (1024u * 1024u), required, _UniformRingSize / (1024u * 1024u));
+		return false;
+	}
+	if (!createUniformRing(newSize))
+		return false;
 	nlinfo("Vulkan: uniform ring grown to %u bytes", newSize);
 	return true;
 }
@@ -1052,9 +1060,7 @@ bool CDriverVulkan::bindMegaDescriptors(VkCommandBuffer cmd, CVertexBuffer &vb, 
 		return false;
 
 	CObjectUBOData objectData;
-	CMaterialUBOData materialData;
 	stageMegaObjectUBO(vb, objectData);
-	stageMegaMaterialUBO(*_CurrentMaterial, materialData);
 	// The light table is scene state, not per-object: stage it once per frame
 	// (or after a light change) instead of copying 12 KiB for every mega draw.
 	// LightMap draws with an engine dynamic light bind a dedicated table that
@@ -1118,7 +1124,56 @@ bool CDriverVulkan::bindMegaDescriptors(VkCommandBuffer cmd, CVertexBuffer &vb, 
 	}
 	const uint32 lightTableOffset = lightMapDyn ? _MegaLightMapDynTableOffset : _MegaLightTableOffset;
 	const uint32 objectOffset = allocUniformBlock(&objectData, sizeof(objectData));
-	const uint32 materialOffset = allocUniformBlock(&materialData, sizeof(materialData));
+	// Repeated draws of the same material in one frame reuse the material block
+	// already staged in this frame's ring half. The key is the material cache
+	// entry, the ring generation (bumped on any ring replacement), the frame and
+	// the active texture mask that stageMegaMaterialUBO() writes into
+	// nlTextureActive. Multipass overrides change the block per pass and bypass
+	// this cache.
+	uint32 materialOffset = 0xFFFFFFFF;
+	{
+		SMaterialStateCache &materialEntry = _MaterialStateCache[materialStateCacheSlot(*_CurrentMaterial)];
+		uint32 textureActive = 0;
+		for (uint stage = 0; stage < NL_VK_MEGA_SAMPLER_COUNT; ++stage)
+		{
+			if (_StageTextures[stage])
+				textureActive |= (1u << stage);
+		}
+		const uint32 ringGeneration = _UniformRingGeneration;
+		const bool materialHit = !_MegaPassOverrideActive &&
+			materialEntry.Material == _CurrentMaterial &&
+			materialEntry.MaterialUBOValid && materialEntry.MaterialUBOOffsetValid &&
+			materialEntry.MaterialUBOOffsetFrame == _SwapBufferCounter &&
+			materialEntry.MaterialUBOOffsetGeneration == ringGeneration &&
+			materialEntry.MaterialUBOOffsetTextureMask == textureActive;
+		if (_StatsEnabled)
+		{
+			if (materialHit)
+				++_StatsMaterialUBOCacheHits;
+			else
+				++_StatsMaterialUBOCacheMisses;
+		}
+		if (materialHit)
+		{
+			materialOffset = materialEntry.MaterialUBOOffset;
+		}
+		else
+		{
+			CMaterialUBOData materialData;
+			stageMegaMaterialUBO(*_CurrentMaterial, materialData, textureActive);
+			materialOffset = allocUniformBlock(&materialData, sizeof(materialData));
+			if (materialOffset != 0xFFFFFFFF && !_MegaPassOverrideActive &&
+				_UniformRing == ring && _UniformRingGeneration == ringGeneration &&
+				materialEntry.Material == _CurrentMaterial && materialEntry.MaterialUBOValid)
+			{
+				materialEntry.MaterialUBOOffset = materialOffset;
+				materialEntry.MaterialUBOOffsetFrame = _SwapBufferCounter;
+				materialEntry.MaterialUBOOffsetGeneration = ringGeneration;
+				materialEntry.MaterialUBOOffsetTextureMask = textureActive;
+				materialEntry.MaterialUBOOffsetValid = 1;
+			}
+		}
+	}
 	if (cameraOffset == 0xFFFFFFFF || lightTableOffset == 0xFFFFFFFF ||
 		objectOffset == 0xFFFFFFFF || materialOffset == 0xFFFFFFFF)
 	{

@@ -347,6 +347,9 @@ CDriverVulkan::CDriverVulkan()
 	_VertexRingFrameBase = 0;
 	_VertexRingHalf = 0;
 	_VertexRingGeneration = 0;
+	_VertexRingFramePeak = 0;
+	_VertexRingIdleFrames = 0;
+	_VertexRingIdlePeak = 0;
 	_IndexRing = VK_NULL_HANDLE;
 	_IndexRingMemory = VK_NULL_HANDLE;
 	_IndexRingMapped = NULL;
@@ -359,6 +362,8 @@ CDriverVulkan::CDriverVulkan()
 	_IndexRingFrameDrops = 0;
 	_IndexRingFrameDropBytes = 0;
 	_IndexRingDropReported = false;
+	_IndexRingIdleFrames = 0;
+	_IndexRingIdlePeak = 0;
 	_QuadIndexBuffer = VK_NULL_HANDLE;
 	_QuadIndexBufferMemory = VK_NULL_HANDLE;
 	_QuadIndexBufferMapped = NULL;
@@ -370,6 +375,10 @@ CDriverVulkan::CDriverVulkan()
 	_UniformRingOffset = 0;
 	_UniformRingFrameBase = 0;
 	_UniformRingHalf = 0;
+	_UniformRingGeneration = 0;
+	_UniformRingFramePeak = 0;
+	_UniformRingIdleFrames = 0;
+	_UniformRingIdlePeak = 0;
 	_CurrentVB = NULL;
 	_CurrentIB = NULL;
 	_CurrentIBInfo = NULL;
@@ -535,6 +544,8 @@ CDriverVulkan::CDriverVulkan()
 	_StatsVertexBinds = 0;
 	_StatsVertexBindRepeats = 0;
 	_StatsMegaDescWrites = 0;
+	_StatsMaterialUBOCacheHits = 0;
+	_StatsMaterialUBOCacheMisses = 0;
 	_StatsSamplerLookups = 0;
 	_StatsSamplerCreates = 0;
 	memset(_StatsVertexFormats, 0, sizeof(_StatsVertexFormats));
@@ -2837,8 +2848,10 @@ bool CDriverVulkan::beginFrame()
 	// the freeze report).
 	_VertexRingFrameBase = _FrameIndex * _VertexRingHalf;
 	_VertexRingOffset = _VertexRingFrameBase;
+	_VertexRingFramePeak = 0;
 	_UniformRingFrameBase = _FrameIndex * _UniformRingHalf;
 	_UniformRingOffset = _UniformRingFrameBase;
+	_UniformRingFramePeak = 0;
 	// Cached user-block offsets point into this frame's half of the ring.
 	memset(_UserUBStageCache, 0, sizeof(_UserUBStageCache));
 	memset(_UserUBStageSize, 0, sizeof(_UserUBStageSize));
@@ -3307,11 +3320,13 @@ bool CDriverVulkan::swapBuffers()
 			nlinfo("Vulkan stats: %llu target binds/frame (%llu this window)",
 				(unsigned long long)(windowTargetBinds / (_StatsWindowFrames ? _StatsWindowFrames : 1)),
 				(unsigned long long)windowTargetBinds);
-			nlinfo("Vulkan stats: vertex binds %llu/frame, %llu repeated the last one (%.1f%%); mega descriptor writes %llu/frame",
+			nlinfo("Vulkan stats: vertex binds %llu/frame, %llu repeated the last one (%.1f%%); mega descriptor writes %llu/frame, material UBO cache %llu hits / %llu misses per frame",
 				(unsigned long long)(_StatsVertexBinds / (_StatsWindowFrames ? _StatsWindowFrames : 1)),
 				(unsigned long long)(_StatsVertexBindRepeats / (_StatsWindowFrames ? _StatsWindowFrames : 1)),
 				_StatsVertexBinds ? 100.0 * (double)_StatsVertexBindRepeats / (double)_StatsVertexBinds : 0.0,
-				(unsigned long long)(_StatsMegaDescWrites / (_StatsWindowFrames ? _StatsWindowFrames : 1)));
+				(unsigned long long)(_StatsMegaDescWrites / (_StatsWindowFrames ? _StatsWindowFrames : 1)),
+				(unsigned long long)(_StatsMaterialUBOCacheHits / (_StatsWindowFrames ? _StatsWindowFrames : 1)),
+				(unsigned long long)(_StatsMaterialUBOCacheMisses / (_StatsWindowFrames ? _StatsWindowFrames : 1)));
 			{
 				char formats[512];
 				formats[0] = 0;
@@ -3434,8 +3449,114 @@ bool CDriverVulkan::swapBuffers()
 			_StatsVertexBinds = 0;
 			_StatsVertexBindRepeats = 0;
 			_StatsMegaDescWrites = 0;
+			_StatsMaterialUBOCacheHits = 0;
+			_StatsMaterialUBOCacheMisses = 0;
 			memset(_StatsVertexFormats, 0, sizeof(_StatsVertexFormats));
 			_StatsVertexFormatCount = 0;
+		}
+	}
+
+	// Give back the memory a zone load pushed into the upload rings. The new
+	// buffers are assigned after _FrameIndex/_SwapBufferCounter advanced and
+	// the old ones are retired through the tag+3 deferred destroy, so frames
+	// still reading them stay valid. The next beginFrame() still resets each
+	// ring offset to its frame half (the pre-frame allocation order is
+	// unchanged). NLVK_NO_RING_SHRINK=1 disables this for A/B runs.
+	static const bool ringShrinkEnabled = nlvkDevEnv("NLVK_NO_RING_SHRINK") == NULL;
+	if (ringShrinkEnabled)
+	{
+		if (_VertexRingSize > NL_VK_VERTEX_RING_SHRINK_TARGET &&
+			_VertexRingFramePeak <= NL_VK_VERTEX_RING_SHRINK_TARGET / 4)
+		{
+			if (_VertexRingFramePeak > _VertexRingIdlePeak)
+				_VertexRingIdlePeak = _VertexRingFramePeak;
+			if (++_VertexRingIdleFrames >= NL_VK_RING_SHRINK_IDLE_FRAMES)
+			{
+				const uint32 target = NL_VK_VERTEX_RING_SHRINK_TARGET;
+				const uint64 idlePeak = _VertexRingIdlePeak;
+				if (createVertexRing(target))
+				{
+					nlinfo("Vulkan: vertex ring shrunk to %u bytes (idle peak %llu KiB)",
+						target, (unsigned long long)(idlePeak / 1024));
+					_VertexRingFramePeak = 0;
+				}
+				else
+				{
+					nlwarning("Vulkan: vertex ring shrink to %u bytes failed; keeping %u bytes",
+						target, _VertexRingSize);
+				}
+				_VertexRingIdleFrames = 0;
+				_VertexRingIdlePeak = 0;
+			}
+		}
+		else
+		{
+			_VertexRingIdleFrames = 0;
+			_VertexRingIdlePeak = 0;
+		}
+
+		if (_UniformRingSize > NL_VK_UNIFORM_RING_SHRINK_TARGET &&
+			_UniformRingFramePeak <= NL_VK_UNIFORM_RING_SHRINK_TARGET / 4)
+		{
+			if (_UniformRingFramePeak > _UniformRingIdlePeak)
+				_UniformRingIdlePeak = _UniformRingFramePeak;
+			if (++_UniformRingIdleFrames >= NL_VK_RING_SHRINK_IDLE_FRAMES)
+			{
+				const uint32 target = NL_VK_UNIFORM_RING_SHRINK_TARGET;
+				const uint64 idlePeak = _UniformRingIdlePeak;
+				if (createUniformRing(target))
+				{
+					nlinfo("Vulkan: uniform ring shrunk to %u bytes (idle peak %llu KiB)",
+						target, (unsigned long long)(idlePeak / 1024));
+					_UniformRingFramePeak = 0;
+				}
+				else
+				{
+					nlwarning("Vulkan: uniform ring shrink to %u bytes failed; keeping %u bytes",
+						target, _UniformRingSize);
+				}
+				_UniformRingIdleFrames = 0;
+				_UniformRingIdlePeak = 0;
+			}
+		}
+		else
+		{
+			_UniformRingIdleFrames = 0;
+			_UniformRingIdlePeak = 0;
+		}
+
+		if (_IndexRingSize > NL_VK_INDEX_RING_SHRINK_TARGET &&
+			_IndexRingFrameDrops == 0 &&
+			_IndexRingFrameHighWater <= NL_VK_INDEX_RING_SHRINK_TARGET / 4)
+		{
+			if (_IndexRingFrameHighWater > _IndexRingIdlePeak)
+				_IndexRingIdlePeak = _IndexRingFrameHighWater;
+			if (++_IndexRingIdleFrames >= NL_VK_RING_SHRINK_IDLE_FRAMES)
+			{
+				const uint32 target = NL_VK_INDEX_RING_SHRINK_TARGET;
+				const uint64 idlePeak = _IndexRingIdlePeak;
+				if (createIndexRing(target))
+				{
+					nlinfo("Vulkan: index ring shrunk to %u bytes (idle peak %llu KiB)",
+						target, (unsigned long long)(idlePeak / 1024));
+					_IndexRingFrameHighWater = 0;
+					_IndexRingFrameDrops = 0;
+					_IndexRingFrameDropBytes = 0;
+					_IndexRingDropReported = false;
+				}
+				else
+				{
+					nlwarning("Vulkan: index ring shrink to %u bytes failed; keeping %u bytes",
+						target, _IndexRingSize);
+				}
+				_IndexRingIdleFrames = 0;
+				_IndexRingIdlePeak = 0;
+			}
+		}
+		else
+		{
+			_IndexRingIdleFrames = 0;
+			_IndexRingIdlePeak = 0;
 		}
 	}
 

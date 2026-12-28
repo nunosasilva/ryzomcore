@@ -82,6 +82,15 @@ static const nlCursor EmptyCursor = None;
 const uint32 NL_VK_STAGING_RING_INITIAL = 8u * 1024u * 1024u;
 const uint32 NL_VK_STAGING_RING_MAX = 64u * 1024u * 1024u;
 
+/// Idle shrink targets for the per-frame upload rings. The loading phase can
+/// grow these rings to hundreds of MiB in a single frame while steady gameplay
+/// needs only a few MiB per half; after a sustained low-water stretch the rings
+/// are rebuilt at these sizes (see CDriverVulkan::swapBuffers()).
+const uint32 NL_VK_VERTEX_RING_SHRINK_TARGET = 64u * 1024u * 1024u;
+const uint32 NL_VK_INDEX_RING_SHRINK_TARGET = 8u * 1024u * 1024u;
+const uint32 NL_VK_UNIFORM_RING_SHRINK_TARGET = 16u * 1024u * 1024u;
+const uint32 NL_VK_RING_SHRINK_IDLE_FRAMES = 1800;
+
 /// Caps for the per-frame upload rings. A ring only holds the data uploaded
 /// in one frame (a snapshot of a CpuReadWrite buffer, a stream buffer, indices
 /// or uniforms); 256 MiB of that is already pathological. The cap keeps a
@@ -846,6 +855,16 @@ struct SMaterialStateCache
 	/// when a user texture matrix changed without a signature change.
 	CMaterialUBOData		MaterialUBO;
 	uint8					MaterialUBOValid;
+	/// Offset of the material block already staged in this frame's uniform
+	/// ring half. A material drawn repeatedly in one frame (same material
+	/// state, ring generation and active texture mask) reuses it instead of
+	/// copying the block again. Per-frame only (the ring half is reset at
+	/// the next frame boundary) and invalidated with MaterialUBOValid.
+	uint32					MaterialUBOOffset;
+	uint64					MaterialUBOOffsetFrame;
+	uint32					MaterialUBOOffsetGeneration;
+	uint32					MaterialUBOOffsetTextureMask;
+	uint8					MaterialUBOOffsetValid;
 };
 
 /// Key of a cached mega descriptor set: the layout variant, the sampler
@@ -1600,6 +1619,8 @@ private:
 	bool					setupVertexBuffer(CVertexBuffer &vb);
 	bool					drawIndexed(CMaterial &mat, uint32 firstIndex, uint32 count, VkPrimitiveTopology topo, uint32 indexStride);
 	bool					drawArrays(CMaterial &mat, uint32 firstVertex, uint32 count, VkPrimitiveTopology topo);
+	bool					createVertexRing(uint32 size);
+	bool					createIndexRing(uint32 size);
 	VkBuffer				getIndexUploadBuffer(const void *data, uint32 size, uint32 stride);
 	void					drawTestTriangle(VkCommandBuffer cmd);
 	bool					commitPushConstants(const CPipelineKey &key, VkCommandBuffer cmd, CVertexBuffer &vb);
@@ -1617,7 +1638,7 @@ private:
 	const CCameraUBOData	&stageMegaCameraUBO();
 	void					stageMegaLightTableUBO();
 	void					stageMegaObjectUBO(CVertexBuffer &vb, CObjectUBOData &data);
-	void					stageMegaMaterialUBO(CMaterial &mat, CMaterialUBOData &data);
+	void					stageMegaMaterialUBO(CMaterial &mat, CMaterialUBOData &data, uint32 textureActive);
 	/// True when this draw uses the LightMap material shader. GL3 replaces the
 	/// object's light list on these draws with the engine's dynamic lightmap
 	/// light (or none), so the baked lightmap is never doubled by scene lights.
@@ -1632,6 +1653,8 @@ private:
 	/// Make room for one more per-draw uniform block, growing the ring without
 	/// invalidating blocks a frame in flight may still reference.
 	bool					growUniformRing(uint32 required);
+	/// Allocate a fresh uniform ring and retire the old one at a frame boundary.
+	bool					createUniformRing(uint32 size);
 	void					computeLightMapInfos(const CMaterial &mat);
 
 	// --- User vertex programs (driver_vulkan_vp.cpp) ---
@@ -1751,6 +1774,9 @@ private:
 	/// VkWriteDescriptorSet records the mega path issues per window: 15 per mega
 	/// draw, i.e. the descriptor cost of the mega path's per-draw setup.
 	uint64					_StatsMegaDescWrites;
+	/// Per-draw material UBO offset cache activity in the current window.
+	uint64					_StatsMaterialUBOCacheHits;
+	uint64					_StatsMaterialUBOCacheMisses;
 	/// Vertex layouts of the draws in the window, for the vertex-format report:
 	/// {CVertexBuffer flags, stride, draw count}, most frequent first.
 	struct SVertexFormatDraw
@@ -2319,6 +2345,13 @@ private:
 	/// block frame N+1 just wrote at the same offset.
 	uint32					_UniformRingFrameBase;
 	uint32					_UniformRingHalf;
+	/// Bumped whenever the uniform ring buffer is replaced (growth or idle
+	/// shrink); per-frame cached offsets and descriptors refer to the old one.
+	uint32					_UniformRingGeneration;
+	/// Per-frame usage peak, used for the idle shrink check.
+	uint64					_UniformRingFramePeak;
+	uint32					_UniformRingIdleFrames;
+	uint64					_UniformRingIdlePeak;
 
 	// Light state tracked from the IDriver calls.
 	struct SLightState
@@ -2353,9 +2386,13 @@ private:
 	uint32					_VertexRingOffset;
 	uint32					_VertexRingFrameBase;
 	uint32					_VertexRingHalf;
-	/// Bumped whenever the ring buffer is replaced by a growth. Slices from
-	/// the old ring are then invalid even though the swap counter is unchanged.
+	/// Bumped whenever the ring buffer is replaced by a growth or idle shrink.
+	/// Slices from the old ring are then invalid even though the swap counter is unchanged.
 	uint32					_VertexRingGeneration;
+	/// Per-frame usage peak, used for the idle shrink check.
+	uint64					_VertexRingFramePeak;
+	uint32					_VertexRingIdleFrames;
+	uint64					_VertexRingIdlePeak;
 	VkBuffer				_IndexRing;
 	VkDeviceMemory			_IndexRingMemory;
 	void					*_IndexRingMapped;
@@ -2376,6 +2413,8 @@ private:
 	uint64					_IndexRingFrameDrops;
 	uint64					_IndexRingFrameDropBytes;
 	bool					_IndexRingDropReported;
+	uint32					_IndexRingIdleFrames;
+	uint64					_IndexRingIdlePeak;
 
 	/// Static quad index pattern for renderRawQuads(): one host-visible
 	/// VK_BUFFER_USAGE_INDEX_BUFFER_BIT buffer of 2048*6*2 bytes, created

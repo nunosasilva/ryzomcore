@@ -2810,8 +2810,63 @@ bool CIBDrvInfosVulkan::upload(CDriverVulkan &drv, uint32 endBytes, uint64 frame
 // Per-frame vertex upload ring
 // ---------------------------------------------------------------------------
 
+bool CDriverVulkan::createVertexRing(uint32 size)
+{
+	VkBufferCreateInfo bci;
+	memset(&bci, 0, sizeof(bci));
+	bci.sType = VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO;
+	bci.size = size;
+	// Also the staging source of flushPartialWrites() (vkCmdCopyBuffer).
+	bci.usage = VK_BUFFER_USAGE_VERTEX_BUFFER_BIT | VK_BUFFER_USAGE_TRANSFER_SRC_BIT;
+	bci.sharingMode = VK_SHARING_MODE_EXCLUSIVE;
+	VkBuffer buffer = VK_NULL_HANDLE;
+	if (vkCreateBuffer(_Device, &bci, NULL, &buffer) != VK_SUCCESS)
+		return false;
+	VkMemoryRequirements req;
+	vkGetBufferMemoryRequirements(_Device, buffer, &req);
+	VkMemoryAllocateInfo mai;
+	memset(&mai, 0, sizeof(mai));
+	mai.sType = VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO;
+	mai.allocationSize = req.size;
+	mai.memoryTypeIndex = findMemoryType(req.memoryTypeBits,
+		VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK_MEMORY_PROPERTY_HOST_COHERENT_BIT);
+	VkDeviceMemory memory = VK_NULL_HANDLE;
+	if (vkAllocateMemory(_Device, &mai, NULL, &memory) != VK_SUCCESS)
+	{
+		vkDestroyBuffer(_Device, buffer, NULL);
+		return false;
+	}
+	vkBindBufferMemory(_Device, buffer, memory, 0);
+	void *mapped = NULL;
+	if (vkMapMemory(_Device, memory, 0, VK_WHOLE_SIZE, 0, &mapped) != VK_SUCCESS)
+	{
+		vkDestroyBuffer(_Device, buffer, NULL);
+		vkFreeMemory(_Device, memory, NULL);
+		return false;
+	}
+	// Draws already recorded in this frame reference the old buffer; it is
+	// released once no in-flight frame can use it.
+	if (_VertexRing)
+		deferDestroyBuffer(_VertexRing, _VertexRingMemory);
+	_VertexRing = buffer;
+	_VertexRingMemory = memory;
+	_VertexRingMapped = mapped;
+	_VertexRingSize = size;
+	_VertexRingHalf = size / 2;
+	_VertexRingFrameBase = _FrameIndex * _VertexRingHalf;
+	_VertexRingOffset = _VertexRingFrameBase;
+	++_VertexRingGeneration;
+	_VertexRingIdleFrames = 0;
+	_VertexRingIdlePeak = 0;
+	return true;
+}
+
 uint32 CDriverVulkan::allocVertexRing(uint32 size, const char *label)
 {
+	const uint64 usedBefore = _VertexRingOffset >= _VertexRingFrameBase
+		? (uint64)(_VertexRingOffset - _VertexRingFrameBase) : 0;
+	if (usedBefore > _VertexRingFramePeak)
+		_VertexRingFramePeak = usedBefore;
 	const uint64 required = (uint64)_VertexRingOffset + size;
 	const bool grow = (_VertexRing == VK_NULL_HANDLE ||
 		required > (uint64)_VertexRingFrameBase + _VertexRingHalf);
@@ -2837,15 +2892,7 @@ uint32 CDriverVulkan::allocVertexRing(uint32 size, const char *label)
 			++warnCount;
 			return 0xFFFFFFFFu;
 		}
-		VkBufferCreateInfo bci;
-		memset(&bci, 0, sizeof(bci));
-		bci.sType = VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO;
-		bci.size = newSize;
-		// Also the staging source of flushPartialWrites() (vkCmdCopyBuffer).
-		bci.usage = VK_BUFFER_USAGE_VERTEX_BUFFER_BIT | VK_BUFFER_USAGE_TRANSFER_SRC_BIT;
-		bci.sharingMode = VK_SHARING_MODE_EXCLUSIVE;
-		VkBuffer buffer = VK_NULL_HANDLE;
-		if (vkCreateBuffer(_Device, &bci, NULL, &buffer) != VK_SUCCESS)
+		if (!createVertexRing(newSize))
 		{
 			++_StatsVertexRingDrops;
 			_StatsVertexRingDropBytes += size;
@@ -2853,52 +2900,13 @@ uint32 CDriverVulkan::allocVertexRing(uint32 size, const char *label)
 				newSize / (1024u * 1024u), size, label ? label : "unnamed", _VertexRingSize / (1024u * 1024u));
 			return 0xFFFFFFFFu;
 		}
-		VkMemoryRequirements req;
-		vkGetBufferMemoryRequirements(_Device, buffer, &req);
-		VkMemoryAllocateInfo mai;
-		memset(&mai, 0, sizeof(mai));
-		mai.sType = VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO;
-		mai.allocationSize = req.size;
-		mai.memoryTypeIndex = findMemoryType(req.memoryTypeBits,
-			VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK_MEMORY_PROPERTY_HOST_COHERENT_BIT);
-		VkDeviceMemory memory = VK_NULL_HANDLE;
-		if (vkAllocateMemory(_Device, &mai, NULL, &memory) != VK_SUCCESS)
-		{
-			vkDestroyBuffer(_Device, buffer, NULL);
-			++_StatsVertexRingDrops;
-			_StatsVertexRingDropBytes += size;
-			nlwarning("Vulkan: vertex ring memory allocation (%u MiB) failed for a %u-byte upload '%s'; keeping the %u MiB ring",
-				newSize / (1024u * 1024u), size, label ? label : "unnamed", _VertexRingSize / (1024u * 1024u));
-			return 0xFFFFFFFFu;
-		}
-		vkBindBufferMemory(_Device, buffer, memory, 0);
-		void *mapped = NULL;
-		if (vkMapMemory(_Device, memory, 0, VK_WHOLE_SIZE, 0, &mapped) != VK_SUCCESS)
-		{
-			vkDestroyBuffer(_Device, buffer, NULL);
-			vkFreeMemory(_Device, memory, NULL);
-			++_StatsVertexRingDrops;
-			_StatsVertexRingDropBytes += size;
-			nlwarning("Vulkan: vertex ring map (%u MiB) failed for a %u-byte upload '%s'; keeping the %u MiB ring",
-				newSize / (1024u * 1024u), size, label ? label : "unnamed", _VertexRingSize / (1024u * 1024u));
-			return 0xFFFFFFFFu;
-		}
-		// Draws already recorded in this frame reference the old buffer; it is
-		// released once no in-flight frame can use it.
-		if (_VertexRing)
-			deferDestroyBuffer(_VertexRing, _VertexRingMemory);
-		_VertexRing = buffer;
-		_VertexRingMemory = memory;
-		_VertexRingMapped = mapped;
-		_VertexRingSize = newSize;
-		_VertexRingHalf = newSize / 2;
-		_VertexRingFrameBase = _FrameIndex * _VertexRingHalf;
-		_VertexRingOffset = _VertexRingFrameBase;
-		++_VertexRingGeneration;
 		nlinfo("Vulkan: vertex ring grown to %u bytes", newSize);
 	}
 	const uint32 offset = (_VertexRingOffset + 3) & ~3u;
 	_VertexRingOffset = offset + size;
+	const uint64 used = (uint64)(_VertexRingOffset - _VertexRingFrameBase);
+	if (used > _VertexRingFramePeak)
+		_VertexRingFramePeak = used;
 	return offset;
 }
 
@@ -2943,6 +2951,57 @@ VkBuffer CDriverVulkan::createDedicatedVertexUpload(uint32 size, void *&mapped)
 // Per-frame index upload ring
 // ---------------------------------------------------------------------------
 
+bool CDriverVulkan::createIndexRing(uint32 size)
+{
+	VkBufferCreateInfo bci;
+	memset(&bci, 0, sizeof(bci));
+	bci.sType = VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO;
+	bci.size = size;
+	bci.usage = VK_BUFFER_USAGE_INDEX_BUFFER_BIT;
+	bci.sharingMode = VK_SHARING_MODE_EXCLUSIVE;
+	VkBuffer buffer = VK_NULL_HANDLE;
+	if (vkCreateBuffer(_Device, &bci, NULL, &buffer) != VK_SUCCESS)
+		return false;
+	VkMemoryRequirements req;
+	vkGetBufferMemoryRequirements(_Device, buffer, &req);
+	VkMemoryAllocateInfo mai;
+	memset(&mai, 0, sizeof(mai));
+	mai.sType = VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO;
+	mai.allocationSize = req.size;
+	mai.memoryTypeIndex = findMemoryType(req.memoryTypeBits,
+		VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK_MEMORY_PROPERTY_HOST_COHERENT_BIT);
+	VkDeviceMemory memory = VK_NULL_HANDLE;
+	if (vkAllocateMemory(_Device, &mai, NULL, &memory) != VK_SUCCESS)
+	{
+		vkDestroyBuffer(_Device, buffer, NULL);
+		return false;
+	}
+	vkBindBufferMemory(_Device, buffer, memory, 0);
+	void *mapped = NULL;
+	if (vkMapMemory(_Device, memory, 0, VK_WHOLE_SIZE, 0, &mapped) != VK_SUCCESS)
+	{
+		vkDestroyBuffer(_Device, buffer, NULL);
+		vkFreeMemory(_Device, memory, NULL);
+		return false;
+	}
+	// The old ring is still referenced by the command buffer being recorded
+	// (and possibly the other in-flight frame); release it at the next frame
+	// boundary.
+	if (_IndexRing)
+		deferDestroyBuffer(_IndexRing, _IndexRingMemory);
+	_IndexRing = buffer;
+	_IndexRingMemory = memory;
+	_IndexRingMapped = mapped;
+	_IndexRingSize = size;
+	_IndexRingHalf = size / 2;
+	_IndexRingFrameBase = _FrameIndex * _IndexRingHalf;
+	_IndexRingOffset = _IndexRingFrameBase;
+	_IndexRingDrawOffset = _IndexRingOffset;
+	_IndexRingIdleFrames = 0;
+	_IndexRingIdlePeak = 0;
+	return true;
+}
+
 VkBuffer CDriverVulkan::getIndexUploadBuffer(const void *data, uint32 size, uint32 stride)
 {
 	(void)stride;
@@ -2984,49 +3043,8 @@ VkBuffer CDriverVulkan::getIndexUploadBuffer(const void *data, uint32 size, uint
 			}
 			return VK_NULL_HANDLE;
 		}
-		VkBufferCreateInfo bci;
-		memset(&bci, 0, sizeof(bci));
-		bci.sType = VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO;
-		bci.size = newSize;
-		bci.usage = VK_BUFFER_USAGE_INDEX_BUFFER_BIT;
-		bci.sharingMode = VK_SHARING_MODE_EXCLUSIVE;
-		VkBuffer buffer = VK_NULL_HANDLE;
-		if (vkCreateBuffer(_Device, &bci, NULL, &buffer) != VK_SUCCESS)
+		if (!createIndexRing(newSize))
 			return VK_NULL_HANDLE;
-		VkMemoryRequirements req;
-		vkGetBufferMemoryRequirements(_Device, buffer, &req);
-		VkMemoryAllocateInfo mai;
-		memset(&mai, 0, sizeof(mai));
-		mai.sType = VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO;
-		mai.allocationSize = req.size;
-		mai.memoryTypeIndex = findMemoryType(req.memoryTypeBits,
-			VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK_MEMORY_PROPERTY_HOST_COHERENT_BIT);
-		VkDeviceMemory memory = VK_NULL_HANDLE;
-		if (vkAllocateMemory(_Device, &mai, NULL, &memory) != VK_SUCCESS)
-		{
-			vkDestroyBuffer(_Device, buffer, NULL);
-			return VK_NULL_HANDLE;
-		}
-		vkBindBufferMemory(_Device, buffer, memory, 0);
-		void *mapped = NULL;
-		if (vkMapMemory(_Device, memory, 0, VK_WHOLE_SIZE, 0, &mapped) != VK_SUCCESS)
-		{
-			vkDestroyBuffer(_Device, buffer, NULL);
-			vkFreeMemory(_Device, memory, NULL);
-			return VK_NULL_HANDLE;
-		}
-		// The old ring is still referenced by the command buffer being
-		// recorded (and possibly the other in-flight frame); release it at the
-		// next frame boundary.
-		if (_IndexRing)
-			deferDestroyBuffer(_IndexRing, _IndexRingMemory);
-		_IndexRing = buffer;
-		_IndexRingMemory = memory;
-		_IndexRingMapped = mapped;
-		_IndexRingSize = newSize;
-		_IndexRingHalf = newSize / 2;
-		_IndexRingFrameBase = _FrameIndex * _IndexRingHalf;
-		_IndexRingOffset = _IndexRingFrameBase;
 		nlinfo("Vulkan: index ring grown to %u bytes", newSize);
 	}
 	// Always 4-byte align: 16- and 32-bit index draws share this ring, and
@@ -3187,6 +3205,7 @@ void CDriverVulkan::updateMaterialState(CMaterial &mat)
 						mat.getUserTexMat(stage).get(), 16 * sizeof(float)) != 0)
 					{
 						entry.MaterialUBOValid = 0;
+						entry.MaterialUBOOffsetValid = 0;
 						break;
 					}
 				}
@@ -3239,6 +3258,7 @@ void CDriverVulkan::updateMaterialState(CMaterial &mat)
 		entry.Color = _MaterialColor;
 		memcpy(entry.TexEnv, _TexEnv, sizeof(entry.TexEnv));
 		entry.MaterialUBOValid = 0;
+		entry.MaterialUBOOffsetValid = 0;
 		deriveMaterialObjectState(mat, entry.Object);
 	}
 	// Additive blended passes must not add the fog colour on top of the scene:
