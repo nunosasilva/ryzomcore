@@ -49,6 +49,7 @@ CDisplaySettingsWidget::CDisplaySettingsWidget(QWidget *parent)
 	m_DriverGroup->addButton(opengl3RadioButton, CLIENT_CONFIG::Driver3DOpenGL3);
 	m_DriverGroup->addButton(direct3dRadioButton, CLIENT_CONFIG::Driver3DDirect3D);
 	m_DriverGroup->addButton(opengles3RadioButton, CLIENT_CONFIG::Driver3DOpenGLES3);
+	m_DriverGroup->addButton(vulkanRadioButton, CLIENT_CONFIG::Driver3DVulkan);
 	const CLIENT_CONFIG::CHardware &hardware = CSystem::GetInstance().Hardware;
 	for (int i = 0; i < CLIENT_CONFIG::Driver3DCount; ++i)
 	{

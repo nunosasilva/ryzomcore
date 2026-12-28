@@ -51,12 +51,14 @@ TEST(Hardware, Driver3DOfTheConfiguration)
 	EXPECT_EQ(getDriver3DFromConfig("4"), Driver3DOpenGL3);
 	EXPECT_EQ(getDriver3DFromConfig("OpenGLES3"), Driver3DOpenGLES3);
 	EXPECT_EQ(getDriver3DFromConfig("5"), Driver3DOpenGLES3);
+	EXPECT_EQ(getDriver3DFromConfig("Vulkan"), Driver3DVulkan);
+	EXPECT_EQ(getDriver3DFromConfig("vulkan"), Driver3DVulkan);
+	EXPECT_EQ(getDriver3DFromConfig("6"), Driver3DVulkan);
 
 	// the legacy OpenGL ES driver is not offered
 	EXPECT_EQ(getDriver3DFromConfig("OpenGLES"), Driver3DOther);
 	EXPECT_EQ(getDriver3DFromConfig("3"), Driver3DOther);
 	EXPECT_EQ(getDriver3DFromConfig(""), Driver3DOther);
-	EXPECT_EQ(getDriver3DFromConfig("Vulkan"), Driver3DOther);
 
 	for (sint i = 0; i < Driver3DCount; ++i)
 		EXPECT_EQ(getDriver3DFromConfig(getDriver3DConfigName((TDriver3D)i)), (TDriver3D)i);
@@ -80,8 +82,10 @@ TEST(Hardware, DriverTexts)
 	EXPECT_EQ(getDriver3DText(Driver3DAuto), "Auto");
 	EXPECT_EQ(getDriver3DText(Driver3DOpenGL3), "OpenGL 3");
 	EXPECT_EQ(getDriver3DText(Driver3DOpenGLES3), "OpenGL ES 3");
+	EXPECT_EQ(getDriver3DText(Driver3DVulkan), "Vulkan");
 	EXPECT_EQ(getDriver3DChoiceText(Driver3DAuto, Driver3DOpenGL3), "Auto (OpenGL 3)");
 	EXPECT_EQ(getDriver3DChoiceText(Driver3DAuto, Driver3DDirect3D), "Auto (Direct3D)");
+	EXPECT_EQ(getDriver3DChoiceText(Driver3DAuto, Driver3DVulkan), "Auto (Vulkan)");
 	EXPECT_EQ(getDriver3DChoiceText(Driver3DAuto, Driver3DAuto), "Auto");
 	EXPECT_EQ(getDriver3DChoiceText(Driver3DOpenGL, Driver3DOpenGL3), "OpenGL");
 	EXPECT_EQ(getSoundDriverText(SoundDriverAuto), "Auto");

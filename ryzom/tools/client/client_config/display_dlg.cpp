@@ -37,7 +37,8 @@ const int s_DriverButtons[CLIENT_CONFIG::Driver3DCount] = {
 	IDC_OPENGL,
 	IDC_OPENGL3,
 	IDC_DIRECT3D,
-	IDC_OPENGLES3
+	IDC_OPENGLES3,
+	IDC_VULKAN
 };
 
 /// The rows of this page are closer than those of the other pages
@@ -72,6 +73,7 @@ BEGIN_MESSAGE_MAP(CDisplayDlg, CBaseDialog)
 	ON_BN_CLICKED(IDC_OPENGL3, OnDriver)
 	ON_BN_CLICKED(IDC_DIRECT3D, OnDriver)
 	ON_BN_CLICKED(IDC_OPENGLES3, OnDriver)
+	ON_BN_CLICKED(IDC_VULKAN, OnDriver)
 	ON_BN_CLICKED(IDC_FULLSCREEN, OnFullscreen)
 	ON_BN_CLICKED(IDC_WINDOW, OnFullscreen)
 	ON_EN_CHANGE(IDC_WIDTH, OnChangeNumber)

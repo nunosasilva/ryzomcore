@@ -2233,8 +2233,26 @@ bool CDriverVulkan::setFullscreenState(bool fullscreen)
 #endif
 }
 
+static std::string getVulkanVendorName(uint32 vendorId)
+{
+	switch (vendorId)
+	{
+	case 0x1002: return "AMD";
+	case 0x10de: return "NVIDIA";
+	case 0x8086: return "Intel";
+	case 0x13b5: return "ARM";
+	case 0x5143: return "Qualcomm";
+	case 0x106b: return "Apple";
+	case 0x10005: return "Mesa";
+	default: return NLMISC::toString("0x%04x", vendorId);
+	}
+}
+
 bool CDriverVulkan::setDisplay(nlWindow wnd, const GfxMode &mode, bool show, bool resizeable)
 {
+	// the report of the driver has this display as refused, unless the end of this function is reached
+	CDisplayReportScope reportScope(*this);
+
 	if (_Display)
 	{
 		nlwarning("Vulkan: setDisplay called twice");
@@ -2303,6 +2321,17 @@ bool CDriverVulkan::setDisplay(nlWindow wnd, const GfxMode &mode, bool show, boo
 		nlwarning("Vulkan: initVulkan failed");
 		return false;
 	}
+	recordReportEntry(CDriverReportEntry::Identity, "vendor", "Vendor",
+		getVulkanVendorName(_DeviceProps.vendorID));
+	recordReportEntry(CDriverReportEntry::Identity, "renderer", "Renderer",
+		_DeviceProps.deviceName);
+	recordReportEntry(CDriverReportEntry::Identity, "version", "Version",
+		NLMISC::toString("%u.%u.%u (driver 0x%08x)",
+			VK_VERSION_MAJOR(_DeviceProps.apiVersion),
+			VK_VERSION_MINOR(_DeviceProps.apiVersion),
+			VK_VERSION_PATCH(_DeviceProps.apiVersion),
+			_DeviceProps.driverVersion));
+	reportScope.started();
 	return true;
 }
 
@@ -2395,7 +2424,7 @@ bool CDriverVulkan::recreateSwapchain(const char *reason)
 bool CDriverVulkan::getModes(std::vector<GfxMode> &modes)
 {
 	GfxMode m;
-	m.Width = 1280; m.Height = 800; m.Depth = 24; m.Frequency = 0; m.OffScreen = false;
+	m.Width = 1280; m.Height = 800; m.Depth = 32; m.Frequency = 0; m.OffScreen = false;
 	modes.push_back(m);
 	m.Width = 1920; m.Height = 1080;
 	modes.push_back(m);
@@ -2409,7 +2438,7 @@ bool CDriverVulkan::getCurrentScreenMode(GfxMode &mode)
 	mode = _CurrentMode;
 	mode.Width = _WindowWidth;
 	mode.Height = _WindowHeight;
-	mode.Depth = 24;
+	mode.Depth = 32;
 	return true;
 }
 

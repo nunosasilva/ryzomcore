@@ -42,6 +42,8 @@ CSysInfoWidget::CSysInfoWidget(QWidget *parent)
 	direct3dStateLabel->setVisible(hardware.isDriver3DInstalled(CLIENT_CONFIG::Driver3DDirect3D));
 	opengles3TextLabel->setVisible(hardware.isDriver3DInstalled(CLIENT_CONFIG::Driver3DOpenGLES3));
 	opengles3StateLabel->setVisible(hardware.isDriver3DInstalled(CLIENT_CONFIG::Driver3DOpenGLES3));
+	vulkanTextLabel->setVisible(hardware.isDriver3DInstalled(CLIENT_CONFIG::Driver3DVulkan));
+	vulkanStateLabel->setVisible(hardware.isDriver3DInstalled(CLIENT_CONFIG::Driver3DVulkan));
 }
 
 CSysInfoWidget::~CSysInfoWidget()
@@ -78,4 +80,5 @@ void CSysInfoWidget::retranslateTexts()
 	opengl3StateLabel->setText(QString::fromUtf8(CLIENT_CONFIG::getDriverStateText(system.Probes.getResult(CLIENT_CONFIG::Driver3DOpenGL3)).c_str()));
 	direct3dStateLabel->setText(QString::fromUtf8(CLIENT_CONFIG::getDriverStateText(system.Probes.getResult(CLIENT_CONFIG::Driver3DDirect3D)).c_str()));
 	opengles3StateLabel->setText(QString::fromUtf8(CLIENT_CONFIG::getDriverStateText(system.Probes.getResult(CLIENT_CONFIG::Driver3DOpenGLES3)).c_str()));
+	vulkanStateLabel->setText(QString::fromUtf8(CLIENT_CONFIG::getDriverStateText(system.Probes.getResult(CLIENT_CONFIG::Driver3DVulkan)).c_str()));
 }

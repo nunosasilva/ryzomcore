@@ -33,6 +33,7 @@ const CPageDesc Pages[PageCount] = {
 	{ PageOpenGL3Info,     PageSystemInfo, "uiConfigDisplayOpenGL3Info",   IconCard,            Driver3DOpenGL3 },
 	{ PageDirect3DInfo,    PageSystemInfo, "uiConfigDisplayD3DInfo",       IconCard,            Driver3DDirect3D },
 	{ PageOpenGLES3Info,   PageSystemInfo, "uiConfigDisplayOpenGLES3Info", IconCard,            Driver3DOpenGLES3 },
+	{ PageVulkanInfo,      PageSystemInfo, "uiConfigDisplayVulkanInfo",    IconCard,            Driver3DVulkan },
 };
 // clang-format on
 

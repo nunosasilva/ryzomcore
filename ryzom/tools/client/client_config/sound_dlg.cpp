@@ -65,6 +65,7 @@ BEGIN_MESSAGE_MAP(CSoundDlg, CBaseDialog)
 	ON_BN_CLICKED(IDC_SOUND_DSOUND, OnDriver)
 	ON_BN_CLICKED(IDC_SOUND_FMOD, OnDriver)
 	ON_BN_CLICKED(IDC_EAX, OnEax)
+	ON_BN_CLICKED(IDC_HRTF, OnHrtf)
 	ON_BN_CLICKED(IDC_FORCESOUNDSOFT, OnForceSoundSoft)
 	//}}AFX_MSG_MAP
 END_MESSAGE_MAP()
@@ -102,6 +103,7 @@ void CSoundDlg::loadSettings(const CLIENT_CONFIG::CSettings &settings)
 
 	CheckDlgButton(IDC_SOUND_ON, settings.SoundOn ? BST_CHECKED : BST_UNCHECKED);
 	CheckDlgButton(IDC_EAX, settings.UseEax ? BST_CHECKED : BST_UNCHECKED);
+	CheckDlgButton(IDC_HRTF, settings.UseHrtf ? BST_CHECKED : BST_UNCHECKED);
 	CheckDlgButton(IDC_FORCESOUNDSOFT, settings.ForceSoftwareBuffer ? BST_CHECKED : BST_UNCHECKED);
 
 	// the range of the tracks is the one of the options of the game
@@ -124,6 +126,7 @@ void CSoundDlg::save(CLIENT_CONFIG::CSettings &settings) const
 	settings.SoundDriver = currentDriver();
 	settings.SoundOn = IsDlgButtonChecked(IDC_SOUND_ON) == BST_CHECKED;
 	settings.UseEax = IsDlgButtonChecked(IDC_EAX) == BST_CHECKED;
+	settings.UseHrtf = IsDlgButtonChecked(IDC_HRTF) == BST_CHECKED;
 	settings.ForceSoftwareBuffer = IsDlgButtonChecked(IDC_FORCESOUNDSOFT) == BST_CHECKED;
 	settings.TrackPosition = getTrackPosition();
 }
@@ -177,6 +180,7 @@ void CSoundDlg::layout()
 	y += FORM::GroupTop;
 	y += form.placeCheck(GetDlgItem(IDC_SOUND_ON), innerX, y, innerWidth) + FORM::Spacing;
 	y += form.placeCheck(GetDlgItem(IDC_EAX), innerX, y, innerWidth) + FORM::Spacing;
+	y += form.placeCheck(GetDlgItem(IDC_HRTF), innerX, y, innerWidth) + FORM::Spacing;
 	y += form.placeCheck(GetDlgItem(IDC_FORCESOUNDSOFT), innerX, y, innerWidth) + FORM::Spacing;
 	y += form.placeText(GetDlgItem(IDC_SOUND_TEXT_SB), innerX, y, innerWidth) + FORM::Spacing;
 
@@ -230,6 +234,7 @@ void CSoundDlg::updateState()
 		GetDlgItem(s_DriverButtons[i])->EnableWindow(soundOn && hardware.isSoundDriverInstalled((CLIENT_CONFIG::TSoundDriver)i));
 
 	GetDlgItem(IDC_EAX)->EnableWindow(soundOn);
+	GetDlgItem(IDC_HRTF)->EnableWindow(soundOn);
 	GetDlgItem(IDC_FORCESOUNDSOFT)->EnableWindow(soundOn);
 	enableLabel(IDC_SOUND_TEXT_SB, soundOn != FALSE);
 	GetDlgItem(IDC_SOUND_QUALITY)->EnableWindow(soundOn);
@@ -259,6 +264,13 @@ void CSoundDlg::OnDriver()
 // ***************************************************************************
 
 void CSoundDlg::OnEax()
+{
+	changed();
+}
+
+// ***************************************************************************
+
+void CSoundDlg::OnHrtf()
 {
 	changed();
 }

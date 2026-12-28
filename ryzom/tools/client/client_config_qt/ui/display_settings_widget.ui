@@ -74,6 +74,13 @@
         </property>
        </widget>
       </item>
+      <item>
+       <widget class="QRadioButton" name="vulkanRadioButton">
+        <property name="text">
+         <string>Vulkan</string>
+        </property>
+       </widget>
+      </item>
      </layout>
     </widget>
    </item>

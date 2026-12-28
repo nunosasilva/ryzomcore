@@ -485,6 +485,20 @@ bool CDRU::isGlEs3DriverInstalled()
 }
 
 // ***************************************************************************
+bool CDRU::isVkDriverInstalled()
+{
+#ifdef NL_STATIC
+#ifdef NL_VULKAN_AVAILABLE
+	return true;
+#else
+	return false;
+#endif
+#else
+	return isDriverLibraryInstalled(NL3D_VK_DLL_NAME);
+#endif
+}
+
+// ***************************************************************************
 #ifdef NL_OS_WINDOWS
 bool CDRU::isD3DDriverInstalled()
 {

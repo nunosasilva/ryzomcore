@@ -41,6 +41,7 @@ enum TPage
 	PageOpenGL3Info,
 	PageDirect3DInfo,
 	PageOpenGLES3Info,
+	PageVulkanInfo,
 	PageCount
 };
 
