@@ -1756,6 +1756,8 @@ This MUST follow the Enum MISSION_DESC::TIconId
 
 <!-- The light of the player character (toggle_light) is on or off as it was left -->
 <variable entry="UI:SAVE:PLAYER_LIGHT" type="bool" value="false" />
+<!-- The light at login: 0 as it was left (also for a mod with a config.xml of its own), 1 on, 2 off -->
+<variable entry="UI:SAVE:AUTO_LIGHT" type="sint32" value="0" />
 
 <variable entry="UI:SAVE:DAY_COLOR" type="rgba" value="255 255 255 255" />
 <variable entry="UI:SAVE:NIGHT_COLOR" type="rgba" value="255 255 255 255" />
