@@ -2354,8 +2354,21 @@ uint8 *CVBDrvInfosVulkan::lock(uint begin, uint end, bool readOnly)
 				if (!fullRewrite && usedBytes != 0)
 				{
 					const uint8 *src = contentSource();
-					if (src != NULL)
-						memcpy((uint8 *)ring + ringOffset, src, usedBytes);
+					if (src == NULL)
+					{
+						// allocVertexRing() grew the ring and invalidated the
+						// old transient slice; the untouched bytes cannot be
+						// preserved, so do not hand out a partial slice.
+						static int remainRingGrowWarn = 5;
+						if (remainRingGrowWarn > 0)
+						{
+							--remainRingGrowWarn;
+							nlwarning("Vulkan: FullRewrite vertex buffer '%s' grew the vertex ring during fallback and lost its transient backing; partial lock cannot preserve its content and returns NULL",
+								VertexBufferPtr ? VertexBufferPtr->getName().c_str() : "unnamed");
+						}
+						return NULL;
+					}
+					memcpy((uint8 *)ring + ringOffset, src, usedBytes);
 				}
 				if (haveSpill)
 					retireFullRewriteSpill();
