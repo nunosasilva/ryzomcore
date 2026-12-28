@@ -188,6 +188,9 @@ public:
 	virtual ~CVBDrvInfosVulkan();
 
 	void	ensureCapacity(uint32 size);
+	/// Retire the FullRewrite spill buffer (if any) through the driver's
+	/// deferred destruction list and forget it.
+	void	retireFullRewriteSpill();
 	uint8	*lock(uint begin, uint end, bool readOnly);
 	void	unlock(uint begin, uint end);
 	/// Buffer and offset the current frame's vertices are in. Dynamic buffers
@@ -210,10 +213,13 @@ public:
 	void		*_Mapped[MaxSlots];
 	uint32		_SlotCount;
 	uint32		_Slot;
+	/// Swap-counter frame of the last draw that actually read each persistent
+	/// slot (~0 if never). FullRewrite lock() checks slot age from these, not
+	/// from lock time, so a slot written but not drawn is still reusable.
 	uint64		_SlotFrame[MaxSlots];
 	uint64		_LockFrame;
-	/// True once a draw used the current slot: the next full rewrite must go
-	/// to another copy, or the recorded draw would read the new vertices.
+	/// True once a draw used the current target since the last lock (frame
+	/// state flag; FullRewrite slot safety uses _SlotFrame/_SpillDrawFrame).
 	bool		_Drawn;
 	/// CpuReadWrite: the engine writes vertices into the buffer between draws
 	/// of the same frame (MRM geomorph) and expects the driver to keep the
@@ -282,9 +288,16 @@ public:
 	/// frame boundary the pointer is cleared; flushPartialWrites() sets the
 	/// buffer for the frame, and a failed fallback upload leaves it null so
 	/// beginVertexDraw() skips the draw instead of reading stale vertices.
+	/// A FullRewrite buffer resets to its latest backing (spill buffer or last
+	/// written slot) so a draw next frame without a rewrite keeps its content.
 	void		resetDrawBuffer()
 	{
-		_DrawBuffer = _PartialWrite ? VK_NULL_HANDLE : _VertexBuffer[_Slot];
+		if (_PartialWrite || _Dynamic)
+			_DrawBuffer = VK_NULL_HANDLE;
+		else if (_FullRewrite && _SpillBuffer != VK_NULL_HANDLE)
+			_DrawBuffer = _SpillBuffer;
+		else
+			_DrawBuffer = (_Slot < _SlotCount && _Slot < MaxSlots) ? _VertexBuffer[_Slot] : VK_NULL_HANDLE;
 		_DrawOffset = 0;
 		_DrawBufferFrame = ~0ull;
 		_DrawBufferGeneration = 0;
@@ -298,14 +311,14 @@ public:
 		_CoWOffset = 0;
 		_CoWDrawn = false;
 	}
-	/// True when _DrawBuffer is one of the persistent PartialWrite slot buffers
-	/// rather than a per-frame vertex-ring slice.
+	/// True when _DrawBuffer is one of the persistent slot buffers (or a
+	/// FullRewrite spill buffer) rather than a per-frame vertex-ring slice.
 	bool		isPersistentDrawBuffer() const
 	{
 		for (uint i = 0; i < MaxSlots; ++i)
 			if (_VertexBuffer[i] != VK_NULL_HANDLE && _DrawBuffer == _VertexBuffer[i])
 				return true;
-		return false;
+		return _FullRewrite && _SpillBuffer != VK_NULL_HANDLE && _DrawBuffer == _SpillBuffer;
 	}
 	/// Frame boundary: forget last frame's copy and a draw pointer that is not
 	/// from this frame. Called by the draw paths, which are the only place a
@@ -316,15 +329,26 @@ public:
 		if (_CoWFrame != now || _CoWGeneration != ringGeneration)
 			resetCoW();
 		if (_DrawBufferFrame != now ||
-			(_DrawBufferGeneration != ringGeneration && !(_PartialWrite && isPersistentDrawBuffer())))
+			(_DrawBufferGeneration != ringGeneration && !((_PartialWrite || _FullRewrite) && isPersistentDrawBuffer())))
 			resetDrawBuffer();
 	}
 	/// A draw used the current copy in this frame: the next write needs a new
-	/// slice so the recorded draw keeps its vertices.
+	/// slice so the recorded draw keeps its vertices. FullRewrite buffers
+	/// stamp the actual persistent slot or spill buffer read by the draw so
+	/// lock() never overwrites a backing still referenced by a recorded or
+	/// in-flight frame.
 	void		markDrawn(uint64 now)
 	{
 		if (_CoWFrame == now && _CoWBuffer != VK_NULL_HANDLE && _DrawBuffer == _CoWBuffer)
 			_CoWDrawn = true;
+		if (_FullRewrite)
+		{
+			if (_SpillBuffer != VK_NULL_HANDLE && _DrawBuffer == _SpillBuffer)
+				_SpillDrawFrame = now;
+			for (uint i = 0; i < _SlotCount && i < MaxSlots; ++i)
+				if (_VertexBuffer[i] != VK_NULL_HANDLE && _DrawBuffer == _VertexBuffer[i])
+					_SlotFrame[i] = now;
+		}
 	}
 	/// Bytes a copy has to cover: the vertices the engine fills. Capacity can be
 	/// much larger than what the engine writes, and a draw can only reference
@@ -358,6 +382,19 @@ public:
 	void		partialMarkAllDirty();
 	bool		partialHasDirty(uint32 slot) const;
 	uint32		partialApplyDirty(uint32 slot);
+	/// Move the CVertexBuffer dirty ranges and the driver-side dirty span into
+	/// the per-slot page bitsets. activeVertexBuffer() does this without
+	/// copying to the GPU so a buffer that is activated but never drawn cannot
+	/// accumulate unbounded dirty ranges; flushPartialWrites() uses
+	/// takePartialDirty() so it still sees those deferred updates.
+	bool		absorbPartialDirty(CVertexBuffer &vb);
+	bool		takePartialDirty(CVertexBuffer &vb)
+	{
+		absorbPartialDirty(vb);
+		const bool any = _PartialDirtyPending;
+		_PartialDirtyPending = false;
+		return any;
+	}
 	uint32		_DirtyBegin;
 	uint32		_DirtyEnd;
 	uint32		_LockBegin;
@@ -390,6 +427,19 @@ public:
 	VkBuffer	_DrawBuffer;
 	uint32		_DrawOffset;
 	uint32		_Size;
+	/// FullRewrite only: when both persistent slot buffers are still referenced
+	/// by a recorded draw or an in-flight frame, a write is orphaned into a
+	/// fresh spill buffer (owned here until replaced and then deferred-
+	/// destroyed) or, if its allocation fails, a per-frame vertex-ring slice.
+	bool		_FullRewrite;
+	/// True when activeVertexBuffer() folded dirty ranges into the per-slot
+	/// bitsets; the next draw still has to flush them.
+	bool		_PartialDirtyPending;
+	VkBuffer	_SpillBuffer;
+	VkDeviceMemory	_SpillMemory;
+	void		*_SpillMapped;
+	/// Last swap-counter frame a draw read the spill buffer, ~0 if never.
+	uint64		_SpillDrawFrame;
 };
 
 /// Driver-side data of an index buffer that has a host shadow and persistent
@@ -2430,6 +2480,9 @@ public:
 	/// allocation fails. `mapped` is the whole buffer, so lock() can hand the
 	/// engine `mapped + begin`.
 	VkBuffer				createDedicatedVertexUpload(uint32 size, void *&mapped);
+	/// Allocate a host-visible mapped vertex buffer owned by the caller (not
+	/// queued for deferred destruction). Used for FullRewrite orphan backing.
+	VkBuffer				createMappedVertexBuffer(uint32 size, VkDeviceMemory &memory, void *&mapped);
 	/// Upload a PartialWrite buffer's dirty shadow ranges into this frame's
 	/// command buffer, in order with the draws that follow (GL3's flush()).
 	bool					flushPartialWrites(CVertexBuffer &vb, CVBDrvInfosVulkan &info);
