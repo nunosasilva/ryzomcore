@@ -139,6 +139,10 @@ public:
 	void computeScreenSurface(const NLMISC::CPolygon &clippedPoly, const NLMISC::CMatrix &viewMat, const CFrustum &frustum,
 	    float &area, NLMISC::CVector2f &screenMin, NLMISC::CVector2f &screenMax,
 	    std::vector<NLMISC::CVector2f> &worldPoints) const;
+	/** Maximum reflection UV perturbation of this surface's water bump map,
+	  * in reflection texture UV units (CTextureBump normalization factor;
+	  * 1 for a missing/non-bump map, matching the water shader default). */
+	float getReflectionUvWobble();
 	/** Lets the shared water material drop the last realtime reflection
 	  * texture it holds, so that freed render targets are released at once
 	  * (every water draw sets that stage again before use). */

@@ -66,15 +66,27 @@ static const float WATER_REFLECTION_CLIP_BIAS = 0.5f;
 // the horizon the thin static band still leaves a void bleed where perturbed
 // lookups cross the waterline; deeper terrain fills it (see selectClipBias)
 static const float WATER_REFLECTION_FAR_CLIP_BIAS = 2.5f;
-// Screen-space margin around the water AABB for UV wobble, fraction of screen
-static const float WATER_REFLECTION_MARGIN = 0.02f;
-// Extra screen-space margin planned around the water in reflection tiles so
-// cached reflections can be reused while the view moves and the water still
-// keeps WATER_REFLECTION_MARGIN inside the tile. Horizontal movement of near
-// water moves the most in screen space, so the horizontal guard is larger.
+// Reflection UV wobble of the water shaders: the pixel shaders add the
+// bump map's normalized gradient directly to the reflection UV
+// (b1 = factor * (2 * sample - 1), factor = CTextureBump normalization
+// factor). A tile must keep enough margin beyond the water AABB that this
+// perturbation still samples inside the tile. The common Tryker water bump
+// (WaterBump) normalizes to 12/127 ~= 0.0945; the rarer maps go up to ~0.16.
+// Pathological maps (marsh) normalize near 1.0 from rare wrapped-gradient
+// spikes; cap the margin there so one outlier map cannot force full-screen
+// tiles. The margin is enforced in active tile pixels (see
+// computePassTileSize) with one extra texel for filtering, so it is exact
+// for the atlas UV the shader samples rather than an arbitrary screen
+// fraction that pow2/snap rounding would erode.
+static const float WATER_REFLECTION_MAX_WOBBLE = 0.16f;
+static const float WATER_REFLECTION_WOBBLE_TEXELS = 1.f;
+// Extra screen-space margin (reuse guard) planned around the water in
+// reflection tiles so cached reflections can be reused while the view moves
+// and the water still keeps WATER_REFLECTION_MAX_WOBBLE inside the tile. It
+// is derived from the reuse motion gate below and applied only when
+// reflection reuse can run (see usesReuseGuardMargins); other drivers/modes
+// and NLVK_NO_WATER_REFLECTION_REUSE plan by their wobble margin alone.
 // The guard is part of the tile's sub-frustum, not padding between tiles.
-static const float WATER_REFLECTION_TILE_MARGIN_H = WATER_REFLECTION_MARGIN + 0.08f;
-static const float WATER_REFLECTION_TILE_MARGIN_V = WATER_REFLECTION_MARGIN + 0.04f;
 // RT dimension snap in pixels, avoids active-region churn
 static const uint WATER_REFLECTION_SNAP = 32;
 // Minimum height of the camera above the plane for a reflection
@@ -94,13 +106,13 @@ static const uint WATER_REFLECTION_REUSE_MAX_MS = 150;
 // The frame of no plan (frame ids count up from 0)
 static const uint64 WATER_REFLECTION_NO_PLAN = std::numeric_limits<uint64>::max();
 // Packed tiles are NOT padded apart, deliberately: each tile's outermost
-// pixels already are its wobble margin (WATER_REFLECTION_MARGIN is applied
-// to the AABB before the sub-frustum and tile are sized), so bump-perturbed
-// UVs only reach the tile edge when they exceed the design margin — and then
-// they sample the neighbor tile's own margin edge, which is as benign as
-// cleared padding would be. Any padding, however small, breaks the exact
-// fits of pow2 tile sizes inside pow2 allocations (128+128 = 256) and
-// wastes close to half of the texture.
+// pixels are already its wobble margin (the atlas-UV margin is solved in
+// active tile pixels in computePassTileSize), so bump-perturbed UVs only
+// reach the tile edge when they exceed the design margin — and then they
+// sample the neighbor tile's own margin edge, which is as benign as cleared
+// padding would be. Any padding, however small, breaks the exact fits of
+// power-of-two tile sizes inside power-of-two allocations (128+128 = 256)
+// and wastes close to half of the texture.
 
 // Round down to a power of two (bounds RT memory on large screens; deliberate)
 static uint pow2Down(uint v)
@@ -176,6 +188,45 @@ static bool waterReflectionReuseEnabled()
 	return enabled;
 }
 
+// Whether the plan's tiles should carry the extra reuse guard margin. Reuse
+// only runs on Vulkan in fixed-size single-view mode, without forced
+// reflections and when NLVK_NO_WATER_REFLECTION_REUSE is unset; other
+// drivers/modes always render fresh and must not pay for a cache they
+// cannot use.
+bool CWaterReflectionManager::usesReuseGuardMargins(IDriver *drv) const
+{
+	if (!waterReflectionReuseEnabled() || !m_PassesFixedSize || _ForceReflections)
+		return false;
+	if (!drv)
+		return false;
+	const char *driverInfo = drv->getDriverInformation();
+	if (!driverInfo || strcmp(driverInfo, "Vulkan") != 0)
+		return false;
+	// Reuse is single-view only (canReuseReflections requires exactly one;
+	// <=1 lets the first frame of a single view plan with the same guard
+	// layout it will reuse on the next frame).
+	return _Views.size() <= 1 && m_LastFrameViews <= 1;
+}
+
+// Screen-fraction reuse guard matching the reuse motion gate: the gate
+// allows WATER_REFLECTION_REUSE_MAX_MOTION of the viewport height in pixels
+// on both axes, which is this fraction of the viewport width horizontally
+// and of its height vertically.
+void CWaterReflectionManager::computeReuseGuardMargins(const CViewport &viewport, uint32 winW, uint32 winH,
+    float &guardH, float &guardV) const
+{
+	guardH = 0.f;
+	guardV = 0.f;
+	if (!m_PlanReuseGuard)
+		return;
+	const float vpPixW = (float)winW * viewport.getWidth();
+	const float vpPixH = (float)winH * viewport.getHeight();
+	if (vpPixW <= 0.f || vpPixH <= 0.f)
+		return;
+	guardV = WATER_REFLECTION_REUSE_MAX_MOTION;
+	guardH = guardV * vpPixH / vpPixW;
+}
+
 // ***************************************************************************
 // clang-format off
 CWaterReflectionManager::CWaterReflectionManager()
@@ -204,10 +255,14 @@ CWaterReflectionManager::CWaterReflectionManager()
 	, m_CacheValid(false)
 	, m_CacheTime(0)
 	, m_CacheRevision(0)
+	, m_CacheReuseGuard(false)
 	, m_CacheTileSlots(0)
 	, m_CacheTileAllocW(0)
 	, m_CacheTileAllocH(0)
 	, m_PassesFixedSize(true)
+	, m_PlanReuseGuard(false)
+	, m_PlanGuardH(0.f)
+	, m_PlanGuardV(0.f)
 	, m_TileSlots(0)
 	, m_TileAllocW(0)
 	, m_TileAllocH(0)
@@ -244,6 +299,7 @@ void CWaterReflectionManager::release()
 	m_CacheValid = false;
 	m_CacheTime = 0;
 	m_CacheRevision = 0;
+	m_CacheReuseGuard = false;
 	m_CacheTileSlots = 0;
 	m_CacheTileAllocW = 0;
 	m_CacheTileAllocH = 0;
@@ -325,19 +381,20 @@ CCamera *CWaterReflectionManager::getReflCamera()
 // ***************************************************************************
 void CWaterReflectionManager::reportVisibleSurface(float planeZ, float screenArea,
 	const CVector2f &screenMin, const CVector2f &screenMax, bool shapeAllows,
-	const std::vector<CVector2f> *worldPoints)
+	const std::vector<CVector2f> *worldPoints, float reflectionWobble)
 {
 	if (!wantsSurfaceReports()) return; // stats only from the main render, when the app renders reflections
-	mergeSurface(_Collected, planeZ, screenArea, screenMin, screenMax, shapeAllows, worldPoints);
+	mergeSurface(_Collected, planeZ, screenArea, screenMin, screenMax, shapeAllows, reflectionWobble, worldPoints);
 }
 
 // ***************************************************************************
 void CWaterReflectionManager::mergeSurface(std::vector<CPlaneStats> &planes, float planeZ, float screenArea,
 	const CVector2f &screenMin, const CVector2f &screenMax, bool shapeAllows,
-	const std::vector<CVector2f> *worldPoints)
+	float reflectionWobble, const std::vector<CVector2f> *worldPoints)
 {
 	if (screenArea <= 0.f) return;
 
+	const float wobble = std::min(std::max(reflectionWobble, 0.f), WATER_REFLECTION_MAX_WOBBLE);
 	const bool hasWorld = worldPoints != nullptr && !worldPoints->empty();
 	sint32 key = planeKey(planeZ);
 	CPlaneStats *collected = findPlane(planes, key);
@@ -353,6 +410,7 @@ void CWaterReflectionManager::mergeSurface(std::vector<CPlaneStats> &planes, flo
 			st.WorldPoints = *worldPoints;
 		st.HasWorldPoints = hasWorld;
 		st.Allowed = shapeAllows;
+		st.Wobble = wobble;
 		planes.push_back(st);
 	}
 	else
@@ -373,6 +431,7 @@ void CWaterReflectionManager::mergeSurface(std::vector<CPlaneStats> &planes, flo
 			st.WorldPoints.clear();
 		}
 		st.Allowed = st.Allowed || shapeAllows;
+		st.Wobble = std::max(st.Wobble, wobble);
 	}
 }
 
@@ -440,6 +499,8 @@ bool CWaterReflectionManager::canReuseReflections(IDriver *drv) const
 		return false;
 	if (m_CacheRevision != m_PlanRevision)
 		return false;
+	if (m_CacheReuseGuard != m_PlanReuseGuard)
+		return false;
 	if (m_CacheTileSlots != m_TileSlots || m_CacheTileAllocW != m_TileAllocW || m_CacheTileAllocH != m_TileAllocH)
 		return false;
 	const TTime now = CTime::getLocalTime();
@@ -494,6 +555,8 @@ bool CWaterReflectionManager::canReuseReflections(IDriver *drv) const
 			return false;
 		if (fabsf(cached->Refl.PlaneZ - pass.Stats.PlaneZ) > 0.001f)
 			return false;
+		if (fabsf(cached->Refl.Wobble - pass.Stats.Wobble) > 1e-6f)
+			return false;
 
 		// New mirrored camera for this plane, and the cached reflected camera
 		// (stored main camera + frustum mirrored again across the cached plane).
@@ -513,12 +576,16 @@ bool CWaterReflectionManager::canReuseReflections(IDriver *drv) const
 		const float fh = sf.Top - sf.Bottom;
 		if (!(fw > 0.f) || !(fh > 0.f))
 			return false;
-		// The cached tile was rendered with WATER_REFLECTION_MARGIN (plus the
-		// reuse guard) of the old main view around the water: the current
-		// water must stay at least WATER_REFLECTION_MARGIN inside the cached
-		// sub-frustum so its UV wobble has the designed margin.
-		const float tileMarginU = WATER_REFLECTION_MARGIN * (oldFrustum.Right - oldFrustum.Left) / fw;
-		const float tileMarginV = WATER_REFLECTION_MARGIN * (oldFrustum.Top - oldFrustum.Bottom) / fh;
+		// The cached tile's wobble margin in tile-local UV is its pixel margin
+		// over its active size: the current water (after any shared reuse
+		// movement) must keep that much inside the cached tile for the bump
+		// perturbation to stay in the rendered region.
+		const uint32 marginW = (uint32)ceilf(cached->Refl.Wobble * (float)m_CacheTileAllocW + WATER_REFLECTION_WOBBLE_TEXELS);
+		const uint32 marginH = (uint32)ceilf(cached->Refl.Wobble * (float)m_CacheTileAllocH + WATER_REFLECTION_WOBBLE_TEXELS);
+		if (cachedTile.W <= 2 * marginW || cachedTile.H <= 2 * marginH)
+			return false;
+		const float tileMarginU = (float)marginW / (float)cachedTile.W;
+		const float tileMarginV = (float)marginH / (float)cachedTile.H;
 		const float marginEps = 1e-3f;
 		const CPlaneStats &stats = pass.Stats;
 		const std::vector<CVector2f> &points = stats.WorldPoints;
@@ -625,6 +692,7 @@ uint CWaterReflectionManager::beginPasses()
 		m_CacheValid = true;
 		m_CacheTime = CTime::getLocalTime();
 		m_CacheRevision = m_PlanRevision;
+		m_CacheReuseGuard = m_PlanReuseGuard;
 		m_CacheTileSlots = m_TileSlots;
 		m_CacheTileAllocW = m_TileAllocW;
 		m_CacheTileAllocH = m_TileAllocH;
@@ -774,7 +842,8 @@ void CWaterReflectionManager::testCameraView()
 			float area;
 			CVector2f screenMin, screenMax;
 			water->computeScreenSurface(m_CameraPoly, viewMat, frustum, area, screenMin, screenMax, m_ScreenWorldPoints);
-			mergeSurface(m_PlanStats, water->getWorldMatrix().getPos().z, area, screenMin, screenMax, true, &m_ScreenWorldPoints);
+			mergeSurface(m_PlanStats, water->getWorldMatrix().getPos().z, area, screenMin, screenMax, true,
+				water->getReflectionUvWobble(), &m_ScreenWorldPoints);
 		}
 	}
 }
@@ -800,6 +869,9 @@ void CWaterReflectionManager::selectPasses()
 {
 	_Passes.clear();
 	m_PassesFixedSize = _FixedSize;
+	m_PlanReuseGuard = false;
+	m_PlanGuardH = 0.f;
+	m_PlanGuardV = 0.f;
 
 	// The planes the camera sees now come first, with their area now; the
 	// planes only the last main render reported follow, with the area
@@ -895,6 +967,7 @@ void CWaterReflectionManager::selectPasses()
 		const sint32 key = m_Candidates[i].second;
 		_Passes[i].Key = key;
 		_Passes[i].Stats = *findPlane(m_PlanStats, key);
+		_Passes[i].MarginW = _Passes[i].MarginH = 0;
 		_PrevAdmitted.push_back(key);
 	}
 
@@ -907,96 +980,143 @@ void CWaterReflectionManager::selectPasses()
 }
 
 // ***************************************************************************
-void CWaterReflectionManager::computePassRegion(const CPlaneStats &stats, float frustumLeft, float frustumRight,
-    const CViewport &viewport, uint32 winW, uint32 winH, CPassRegion &region) const
+void CWaterReflectionManager::computeReflectedBounds(const CPlaneStats &stats, float frustumLeft, float frustumRight,
+    float &minX, float &maxX, float &minY, float &maxY) const
 {
 	// --- Screen AABB of the water in the reflected view ---
 	// For points on the mirror plane, the reflected-camera projection is
 	// the main-camera projection mirrored across the optical axis:
 	// u' = -u - 2*Left/(Right-Left), which reduces to 1-u for x-symmetric
-	// frusta but stays correct for off-center (per-eye HMD) frusta. The
-	// AABB is merged across views, so all views share the sub-region
-	// sizing.
+	// frusta but stays correct for off-center (per-eye HMD) frusta.
 	const float mirrorOfs = -2.f * frustumLeft / (frustumRight - frustumLeft);
-	float minX = -stats.Max.x + mirrorOfs;
-	float maxX = -stats.Min.x + mirrorOfs;
-	float minY = stats.Min.y;
-	float maxY = stats.Max.y;
+	minX = -stats.Max.x + mirrorOfs;
+	maxX = -stats.Min.x + mirrorOfs;
+	minY = stats.Min.y;
+	maxY = stats.Max.y;
 	clamp(minX, 0.f, 1.f);
 	clamp(maxX, 0.f, 1.f);
 	clamp(minY, 0.f, 1.f);
 	clamp(maxY, 0.f, 1.f);
-	minX -= WATER_REFLECTION_TILE_MARGIN_H;
-	maxX += WATER_REFLECTION_TILE_MARGIN_H;
-	minY -= WATER_REFLECTION_TILE_MARGIN_V;
-	maxY += WATER_REFLECTION_TILE_MARGIN_V;
+}
 
-	// --- RT sizing (fixed/dynamic mode; see planar_reflection sample) ---
-	// The reported AABB is relative to the camera viewport, which may be a
-	// sub-region of the window (per-eye side-by-side viewports)
-	const float vpPixW = (float)winW * viewport.getWidth();
-	const float vpPixH = (float)winH * viewport.getHeight();
-
-	// Active region: snapped AABB dimensions, padded symmetrically
-	uint rawW = (uint)std::max(1.f, ceilf((maxX - minX) * vpPixW));
-	uint rawH = (uint)std::max(1.f, ceilf((maxY - minY) * vpPixH));
-	uint snappedW = snapUp(rawW, WATER_REFLECTION_SNAP);
-	uint snappedH = snapUp(rawH, WATER_REFLECTION_SNAP);
-	float padX = (float)(snappedW - rawW) / (2.f * std::max(1.f, vpPixW));
-	float padY = (float)(snappedH - rawH) / (2.f * std::max(1.f, vpPixH));
-	minX -= padX;
-	maxX += padX;
-	minY -= padY;
-	maxY += padY;
-	uint activeW = snappedW;
-	uint activeH = snappedH;
+// ***************************************************************************
+void CWaterReflectionManager::computePassAllocation(uint32 winW, uint32 winH,
+    float guardH, float guardV, uint32 &allocW, uint32 &allocH) const
+{
+	// Fixed allocation from the window size plus the reuse guard margins:
+	// stable across frames, no reallocation stutter. The wobble margin is not
+	// part of the allocation size; it is enforced in active tile pixels
+	// (computePassTileSize) so the too-small pow2 rounding cannot erode it.
+	uint marginPxH = (uint)ceilf(std::max(0.f, guardH) * (float)winW);
+	uint marginPxV = (uint)ceilf(std::max(0.f, guardV) * (float)winH);
+	allocW = snapUp(winW + 2 * marginPxH, WATER_REFLECTION_SNAP);
+	allocH = snapUp(winH + 2 * marginPxV, WATER_REFLECTION_SNAP);
 	if (_HalfRes)
 	{
-		activeW = std::max(1u, activeW / 2);
-		activeH = std::max(1u, activeH / 2);
+		allocW = std::max(1u, allocW / 2);
+		allocH = std::max(1u, allocH / 2);
 	}
 	if (_Pow2)
 	{
-		activeW = pow2Down(activeW);
-		activeH = pow2Down(activeH);
+		allocW = pow2Down(allocW);
+		allocH = pow2Down(allocH);
 	}
+}
 
-	// Allocation: fixed mode allocates from the window size + margin (stable
-	// across frames); dynamic mode allocates at the active size
-	uint allocW, allocH;
-	if (m_PassesFixedSize)
-	{
-		uint marginPxH = (uint)ceilf(WATER_REFLECTION_TILE_MARGIN_H * (float)winW);
-		uint marginPxV = (uint)ceilf(WATER_REFLECTION_TILE_MARGIN_V * (float)winH);
-		allocW = snapUp(winW + 2 * marginPxH, WATER_REFLECTION_SNAP);
-		allocH = snapUp(winH + 2 * marginPxV, WATER_REFLECTION_SNAP);
-		if (_HalfRes)
+// ***************************************************************************
+bool CWaterReflectionManager::computePassTileSize(const CPlaneStats &stats, float frustumLeft, float frustumRight,
+    const CViewport &viewport, uint32 winW, uint32 winH, float guardH, float guardV,
+    float wobble, uint32 fixedAllocW, uint32 fixedAllocH,
+    uint32 &tileW, uint32 &tileH, uint32 &marginW, uint32 &marginH) const
+{
+	float minX, maxX, minY, maxY;
+	computeReflectedBounds(stats, frustumLeft, frustumRight, minX, maxX, minY, maxY);
+	const float waterW = maxX - minX;
+	const float waterH = maxY - minY;
+	if (!(waterW > 0.f) || !(waterH > 0.f))
+		return false;
+	const float vpPixW = (float)winW * viewport.getWidth();
+	const float vpPixH = (float)winH * viewport.getHeight();
+	if (vpPixW <= 0.f || vpPixH <= 0.f)
+		return false;
+	const float scale = _HalfRes ? 0.5f : 1.f;
+	const float spanW = (waterW + 2.f * guardH) * vpPixW * scale;
+	const float spanH = (waterH + 2.f * guardV) * vpPixH * scale;
+	const float wobbleClamped = std::min(std::max(wobble, 0.f), WATER_REFLECTION_MAX_WOBBLE);
+
+	auto marginFor = [&](uint32 size) -> uint32 {
+		return (uint32)ceilf(wobbleClamped * (float)size + WATER_REFLECTION_WOBBLE_TEXELS);
+	};
+	auto solveAxis = [&](float spanPx, uint32 fixedAlloc, uint32 &tile, uint32 &margin) -> bool {
+		if (fixedAlloc)
 		{
-			allocW = std::max(1u, allocW / 2);
-			allocH = std::max(1u, allocH / 2);
+			margin = marginFor(fixedAlloc);
+			if (fixedAlloc <= 2 * margin)
+				return false;
+			const uint32 span = (uint32)ceilf(std::max(0.f, spanPx));
+			tile = snapUp(std::max(1u, span + 2 * margin), WATER_REFLECTION_SNAP);
+			tile = std::min(tile, fixedAlloc);
+			return tile > 2 * margin;
 		}
+		// Dynamic mode: the allocation equals the tile, so solve the fixed point
+		// tile >= snap(span + 2 * ceil(wobble * tile + 1)).
+		const uint32 span = (uint32)ceilf(std::max(0.f, spanPx));
+		uint32 size = snapUp(std::max(1u, span), WATER_REFLECTION_SNAP);
+		for (uint i = 0; i < 32; ++i)
+		{
+			const uint32 p = marginFor(size);
+			const uint32 need = snapUp(std::max(1u, span + 2 * p), WATER_REFLECTION_SNAP);
+			margin = p;
+			if (need <= size)
+				break;
+			size = need;
+		}
+		if (size <= 2 * margin)
+			return false;
 		if (_Pow2)
 		{
-			allocW = pow2Down(allocW);
-			allocH = pow2Down(allocH);
+			const uint32 p2 = pow2Down(size);
+			const uint32 m2 = marginFor(p2);
+			if (p2 > 2 * m2)
+			{
+				size = p2;
+				margin = m2;
+			}
 		}
-		activeW = std::min(activeW, allocW);
-		activeH = std::min(activeH, allocH);
-	}
-	else
-	{
-		allocW = activeW;
-		allocH = activeH;
-	}
+		tile = size;
+		return true;
+	};
+	if (!solveAxis(spanW, fixedAllocW, tileW, marginW))
+		return false;
+	if (!solveAxis(spanH, fixedAllocH, tileH, marginH))
+		return false;
+	return true;
+}
 
-	region.MinX = minX;
-	region.MaxX = maxX;
-	region.MinY = minY;
-	region.MaxY = maxY;
-	region.ActiveW = activeW;
-	region.ActiveH = activeH;
-	region.AllocW = allocW;
-	region.AllocH = allocH;
+// ***************************************************************************
+void CWaterReflectionManager::computePassBounds(const CPlaneStats &stats, float frustumLeft, float frustumRight,
+    float guardH, float guardV, uint32 tileW, uint32 tileH, uint32 marginW, uint32 marginH,
+    float &minX, float &maxX, float &minY, float &maxY) const
+{
+	computeReflectedBounds(stats, frustumLeft, frustumRight, minX, maxX, minY, maxY);
+	const float waterW = maxX - minX;
+	const float waterH = maxY - minY;
+	const float availW = (float)tileW - 2.f * (float)marginW;
+	const float availH = (float)tileH - 2.f * (float)marginH;
+	if (availW <= 0.f || availH <= 0.f)
+		return;
+	// The tile's outer marginW/MarginH pixels are the wobble margin; outside
+	// that the rendered sub-frustum also covers the reuse guard displacement.
+	// Scaling the water+guard span into the available tile pixels gives both
+	// margins exactly, independent of snap/pow2 rounding.
+	const float subW = (waterW + 2.f * guardH) * (float)tileW / availW;
+	const float subH = (waterH + 2.f * guardV) * (float)tileH / availH;
+	const float mH = (subW - waterW) * 0.5f;
+	const float mV = (subH - waterH) * 0.5f;
+	minX -= mH;
+	maxX += mH;
+	minY -= mV;
+	maxY += mV;
 }
 
 // ***************************************************************************
@@ -1015,27 +1135,61 @@ void CWaterReflectionManager::planTiles(const CViewport &viewport, uint32 winW, 
 	rects.assign(_Passes.size(), CPackRect());
 	m_TileAllocW = 0;
 	m_TileAllocH = 0;
+	m_TileSlots = 0;
+
+	m_PlanReuseGuard = usesReuseGuardMargins(_Scene->getDriver());
+	float guardH, guardV;
+	computeReuseGuardMargins(viewport, winW, winH, guardH, guardV);
+	m_PlanGuardH = guardH;
+	m_PlanGuardV = guardV;
+	uint32 allocW, allocH;
+	computePassAllocation(winW, winH, guardH, guardV, allocW, allocH);
+	if (allocW == 0 || allocH == 0)
+	{
+		_Passes.clear();
+		rects.clear();
+		return;
+	}
+	m_TileAllocW = allocW;
+	m_TileAllocH = allocH;
+
+	// Drop passes whose allocation cannot fit their wobble margin before
+	// packing; the rest keep their priority order.
+	uint numValid = 0;
 	for (uint i = 0; i < _Passes.size(); ++i)
 	{
-		CPassRegion region;
-		computePassRegion(_Passes[i].Stats, -1.f, 1.f, viewport, winW, winH, region);
-		rects[i].Width = region.ActiveW;
-		rects[i].Height = region.ActiveH;
-		// the allocation follows from the window: the same for every pass
-		m_TileAllocW = region.AllocW;
-		m_TileAllocH = region.AllocH;
+		uint32 tileW, tileH, marginW, marginH;
+		if (!computePassTileSize(_Passes[i].Stats, -1.f, 1.f, viewport, winW, winH, guardH, guardV,
+		        _Passes[i].Stats.Wobble, allocW, allocH, tileW, tileH, marginW, marginH))
+			continue;
+		if (numValid != i)
+			_Passes[numValid] = _Passes[i];
+		_Passes[numValid].MarginW = marginW;
+		_Passes[numValid].MarginH = marginH;
+		CPackRect &rect = rects[numValid];
+		rect.Width = tileW;
+		rect.Height = tileH;
+		rect.MinWidth = 2 * marginW + 1;
+		rect.MinHeight = 2 * marginH + 1;
+		++numValid;
 	}
+	_Passes.resize(numValid);
+	rects.resize(numValid);
+	if (!numValid)
+		return;
 
 	// With the budget full a tile gets what the passes before it leave, at
-	// half its sides until it has room: the UV scale and bias absorb the
-	// size, the plane reflects at a lower resolution
+	// half its sides until it has room, never below its margin minimum: the
+	// UV scale and bias absorb the size, the plane reflects at a lower
+	// resolution. A pass whose tile cannot keep its wobble margin leaves the
+	// frame rather than rendering with a smaller margin than the shader needs.
 	m_TileSlots = m_TilePacker.pack(rects, m_TileAllocW, m_TileAllocH, _MaxTextures, WATER_REFLECTION_SNAP);
 
-	// A pass whose tile has no room at the smallest size leaves the frame
+	// A pass whose tile has no room at its smallest size leaves the frame
 	uint numPasses = 0;
 	for (uint i = 0; i < rects.size(); ++i)
 	{
-		if (!rects[i].Placed)
+		if (!rects[i].Placed || rects[i].Width < rects[i].MinWidth || rects[i].Height < rects[i].MinHeight)
 			continue;
 		if (numPasses != i)
 			_Passes[numPasses] = _Passes[i];
@@ -1106,17 +1260,6 @@ void CWaterReflectionManager::beginPass(uint pass, CActiveReflection &out)
 	mainCam->getFrustum(fl, fr, fb, ft, fnear, ffar);
 	uint32 winW, winH;
 	getPassWindowSize(drv, winW, winH);
-	CPassRegion region;
-	computePassRegion(stats, fl, fr, _SaveSceneViewport, winW, winH, region);
-
-	// --- Off-center sub-frustum over the reflected AABB ---
-	CFrustum subFrustum;
-	float fw = fr - fl;
-	float fh = ft - fb;
-	subFrustum.init(
-	    fl + region.MinX * fw, fl + region.MaxX * fw,
-	    fb + region.MinY * fh, fb + region.MaxY * fh,
-	    fnear, ffar, true);
 
 	// --- Render target and tile for this pass, in the current view ---
 	// Fixed mode packs the passes' active regions as tiles into shared
@@ -1128,6 +1271,8 @@ void CWaterReflectionManager::beginPass(uint pass, CActiveReflection &out)
 	CSlot *slot;
 	uint tileX = 0, tileY = 0;
 	uint activeW, activeH, allocW, allocH;
+	uint marginW, marginH;
+	float guardH, guardV;
 	if (m_PassesFixedSize)
 	{
 		// The tile is what beginPasses planned, in this view's textures. It
@@ -1145,17 +1290,39 @@ void CWaterReflectionManager::beginPass(uint pass, CActiveReflection &out)
 		activeH = tile.H;
 		allocW = m_TileAllocW;
 		allocH = m_TileAllocH;
+		marginW = pd.MarginW;
+		marginH = pd.MarginH;
+		guardH = m_PlanGuardH;
+		guardV = m_PlanGuardV;
 	}
 	else
 	{
 		if (view.Slots.size() <= pass)
 			view.Slots.resize(pass + 1);
 		slot = &view.Slots[pass];
-		activeW = region.ActiveW;
-		activeH = region.ActiveH;
-		allocW = region.AllocW;
-		allocH = region.AllocH;
+		guardH = 0.f;
+		guardV = 0.f;
+		if (!computePassTileSize(stats, fl, fr, _SaveSceneViewport, winW, winH, guardH, guardV,
+		        stats.Wobble, 0, 0, activeW, activeH, marginW, marginH))
+		{
+			activeW = activeH = WATER_REFLECTION_SNAP;
+			marginW = marginH = 1;
+		}
+		allocW = activeW;
+		allocH = activeH;
 	}
+
+	// --- Off-center sub-frustum over the reflected water AABB plus margins ---
+	float minX, maxX, minY, maxY;
+	computePassBounds(stats, fl, fr, guardH, guardV, activeW, activeH, marginW, marginH,
+	    minX, maxX, minY, maxY);
+	CFrustum subFrustum;
+	float fw = fr - fl;
+	float fh = ft - fb;
+	subFrustum.init(
+	    fl + minX * fw, fl + maxX * fw,
+	    fb + minY * fh, fb + maxY * fh,
+	    fnear, ffar, true);
 	const bool firstTouch = !slot->Touched;
 	slot->Touched = true;
 	if (firstTouch && (!slot->Texture || slot->AllocW != allocW || slot->AllocH != allocH))
@@ -1242,6 +1409,7 @@ void CWaterReflectionManager::beginPass(uint pass, CActiveReflection &out)
 	pd.Refl.UVBias.U = vpX;
 	pd.Refl.UVBias.V = vpY;
 	pd.Refl.PlaneZ = planeZ;
+	pd.Refl.Wobble = stats.Wobble;
 	drv->setFrustum(subFrustum.Left, subFrustum.Right, subFrustum.Bottom, subFrustum.Top, subFrustum.Near, subFrustum.Far, true);
 	drv->setupViewMatrixEx(pd.Refl.ReflViewMatrix, Pm);
 	drv->setClipPlane(0, CPlane(0.f, 0.f, 1.f, -(planeZ - WATER_REFLECTION_CLIP_BIAS)));

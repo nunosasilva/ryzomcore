@@ -130,6 +130,16 @@ bool CWaterModel::wantsCalcReflectivityUVs() const
 }
 
 //=======================================================================
+float CWaterModel::getReflectionUvWobble()
+{
+	if (!Shape) return 0.f;
+	CWaterShape *shape = NLMISC::safe_cast<CWaterShape *>((IShape *) Shape);
+	if (shape->_BumpMap[1] && shape->_BumpMap[1]->isBumpMap())
+		return static_cast<CTextureBump *>((ITexture *) shape->_BumpMap[1])->getNormalizationFactor();
+	return 1.f;
+}
+
+//=======================================================================
 bool CWaterModel::isReflectionCapable() const
 {
 	nlassert(Shape);
@@ -1536,7 +1546,7 @@ uint CWaterModel::getNumWantedVertices()
 			NLMISC::CVector2f scrMin, scrMax;
 			static std::vector<NLMISC::CVector2f> worldPoints;
 			computeScreenSurface(_ClippedPoly, renderTrav.ViewMatrix, frustum, area, scrMin, scrMax, worldPoints);
-			reflMgr.reportVisibleSurface(planeZ, area, scrMin, scrMax, true, &worldPoints);
+			reflMgr.reportVisibleSurface(planeZ, area, scrMin, scrMax, true, &worldPoints, getReflectionUvWobble());
 
 			// Use this frame's reflection if our plane got one
 			_PlanarReflection = reflMgr.getActiveReflection(planeZ);

@@ -80,6 +80,8 @@ struct CPackRect
 {
 	/// The size asked for; afterwards the size given, which is smaller when there was no room for the size asked for
 	uint Width, Height;
+	/// Per-rectangle smallest size the shrink-to-fit pass may give it, 0 to use the pack() minSize on that axis
+	uint MinWidth, MinHeight;
 	/// Where the rectangle is: the bin, and the corner in it
 	uint Bin, X, Y;
 	/// False when the rectangle has no room at its smallest size either: Bin, X and Y are 0 then
@@ -88,6 +90,8 @@ struct CPackRect
 	CPackRect()
 	    : Width(0)
 	    , Height(0)
+	    , MinWidth(0)
+	    , MinHeight(0)
 	    , Bin(0)
 	    , X(0)
 	    , Y(0)
@@ -108,7 +112,7 @@ struct CPackRect
  * a new bin is opened when none has, up to \c maxBins. Once the bins are full the rectangles give
  * way by priority: a rectangle gets the largest size at which it and the ones before it have room,
  * these at the sizes they got, where a smaller size is half of both sides, not below
- * \c minSize (a side that is shorter than \c minSize stays as it is). A rectangle larger than a bin is
+ * its \c MinWidth/\c MinHeight when set or \c minSize otherwise (a side that is shorter than its floor stays as it is). A rectangle larger than a bin is
  * cut to the bin first.
  *
  * A packer keeps its working memory from call to call, and so does the list it is given: a packer
@@ -131,6 +135,7 @@ private:
 	{
 		uint Index;
 		uint Width, Height;
+		uint MinWidth, MinHeight;
 	};
 
 	// The orders the rectangles are placed in: the tallest first, of these the widest, of these by priority,

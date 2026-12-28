@@ -114,6 +114,7 @@ public:
 		NLMISC::CUV					UVScale;		// maps sub-frustum [0,1] projection to the active RT sub-region
 		NLMISC::CUV					UVBias;			// origin of the sub-region (tile) within the render target
 		float						PlaneZ;
+		float						Wobble;			// max bump-induced reflection UV offset (atlas UV) covered by the tile margin
 	};
 
 	CWaterReflectionManager();
@@ -158,7 +159,7 @@ public:
 	/// Render reflections at half resolution (default true)
 	void			setHalfRes(bool halfRes) { m_PlanStale = m_PlanStale || _HalfRes != halfRes; _HalfRes = halfRes; }
 	bool			getHalfRes() const { return _HalfRes; }
-	/// Round render target sizes down to powers of two, bounds memory (default true)
+	/// Round fixed reflection render target allocations down to powers of two, bounds memory (default true)
 	void			setPow2(bool pow2) { m_PlanStale = m_PlanStale || _Pow2 != pow2; _Pow2 = pow2; }
 	bool			getPow2() const { return _Pow2; }
 	/** Fixed render target allocation from the window size with an active
@@ -198,7 +199,8 @@ public:
 	void			reportVisibleSurface(float planeZ, float screenArea,
 						const NLMISC::CVector2f &screenMin, const NLMISC::CVector2f &screenMax,
 						bool shapeAllows,
-						const std::vector<NLMISC::CVector2f> *worldPoints = nullptr);
+						const std::vector<NLMISC::CVector2f> *worldPoints = nullptr,
+						float reflectionWobble = 0.f);
 
 	/// \name Reflection render passes
 	// @{
@@ -322,6 +324,7 @@ private:
 		std::vector<NLMISC::CVector2f> WorldPoints;	// world XY vertices of the visible water on the plane
 		bool				HasWorldPoints;	// WorldPoints cover every surface reported for the plane
 		bool				Allowed;	// at least one reflection-capable surface (artist flag or reflection shape list)
+		float				Wobble;		// max bump-induced reflection UV offset of this plane (atlas UV)
 	};
 	// clang-format on
 
@@ -373,14 +376,6 @@ private:
 	};
 	// clang-format on
 
-	// What a pass renders of the reflected view, and the sizes that follow from it
-	struct CPassRegion
-	{
-		float MinX, MaxX, MinY, MaxY; // the water in the reflected view with its margins, [0,1] of the frustum
-		uint ActiveW, ActiveH; // the size of the pass's tile
-		uint AllocW, AllocH; // the size of the render target
-	};
-
 	// Selected state for one reflection pass (one plane, rendered per view)
 	// clang-format off
 	struct CPassData
@@ -388,6 +383,7 @@ private:
 		sint32				Key;
 		CPlaneStats			Stats;
 		CTile				Tile;	// fixed mode, set by planTiles
+		uint				MarginW, MarginH;	// base wobble margin in tile pixels (atlas margin >= Wobble)
 		CActiveReflection	Refl;	// filled by beginPass, published by endPass
 	};
 	// clang-format on
@@ -400,7 +396,7 @@ private:
 	// boxes united, world points appended
 	static void mergeSurface(std::vector<CPlaneStats> &planes, float planeZ, float screenArea,
 	    const NLMISC::CVector2f &screenMin, const NLMISC::CVector2f &screenMax, bool shapeAllows,
-	    const std::vector<NLMISC::CVector2f> *worldPoints = nullptr);
+	    float reflectionWobble, const std::vector<NLMISC::CVector2f> *worldPoints = nullptr);
 
 	// The water models the scene camera sees now: their planes into
 	// m_PlanStats, the models into m_SeenWater
@@ -418,15 +414,37 @@ private:
 	// Re-aim the sampling view of the reused reflections at the current
 	// mirrored camera position (keeping the cached tile camera orientation).
 	void updateReusedReflectionSampling();
+	// True when the reflection plan should include the extra tile guard
+	// margins for reuse: only when reuse can actually run (enabled, Vulkan,
+	// fixed-size single-view atlas, not forced).
+	bool usesReuseGuardMargins(IDriver *drv) const;
 
 	CCamera			*getReflCamera();
 	const CView		*currentView() const { return _CurrentView < _Views.size() ? &_Views[_CurrentView] : nullptr; }
 	CView			&ensureCurrentView();
 
-	// The region a pass renders for a camera frustum and viewport, and its
-	// tile and render target sizes
-	void computePassRegion(const CPlaneStats &stats, float frustumLeft, float frustumRight,
-	    const CViewport &viewport, uint32 winW, uint32 winH, CPassRegion &region) const;
+	// Reflected-camera screen AABB of the water, clamped to [0,1], and the
+	// reuse guard margins (screen fraction) for the current viewport.
+	void computeReflectedBounds(const CPlaneStats &stats, float frustumLeft, float frustumRight,
+	    float &minX, float &maxX, float &minY, float &maxY) const;
+	void computeReuseGuardMargins(const CViewport &viewport, uint32 winW, uint32 winH,
+	    float &guardH, float &guardV) const;
+	// Fixed-size reflection allocation for the window and guard margins.
+	void computePassAllocation(uint32 winW, uint32 winH,
+	    float guardH, float guardV, uint32 &allocW, uint32 &allocH) const;
+	// Size a pass's tile so its pixel margin around the rendered water+guard
+	// leaves Wobble atlas UV (pMargin / alloc) inside the tile. With
+	// fixedAllocW/H nonzero the tile is clamped to that fixed allocation; zero
+	// solves a dynamic per-pass allocation equal to the tile.
+	bool computePassTileSize(const CPlaneStats &stats, float frustumLeft, float frustumRight,
+	    const CViewport &viewport, uint32 winW, uint32 winH, float guardH, float guardV,
+	    float wobble, uint32 fixedAllocW, uint32 fixedAllocH,
+	    uint32 &tileW, uint32 &tileH, uint32 &marginW, uint32 &marginH) const;
+	// Sub-frustum bounds (in reflected screen [0,1] units) for the final tile
+	// size and its pixel margins.
+	void computePassBounds(const CPlaneStats &stats, float frustumLeft, float frustumRight,
+	    float guardH, float guardV, uint32 tileW, uint32 tileH, uint32 marginW, uint32 marginH,
+	    float &minX, float &maxX, float &minY, float &maxY) const;
 
 	// Give every pass of the frame its tile (fixed mode), for a viewport.
 	// The tiles are placed together, by size, each as low as it goes in the
@@ -482,11 +500,14 @@ private:
 	bool								m_CacheValid;
 	NLMISC::TTime							m_CacheTime;
 	uint								m_CacheRevision;
+	bool								m_CacheReuseGuard;
 	uint								m_CacheTileSlots;
 	uint								m_CacheTileAllocW, m_CacheTileAllocH;
 	std::vector<sint32>					m_CachePlanKeys;
 	std::vector<CTile>					m_CachePlanTiles;
 	bool								m_PassesFixedSize;	// the allocation mode of these passes, as beginPasses found it
+	bool								m_PlanReuseGuard;	// the plan's tiles carry reuse guard margins
+	float								m_PlanGuardH, m_PlanGuardV; // reuse guard margins (screen fraction) of the plan
 	uint								m_TileSlots;	// fixed mode: the textures per view that their tiles are in
 	uint								m_TileAllocW, m_TileAllocH;	// fixed mode: the size of these textures
 	CRectBinPacker						m_TilePacker;	// places the tiles; kept for its working memory

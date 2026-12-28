@@ -237,6 +237,8 @@ bool CRectBinPacker::packInOrder(uint binWidth, uint binHeight, sint maxBins, st
 		CPackRect &place = places[m_Order[i].Index];
 		place.Width = m_Order[i].Width;
 		place.Height = m_Order[i].Height;
+		place.MinWidth = m_Order[i].MinWidth;
+		place.MinHeight = m_Order[i].MinHeight;
 		uint bin = 0;
 		while (bin < numBins && !m_Bins[bin].place(place.Width, place.Height, place.X, place.Y))
 			++bin;
@@ -286,6 +288,8 @@ uint CRectBinPacker::pack(std::vector<CPackRect> &rects, uint binWidth, uint bin
 		m_Sized[i].Index = i;
 		m_Sized[i].Width = std::min(rects[i].Width, binWidth);
 		m_Sized[i].Height = std::min(rects[i].Height, binHeight);
+		m_Sized[i].MinWidth = rects[i].MinWidth;
+		m_Sized[i].MinHeight = rects[i].MinHeight;
 	}
 
 	// The lists are swapped, not copied: the list of the caller and the lists here keep their memory
@@ -305,8 +309,8 @@ uint CRectBinPacker::pack(std::vector<CPackRect> &rects, uint binWidth, uint bin
 	for (uint i = 0; i < count; ++i)
 	{
 		CSizedRect rect = m_Sized[i];
-		const uint minWidth = std::min(rect.Width, minSize);
-		const uint minHeight = std::min(rect.Height, minSize);
+		const uint minWidth = std::min(rect.Width, rect.MinWidth ? rect.MinWidth : minSize);
+		const uint minHeight = std::min(rect.Height, rect.MinHeight ? rect.MinHeight : minSize);
 		for (;;)
 		{
 			m_Kept.push_back(rect);
@@ -330,8 +334,10 @@ uint CRectBinPacker::pack(std::vector<CPackRect> &rects, uint binWidth, uint bin
 		if (!m_Placed[i].Placed)
 		{
 			// the size it had no room at
-			m_Placed[i].Width = std::min(m_Sized[i].Width, minSize);
-			m_Placed[i].Height = std::min(m_Sized[i].Height, minSize);
+			m_Placed[i].Width = std::min(m_Sized[i].Width, m_Sized[i].MinWidth ? m_Sized[i].MinWidth : minSize);
+			m_Placed[i].Height = std::min(m_Sized[i].Height, m_Sized[i].MinHeight ? m_Sized[i].MinHeight : minSize);
+			m_Placed[i].MinWidth = m_Sized[i].MinWidth;
+			m_Placed[i].MinHeight = m_Sized[i].MinHeight;
 		}
 	}
 	rects.swap(m_Placed);
