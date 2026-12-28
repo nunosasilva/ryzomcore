@@ -188,6 +188,7 @@ CSettings::CSettings()
     , SoundDriver(SoundDriverAuto)
     , SoundOn(true)
     , UseEax(false)
+    , UseHrtf(false)
     , ForceSoftwareBuffer(false)
     , TrackPosition(0)
 {
@@ -261,6 +262,7 @@ void readSettings(CCfgFile &config, const CHardware &hardware, CSettings &settin
 	}
 	settings.SoundOn = config.getInt("SoundOn") != 0;
 	settings.UseEax = config.getInt("UseEax") != 0;
+	settings.UseHrtf = config.getInt("UseHrtf") != 0;
 	settings.ForceSoftwareBuffer = config.getInt("SoundForceSoftwareBuffer") != 0;
 	readTrackRange(config, settings.TrackRange);
 	settings.TrackPosition = getTrackPosition(settings.TrackRange, config.getInt("MaxTrack"));
@@ -322,6 +324,7 @@ void writeSettings(const CSettings &settings, CCfgFile &config)
 		config.setString("DriverSound", getSoundDriverConfigName(settings.SoundDriver));
 	config.setInt("SoundOn", settings.SoundOn ? 1 : 0);
 	config.setInt("UseEax", settings.UseEax ? 1 : 0);
+	config.setInt("UseHrtf", settings.UseHrtf ? 1 : 0);
 	config.setInt("SoundForceSoftwareBuffer", settings.ForceSoftwareBuffer ? 1 : 0);
 	// a number of tracks between two places of the slider stays until the slider is moved
 	if (settings.TrackPosition != getTrackPosition(settings.TrackRange, config.getInt("MaxTrack")))

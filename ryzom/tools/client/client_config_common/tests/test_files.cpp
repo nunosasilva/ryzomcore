@@ -107,6 +107,7 @@ std::string getTestDefaultConfig()
 	       "SoundForceSoftwareBuffer = 1;\n"
 	       "SoundOn = 1;\n"
 	       "UseEax = 0;\n"
+	       "UseHrtf = 0;\n"
 	       "MaxTrack = 32; MaxTrack_min = 4; MaxTrack_max = 32; MaxTrack_step = 4;\n"
 	       "PreDataPath = { \"user\", \"patch\", \"data\", \"examples\" };\n";
 }

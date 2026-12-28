@@ -50,6 +50,7 @@ CSoundSettingsWidget::CSoundSettingsWidget(QWidget *parent)
 	connect(tracksSlider, SIGNAL(valueChanged(int)), this, SLOT(onTracksSliderChange()));
 	connect(soundCheckBox, SIGNAL(clicked(bool)), this, SLOT(onSoundChanged()));
 	connect(eaxCheckBox, SIGNAL(clicked(bool)), this, SLOT(onSomethingChanged()));
+	connect(hrtfCheckBox, SIGNAL(clicked(bool)), this, SLOT(onSomethingChanged()));
 	connect(softwareCheckBox, SIGNAL(clicked(bool)), this, SLOT(onSomethingChanged()));
 }
 
@@ -68,6 +69,7 @@ void CSoundSettingsWidget::loadSettings(const CLIENT_CONFIG::CSettings &settings
 
 	soundCheckBox->setChecked(settings.SoundOn);
 	eaxCheckBox->setChecked(settings.UseEax);
+	hrtfCheckBox->setChecked(settings.UseHrtf);
 	softwareCheckBox->setChecked(settings.ForceSoftwareBuffer);
 
 	// the range of the tracks is the one of the options of the game
@@ -87,6 +89,7 @@ void CSoundSettingsWidget::save(CLIENT_CONFIG::CSettings &settings) const
 	settings.SoundDriver = (CLIENT_CONFIG::TSoundDriver)m_DriverGroup->checkedId();
 	settings.SoundOn = soundCheckBox->isChecked();
 	settings.UseEax = eaxCheckBox->isChecked();
+	settings.UseHrtf = hrtfCheckBox->isChecked();
 	settings.ForceSoftwareBuffer = softwareCheckBox->isChecked();
 	settings.TrackPosition = tracksSlider->value();
 }
@@ -138,6 +141,7 @@ void CSoundSettingsWidget::updateState()
 
 	driverGroupBox->setEnabled(soundOn);
 	eaxCheckBox->setEnabled(soundOn);
+	hrtfCheckBox->setEnabled(soundOn);
 	softwareCheckBox->setEnabled(soundOn);
 	soundTracksLabel->setEnabled(soundOn);
 	tracksSlider->setEnabled(soundOn);

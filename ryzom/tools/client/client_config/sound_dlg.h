@@ -60,6 +60,7 @@ protected:
 	virtual BOOL OnInitDialog() NL_OVERRIDE;
 	afx_msg void OnDriver();
 	afx_msg void OnEax();
+	afx_msg void OnHrtf();
 	afx_msg void OnForceSoundSoft();
 	afx_msg void OnHScroll(UINT nSBCode, UINT nPos, CScrollBar *pScrollBar);
 	//}}AFX_MSG

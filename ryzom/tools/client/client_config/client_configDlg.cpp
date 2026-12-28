@@ -45,6 +45,7 @@ const uint s_PageTemplates[CLIENT_CONFIG::PageCount] = {
 	IDD_DRIVER_INFO,
 	IDD_DRIVER_INFO,
 	IDD_DRIVER_INFO,
+	IDD_DRIVER_INFO,
 	IDD_DRIVER_INFO
 };
 
@@ -207,6 +208,7 @@ CClient_configDlg::CClient_configDlg(CWnd *pParent /*=nullptr*/)
     , OpenGL3InformationDlg(CLIENT_CONFIG::Driver3DOpenGL3)
     , Direct3DInformationDlg(CLIENT_CONFIG::Driver3DDirect3D)
     , OpenGLES3InformationDlg(CLIENT_CONFIG::Driver3DOpenGLES3)
+    , VulkanInformationDlg(CLIENT_CONFIG::Driver3DVulkan)
     , m_Modified(false)
     , m_CurrentPage(CLIENT_CONFIG::PageGeneral)
     , m_SplashScreen(nullptr)
@@ -231,6 +233,7 @@ CClient_configDlg::CClient_configDlg(CWnd *pParent /*=nullptr*/)
 	Dialogs[CLIENT_CONFIG::PageOpenGL3Info] = &OpenGL3InformationDlg;
 	Dialogs[CLIENT_CONFIG::PageDirect3DInfo] = &Direct3DInformationDlg;
 	Dialogs[CLIENT_CONFIG::PageOpenGLES3Info] = &OpenGLES3InformationDlg;
+	Dialogs[CLIENT_CONFIG::PageVulkanInfo] = &VulkanInformationDlg;
 
 	for (int i = 0; i < CLIENT_CONFIG::PageCount; ++i)
 		m_Items[i] = nullptr;

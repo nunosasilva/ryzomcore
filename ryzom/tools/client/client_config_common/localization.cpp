@@ -32,6 +32,7 @@
 #include "config.h"
 #endif
 
+#include <cstring>
 #include <set>
 
 using namespace NLMISC;
@@ -180,6 +181,19 @@ bool loadLanguage(CCfgFile &config, const std::string &languageCode, std::string
 
 const std::string &getText(const char *key)
 {
+	if (!CI18N::hasTranslation(key))
+	{
+		// names of the Vulkan driver that the texts of the game may not have yet
+		static const std::string s_Vulkan = "Vulkan";
+		static const std::string s_VulkanInformation = "Vulkan information";
+		static const std::string s_VulkanLabel = "Vulkan: ";
+		if (strcmp(key, "uiConfigVulkan") == 0)
+			return s_Vulkan;
+		if (strcmp(key, "uiConfigDisplayVulkanInfo") == 0)
+			return s_VulkanInformation;
+		if (strcmp(key, "uiConfigSystemInfoVulkan") == 0)
+			return s_VulkanLabel;
+	}
 	return CI18N::get(key);
 }
 

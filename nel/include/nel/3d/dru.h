@@ -227,6 +227,7 @@ public:
 	static bool isGl3DriverInstalled();
 	static bool isGlEsDriverInstalled();
 	static bool isGlEs3DriverInstalled();
+	static bool isVkDriverInstalled();
 #ifdef NL_OS_WINDOWS
 	static bool isD3DDriverInstalled();
 #endif // NL_OS_WINDOWS

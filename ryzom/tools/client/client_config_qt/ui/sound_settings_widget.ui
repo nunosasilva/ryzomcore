@@ -91,6 +91,16 @@
        </widget>
       </item>
       <item>
+       <widget class="QCheckBox" name="hrtfCheckBox">
+        <property name="uxtKey" stdset="0">
+         <string notr="true">uiUseHrtf</string>
+        </property>
+        <property name="text">
+         <string>3D sound for headphones (HRTF)</string>
+        </property>
+       </widget>
+      </item>
+      <item>
        <widget class="QCheckBox" name="softwareCheckBox">
         <property name="uxtKey" stdset="0">
          <string notr="true">uiConfigSoundForceSoftware</string>

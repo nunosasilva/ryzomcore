@@ -96,6 +96,7 @@ public:
 	CDriverInformationDlg OpenGL3InformationDlg;
 	CDriverInformationDlg Direct3DInformationDlg;
 	CDriverInformationDlg OpenGLES3InformationDlg;
+	CDriverInformationDlg VulkanInformationDlg;
 
 	// Methods
 
