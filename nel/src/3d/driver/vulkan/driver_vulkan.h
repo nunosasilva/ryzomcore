@@ -565,6 +565,8 @@ struct CTextureVulkan
 {
 	CTextureVulkan()
 		: Image(VK_NULL_HANDLE), Memory(VK_NULL_HANDLE), MemorySize(0), View(VK_NULL_HANDLE), Sampler(VK_NULL_HANDLE)
+		, DepthImage(VK_NULL_HANDLE), DepthMemory(VK_NULL_HANDLE), DepthView(VK_NULL_HANDLE), DepthSampler(VK_NULL_HANDLE)
+		, DepthLayout(VK_IMAGE_LAYOUT_UNDEFINED)
 		, Framebuffer(VK_NULL_HANDLE), Width(0), Height(0), MipLevels(1), Layers(1), Cube(false), HasAlpha(false), Uploaded(false)
 		, Compressed(false), CompressFromRGBA(false), SourceFormat(CBitmap::DonTKnow), Format(VK_FORMAT_UNDEFINED), Usage(0)
 		, Layout(VK_IMAGE_LAYOUT_UNDEFINED), DepthTarget(-1)
@@ -588,6 +590,16 @@ struct CTextureVulkan
 	/// State Sampler was built from, so a bind can skip the cache lookup when
 	/// the engine has not changed the texture's wrap/filter mode.
 	CSamplerState	SamplerState;
+	/// Dedicated sampled depth attachment for render targets that asked for
+	/// one (water reflection targets): same size as the colour image, usage
+	/// DEPTH_STENCIL_ATTACHMENT | SAMPLED, owned by this texture.
+	VkImage			DepthImage;
+	VkDeviceMemory	DepthMemory;
+	VkImageView		DepthView;
+	/// Clamp/nearest sampler for DepthView (handle into the shared sampler cache).
+	VkSampler		DepthSampler;
+	/// Current layout of DepthImage (UNDEFINED -> depth attachment -> shader read).
+	VkImageLayout	DepthLayout;
 	/// Created when the texture is used as a render target, so that one image
 	/// is both the colour attachment and the sampled texture. Always built
 	/// with the offscreen render pass. Unused for cube targets, which need one
@@ -766,6 +778,7 @@ struct CPipelineKey
 	uint32	WaterPP;          // water pixel stage (CMaterial::Water with the water VP)
 	uint32	WaterCalcRefl;    // water PP derives alpha from the per-vertex reflectivity
 	uint32	WaterDiffuse;     // water PP multiplies the colour map (stage 3)
+	uint32	WaterDepth;       // water PP samples reflected-scene depth (sampler4) for weighted re-aim
 	uint32	SimpleCube0;      // simple shader: stage 0 is a cube, sampled with .xyz
 
 	bool operator==(const CPipelineKey &o) const { return memcmp(this, &o, sizeof(*this)) == 0; }
@@ -1127,6 +1140,7 @@ public:
 	virtual bool supportVertexProgramDoubleSidedColor() const override;
 	virtual bool supportTextureShaders() const override;
 	virtual bool supportWaterShader() const override;
+	virtual bool supportWaterReflectionDepth() const override;
 	virtual bool cubemapZPositiveForward() const override;
 	virtual bool supportTextureAddrMode(CMaterial::TTexAddressingMode mode) const override;
 	virtual void setMatrix2DForTextureOffsetAddrMode(const uint stage, const float mat[4]) override;
@@ -1361,6 +1375,8 @@ private:
 	CViewport				_SavedViewport;
 
 	VkFormat				_DepthFormat;
+	/// _DepthFormat can also be sampled (depth-only format with SAMPLED_IMAGE).
+	bool					_SampledDepthSupported;
 	// One depth/stencil image per swapchain image: frames in flight must never
 	// share a depth attachment.
 	std::vector<VkImage>	_DepthImages;
@@ -1630,8 +1646,8 @@ private:
 	void					shutdownMega();
 	VkShaderModule			getMegaVertexShader();
 	VkShaderModule			getMegaPixelShader(bool cube, bool specular);
-	/// Water pixel stage, one variant per (calculated reflectivity, colour map).
-	VkShaderModule			getWaterPixelShader(bool calcReflectivity, bool diffuse);
+	/// Water pixel stage, one variant per (calculated reflectivity, colour map, depth weight).
+	VkShaderModule			getWaterPixelShader(bool calcReflectivity, bool diffuse, bool depth);
 	bool					canUseMegaPath(bool &cube, bool allowUnsupportedMaterial = false);
 	void					fillMegaPipelineKey(CPipelineKey &key);
 	bool					bindMegaDescriptors(VkCommandBuffer cmd, CVertexBuffer &vb, EMegaDescLayout layout);

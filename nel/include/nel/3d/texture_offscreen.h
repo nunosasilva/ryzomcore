@@ -34,17 +34,23 @@ class CTextureOffscreen : public CTextureBlank
 public:
 NLMISC_DECLARE_CLASS(CTextureOffscreen);
 
-	CTextureOffscreen() { m_NeedsDepthStencil = true; }
+	CTextureOffscreen() : m_NeedsDepthStencil(true), m_SampleableDepth(false) {}
 	virtual ~CTextureOffscreen() NL_OVERRIDE {}
 
 	virtual bool isOffscreenTexture() const NL_OVERRIDE { return true; }
 
 	void setNeedsDepthStencil(bool b) { m_NeedsDepthStencil = b; }
 	bool needsDepthStencil() const { return m_NeedsDepthStencil; }
+	/** Ask Vulkan for a private depth attachment that can also be sampled by
+	  * the water shader (for per-pixel depth-weighted reflection re-aim).
+	  * Ignored by other drivers, which keep their regular depth buffer. */
+	void setSampleableDepth(bool b) { m_SampleableDepth = b; }
+	bool needsSampleableDepth() const { return m_SampleableDepth && m_NeedsDepthStencil; }
 
 private:
 
 	bool	m_NeedsDepthStencil;
+	bool	m_SampleableDepth;
 };
 
 

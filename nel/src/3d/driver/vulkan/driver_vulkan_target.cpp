@@ -39,6 +39,8 @@
 #include "stdvulkan.h"
 #include "driver_vulkan.h"
 
+#include "nel/3d/texture_offscreen.h"
+
 #include <algorithm>
 #include <cstdlib>
 
@@ -613,12 +615,21 @@ void CDriverVulkan::destroyDepthTargets()
 
 bool CDriverVulkan::createTargetFramebuffer(CTextureVulkan &target, VkRenderPass pass)
 {
-	sint32 depthIndex = getDepthTarget(target.Width, target.Height);
-	if (depthIndex < 0)
-		return false;
-	target.DepthTarget = depthIndex;
+	VkImageView depthView = target.DepthView;
+	if (depthView != VK_NULL_HANDLE)
+	{
+		target.DepthTarget = -1;
+	}
+	else
+	{
+		sint32 depthIndex = getDepthTarget(target.Width, target.Height);
+		if (depthIndex < 0)
+			return false;
+		target.DepthTarget = depthIndex;
+		depthView = _DepthTargets[depthIndex].View;
+	}
 
-	VkImageView views[2] = { target.View, _DepthTargets[depthIndex].View };
+	VkImageView views[2] = { target.View, depthView };
 	VkFramebufferCreateInfo fci;
 	memset(&fci, 0, sizeof(fci));
 	fci.sType = VK_STRUCTURE_TYPE_FRAMEBUFFER_CREATE_INFO;
@@ -674,10 +685,13 @@ bool CDriverVulkan::ensureRenderTarget(ITexture &tex, CTextureVulkan &target)
 	if (width == 0 || height == 0)
 		return false;
 
+	const CTextureOffscreen *offscreen = dynamic_cast<const CTextureOffscreen *>(&tex);
+	const bool wantDepth = !cube && offscreen && offscreen->needsSampleableDepth() && _SampledDepthSupported;
 	const bool usable = target.Image != VK_NULL_HANDLE &&
 		(target.Usage & VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT) != 0 &&
 		target.Width == width && target.Height == height &&
-		target.Cube == cube;
+		target.Cube == cube &&
+		(!wantDepth || target.DepthView != VK_NULL_HANDLE);
 
 	if (!usable)
 	{
@@ -747,9 +761,34 @@ void CDriverVulkan::beginOffscreenPass(VkCommandBuffer cmd, CTextureVulkan &targ
 		VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT, 0, 0, NULL, 0, NULL, 1, &barrier);
 	target.Layout = VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL;
 
+	// A dedicated sampled depth attachment belongs to this target: bring it
+	// back from sampled layout (or initial undefined) to the depth attachment.
+	if (target.DepthView != VK_NULL_HANDLE)
+	{
+		if (target.DepthLayout != VK_IMAGE_LAYOUT_DEPTH_STENCIL_ATTACHMENT_OPTIMAL)
+		{
+			memset(&barrier, 0, sizeof(barrier));
+			barrier.sType = VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER;
+			barrier.oldLayout = target.DepthLayout;
+			barrier.newLayout = VK_IMAGE_LAYOUT_DEPTH_STENCIL_ATTACHMENT_OPTIMAL;
+			barrier.srcQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
+			barrier.dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
+			barrier.image = target.DepthImage;
+			barrier.subresourceRange.aspectMask = VK_IMAGE_ASPECT_DEPTH_BIT;
+			barrier.subresourceRange.levelCount = 1;
+			barrier.subresourceRange.layerCount = 1;
+			const bool undefined = target.DepthLayout == VK_IMAGE_LAYOUT_UNDEFINED;
+			barrier.srcAccessMask = undefined ? 0 : VK_ACCESS_SHADER_READ_BIT;
+			barrier.dstAccessMask = VK_ACCESS_DEPTH_STENCIL_ATTACHMENT_WRITE_BIT | VK_ACCESS_DEPTH_STENCIL_ATTACHMENT_READ_BIT;
+			vkCmdPipelineBarrier(cmd, undefined ? VK_PIPELINE_STAGE_TOP_OF_PIPE_BIT : VK_PIPELINE_STAGE_ALL_COMMANDS_BIT,
+				VK_PIPELINE_STAGE_EARLY_FRAGMENT_TESTS_BIT | VK_PIPELINE_STAGE_LATE_FRAGMENT_TESTS_BIT,
+				0, 0, NULL, 0, NULL, 1, &barrier);
+			target.DepthLayout = VK_IMAGE_LAYOUT_DEPTH_STENCIL_ATTACHMENT_OPTIMAL;
+		}
+	}
 	// A depth attachment is shared between all the targets of its size, so its
 	// layout is already the attachment layout after the first use.
-	if (target.DepthTarget >= 0 && (uint)target.DepthTarget < _DepthTargets.size())
+	else if (target.DepthTarget >= 0 && (uint)target.DepthTarget < _DepthTargets.size())
 	{
 		CDepthTargetVulkan &depth = _DepthTargets[target.DepthTarget];
 		if (!depth.Initialized)
@@ -815,6 +854,29 @@ void CDriverVulkan::endOffscreenPass(VkCommandBuffer cmd, CTextureVulkan &target
 		VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT | VK_PIPELINE_STAGE_VERTEX_SHADER_BIT,
 		0, 0, NULL, 0, NULL, 1, &barrier);
 	target.Layout = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
+
+	// Leave a dedicated sampled depth in shader-read layout for the water pass
+	// (and following reused frames); the next reflection pass brings it back.
+	if (target.DepthView != VK_NULL_HANDLE && target.DepthLayout != VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL)
+	{
+		memset(&barrier, 0, sizeof(barrier));
+		barrier.sType = VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER;
+		barrier.oldLayout = target.DepthLayout;
+		barrier.newLayout = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
+		barrier.srcQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
+		barrier.dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
+		barrier.image = target.DepthImage;
+		barrier.subresourceRange.aspectMask = VK_IMAGE_ASPECT_DEPTH_BIT;
+		barrier.subresourceRange.levelCount = 1;
+		barrier.subresourceRange.layerCount = 1;
+		barrier.srcAccessMask = VK_ACCESS_DEPTH_STENCIL_ATTACHMENT_WRITE_BIT;
+		barrier.dstAccessMask = VK_ACCESS_SHADER_READ_BIT;
+		vkCmdPipelineBarrier(cmd,
+			VK_PIPELINE_STAGE_EARLY_FRAGMENT_TESTS_BIT | VK_PIPELINE_STAGE_LATE_FRAGMENT_TESTS_BIT,
+			VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT | VK_PIPELINE_STAGE_VERTEX_SHADER_BIT,
+			0, 0, NULL, 0, NULL, 1, &barrier);
+		target.DepthLayout = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
+	}
 }
 
 // ---------------------------------------------------------------------------

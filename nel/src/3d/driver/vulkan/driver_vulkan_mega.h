@@ -160,8 +160,10 @@ struct CWaterUBOData
 {
 	float bump0ScaleBias[4];  // 16 (2 * factor, -factor, 0, 0)
 	float bump1ScaleBias[4];  // 16
+	float reflDeltaH[4];      // 16: homogeneous cached-vs-sampling delta xy + depth delta (xyz)
+	float reflDepth[4];       // 16: near, far, depth-weight active, spare
 };
-nlctassert(sizeof(CWaterUBOData) == 32);
+nlctassert(sizeof(CWaterUBOData) == 64);
 
 // GLSL headers prepended to the generated mega programs.
 std::string buildVulkanLightTableHeader(sint maxLights);
@@ -195,7 +197,7 @@ void megavkPPGenerate(std::string &result, bool fogOrPpl, bool cube, bool specul
 /// modulates the result, and the blend alpha comes from the environment map
 /// (or, for calculated reflectivity, from the per-vertex base boosted by the
 /// reflection's luminance). Uses the camera, object and water blocks.
-void watervkPPGenerate(std::string &result, bool calcReflectivity, bool diffuse);
+void watervkPPGenerate(std::string &result, bool calcReflectivity, bool diffuse, bool depth);
 
 /// Builtin UBO blocks plus the user blocks described by a vertex program's
 /// UniformBufferFormats (implemented in driver_vulkan_vp.cpp). Returns false

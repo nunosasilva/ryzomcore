@@ -759,9 +759,29 @@ public:
 	/// Calculated water reflectivity semantics for this draw (see IDRV_MAT_WATER_CALC_REFLECTIVITY)
 	void					setWaterCalcReflectivity(bool on) { if (on) _Flags|=IDRV_MAT_WATER_CALC_REFLECTIVITY; else _Flags&=~IDRV_MAT_WATER_CALC_REFLECTIVITY; }
 	bool					isWaterCalcReflectivity() const { return (_Flags&IDRV_MAT_WATER_CALC_REFLECTIVITY)!=0; }
+	/// Per-draw reflected-depth re-aim parameters for the Vulkan water shader
+	/// (view-space homogeneous correction from sampling to cached projection,
+	/// reflection near/far, and whether depth weighting is active this frame).
+	void					setWaterReflectionDepthParams(float dx, float dy, float dz, float nearP, float farP, bool active)
+	{
+		_WaterReflDeltaH[0] = dx;
+		_WaterReflDeltaH[1] = dy;
+		_WaterReflDeltaH[2] = dz;
+		_WaterReflNear = nearP;
+		_WaterReflFar = farP;
+		_WaterReflDepthActive = active;
+	}
+	void					clearWaterReflectionDepthParams() { setWaterReflectionDepthParams(0.f, 0.f, 0.f, 0.f, 0.f, false); }
+	bool					isWaterReflectionDepthActive() const { return _WaterReflDepthActive; }
+	const float				*getWaterReflectionDeltaH() const { return _WaterReflDeltaH; }
+	float					getWaterReflectionNear() const { return _WaterReflNear; }
+	float					getWaterReflectionFar() const { return _WaterReflFar; }
 
-
-
+private:
+	float					_WaterReflDeltaH[3];
+	float					_WaterReflNear;
+	float					_WaterReflFar;
+	bool					_WaterReflDepthActive;
 };
 
 } // NL3D

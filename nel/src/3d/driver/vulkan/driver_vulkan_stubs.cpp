@@ -376,6 +376,11 @@ bool CDriverVulkan::supportTextureShaders() const
 	return false;
 }
 
+bool CDriverVulkan::supportWaterReflectionDepth() const
+{
+	return _SampledDepthSupported;
+}
+
 bool CDriverVulkan::supportWaterShader() const
 {
 	// The water surface is drawn with the engine's water vertex program (nelvp

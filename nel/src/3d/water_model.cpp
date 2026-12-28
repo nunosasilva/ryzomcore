@@ -77,10 +77,12 @@ void CWaterModel::setupVertexBuffer(CVertexBuffer &vb, uint numWantedVertices, I
 	else
 	{
 		wantedFormat = CVertexBuffer::PositionFlag | CVertexBuffer::TexCoord0Flag;
-		// only the water-shader path carries the base in TexCoord0.z; the
-		// non-shader path uses plain Float2 texture coordinates
+		// only the water-shader path carries the base in TexCoord0.z; on
+		// Vulkan with sampleable reflection depth, TexCoord0.w carries the
+		// sampling-view depth for per-pixel depth-weighted re-aim. The
+		// non-shader path uses plain Float2 texture coordinates.
 		if (baseChannelUVs && drv->supportWaterShader())
-			wantedUVType = CVertexBuffer::Float3;
+			wantedUVType = drv->supportWaterReflectionDepth() ? CVertexBuffer::Float4 : CVertexBuffer::Float3;
 	}
 	bool uvTypeChanged = (wantedFormat & CVertexBuffer::TexCoord0Flag) != 0
 		&& vb.getVertexFormat() == wantedFormat
@@ -255,6 +257,7 @@ void CWaterModel::releasePlanarReflectionTexture()
 {
 	// stage 2 holds the reflection or the envmap of the last draw
 	_WaterMat.setTexture(2, nullptr);
+	_WaterMat.clearWaterReflectionDepthParams();
 }
 
 //=======================================================================
@@ -1191,6 +1194,24 @@ void CWaterModel::setupMaterialNVertexShader(IDriver *drv, CWaterShape *shape, c
 			CWaterModel::_WaterMat.setTexture(2, shape->_EnvMap[0]);
 		}
 	}
+	if (planar)
+	{
+		const CFrustum &rf = _PlanarReflection->ReflFrustum;
+		const float uScale = rf.Near / (rf.Right - rf.Left) * _PlanarReflection->UVScale.U;
+		const float uBias = -rf.Left / (rf.Right - rf.Left) * _PlanarReflection->UVScale.U + _PlanarReflection->UVBias.U;
+		const float vScale = rf.Near / (rf.Top - rf.Bottom) * _PlanarReflection->UVScale.V;
+		const float vBias = -rf.Bottom / (rf.Top - rf.Bottom) * _PlanarReflection->UVScale.V + _PlanarReflection->UVBias.V;
+		const NLMISC::CVector delta = _PlanarReflection->ReflViewMatrix.getPos() - _PlanarReflection->SamplingViewMatrix.getPos();
+		const float dx = delta.x * uScale + delta.y * uBias;
+		const float dy = delta.z * vScale + delta.y * vBias;
+		const float dz = delta.y;
+		const bool active = drv->supportWaterReflectionDepth() && (dx * dx + dy * dy + dz * dz > 1e-10f);
+		CWaterModel::_WaterMat.setWaterReflectionDepthParams(dx, dy, dz, rf.Near, rf.Far, active);
+	}
+	else
+	{
+		CWaterModel::_WaterMat.clearWaterReflectionDepthParams();
+	}
 	shape->envMapUpdate();
 	// retrieve current time
 	double date = scene->getCurrentTime(UScene::AnimateWater);
@@ -1850,10 +1871,11 @@ void computeWaterVertexHard(float px, float py, CVector &pos, const CVector &cam
 // rule came out too opaque. The per-vertex base is the shape's stylized
 // fresnel (see CWaterShape::setReflectivityFresnel).
 // When realtime planar reflections are active this frame, the VB carries a
-// Float3 TexCoord0 channel: planar surfaces get the reflection UV (vertex projected through
-// the reflected camera's sub-frustum, scaled to the active RT sub-region)
-// plus the per-vertex reflectivity base in z; other surfaces write zeros to
-// keep the stride consistent.
+// Float3/Float4 TexCoord0 channel: planar surfaces get the reflection UV
+// (vertex projected through the reflected camera's sub-frustum, scaled to the
+// active RT sub-region), the per-vertex reflectivity base in z, and, when the
+// driver samples reflection depth, the sampling-view depth in w; other
+// surfaces write zeros to keep the stride consistent.
 class CWaterVertexWriter
 {
 public:
@@ -1897,10 +1919,12 @@ public:
 		{
 			float *uv = (float *) (_Dest + WATER_VERTEX_HARD_SIZE);
 			uint numUV = (_VtxSize - WATER_VERTEX_HARD_SIZE) / sizeof(float);
+			float planarDepth = 0.f;
 			if (_PlanarRefl)
 			{
 				CVector q = _ToRefl * pos;
-				float invDepth = 1.f / std::max(q.y, _MinDepth);
+				planarDepth = std::max(q.y, _MinDepth);
+				float invDepth = 1.f / planarDepth;
 				uv[0] = q.x * invDepth * _UScale + _UBias;
 				uv[1] = q.z * invDepth * _VScale + _VBias;
 			}
@@ -1910,6 +1934,8 @@ public:
 				uv[0] = 0.f;
 				uv[1] = 0.f;
 			}
+			if (numUV >= 4)
+				uv[3] = planarDepth;
 			if (numUV >= 3)
 			{
 				// pos is camera-xy-relative at water height, so the

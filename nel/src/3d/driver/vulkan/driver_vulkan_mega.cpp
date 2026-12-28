@@ -1100,12 +1100,12 @@ void megavkPPGenerate(std::string &result, bool fogOrPpl, bool cube, bool specul
 	result = emitUsedVaryings(ss.str());
 }
 
-void watervkPPGenerate(std::string &result, bool calcReflectivity, bool diffuse)
+void watervkPPGenerate(std::string &result, bool calcReflectivity, bool diffuse, bool depth)
 {
 	std::stringstream ss;
 	ss << "#version 450" << std::endl;
 	ss << "// Vulkan water pixel program (calcReflectivity=" << (int)calcReflectivity
-	   << ", diffuse=" << (int)diffuse << ")" << std::endl;
+	   << ", diffuse=" << (int)diffuse << ", depth=" << (int)depth << ")" << std::endl;
 	ss << std::endl;
 
 	ss << "layout(location = 0) out vec4 fragColor;" << std::endl;
@@ -1116,16 +1116,23 @@ void watervkPPGenerate(std::string &result, bool calcReflectivity, bool diffuse)
 	ss << std::endl;
 
 	// Stages, as bound by the engine for CMaterial::Water: two bump maps, the
-	// environment/reflection map, and the optional colour map.
+	// environment/reflection map, and the optional colour map. Stage 4 is the
+	// dedicated reflection depth texture for depth-weighted re-aim.
 	for (int i = 0; i < (diffuse ? 4 : 3); ++i)
 		ss << "layout(set = 0, binding = " << (NL_VK_MEGA_BINDING_SAMPLER_BASE + i)
 		   << ") uniform sampler2D sampler" << i << ";" << std::endl;
+	if (depth)
+		ss << "layout(set = 0, binding = " << (NL_VK_MEGA_BINDING_SAMPLER_BASE + 4)
+		   << ") uniform sampler2D sampler4;" << std::endl;
 	ss << std::endl;
 
-	// Bump-map normalisation, staged per draw by bindMegaDescriptors().
+	// Bump-map normalisation and reflection re-aim parameters, staged per draw
+	// by bindMegaDescriptors().
 	ss << "layout(std140, set = 0, binding = " << NL_VK_MEGA_BINDING_USER_PIXEL_PROGRAM << ") uniform NlWater {" << std::endl;
 	ss << "    vec4 bump0ScaleBias;" << std::endl;
 	ss << "    vec4 bump1ScaleBias;" << std::endl;
+	ss << "    vec4 reflDeltaH;" << std::endl;
+	ss << "    vec4 reflDepth;" << std::endl;
 	ss << "};" << std::endl;
 	ss << std::endl;
 
@@ -1152,6 +1159,35 @@ void watervkPPGenerate(std::string &result, bool calcReflectivity, bool diffuse)
 	// reflection targets are offscreen textures, stored top-down here, so undo
 	// the flip for that stage like the mega pixel program does.
 	ss << "  vec2 uv2 = texCoord2.xy + b1;" << std::endl;
+	if (depth)
+	{
+		// Depth-weighted re-aim: the vertex carries the full re-aimed sampling
+		// homogeneous coordinates Hs = (uv * q_s.y, q_s.y) in texCoord2.xy/w,
+		// and reflDeltaH.xyz is the view-space homogeneous delta to the old
+		// cached projection Hr = Hs + delta. Sample the reflected-scene depth
+		// and choose the interpolation strength from the reflected object
+		// distance: sky/far -> full re-aim, nearby geometry -> old projection.
+		ss << "  if (reflDepth.z > 0.5) {" << std::endl;
+		ss << "    float reflNear = reflDepth.x;" << std::endl;
+		ss << "    float reflFar = reflDepth.y;" << std::endl;
+		ss << "    vec3 Hs = vec3(texCoord2.xy * texCoord2.w, texCoord2.w);" << std::endl;
+		ss << "    vec3 Hr = Hs + reflDeltaH.xyz;" << std::endl;
+		ss << "    vec2 baseS = Hs.xy / max(Hs.z, reflNear);" << std::endl;
+		ss << "    vec2 baseR = Hr.xy / max(Hr.z, reflNear);" << std::endl;
+		ss << "    vec2 uvS = baseS + b1;" << std::endl;
+		ss << "    vec2 uvR = baseR + b1;" << std::endl;
+		ss << "    if ((nlRtFlipMask & 4) != 0) { uvS.y = 1.0 - uvS.y; uvR.y = 1.0 - uvR.y; }" << std::endl;
+		ss << "    float dS = texture(sampler4, uvS).r;" << std::endl;
+		ss << "    float dR = texture(sampler4, uvR).r;" << std::endl;
+		ss << "    float linS = reflNear * reflFar / max(reflFar - dS * (reflFar - reflNear), 1e-3);" << std::endl;
+		ss << "    float linR = reflNear * reflFar / max(reflFar - dR * (reflFar - reflNear), 1e-3);" << std::endl;
+		ss << "    float sS = dS >= 0.99999 ? 1.0 : clamp(1.0 - Hs.z / linS, 0.0, 1.0);" << std::endl;
+		ss << "    float sR = dR >= 0.99999 ? 1.0 : clamp(1.0 - Hr.z / linR, 0.0, 1.0);" << std::endl;
+		ss << "    float s = min(sS, sR);" << std::endl;
+		ss << "    vec3 Hf = mix(Hr, Hs, s);" << std::endl;
+		ss << "    uv2 = Hf.xy / max(Hf.z, reflNear) + b1;" << std::endl;
+		ss << "  }" << std::endl;
+	}
 	ss << "  if ((nlRtFlipMask & 4) != 0) uv2.y = 1.0 - uv2.y;" << std::endl;
 	ss << "  vec4 col = texture(sampler2, uv2);" << std::endl;
 	if (calcReflectivity)

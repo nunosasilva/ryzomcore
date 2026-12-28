@@ -52,11 +52,18 @@ CMaterial::CMaterial()
 	_TexCoordGenMode= 0;
 	_LightMapsMulx2= false;
 	_SmoothingAngle= -1.0f;
+	_WaterReflDeltaH[0] = 0.f;
+	_WaterReflDeltaH[1] = 0.f;
+	_WaterReflDeltaH[2] = 0.f;
+	_WaterReflNear = 0.f;
+	_WaterReflFar = 0.f;
+	_WaterReflDepthActive = false;
 }
 
 // ***************************************************************************
 void			CMaterial::initUnlit()
 {
+	clearWaterReflectionDepthParams();
 	setShader(Normal);
 	setLighting(false);
 	setColor(CRGBA(255,255,255,255));
@@ -104,6 +111,13 @@ CMaterial		&CMaterial::operator=(const CMaterial &mat)
 		_TexEnvs[i]= mat._TexEnvs[i];
 		_TexAddrMode[i] = mat._TexAddrMode[i];
 	}
+
+	_WaterReflDeltaH[0] = mat._WaterReflDeltaH[0];
+	_WaterReflDeltaH[1] = mat._WaterReflDeltaH[1];
+	_WaterReflDeltaH[2] = mat._WaterReflDeltaH[2];
+	_WaterReflNear = mat._WaterReflNear;
+	_WaterReflFar = mat._WaterReflFar;
+	_WaterReflDepthActive = mat._WaterReflDepthActive;
 
 	// copy lightmaps.
 	_LightMaps= mat._LightMaps;

@@ -1494,6 +1494,9 @@ public:
 	virtual bool			supportTextureShaders() const = 0;
 	// Is the shader water supported ? If not, the driver caller should implement its own version
 	virtual bool			supportWaterShader() const = 0;
+	/** True when the water shader can sample the reflected-scene depth for
+	  * per-pixel depth-weighted reflection re-aim (Vulkan sampleable depth). */
+	virtual bool			supportWaterReflectionDepth() const { return false; }
 	/** Do user clip planes clip geometry drawn with vertex programs?
 	  * False on hardware where assembly vertex programs bypass user clip
 	  * planes (classic GL NV_vertex_program path without

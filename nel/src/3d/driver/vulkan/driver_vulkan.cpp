@@ -275,6 +275,7 @@ CDriverVulkan::CDriverVulkan()
 	, _RenderTargetBinds(0)
 	, _RenderTargetLogged(false)
 	, _DepthFormat(VK_FORMAT_UNDEFINED)
+	, _SampledDepthSupported(false)
 	, _CommandPool(VK_NULL_HANDLE)
 	, _FrameIndex(0)
 	, _ImageIndex(0)
@@ -1784,6 +1785,17 @@ bool CDriverVulkan::initVulkan()
 		nlwarning("Vulkan: no supported depth format");
 		return false;
 	}
+	_SampledDepthSupported = false;
+	if (_DepthFormat == VK_FORMAT_D32_SFLOAT || _DepthFormat == VK_FORMAT_D16_UNORM)
+	{
+		VkFormatProperties depthProps;
+		vkGetPhysicalDeviceFormatProperties(_PhysicalDevice, _DepthFormat, &depthProps);
+		_SampledDepthSupported = (depthProps.optimalTilingFeatures & VK_FORMAT_FEATURE_SAMPLED_IMAGE_BIT) != 0;
+	}
+	if (_SampledDepthSupported)
+		nlinfo("Vulkan: sampleable reflection depth enabled");
+	else
+		nlwarning("Vulkan: sampleable reflection depth unavailable; water reflection depth weighting disabled");
 	if (!createSwapchain())
 		return false;
 	if (!createRenderPass())

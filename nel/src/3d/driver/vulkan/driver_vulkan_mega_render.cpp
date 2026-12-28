@@ -214,8 +214,9 @@ void CDriverVulkan::fillMegaPipelineKey(CPipelineKey &key)
 		key.WaterPP = water ? 1 : 0;
 		key.WaterCalcRefl = water && _CurrentMaterial->isWaterCalcReflectivity() ? 1 : 0;
 		key.WaterDiffuse = water && _CurrentMaterial->getTexture(3) != NULL ? 1 : 0;
+		key.WaterDepth = water && _StageTextures[2] && _StageTextures[2]->DepthView != VK_NULL_HANDLE ? 1 : 0;
 		_WaterPPVariant = key.WaterPP
-			? (1u | (key.WaterCalcRefl << 1) | (key.WaterDiffuse << 2))
+			? (1u | (key.WaterCalcRefl << 1) | (key.WaterDiffuse << 2) | (key.WaterDepth << 3))
 			: 0u;
 	}
 	else
@@ -229,6 +230,7 @@ void CDriverVulkan::fillMegaPipelineKey(CPipelineKey &key)
 		key.WaterPP = 0;
 		key.WaterCalcRefl = 0;
 		key.WaterDiffuse = 0;
+		key.WaterDepth = 0;
 		key.SimpleCube0 = (_StageTextures[0] && _StageTextures[0]->Cube) ? 1 : 0;
 		_WaterPPVariant = 0;
 	}
@@ -506,15 +508,15 @@ VkShaderModule CDriverVulkan::getMegaPixelShader(bool cube, bool specular)
 	return module;
 }
 
-VkShaderModule CDriverVulkan::getWaterPixelShader(bool calcReflectivity, bool diffuse)
+VkShaderModule CDriverVulkan::getWaterPixelShader(bool calcReflectivity, bool diffuse, bool depth)
 {
-	const uint32 key = (calcReflectivity ? 1u : 0u) | (diffuse ? 2u : 0u);
+	const uint32 key = (calcReflectivity ? 1u : 0u) | (diffuse ? 2u : 0u) | (depth ? 4u : 0u);
 	map<uint32, VkShaderModule>::iterator it = _WaterPixelShaderVariants.find(key);
 	if (it != _WaterPixelShaderVariants.end())
 		return it->second;
 
 	std::string body;
-	watervkPPGenerate(body, calcReflectivity, diffuse);
+	watervkPPGenerate(body, calcReflectivity, diffuse, depth);
 	std::string source;
 	if (!assembleMegaSource(body, NULL, source))
 	{
@@ -527,8 +529,8 @@ VkShaderModule CDriverVulkan::getWaterPixelShader(bool calcReflectivity, bool di
 		nlwarning("Vulkan: water pixel program failed to compile");
 		return VK_NULL_HANDLE;
 	}
-	nlinfo("Vulkan: compiled water pixel program (calcReflectivity=%d, diffuse=%d)",
-		calcReflectivity ? 1 : 0, diffuse ? 1 : 0);
+	nlinfo("Vulkan: compiled water pixel program (calcReflectivity=%d, diffuse=%d, depth=%d)",
+		calcReflectivity ? 1 : 0, diffuse ? 1 : 0, depth ? 1 : 0);
 	_WaterPixelShaderVariants[key] = module;
 	return module;
 }
@@ -1073,8 +1075,10 @@ bool CDriverVulkan::bindMegaDescriptors(VkCommandBuffer cmd, CVertexBuffer &vb, 
 	// table included) before any of them is allocated. A growth here also
 	// clears _MegaLightTableValid, which is why the light table is staged after
 	// this point - it then lands in the ring the offsets refer to.
+	const bool waterBlock = layout == MegaDescLayoutFull && _WaterPPVariant != 0;
 	if (!reserveUniformBlock(lightTableBytes + sizeof(CCameraUBOData) +
-		sizeof(CObjectUBOData) + sizeof(CMaterialUBOData), 5))
+		sizeof(CObjectUBOData) + sizeof(CMaterialUBOData) +
+		(waterBlock ? sizeof(CWaterUBOData) : 0), waterBlock ? 6 : 5))
 		return false;
 	const VkBuffer ring = _UniformRing;
 	if (lightMapDyn)
@@ -1247,6 +1251,16 @@ bool CDriverVulkan::bindMegaDescriptors(VkCommandBuffer cmd, CVertexBuffer &vb, 
 		waterData.bump0ScaleBias[1] = -factor0;
 		waterData.bump1ScaleBias[0] = 2.f * factor1;
 		waterData.bump1ScaleBias[1] = -factor1;
+		if (_CurrentMaterial)
+		{
+			const float *deltaH = _CurrentMaterial->getWaterReflectionDeltaH();
+			waterData.reflDeltaH[0] = deltaH[0];
+			waterData.reflDeltaH[1] = deltaH[1];
+			waterData.reflDeltaH[2] = deltaH[2];
+			waterData.reflDepth[0] = _CurrentMaterial->getWaterReflectionNear();
+			waterData.reflDepth[1] = _CurrentMaterial->getWaterReflectionFar();
+			waterData.reflDepth[2] = _CurrentMaterial->isWaterReflectionDepthActive() ? 1.f : 0.f;
+		}
 		const uint32 waterOffset = allocUniformBlock(&waterData, sizeof(waterData));
 		if (waterOffset == 0xFFFFFFFF)
 			return false;
@@ -1302,6 +1316,7 @@ bool CDriverVulkan::bindMegaDescriptors(VkCommandBuffer cmd, CVertexBuffer &vb, 
 	descKey.Layout = layout;
 	uint64 descHash = 1469598103934665603ull;
 	descHash = (descHash ^ (uint64)descKey.Layout) * 1099511628211ull;
+	const bool waterDepth = (_WaterPPVariant & 8u) != 0;
 	for (uint stage = 0; stage < NL_VK_MEGA_SAMPLER_COUNT; ++stage)
 	{
 		CTextureVulkan *tex = _StageTextures[stage];
@@ -1309,7 +1324,15 @@ bool CDriverVulkan::bindMegaDescriptors(VkCommandBuffer cmd, CVertexBuffer &vb, 
 		const bool cubeStage = cubeStage1 && stage == 1;
 		if (!tex && cubeStage && getWhiteCubeTexture() == VK_NULL_HANDLE)
 			return false;
-		if (tex && tex->Cube && !cubeStage)
+		if (stage == 4 && waterDepth && _StageTextures[2] && _StageTextures[2]->DepthView != VK_NULL_HANDLE)
+		{
+			// Water depth-weighted re-aim: sample the reflection target's
+			// dedicated depth attachment through the free stage 4 sampler.
+			imageInfos[stage].imageView = _StageTextures[2]->DepthView;
+			imageInfos[stage].sampler = _StageTextures[2]->DepthSampler
+				? _StageTextures[2]->DepthSampler : _WhiteTexture.Sampler;
+		}
+		else if (tex && tex->Cube && !cubeStage)
 		{
 			// A cube view cannot be bound to a sampler2D. This only happens on
 			// the forced mega path (an insert VP material with a real cube on

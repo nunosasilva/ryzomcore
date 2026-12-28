@@ -1162,6 +1162,7 @@ void CWaterReflectionManager::beginPass(uint pass, CActiveReflection &out)
 	{
 		CTextureOffscreen *tex = new CTextureOffscreen();
 		tex->setNeedsDepthStencil(true);
+		tex->setSampleableDepth(true);
 		tex->setRenderTarget(true);
 		tex->setReleasable(false);
 		tex->resize(allocW, allocH);

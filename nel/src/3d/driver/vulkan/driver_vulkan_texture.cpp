@@ -26,6 +26,7 @@
 #include "driver_vulkan.h"
 
 #include "nel/3d/texture_cube.h"
+#include "nel/3d/texture_offscreen.h"
 
 #include <chrono>
 #include <cstdlib>
@@ -308,7 +309,7 @@ void CDriverVulkan::freeTextureObjects(CTextureVulkan &tex)
 	// A texture view recreated in place (createTextureImage) must also
 	// invalidate the per-stage texture bind cache; the sampling view itself is
 	// purged from the mega descriptor cache before it is destroyed below.
-	if (tex.View != VK_NULL_HANDLE || tex.FaceViews[0] != VK_NULL_HANDLE)
+	if (tex.View != VK_NULL_HANDLE || tex.FaceViews[0] != VK_NULL_HANDLE || tex.DepthView != VK_NULL_HANDLE)
 		++_TextureGeneration;
 	for (uint i = 0; i < 6; ++i)
 	{
@@ -318,15 +319,22 @@ void CDriverVulkan::freeTextureObjects(CTextureVulkan &tex)
 		if (tex.FaceViews[i]) vkDestroyImageView(_Device, tex.FaceViews[i], NULL);
 	}
 	if (tex.Framebuffer) vkDestroyFramebuffer(_Device, tex.Framebuffer, NULL);
-	// tex.Sampler is a handle into the driver's sampler cache, shared with
-	// every texture that has the same state: it is not destroyed here.
+	// tex.Sampler and tex.DepthSampler are handles into the driver's sampler
+	// cache, shared with other textures: they are not destroyed here.
 	if (tex.View)
 	{
 		purgeMegaDescCacheView(tex.View);
 		vkDestroyImageView(_Device, tex.View, NULL);
 	}
+	if (tex.DepthView)
+	{
+		purgeMegaDescCacheView(tex.DepthView);
+		vkDestroyImageView(_Device, tex.DepthView, NULL);
+	}
 	if (tex.Image) vkDestroyImage(_Device, tex.Image, NULL);
 	if (tex.Memory) vkFreeMemory(_Device, tex.Memory, NULL);
+	if (tex.DepthImage) vkDestroyImage(_Device, tex.DepthImage, NULL);
+	if (tex.DepthMemory) vkFreeMemory(_Device, tex.DepthMemory, NULL);
 	tex = CTextureVulkan();
 }
 
@@ -336,6 +344,7 @@ void CDriverVulkan::destroyTexture(CTextureVulkan &tex)
 		return;
 	if (tex.Image == VK_NULL_HANDLE && tex.Memory == VK_NULL_HANDLE &&
 		tex.View == VK_NULL_HANDLE && tex.Sampler == VK_NULL_HANDLE &&
+		tex.DepthImage == VK_NULL_HANDLE && tex.DepthMemory == VK_NULL_HANDLE && tex.DepthView == VK_NULL_HANDLE &&
 		tex.Framebuffer == VK_NULL_HANDLE &&
 		tex.FaceViews[0] == VK_NULL_HANDLE && tex.FaceFramebuffers[0] == VK_NULL_HANDLE)
 		return;
@@ -560,6 +569,71 @@ bool CDriverVulkan::createRenderTargetImage(ITexture &tex, CTextureVulkan &out)
 		clearTextureImage(out, 1);
 	out.HasAlpha = true;
 	out.SourceFormat = tex.getPixelFormat();
+
+	// Water reflection targets can ask for a private sampled depth image:
+	// separate from the shared depth pool, so it retains the reflected-scene
+	// depth of this target for per-pixel depth-weighted reflection re-aim.
+	const CTextureOffscreen *offscreen = dynamic_cast<const CTextureOffscreen *>(&tex);
+	if (!cube && offscreen && offscreen->needsSampleableDepth() && _SampledDepthSupported)
+	{
+		VkImageCreateInfo dici;
+		memset(&dici, 0, sizeof(dici));
+		dici.sType = VK_STRUCTURE_TYPE_IMAGE_CREATE_INFO;
+		dici.imageType = VK_IMAGE_TYPE_2D;
+		dici.extent.width = width;
+		dici.extent.height = height;
+		dici.extent.depth = 1;
+		dici.mipLevels = 1;
+		dici.arrayLayers = 1;
+		dici.format = _DepthFormat;
+		dici.tiling = VK_IMAGE_TILING_OPTIMAL;
+		dici.initialLayout = VK_IMAGE_LAYOUT_UNDEFINED;
+		dici.usage = VK_IMAGE_USAGE_DEPTH_STENCIL_ATTACHMENT_BIT | VK_IMAGE_USAGE_SAMPLED_BIT;
+		dici.samples = VK_SAMPLE_COUNT_1_BIT;
+		dici.sharingMode = VK_SHARING_MODE_EXCLUSIVE;
+		if (vkCreateImage(_Device, &dici, NULL, &out.DepthImage) != VK_SUCCESS)
+		{
+			freeTextureObjects(out);
+			return false;
+		}
+		VkMemoryRequirements dreq;
+		vkGetImageMemoryRequirements(_Device, out.DepthImage, &dreq);
+		VkMemoryAllocateInfo dmai;
+		memset(&dmai, 0, sizeof(dmai));
+		dmai.sType = VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO;
+		dmai.allocationSize = dreq.size;
+		dmai.memoryTypeIndex = findMemoryType(dreq.memoryTypeBits, VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT);
+		if (vkAllocateMemory(_Device, &dmai, NULL, &out.DepthMemory) != VK_SUCCESS ||
+			vkBindImageMemory(_Device, out.DepthImage, out.DepthMemory, 0) != VK_SUCCESS)
+		{
+			freeTextureObjects(out);
+			return false;
+		}
+		out.MemorySize += dreq.size;
+		VkImageViewCreateInfo dvci;
+		memset(&dvci, 0, sizeof(dvci));
+		dvci.sType = VK_STRUCTURE_TYPE_IMAGE_VIEW_CREATE_INFO;
+		dvci.image = out.DepthImage;
+		dvci.viewType = VK_IMAGE_VIEW_TYPE_2D;
+		dvci.format = _DepthFormat;
+		dvci.subresourceRange.aspectMask = VK_IMAGE_ASPECT_DEPTH_BIT;
+		dvci.subresourceRange.levelCount = 1;
+		dvci.subresourceRange.layerCount = 1;
+		if (vkCreateImageView(_Device, &dvci, NULL, &out.DepthView) != VK_SUCCESS)
+		{
+			freeTextureObjects(out);
+			return false;
+		}
+		CSamplerState depthState;
+		depthState.WrapS = ITexture::Clamp;
+		depthState.WrapT = ITexture::Clamp;
+		depthState.MagFilter = ITexture::Nearest;
+		depthState.MinFilter = ITexture::NearestMipMapOff;
+		depthState.Aniso = 1;
+		depthState.Cube = false;
+		out.DepthSampler = getSampler(depthState);
+		out.DepthLayout = VK_IMAGE_LAYOUT_UNDEFINED;
+	}
 
 	if (cube)
 	{
@@ -2244,6 +2318,8 @@ bool CDriverVulkan::isVersionImagePoolable(const CTextureVulkan &tex) const
 		return false;
 	if (tex.Framebuffer != VK_NULL_HANDLE || tex.DepthTarget >= 0)
 		return false;
+	if (tex.DepthImage != VK_NULL_HANDLE || tex.DepthMemory != VK_NULL_HANDLE || tex.DepthView != VK_NULL_HANDLE)
+		return false;
 	for (uint i = 0; i < 6; ++i)
 		if (tex.FaceViews[i] != VK_NULL_HANDLE || tex.FaceFramebuffers[i] != VK_NULL_HANDLE)
 			return false;
@@ -2920,7 +2996,10 @@ bool CDriverVulkan::setupTextureEx(ITexture &tex, bool bUpload, bool &bAllUpload
 	// early-out is what keeps the rendered image from being overwritten.
 	if (tex.getRenderTarget())
 	{
-		if (vk.Image != VK_NULL_HANDLE && vk.Width == tex.getWidth() && vk.Height == tex.getHeight())
+		const CTextureOffscreen *offscreen = dynamic_cast<const CTextureOffscreen *>(&tex);
+		const bool wantDepth = offscreen && offscreen->needsSampleableDepth() && _SampledDepthSupported;
+		if (vk.Image != VK_NULL_HANDLE && vk.Width == tex.getWidth() && vk.Height == tex.getHeight() &&
+			(!wantDepth || vk.DepthView != VK_NULL_HANDLE))
 		{
 			tex.clearTouched();
 			bAllUploaded = true;
