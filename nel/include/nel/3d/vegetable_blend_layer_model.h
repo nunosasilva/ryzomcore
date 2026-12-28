@@ -18,6 +18,7 @@
 #define NL_VEGETABLE_BLEND_LAYER_MODEL_H
 
 #include "nel/misc/types_nl.h"
+#include <vector>
 #include "nel/3d/index_buffer.h"
 #include "nel/3d/transform.h"
 
@@ -94,9 +95,34 @@ private:
 	/// render method
 	void			render(IDriver *driver);
 
+	/// One ordered sort block contributing to a layer batch. Identity, revision,
+	/// quadrant and hard mode make the key exact across block reuse and updates.
+	struct	CBatchEntry
+	{
+		const CVegetableSortBlock	*SortBlock;
+		uint64						InstanceId;
+		uint32						Revision;
+		uint32						Quadrant;
+		uint32						NTriangles;
+		bool						HardMode;
+
+		bool	operator==(const CBatchEntry &o) const
+		{
+			return SortBlock==o.SortBlock && InstanceId==o.InstanceId &&
+				Revision==o.Revision && Quadrant==o.Quadrant &&
+				NTriangles==o.NTriangles && HardMode==o.HardMode;
+		}
+	};
+
 	/// Indices of every sort block of this layer, in draw order, merged so the
 	/// layer is one indexed draw instead of one per 2m tile sort block.
 	CIndexBuffer	_BatchIndices;
+	/// Key of the batch currently stored in _BatchIndices.
+	std::vector<CBatchEntry>	_BatchKey;
+	/// Scratch key built from the current frame's SortBlocks.
+	std::vector<CBatchEntry>	_BatchKeyScratch;
+	bool						_BatchValid;
+	const IDriver				*_BatchDriver;
 };
 
 

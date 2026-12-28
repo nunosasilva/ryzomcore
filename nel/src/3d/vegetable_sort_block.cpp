@@ -39,6 +39,9 @@ namespace NL3D
 
 
 // ***************************************************************************
+static uint64	nextSortBlockInstanceId= 0;
+
+// ***************************************************************************
 CVegetableSortBlock::CVegetableSortBlock()
 {
 	ZSortHardMode= true;
@@ -47,8 +50,9 @@ CVegetableSortBlock::CVegetableSortBlock()
 	_QuadrantId= 0;
 	_Dirty= false;
 	_UnderWater= false;
-	for(uint i=0; i<NL3D_VEGETABLE_NUM_QUADRANT; i++)
-		_QuadrantSorted[i]= false;
+	_SortedQuadrant= -1;
+	_InstanceId= ++nextSortBlockInstanceId;
+	_Revision= 0;
 	NL_SET_IB_NAME(_SortedTriangleArray, "CVegetableSortBlock");
 }
 
@@ -86,6 +90,7 @@ void			CVegetableSortBlock::updateSortBlock(CVegetableManager &vegetManager)
 	{
 		// Ok clean me now.
 		_Dirty= false;
+		++_Revision;
 	}
 
 	// compute number of triangles.
@@ -101,8 +106,7 @@ void			CVegetableSortBlock::updateSortBlock(CVegetableManager &vegetManager)
 	}
 	// compute number of indices
 	_NIndices= _NTriangles*3;
-	for(uint i= 0; i < NL3D_VEGETABLE_NUM_QUADRANT; ++i)
-		_QuadrantSorted[i]= false;
+	_SortedQuadrant= -1;
 
 	// if no triangles, clear and go
 	if(_NTriangles == 0)
@@ -136,10 +140,13 @@ void			CVegetableSortBlock::updateSortBlock(CVegetableManager &vegetManager)
 	}
 
 	// else, re-allocate the array. All vegetation sorted arrays are 32-bit.
+	// Keep only the permutation of the quadrant being drawn; the cache key in
+	// CVegetableBlendLayerModel includes _QuadrantId and _Revision, so a
+	// quadrant change rebuilds both the sorted array and the layer batch.
 	_SortedTriangleArray.setFormat(CIndexBuffer::Indices32);
-	_SortedTriangleArray.setNumIndexes(_NIndices * NL3D_VEGETABLE_NUM_QUADRANT);
+	_SortedTriangleArray.setNumIndexes(_NIndices);
 	for(uint quadrant=0; quadrant<NL3D_VEGETABLE_NUM_QUADRANT; quadrant++)
-		_SortedTriangleIndices[quadrant]= quadrant * _NIndices;
+		_SortedTriangleIndices[quadrant]= 0;
 
 	// Diagnostic: track the largest ZSort block for RYZOM_VEG_VB_STATS.
 	vegetManager.noteZSortTriangles(_NTriangles);
@@ -148,7 +155,7 @@ void			CVegetableSortBlock::updateSortBlock(CVegetableManager &vegetManager)
 void			CVegetableSortBlock::ensureSortedQuadrant(uint quadrant)
 {
 	nlassert(quadrant < NL3D_VEGETABLE_NUM_QUADRANT);
-	if(_NTriangles == 0 || _QuadrantSorted[quadrant])
+	if(_NTriangles == 0 || _SortedQuadrant == (sint)quadrant)
 		return;
 	H_AUTO( NL3D_Vegetable_Update_SortBlock );
 
@@ -175,7 +182,7 @@ void			CVegetableSortBlock::ensureSortedQuadrant(uint quadrant)
 	CIndexBufferReadWrite ibaReadWrite;
 	_SortedTriangleArray.lock (ibaReadWrite);
 	nlassert(ibaReadWrite.getFormat() == CIndexBuffer::Indices32);
-	uint32	*pIdx= (uint32 *)ibaReadWrite.getPtr() + _SortedTriangleIndices[quadrant];
+	uint32	*pIdx= (uint32 *)ibaReadWrite.getPtr();
 	for(uint i=0; i<_NTriangles; i++)
 	{
 		const uint32	idTriIdx= triSort[i].TriIndex * 3;
@@ -183,7 +190,7 @@ void			CVegetableSortBlock::ensureSortedQuadrant(uint quadrant)
 		*pIdx++= _ZSortIndices[idTriIdx+1];
 		*pIdx++= _ZSortIndices[idTriIdx+2];
 	}
-	_QuadrantSorted[quadrant]= true;
+	_SortedQuadrant= (sint)quadrant;
 }
 
 

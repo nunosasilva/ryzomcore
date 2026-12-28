@@ -234,6 +234,9 @@ CLandscape::CLandscape() :
 	// Init vegetable  setup.
 	_VegetableManagerEnabled= false;
 	_DriverOkForVegetable= false;
+	_LastVegetableRefineCenter= CVector::Null;
+	_LastVegetableBlockGeneration= 0;
+	_VegetableBlockScanValid= false;
 	// default global vegetable color, used for dynamic lighting only (arbitrary).
 	_DLMGlobalVegetableColor.set(180, 180, 180);
 
@@ -574,6 +577,7 @@ void			CLandscape::clear()
 	// reset driver.
 	_Driver = nullptr;
 	_WaterReflectionClip = nullptr;
+	_VegetableBlockScanValid= false;
 }
 
 // ***************************************************************************
@@ -633,6 +637,9 @@ void			CLandscape::setDriver(IDriver *drv)
 
 		// Same for vegetation VB allocators.
 		_VegetableManager->setUnsynchronizedMode(unsyncMode);
+
+		// A new driver rebuilds vegetable state; force the next refine scan.
+		_VegetableManager->noteVegetableLayoutChange();
 	}
 }
 
@@ -766,14 +773,24 @@ void			CLandscape::refine(const CVector &refineCenter)
 		// Because CLandscapeVegetableBlock::update() use OptFastFloor..
 		NLMISC::OptFastFloorBegin();
 
-		// For each vegetableBlock, test IG creation
-		CLandscapeVegetableBlock	*vegetBlock= _VegetableBlockList.begin();
-		for(;vegetBlock != nullptr; vegetBlock= (CLandscapeVegetableBlock*)vegetBlock->Next)
+		const uint32	layoutGeneration= _VegetableManager->getVegetableLayoutGeneration();
+		const bool	layoutChanged= !_VegetableBlockScanValid ||
+			layoutGeneration != _LastVegetableBlockGeneration;
+		if(layoutChanged || refineCenter != _LastVegetableRefineCenter)
 		{
-			// Most blocks stay in the same distance bucket every frame; skip the
-			// call (and its instance-group work) when the bucket cannot change.
-			if (!vegetBlock->isInCurrentDistanceType(refineCenter))
-				vegetBlock->update(refineCenter, _VegetableManager);
+			// For each vegetableBlock, test IG creation
+			CLandscapeVegetableBlock	*vegetBlock= _VegetableBlockList.begin();
+			for(;vegetBlock != nullptr; vegetBlock= (CLandscapeVegetableBlock*)vegetBlock->Next)
+			{
+				// Most blocks stay in the same distance bucket every frame; skip the
+				// call (and its instance-group work) when the bucket cannot change.
+				if (layoutChanged || !vegetBlock->isInCurrentDistanceType(refineCenter))
+					vegetBlock->update(refineCenter, _VegetableManager);
+			}
+
+			_LastVegetableRefineCenter= refineCenter;
+			_LastVegetableBlockGeneration= layoutGeneration;
+			_VegetableBlockScanValid= true;
 		}
 
 		// update lighting for vegetables
@@ -2961,6 +2978,7 @@ bool			CLandscape::initTileBanks ()
 
 	// Register / Load the vegetables.
 	TileBank.initTileVegetableDescs(_VegetableManager);
+	_VegetableManager->noteVegetableLayoutChange();
 
 	return bCompatibility;
 }
@@ -3453,6 +3471,7 @@ bool			CLandscape::getNoiseMode() const
 void		CLandscape::enableVegetable(bool enable)
 {
 	_VegetableManagerEnabled= enable;
+	_VegetableManager->noteVegetableLayoutChange();
 
 	// if false, delete all Vegetable IGs.
 	if(!_VegetableManagerEnabled)
@@ -3607,6 +3626,7 @@ void		CLandscape::setVegetableDensity(float density)
 	if(density!=_VegetableManager->getGlobalDensity())
 	{
 		_VegetableManager->setGlobalDensity(density);
+		_VegetableManager->noteVegetableLayoutChange();
 
 		// must recreate all vegetables IGs
 		for(ItZoneMap it= Zones.begin();it!=Zones.end();it++)

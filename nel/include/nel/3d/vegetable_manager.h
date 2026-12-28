@@ -206,6 +206,10 @@ public:
 	/** Diagnostic: track the largest ZSort block triangle count. */
 	void			noteZSortTriangles(uint n);
 
+	/** Bumped whenever the vegetable block list layout or distance layout changes. */
+	uint32			getVegetableLayoutGeneration() const {return _VegetableLayoutGeneration;}
+	void			noteVegetableLayoutChange() {++_VegetableLayoutGeneration;}
+
 	// @}
 
 
@@ -344,6 +348,12 @@ private:
 
 	/// profile
 	uint											_NumVegetableFaceRendered;
+
+	/// Triangles actually added to each rdrPass, by hard mode [1=hard, 0=soft].
+	/// Used to skip empty passes without walking the shared allocator's blocks.
+	uint32											_RdrPassNTriangles[NL3D_VEGETABLE_NRDRPASS][2];
+	/// Incremented on block list or distance layout changes (see refine()).
+	uint32											_VegetableLayoutGeneration;
 
 
 	// return true if the ith rdrPass is 2Sided.

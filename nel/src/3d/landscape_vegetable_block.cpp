@@ -131,6 +131,7 @@ void			CLandscapeVegetableBlock::init(const CVector &center, CVegetableManager *
 
 	// append to list.
 	vblist.append(this);
+	vegetManager->noteVegetableLayoutChange();
 }
 
 
@@ -166,6 +167,7 @@ void			CLandscapeVegetableBlock::release(CVegetableManager *vegeManager, CTessLi
 
 	// remove from list.
 	vblist.remove(this);
+	vegeManager->noteVegetableLayoutChange();
 }
 
 // ***************************************************************************

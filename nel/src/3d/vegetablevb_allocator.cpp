@@ -40,7 +40,7 @@ namespace NL3D
 	Once a reallocation of a VB occurs, how many vertices we add to the re-allocation, to avoid
 	as possible reallocations.
 */
-#define	NL3D_VEGETABLE_VERTEX_ALLOCATE_SECURITY		16384
+#define	NL3D_VEGETABLE_VERTEX_ALLOCATE_SECURITY		65536
 /// Hard-VB high-water growth step. The hard buffer is allocated only up to
 /// the used range (rounded to this step), not the full 512k cap, to bound the
 /// shadow/mapped slot memory and reallocations at stock density.
