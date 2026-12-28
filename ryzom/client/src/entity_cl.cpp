@@ -1530,6 +1530,10 @@ void CEntityCL::pacsPosOnFloor(const CVectorD &vect, double otherHeight)
 
 	UGlobalPosition gPos;
 	_Primitive->getGlobalPosition(gPos, dynamicWI);
+	// The AI service sends the height 0 for a bot placed outside its map, the interior bit adds 34 mm.
+	if(gPos.InstanceId != -1 && fabs(height) < 0.05 && !isPlayer())
+		return;
+
 	// The height sent for a creature in water can be the one of the bottom.
 	float waterHeight;
 	if(gPos.InstanceId == -1 || _FinalPacsPos.z < min(height, otherHeight) - RYZOM_FLOOR_TOLERANCE ||
