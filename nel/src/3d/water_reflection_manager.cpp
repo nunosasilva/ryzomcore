@@ -508,6 +508,8 @@ bool CWaterReflectionManager::canReuseReflections(IDriver *drv) const
 		const CActiveReflection &refl = cached->Refl;
 		CMatrix samplingView;
 		reaimReflectionView(refl.ReflViewMatrix, newWorld.getPos(), samplingView);
+		const CVector samplingDelta = samplingView.getPos() - refl.ReflViewMatrix.getPos();
+		const CVector camPos = camMatrix.getPos();
 		const CFrustum &sf = refl.ReflFrustum;
 		const float fw = sf.Right - sf.Left;
 		const float fh = sf.Top - sf.Bottom;
@@ -539,11 +541,16 @@ bool CWaterReflectionManager::canReuseReflections(IDriver *drv) const
 			if (dx > maxMotionPx || dy > maxMotionPx)
 				return false;
 
-			// Coverage test: the new water directions (re-aimed at the current
-			// mirrored camera position) must still fall inside the cached tile
-			// with its wobble margin, or the water would sample the neighbouring
-			// tile (tiles are intentionally unpadded).
-			CVector q = samplingView * point;
+			// Coverage test: the actual distance-weighted sampling projection
+			// must still fall inside the cached tile with its wobble margin,
+			// or the water would sample the neighbouring tile (tiles are
+			// intentionally unpadded).
+			const float cameraDistance = (point - camPos).norm();
+			const float reaim = waterReflectionReaimStrength(cameraDistance);
+			CVector q = refl.ReflViewMatrix * point;
+			q.x += samplingDelta.x * reaim;
+			q.y += samplingDelta.y * reaim;
+			q.z += samplingDelta.z * reaim;
 			if (q.y <= 1e-3f)
 				return false;
 			const float invY = sf.Near / q.y;
