@@ -1878,14 +1878,10 @@ public:
 		if (planarRefl)
 		{
 			// Fold the model position into the world -> reflected camera transform.
-			// Start from the cached render projection and keep the translation
-			// correction to the re-aimed sampling projection; each water vertex
-			// scales that correction by its camera distance.
-			_ToRefl = planarRefl->ReflViewMatrix;
+			// The sampling view is re-aimed at the current mirrored camera position
+			// between refreshes while keeping the cached tile orientation.
+			_ToRefl = planarRefl->SamplingViewMatrix;
 			_ToRefl.translate(modelPos);
-			CMatrix samplingView = planarRefl->SamplingViewMatrix;
-			samplingView.translate(modelPos);
-			_ReflCorrection = samplingView.getPos() - _ToRefl.getPos();
 			const CFrustum &f = planarRefl->ReflFrustum;
 			_UScale = f.Near / (f.Right - f.Left) * planarRefl->UVScale.U;
 			_UBias = -f.Left / (f.Right - f.Left) * planarRefl->UVScale.U + planarRefl->UVBias.U;
@@ -1901,14 +1897,9 @@ public:
 		{
 			float *uv = (float *) (_Dest + WATER_VERTEX_HARD_SIZE);
 			uint numUV = (_VtxSize - WATER_VERTEX_HARD_SIZE) / sizeof(float);
-			const float cameraDistance = sqrtf(pos.x * pos.x + pos.y * pos.y + _CamHeight2);
 			if (_PlanarRefl)
 			{
 				CVector q = _ToRefl * pos;
-				const float reaim = waterReflectionReaimStrength(cameraDistance);
-				q.x += _ReflCorrection.x * reaim;
-				q.y += _ReflCorrection.y * reaim;
-				q.z += _ReflCorrection.z * reaim;
 				float invDepth = 1.f / std::max(q.y, _MinDepth);
 				uv[0] = q.x * invDepth * _UScale + _UBias;
 				uv[1] = q.z * invDepth * _VScale + _VBias;
@@ -1923,7 +1914,7 @@ public:
 			{
 				// pos is camera-xy-relative at water height, so the
 				// view cosine to the (flat) surface comes cheap
-				float cosT = _CamHeight / cameraDistance;
+				float cosT = _CamHeight / sqrtf(pos.x * pos.x + pos.y * pos.y + _CamHeight2);
 				float t = 1.f - cosT;
 				float tp;
 				switch (_FresnelIntPower)
@@ -1945,7 +1936,6 @@ private:
 	uint	_VtxSize;
 	const CWaterReflectionManager::CActiveReflection *_PlanarRefl;
 	CMatrix	_ToRefl;
-	CVector	_ReflCorrection; // view-space translation from cached to re-aimed projection
 	float	_UScale, _UBias, _VScale, _VBias, _MinDepth;
 	float	_CamHeight, _CamHeight2;
 	float	_FresnelBias, _FresnelScale, _FresnelPower;
