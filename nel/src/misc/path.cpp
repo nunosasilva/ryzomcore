@@ -289,10 +289,20 @@ void CPath::clearMap ()
 	getInstance()->_FileContainer.clearMap();
 }
 
+void CFileContainer::clearMissingFiles ()
+{
+	if (!_MissingFilesNonEmpty.load(std::memory_order_relaxed))
+		return;
+	std::lock_guard<std::mutex> lock(_MissingFilesMutex);
+	_MissingFiles.clear();
+	_MissingFilesNonEmpty.store(false, std::memory_order_relaxed);
+}
+
 void CFileContainer::clearMap ()
 {
 	nlassert(!_MemoryCompressed);
 	_Files.clear ();
+	clearMissingFiles ();
 	CBigFile::getInstance().removeAll ();
 	CStreamedPackageManager::getInstance().unloadAll ();
 	NL_DISPLAY_PATH("PATH: CPath::clearMap(): map directory cleared");
@@ -334,6 +344,8 @@ void CPath::remapExtension (const string &ext1, const string &ext2, bool substit
 void CFileContainer::remapExtension (const string &ext1, const string &ext2, bool substitute)
 {
 	nlassert(!_MemoryCompressed);
+
+	clearMissingFiles ();
 
 	string ext1lwr = toLowerAscii(ext1);
 	string ext2lwr = toLowerAscii(ext2);
@@ -418,6 +430,7 @@ void CFileContainer::remapFile (const std::string &file1, const std::string &fil
 {
 	if (file1.empty()) return;
 	if (file2.empty()) return;
+	clearMissingFiles ();
 	_RemappedFiles[toLowerAscii(file1)] = toLowerAscii(file2);
 }
 
@@ -550,6 +563,54 @@ string CFileContainer::lookup (const string &filename, bool throwException, bool
 	}
 
 
+	// A name that already failed is not probed again until the search paths,
+	// the file maps or a remapping change. This check is after the map search
+	// so successful lookups do not pay for the cache key, lock or lookup; the
+	// atomic flag keeps the empty-cache case free of key construction too.
+	string missingKey;
+	bool missingKeyBuilt= false;
+	if (!filename.empty() && _MissingFilesNonEmpty.load(std::memory_order_acquire))
+	{
+		// The local-directory probe (enabled or not) and the alternative-
+		// directory/remap probes use the caller's exact name, and filesystems
+		// can be case sensitive, so key on both modes, the lowercased map
+		// name and the real name.
+		missingKey = lookupInLocalDirectory ? "L\n" : "N\n";
+		missingKey += str;
+		missingKey += '\n';
+		missingKey += filename;
+		missingKeyBuilt= true;
+		bool skip= false;
+		{
+			std::lock_guard<std::mutex> lock(_MissingFilesMutex);
+			std::unordered_map<std::string, bool>::iterator it= _MissingFiles.find(missingKey);
+			if (it != _MissingFiles.end())
+			{
+				if (!displayWarning || it->second)
+				{
+					// A silent miss is skipped silently; a visible lookup
+					// only skips the probes once its warning has been shown.
+					skip= true;
+				}
+				else
+				{
+					// A visible lookup re-probes a silent miss; drop the
+					// entry so a resolved file does not stay hidden from
+					// later silent lookups.
+					_MissingFiles.erase(it);
+					if (_MissingFiles.empty())
+						_MissingFilesNonEmpty.store(false, std::memory_order_release);
+				}
+			}
+		}
+		if (skip)
+		{
+			if (throwException)
+				throw EPathNotFound (filename);
+			return "";
+		}
+	}
+
 	// Try to find in the alternative directories
 	// str was lowercased for the indexed map; an alternative directory holds the real names, so the name as
 	// given is probed too (a case-sensitive filesystem never matches an uppercase name through the lowercased one)
@@ -601,6 +662,32 @@ string CFileContainer::lookup (const string &filename, bool throwException, bool
 			nlwarning ("PATH: Try to lookup for an empty filename. TODO: check why.");
 		else
 			nlwarning ("PATH: File (%s) not found (%s)", str.c_str(), filename.c_str());
+	}
+
+	// Remember silent misses too, so repeated probes stop; a later visible
+	// lookup sees the entry as not yet warned and repeats the warning once.
+	if (!filename.empty())
+	{
+		if (!missingKeyBuilt)
+		{
+			missingKey = lookupInLocalDirectory ? "L\n" : "N\n";
+			missingKey += str;
+			missingKey += '\n';
+			missingKey += filename;
+		}
+		std::lock_guard<std::mutex> lock(_MissingFilesMutex);
+		std::unordered_map<std::string, bool>::iterator it= _MissingFiles.find(missingKey);
+		if (it == _MissingFiles.end() && (sint)_MissingFiles.size() >= MissingFileCacheSize)
+		{
+			// Rotate rather than let old one-off misses lock out new names.
+			_MissingFiles.clear();
+		}
+		it= _MissingFiles.find(missingKey);
+		if (it == _MissingFiles.end())
+			it= _MissingFiles.insert(std::make_pair(missingKey, displayWarning)).first;
+		else if (displayWarning)
+			it->second= true;
+		_MissingFilesNonEmpty.store(true, std::memory_order_release);
 	}
 
 	if (throwException)
@@ -762,6 +849,7 @@ bool CFileContainer::setCurrentPath (const std::string &path)
 	res = chdir(path.c_str());
 #endif
 	if(res != 0) nlwarning("Cannot change current path to '%s' (current path is '%s') res: %d errno: %d (%s)", path.c_str(), getCurrentPath().c_str(), res, errno, strerror(errno));
+	else clearMissingFiles ();
 	return res == 0;
 }
 
@@ -1024,6 +1112,7 @@ void CPath::removeAllAlternativeSearchPath ()
 void CFileContainer::removeAllAlternativeSearchPath ()
 {
 	_AlternativePaths.clear ();
+	clearMissingFiles ();
 	NL_DISPLAY_PATH("PATH: CPath::RemoveAllAternativeSearchPath(): removed");
 }
 
@@ -1050,6 +1139,7 @@ bool CFileContainer::removeAlternativeSearchPath(const std::string &path)
 	if (it == _AlternativePaths.end())
 		return false;
 	_AlternativePaths.erase(it);
+	clearMissingFiles ();
 	NL_DISPLAY_PATH("PATH: CPath::removeAlternativeSearchPath(%s): removed", newPath.c_str());
 	return true;
 }
@@ -1065,6 +1155,9 @@ void CFileContainer::addSearchPath (const string &path, bool recurse, bool alter
 	//H_AUTO_INST(addSearchPath);
 
 	nlassert(!_MemoryCompressed);
+
+	// A path can provide a file that was missing before.
+	clearMissingFiles ();
 
 	// check empty directory
 	if (path.empty())
@@ -1211,6 +1304,8 @@ void CFileContainer::addSearchFile (const string &file, bool remap, const string
 {
 	nlassert(!_MemoryCompressed);
 
+	clearMissingFiles ();
+
 	string newFile = standardizePath(file, false);
 
 	// check empty file
@@ -1333,6 +1428,8 @@ void CFileContainer::addSearchListFile (const string &filename, bool recurse, bo
 		return;
 	}
 
+	clearMissingFiles ();
+
 	// TODO read the file and add files that are inside
 }
 
@@ -1364,6 +1461,8 @@ void CFileContainer::addSearchBigFile (const string &sBigFilename, bool recurse,
 	}
 	// Open and read the big file header
 	nlassert(!_MemoryCompressed);
+
+	clearMissingFiles ();
 
 	FILE *Handle = nlfopen (sBigFilename, "rb");
 	if (Handle == nullptr)
@@ -1519,6 +1618,7 @@ void CFileContainer::addSearchStreamedPackage (const string &filename, bool recu
 	}
 
 	// Add the file itself
+	clearMissingFiles ();
 	std::string packname = NLMISC::toLowerAscii(CFile::getFilename(filename));
 	insertFileInMap(packname, filename, false, CFile::getExtension(filename));
 
@@ -1577,6 +1677,8 @@ void CFileContainer::addSearchXmlpackFile (const string &sXmlpackFilename, bool 
 		return;
 	}
 	// Open and read the xmlpack file header
+
+	clearMissingFiles ();
 
 	FILE *Handle = nlfopen (sXmlpackFilename, "rb");
 	if (Handle == nullptr)
@@ -1650,6 +1752,7 @@ void CFileContainer::addIgnoredDoubleFile(const std::string &ignoredFile)
 void CFileContainer::insertFileInMap (const string &filename, const string &filepath, bool remap, const string &extension)
 {
 	nlassert(!_MemoryCompressed);
+	// Every caller clears the negative lookup cache at its entry.
 	// find if the file already exist
 	TFiles::iterator it = _Files.find (toLowerAscii(filename));
 	if (it != _Files.end ())
@@ -1767,6 +1870,7 @@ void CPath::removeBigFiles(const std::vector<std::string> &bnpFilenames)
 void CFileContainer::removeBigFiles(const std::vector<std::string> &bnpFilenames)
 {
 	nlassert(!isMemoryCompressed());
+	clearMissingFiles ();
 	CHashSet<TSStringId> bnpStrIds;
 	TFiles::iterator fileIt, fileCurrIt;
 	for (uint k = 0; k < bnpFilenames.size(); ++k)
@@ -1823,6 +1927,7 @@ void CPath::memoryCompress()
 
 void CFileContainer::memoryCompress()
 {
+	clearMissingFiles ();
 
 	SSMext.memoryCompress();
 	SSMpath.memoryCompress();
@@ -1896,6 +2001,7 @@ void CPath::memoryUncompress()
 
 void CFileContainer::memoryUncompress()
 {
+	clearMissingFiles ();
 	SSMext.memoryUncompress();
 	SSMpath.memoryUncompress();
 	for(std::vector<CMCFileEntry>::iterator it = _MCFiles.begin(); it != _MCFiles.end(); ++it)

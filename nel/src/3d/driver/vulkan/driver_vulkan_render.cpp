@@ -1651,6 +1651,12 @@ CVBDrvInfosVulkan::CVBDrvInfosVulkan(CDriverVulkan *drv, ItVBDrvInfoPtrList it, 
 	, _DrawBuffer(VK_NULL_HANDLE)
 	, _DrawOffset(0)
 	, _Size(0)
+	, _FullRewrite(false)
+	, _PartialDirtyPending(false)
+	, _SpillBuffer(VK_NULL_HANDLE)
+	, _SpillMemory(VK_NULL_HANDLE)
+	, _SpillMapped(NULL)
+	, _SpillDrawFrame(~0ull)
 {
 	for (uint i = 0; i < MaxSlots; ++i)
 	{
@@ -1675,6 +1681,7 @@ CVBDrvInfosVulkan::CVBDrvInfosVulkan(CDriverVulkan *drv, ItVBDrvInfoPtrList it, 
 	case CVertexBuffer::FullRewrite:
 		_Dynamic = false;
 		_SlotCount = MaxSlots;
+		_FullRewrite = true;
 		break;
 	case CVertexBuffer::CpuReadWrite:
 		// The engine rewrites this buffer when it wants (MRM geomorph runs
@@ -1691,12 +1698,13 @@ CVBDrvInfosVulkan::CVBDrvInfosVulkan(CDriverVulkan *drv, ItVBDrvInfoPtrList it, 
 	case CVertexBuffer::PartialWrite:
 	case CVertexBuffer::UnsynchronizedWrite:
 		// The engine rewrites parts of it while frames in flight may still read
-		// the same memory (landscape tiles/fars, vegetation). Give it a host
-		// shadow and upload the dirty ranges in command-stream order, like GL3.
-		// NLVK_NO_PARTIAL_UPLOAD=1 keeps the old write-through for A/B.
+		// the same memory (landscape tiles/fars, vegetation). Keep a CPU shadow
+		// and two persistent mapped GPU slots: each frame copies only the dirty
+		// pages into its slot, and the other slot keeps what an in-flight frame
+		// reads. NLVK_NO_PARTIAL_UPLOAD=1 keeps the old write-through for A/B.
 		_Dynamic = false;
-		_SlotCount = 1;
 		_PartialWrite = drv && drv->partialUploadEnabled();
+		_SlotCount = _PartialWrite ? MaxSlots : 1;
 		break;
 	default:
 		_Dynamic = false;
@@ -1716,7 +1724,26 @@ CVBDrvInfosVulkan::~CVBDrvInfosVulkan()
 		for (uint i = 0; i < _SlotCount; ++i)
 			if (_VertexBuffer[i])
 				driver->deferDestroyBuffer(_VertexBuffer[i], _Memory[i]);
+		if (_SpillBuffer)
+			driver->deferDestroyBuffer(_SpillBuffer, _SpillMemory);
 	}
+}
+
+void CVBDrvInfosVulkan::retireFullRewriteSpill()
+{
+	if (_SpillBuffer == VK_NULL_HANDLE && _SpillMemory == VK_NULL_HANDLE)
+	{
+		_SpillMapped = NULL;
+		_SpillDrawFrame = ~0ull;
+		return;
+	}
+	CDriverVulkan *driver = static_cast<CDriverVulkan *>(_Driver);
+	if (driver && driver->getDevice() && _SpillBuffer != VK_NULL_HANDLE)
+		driver->deferDestroyBuffer(_SpillBuffer, _SpillMemory);
+	_SpillBuffer = VK_NULL_HANDLE;
+	_SpillMemory = VK_NULL_HANDLE;
+	_SpillMapped = NULL;
+	_SpillDrawFrame = ~0ull;
 }
 
 void CVBDrvInfosVulkan::ensureCapacity(uint32 size)
@@ -1730,16 +1757,13 @@ void CVBDrvInfosVulkan::ensureCapacity(uint32 size)
 	if (_Dynamic)
 		return;
 
-	// A PartialWrite buffer keeps its content in a host shadow only: every frame
-	// the shadow is copied into a fresh vertex-ring slice (one per frame) and the
-	// draws bind that slice, exactly like a CpuReadWrite copy. There is no
-	// persistent GPU copy to write into. resize() preserves the prefix, so growth
-	// keeps what the engine already wrote.
+	// A PartialWrite buffer keeps its content in a host shadow, plus two
+	// persistent mapped buffers (one per frame slot) that receive only the dirty
+	// pages. resize() preserves the shadow prefix; new slots are allocated below
+	// and all pages are marked dirty so their contents are filled from the shadow
+	// before the first draw.
 	if (_PartialWrite)
-	{
 		_Shadow.resize(size, 0);
-		return;
-	}
 	// CpuReadWrite: the engine's write target is a cached host shadow. The ring
 	// slice is copied straight from it; the persistent buffer is only the
 	// fallback for a frame without a slice, so it is synced lazily (see
@@ -1753,6 +1777,10 @@ void CVBDrvInfosVulkan::ensureCapacity(uint32 size)
 
 	CDriverVulkan *driver = static_cast<CDriverVulkan *>(_Driver);
 	VkDevice device = driver->getDevice();
+	// A FullRewrite spill buffer has the old size; its content is superseded by
+	// the new backing allocated below.
+	if (_FullRewrite)
+		retireFullRewriteSpill();
 	for (uint slot = 0; slot < _SlotCount; ++slot)
 	{
 		if (_VertexBuffer[slot])
@@ -1773,8 +1801,6 @@ void CVBDrvInfosVulkan::ensureCapacity(uint32 size)
 		bci.sType = VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO;
 		bci.size = size;
 		bci.usage = VK_BUFFER_USAGE_VERTEX_BUFFER_BIT;
-		if (_PartialWrite)
-			bci.usage |= VK_BUFFER_USAGE_TRANSFER_DST_BIT;	// flushPartialWrites()
 		bci.sharingMode = VK_SHARING_MODE_EXCLUSIVE;
 		if (vkCreateBuffer(device, &bci, NULL, &_VertexBuffer[slot]) != VK_SUCCESS)
 		{
@@ -1844,8 +1870,113 @@ void CVBDrvInfosVulkan::ensureCapacity(uint32 size)
 		_SlotFrame[i] = ~0ull;
 	_LockFrame = ~0ull;
 	_Drawn = false;
-	_DrawBuffer = _VertexBuffer[_Slot];
+	_DrawBuffer = _PartialWrite ? VK_NULL_HANDLE : _VertexBuffer[_Slot];
 	_DrawOffset = 0;
+	_PartialDirtyPending = false;
+	if (_PartialWrite)
+		partialMarkAllDirty();
+}
+
+void CVBDrvInfosVulkan::partialMarkDirty(uint32 begin, uint32 end)
+{
+	const uint32 shadowSize = (uint32)_Shadow.size();
+	if (shadowSize == 0 || end <= begin || begin >= shadowSize)
+		return;
+	if (end > shadowSize)
+		end = shadowSize;
+	const uint32 firstPage = begin / PartialDirtyPage;
+	const uint32 endPage = (end + PartialDirtyPage - 1) / PartialDirtyPage;
+	const uint32 words = (shadowSize + PartialDirtyPage * 64 - 1) / (PartialDirtyPage * 64);
+	for (uint slot = 0; slot < _SlotCount && slot < MaxSlots; ++slot)
+	{
+		std::vector<uint64> &bits = _PartialDirty[slot];
+		if (bits.size() != words)
+			bits.resize(words, ~(uint64)0);
+		for (uint32 p = firstPage; p < endPage; ++p)
+			bits[p >> 6] |= (uint64)1 << (p & 63);
+	}
+}
+
+void CVBDrvInfosVulkan::partialMarkAllDirty()
+{
+	const uint32 shadowSize = (uint32)_Shadow.size();
+	const uint32 words = (shadowSize + PartialDirtyPage * 64 - 1) / (PartialDirtyPage * 64);
+	for (uint slot = 0; slot < _SlotCount && slot < MaxSlots; ++slot)
+		_PartialDirty[slot].assign(words, ~(uint64)0);
+}
+
+bool CVBDrvInfosVulkan::partialHasDirty(uint32 slot) const
+{
+	if (slot >= _SlotCount || slot >= MaxSlots)
+		return false;
+	const std::vector<uint64> &bits = _PartialDirty[slot];
+	for (size_t w = 0; w < bits.size(); ++w)
+		if (bits[w] != 0)
+			return true;
+	return false;
+}
+
+uint32 CVBDrvInfosVulkan::partialApplyDirty(uint32 slot)
+{
+	if (slot >= _SlotCount || slot >= MaxSlots || _Mapped[slot] == NULL)
+		return 0;
+	std::vector<uint64> &bits = _PartialDirty[slot];
+	const uint32 shadowSize = (uint32)_Shadow.size();
+	uint32 copied = 0;
+	for (size_t w = 0; w < bits.size(); ++w)
+	{
+		uint64 val = bits[w];
+		if (val == 0)
+			continue;
+		bits[w] = 0;
+		uint bit = 0;
+		while (bit < 64)
+		{
+			while (bit < 64 && (val & ((uint64)1 << bit)) == 0)
+				++bit;
+			if (bit >= 64)
+				break;
+			const uint32 runStart = bit;
+			++bit;
+			while (bit < 64 && (val & ((uint64)1 << bit)) != 0)
+				++bit;
+			const uint32 runEnd = bit;
+			const uint64 byteStart = (uint64)((uint32)w * 64 + runStart) * PartialDirtyPage;
+			if (byteStart >= shadowSize)
+				continue;
+			uint64 byteEnd = (uint64)((uint32)w * 64 + runEnd) * PartialDirtyPage;
+			if (byteEnd > shadowSize)
+				byteEnd = shadowSize;
+			const uint32 len = (uint32)(byteEnd - byteStart);
+			memcpy((uint8 *)_Mapped[slot] + byteStart, &_Shadow[0] + byteStart, len);
+			copied += len;
+		}
+	}
+	return copied;
+}
+
+bool CVBDrvInfosVulkan::absorbPartialDirty(CVertexBuffer &vb)
+{
+	if (!_PartialWrite || _Shadow.empty())
+		return false;
+	bool anyDirty = false;
+	const std::vector<CVertexBuffer::CDirtyRange> &ranges = vb.getDirtyRanges();
+	for (size_t i = 0; i < ranges.size(); ++i)
+	{
+		partialMarkDirty(ranges[i].Begin, ranges[i].End);
+		anyDirty = true;
+	}
+	if (!ranges.empty())
+		vb.clearDirtyRanges();
+	if (hasDirty())
+	{
+		partialMarkDirty(_DirtyBegin, _DirtyEnd);
+		clearDirty();
+		anyDirty = true;
+	}
+	if (anyDirty)
+		_PartialDirtyPending = true;
+	return anyDirty;
 }
 
 uint8 *CVBDrvInfosVulkan::lock(uint begin, uint end, bool readOnly)
@@ -2038,25 +2169,169 @@ uint8 *CVBDrvInfosVulkan::lock(uint begin, uint end, bool readOnly)
 		// write through (load-time uploads, a buffer drawn several frames ago).
 	}
 
-	// FullRewrite buffers are rewritten now and then. Alternate between the
-	// per-frame copies so the copy a running frame reads is not the one the
-	// CPU is about to overwrite, and keep drawing from the copy last written.
-	const uint64 now = driver ? driver->getSwapBufferCounter() : 0;
-	if (!readOnly && _SlotCount > 1 && (now != _LockFrame || _Drawn))
+	if (_FullRewrite)
 	{
-		// Move to the other copy when this one was drawn with since its last
-		// write, or when a frame that can still be reading it is in flight.
-		if (_Drawn || (_SlotFrame[_Slot] != ~0ull && _SlotFrame[_Slot] + 2 > now))
-			_Slot = (_Slot + 1) % _SlotCount;
-		_LockFrame = now;
-		_SlotFrame[_Slot] = now;
+		// FullRewrite buffers keep their content between rewrites and are
+		// rewritten occasionally (water geometry, skinning streams). Two
+		// persistent mapped slots are rotated so a frame still in flight reads
+		// the copy it was recorded with. Slots are stamped when a draw actually
+		// reads them (markDrawn), not on lock: a slot is safe only once no
+		// recorded draw in this command buffer and no in-flight frame can still
+		// read it. If both slots are busy, orphan the write into a fresh spill
+		// buffer (kept as the latest content, retired by deferred destruction
+		// when replaced) or, if that allocation fails, a vertex-ring slice.
+		const uint64 now = driver ? driver->getSwapBufferCounter() : 0;
+		const uint32 slotCount = std::min(_SlotCount, MaxSlots);
+		const bool haveSpill = (_SpillBuffer != VK_NULL_HANDLE && _SpillMapped != NULL);
+
+		if (readOnly)
+		{
+			if (haveSpill)
+			{
+				_DrawBuffer = _SpillBuffer;
+				_DrawOffset = 0;
+				_DrawBufferFrame = now;
+				_DrawBufferGeneration = driver ? driver->vertexRingGeneration() : 0;
+				return (uint8 *)_SpillMapped + begin;
+			}
+			if (_Slot < slotCount && _VertexBuffer[_Slot] != VK_NULL_HANDLE && _Mapped[_Slot] != NULL)
+			{
+				_DrawBuffer = _VertexBuffer[_Slot];
+				_DrawOffset = 0;
+				_DrawBufferFrame = now;
+				_DrawBufferGeneration = driver ? driver->vertexRingGeneration() : 0;
+				return (uint8 *)_Mapped[_Slot] + begin;
+			}
+			return NULL;
+		}
+
+		// During an open frame beginFrame() already waited the fence of frame
+		// now-2, so draws at now and now-1 may still read a buffer. Between
+		// frames the next beginFrame() has not waited anything yet and two
+		// submissions (now-1 and now-2) can still be in flight: use the same
+		// three-frame window as deferred destruction there.
+		const uint64 safeMargin = (driver && driver->isFrameOpen()) ? 2 : 3;
+		auto slotUsable = [&](uint s) {
+			return s < slotCount && _VertexBuffer[s] != VK_NULL_HANDLE && _Mapped[s] != NULL;
+		};
+		auto slotSafe = [&](uint s) {
+			return _SlotFrame[s] == ~0ull || _SlotFrame[s] + safeMargin <= now;
+		};
+		auto spillSafe = [&]() {
+			return _SpillDrawFrame == ~0ull || _SpillDrawFrame + safeMargin <= now;
+		};
+		const uint32 usedBytes = copyLength();
+		const bool fullRewrite = (begin == 0 && (end == 0 || end >= usedBytes));
+		auto selectDraw = [&](VkBuffer buffer, uint32 offset, uint8 *mapped) -> uint8 *
+		{
+			_DrawBuffer = buffer;
+			_DrawOffset = offset;
+			_DrawBufferFrame = now;
+			_DrawBufferGeneration = driver ? driver->vertexRingGeneration() : 0;
+			_LockFrame = now;
+			_Drawn = false;
+			return mapped + begin;
+		};
+		auto copyCurrentTo = [&](uint8 *dest) {
+			if (fullRewrite || dest == NULL || usedBytes == 0)
+				return;
+			const uint8 *src = haveSpill ? (const uint8 *)_SpillMapped
+				: ((_Slot < slotCount && _Mapped[_Slot] != NULL) ? (const uint8 *)_Mapped[_Slot] : NULL);
+			if (src != NULL && src != dest)
+				memcpy(dest, src, usedBytes);
+		};
+
+		// Reuse the latest backing when it is still safe to write in place.
+		if (haveSpill && spillSafe())
+			return selectDraw(_SpillBuffer, 0, (uint8 *)_SpillMapped);
+		if (!haveSpill && slotUsable(_Slot) && slotSafe(_Slot))
+			return selectDraw(_VertexBuffer[_Slot], 0, (uint8 *)_Mapped[_Slot]);
+
+		// Otherwise move to another persistent slot no draw can still reference.
+		// A partial rewrite into a slot that does not hold the current content
+		// must first copy the untouched bytes over.
+		uint candidates[MaxSlots];
+		uint candidateCount = 0;
+		if (_Slot < slotCount)
+			candidates[candidateCount++] = _Slot;
+		for (uint s = 0; s < slotCount; ++s)
+			if (s != _Slot)
+				candidates[candidateCount++] = s;
+		for (uint c = 0; c < candidateCount; ++c)
+		{
+			const uint s = candidates[c];
+			if (!slotUsable(s) || !slotSafe(s))
+				continue;
+			uint8 *dest = (uint8 *)_Mapped[s];
+			copyCurrentTo(dest);
+			if (haveSpill)
+				retireFullRewriteSpill();
+			_Slot = s;
+			return selectDraw(_VertexBuffer[s], 0, dest);
+		}
+
+		// Both persistent slots are still referenced: allocate fresh backing,
+		// preserving the current content for a partial lock.
+		if (driver && _Size != 0)
+		{
+			VkDeviceMemory newMemory = VK_NULL_HANDLE;
+			void *newMapped = NULL;
+			VkBuffer newBuffer = driver->createMappedVertexBuffer(_Size, newMemory, newMapped);
+			if (newBuffer != VK_NULL_HANDLE && newMapped != NULL)
+			{
+				if (!fullRewrite && usedBytes != 0)
+				{
+					const uint8 *src = haveSpill ? (const uint8 *)_SpillMapped
+						: ((_Slot < slotCount && _Mapped[_Slot] != NULL) ? (const uint8 *)_Mapped[_Slot] : NULL);
+					if (src != NULL)
+						memcpy(newMapped, src, usedBytes);
+				}
+				if (haveSpill)
+					retireFullRewriteSpill();
+				_SpillBuffer = newBuffer;
+				_SpillMemory = newMemory;
+				_SpillMapped = newMapped;
+				_SpillDrawFrame = ~0ull;
+				return selectDraw(newBuffer, 0, (uint8 *)newMapped);
+			}
+
+			// Allocation failed: fall back to a slice of this frame's vertex
+			// ring. The slice is valid for the current frame's draws only.
+			const uint32 ringOffset = driver->allocVertexRing(_Size, VertexBufferPtr ? VertexBufferPtr->getName().c_str() : "");
+			void *ring = driver->vertexRingMapped();
+			if (ringOffset != 0xFFFFFFFFu && ring != NULL)
+			{
+				if (!fullRewrite && usedBytes != 0)
+				{
+					const uint8 *src = haveSpill ? (const uint8 *)_SpillMapped
+						: ((_Slot < slotCount && _Mapped[_Slot] != NULL) ? (const uint8 *)_Mapped[_Slot] : NULL);
+					if (src != NULL)
+						memcpy((uint8 *)ring + ringOffset, src, usedBytes);
+				}
+				if (haveSpill)
+					retireFullRewriteSpill();
+				return selectDraw(driver->vertexRingBuffer(), ringOffset, (uint8 *)ring + ringOffset);
+			}
+		}
+
+		static int remainWarnings = 5;
+		if (remainWarnings > 0)
+		{
+			--remainWarnings;
+			nlwarning("Vulkan: FullRewrite vertex buffer '%s' has no free slot and could not allocate a %u-byte orphan buffer or ring slice; lock() returns NULL",
+				VertexBufferPtr ? VertexBufferPtr->getName().c_str() : "unnamed", _Size);
+		}
+		return NULL;
 	}
+
+	// Static buffers use one persistent copy. (FullRewrite, PartialWrite and
+	// CpuReadWrite have their own paths above.)
 	_Drawn = false;
-	_DrawBuffer = _SlotCount ? _VertexBuffer[_Slot] : VK_NULL_HANDLE;
+	_DrawBuffer = (_Slot < _SlotCount && _Slot < MaxSlots) ? _VertexBuffer[_Slot] : VK_NULL_HANDLE;
 	_DrawOffset = 0;
 	_DrawBufferFrame = driver ? driver->getSwapBufferCounter() : ~0ull;
 	_DrawBufferGeneration = driver ? driver->vertexRingGeneration() : 0;
-	if (_Slot >= _SlotCount || !_Mapped[_Slot])
+	if (_Slot >= _SlotCount || _Slot >= MaxSlots || !_Mapped[_Slot])
 		return NULL;
 	return (uint8 *)_Mapped[_Slot] + begin;
 }
@@ -2079,6 +2354,12 @@ void CVBDrvInfosVulkan::unlock(uint begin, uint end)
 
 	if (!_PartialWrite || _Shadow.empty())
 		return;	// host coherent memory: nothing to do
+	// PartialWrite writers report every rewritten vertex through
+	// CVertexBuffer::invalidateRange(). Lock/unlock is held over whole refine
+	// passes (including frames that change nothing), so marking the whole locked
+	// range dirty here would upload the entire buffer every frame.
+	if (VertexBufferPtr != NULL && VertexBufferPtr->getDirtyTracking())
+		return;
 	// The engine calls unlock(0,0) for "the whole buffer", so the range recorded
 	// by lock() is what we have.
 	markDirty(_LockBegin, _LockEnd);
@@ -2119,9 +2400,14 @@ bool CDriverVulkan::activeVertexBuffer(CVertexBuffer &vb)
 	if (vb.getNumVertices() == 0)
 		return true;
 	vb.fillBuffer();
+	// Activation is also used to make a growing or hidden buffer resident
+	// before its content is complete. Only fold the reported dirty ranges into
+	// the page bitsets here; the GPU copy is deferred to beginVertexDraw()
+	// when a draw actually consumes the buffer. This keeps dirty ranges bounded
+	// for a buffer that is activated but never drawn.
 	CVBDrvInfosVulkan *info = dynamic_cast<CVBDrvInfosVulkan *>((IVBDrvInfos *)vb.DrvInfos);
-	if (info && !flushPartialWrites(vb, *info))
-		return false;
+	if (info && info->_PartialWrite)
+		info->absorbPartialDirty(vb);
 	_CurrentVB = &vb;
 	return true;
 }
@@ -2129,12 +2415,12 @@ bool CDriverVulkan::activeVertexBuffer(CVertexBuffer &vb)
 /// GL3's flush(): the engine wrote into the host shadow, and the draws that
 /// follow must read those bytes while draws already recorded keep the old ones.
 ///
-/// Vulkan has no glBufferSubData, and a vkCmdCopyBuffer here would be recorded
-/// inside the render pass (validation: VUID-vkCmdCopyBuffer-renderpass), so the
-/// shadow is copied into a fresh slice of the per-frame vertex ring and the
-/// following draws bind that slice - the same mechanism as the CpuReadWrite
-/// snapshot, one slice per frame. The ring's halves keep the previous frame's
-/// slice intact while it is still in flight.
+/// Vulkan copies only the dirty pages of the shadow into the persistent mapped
+/// slot for this frame (_FrameIndex; the other slot keeps what the previous
+/// frame still reads). If the vertex buffer has already been drawn from this
+/// frame, or the current slot cannot be used, the complete shadow goes into a
+/// fresh slice of the per-frame vertex ring instead, so draws recorded earlier
+/// keep the vertices they were recorded with.
 bool CDriverVulkan::flushPartialWrites(CVertexBuffer &vb, CVBDrvInfosVulkan &info)
 {
 	if (!info._PartialWrite || info._Shadow.empty())
@@ -2142,15 +2428,13 @@ bool CDriverVulkan::flushPartialWrites(CVertexBuffer &vb, CVBDrvInfosVulkan &inf
 
 	const uint64 now = getSwapBufferCounter();
 	const uint32 ringGeneration = _VertexRingGeneration;
-	// A copy is needed for the first activation of the frame, and again after any
-	// new write: the engine writes vertices for a patch and then draws it, so a
-	// stale slice would show the previous content of that patch. A slice from
-	// before a ring growth is also stale even though the swap counter matches.
-	const bool firstThisFrame = (info._DrawBufferFrame != now ||
-		info._DrawBufferGeneration != ringGeneration);
-	const bool dirty = !vb.getDirtyRanges().empty() || info.hasDirty();
-	if (!firstThisFrame && !dirty)
-		return true;
+
+	// Collect the ranges the engine rewrote since the last flush and mark their
+	// pages pending in both persistent slots. activeVertexBuffer() may already
+	// have folded them into the bitsets; takePartialDirty() reports both those
+	// deferred pages and any new ranges reported since. The current slot applies
+	// its pending pages below; the other slot keeps them until its next frame.
+	bool anyDirty = info.takePartialDirty(vb);
 
 	// Only the vertices the engine fills; a draw cannot reference more.
 	uint32 bytes = (uint32)info._Shadow.size();
@@ -2163,13 +2447,9 @@ bool CDriverVulkan::flushPartialWrites(CVertexBuffer &vb, CVBDrvInfosVulkan &inf
 	if (bytes == 0)
 		return true;
 
-	// A PartialWrite shadow starts zeroed, and the engine may draw a buffer
-	// whose used range is larger than the part it has ever written (the rest
-	// is capacity, or a caller asked for more vertices than it filled). A zero
-	// landscape vertex is not degenerate: its VP maps it to the mirrored
-	// landscape centre, so it draws a huge spike; a zero vegetation vertex
-	// gives 0 * inf = NaN. Replace the never-written tail with copies of the
-	// last written vertex: an invisible duplicate instead of garbage.
+	// A zero vegetation vertex gives 0 * inf = NaN, and a zero landscape vertex
+	// maps to the mirrored centre. Replace the never-written tail with copies of
+	// the last written vertex: an invisible duplicate instead of garbage.
 	const uint32 vertexSize = vb.getVertexSize();
 	const uint32 highWater = std::min(info._WrittenHighWater, bytes);
 	const uint32 fullWrittenEnd = vertexSize ? (highWater / vertexSize) * vertexSize : highWater;
@@ -2187,6 +2467,8 @@ bool CDriverVulkan::flushPartialWrites(CVertexBuffer &vb, CVBDrvInfosVulkan &inf
 			}
 			info._TailFilled = bytes;
 			_StatsPartialTailBytes += bytes - fillFrom;
+			info.partialMarkDirty(fillFrom, bytes);
+			anyDirty = true;
 		}
 		static uint32 warnedTail = 0;
 		if (warnedTail < 5)
@@ -2197,29 +2479,95 @@ bool CDriverVulkan::flushPartialWrites(CVertexBuffer &vb, CVBDrvInfosVulkan &inf
 		}
 	}
 
+	const uint32 slot = (_FrameIndex < CVBDrvInfosVulkan::MaxSlots) ? _FrameIndex : 0;
+	// Outside an open frame the fence of this slot has not been waited yet;
+	// use a ring slice for this activation and let the first frame bind the
+	// persistent slot once its fence is known complete.
+	const bool usePersistent = _FrameOpen && slot < info._SlotCount && info._VertexBuffer[slot] != VK_NULL_HANDLE && info._Mapped[slot] != NULL;
+	const bool persistentBound = usePersistent && info._DrawBuffer == info._VertexBuffer[slot];
+	const bool firstThisFrame = info._DrawBufferFrame != now ||
+		(!persistentBound && info._DrawBufferGeneration != ringGeneration);
+	// Any draw of this VB recorded in this frame may read the persistent slot
+	// if it was bound then: never mutate a slot after that, even if _DrawBuffer
+	// was reset since (ring growth/drop). A new version goes to the ring and
+	// the pending pages stay marked for the slot's next frame.
+	const bool drawnThisFrame = (info._DrawFrame == now);
+
+	bool needFullRingCopy = false;
+	if (firstThisFrame)
+	{
+		if (usePersistent && !drawnThisFrame)
+		{
+			const uint32 copied = info.partialApplyDirty(slot);
+			if (copied != 0)
+			{
+				if (_StatsEnabled)
+				{
+					++_StatsPartialFlushes;
+					_StatsPartialBytes += copied;
+				}
+			}
+			info._DrawBuffer = info._VertexBuffer[slot];
+			info._DrawOffset = 0;
+			info._DrawBufferFrame = now;
+			info._DrawBufferGeneration = ringGeneration;
+			info._Drawn = false;
+			return true;
+		}
+		needFullRingCopy = true;
+	}
+	else if (drawnThisFrame)
+	{
+		// Recorded draws read the current buffer: a write after them needs a fresh
+		// copy so those draws keep the vertices they were recorded with. The
+		// persistent slots are updated on future frames from the pending pages.
+		if (anyDirty)
+			needFullRingCopy = true;
+	}
+	else if (persistentBound)
+	{
+		if (info.partialHasDirty(slot))
+		{
+			const uint32 copied = info.partialApplyDirty(slot);
+			if (copied != 0 && _StatsEnabled)
+			{
+				++_StatsPartialFlushes;
+				_StatsPartialBytes += copied;
+			}
+		}
+		info._DrawBufferFrame = now;
+		info._DrawBufferGeneration = ringGeneration;
+		info._Drawn = false;
+		return true;
+	}
+	else if (anyDirty)
+	{
+		needFullRingCopy = true;
+	}
+
+	if (!needFullRingCopy)
+		return true;
+
 	const uint32 ringOffset = allocVertexRing(bytes, vb.getName().c_str());
 	void *ring = vertexRingMapped();
 	if (ringOffset == 0xFFFFFFFFu || !ring)
 	{
 		// No staging room: drop this frame's copy rather than draw stale
 		// vertices. Counted, so a 0 MiB/frame window is visible in NLVK_STATS.
-		// Forget the previous slice too: otherwise a later failed flush in the
-		// same frame would leave _DrawBufferFrame == now and the draw paths
-		// would still bind the old slice.
 		++_StatsPartialDrops;
 		info._DrawBuffer = VK_NULL_HANDLE;
 		info._DrawOffset = 0;
 		info._DrawBufferFrame = ~0ull;
 		info._DrawBufferGeneration = 0;
+		info._Drawn = false;
 		return true;
 	}
 	memcpy((uint8 *)ring + ringOffset, &info._Shadow[0], bytes);
-	info._DrawBuffer = vertexRingBuffer();	// the ring may have grown
+	info._DrawBuffer = vertexRingBuffer();
 	info._DrawOffset = ringOffset;
 	info._DrawBufferFrame = now;
 	info._DrawBufferGeneration = _VertexRingGeneration;
-	info.clearDirty();
-	vb.clearDirtyRanges();
+	info._Drawn = false;
 	if (_StatsEnabled)
 	{
 		++_StatsPartialFlushes;
@@ -2462,8 +2810,63 @@ bool CIBDrvInfosVulkan::upload(CDriverVulkan &drv, uint32 endBytes, uint64 frame
 // Per-frame vertex upload ring
 // ---------------------------------------------------------------------------
 
+bool CDriverVulkan::createVertexRing(uint32 size)
+{
+	VkBufferCreateInfo bci;
+	memset(&bci, 0, sizeof(bci));
+	bci.sType = VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO;
+	bci.size = size;
+	// Also the staging source of flushPartialWrites() (vkCmdCopyBuffer).
+	bci.usage = VK_BUFFER_USAGE_VERTEX_BUFFER_BIT | VK_BUFFER_USAGE_TRANSFER_SRC_BIT;
+	bci.sharingMode = VK_SHARING_MODE_EXCLUSIVE;
+	VkBuffer buffer = VK_NULL_HANDLE;
+	if (vkCreateBuffer(_Device, &bci, NULL, &buffer) != VK_SUCCESS)
+		return false;
+	VkMemoryRequirements req;
+	vkGetBufferMemoryRequirements(_Device, buffer, &req);
+	VkMemoryAllocateInfo mai;
+	memset(&mai, 0, sizeof(mai));
+	mai.sType = VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO;
+	mai.allocationSize = req.size;
+	mai.memoryTypeIndex = findMemoryType(req.memoryTypeBits,
+		VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK_MEMORY_PROPERTY_HOST_COHERENT_BIT);
+	VkDeviceMemory memory = VK_NULL_HANDLE;
+	if (vkAllocateMemory(_Device, &mai, NULL, &memory) != VK_SUCCESS)
+	{
+		vkDestroyBuffer(_Device, buffer, NULL);
+		return false;
+	}
+	vkBindBufferMemory(_Device, buffer, memory, 0);
+	void *mapped = NULL;
+	if (vkMapMemory(_Device, memory, 0, VK_WHOLE_SIZE, 0, &mapped) != VK_SUCCESS)
+	{
+		vkDestroyBuffer(_Device, buffer, NULL);
+		vkFreeMemory(_Device, memory, NULL);
+		return false;
+	}
+	// Draws already recorded in this frame reference the old buffer; it is
+	// released once no in-flight frame can use it.
+	if (_VertexRing)
+		deferDestroyBuffer(_VertexRing, _VertexRingMemory);
+	_VertexRing = buffer;
+	_VertexRingMemory = memory;
+	_VertexRingMapped = mapped;
+	_VertexRingSize = size;
+	_VertexRingHalf = size / 2;
+	_VertexRingFrameBase = _FrameIndex * _VertexRingHalf;
+	_VertexRingOffset = _VertexRingFrameBase;
+	++_VertexRingGeneration;
+	_VertexRingIdleFrames = 0;
+	_VertexRingIdlePeak = 0;
+	return true;
+}
+
 uint32 CDriverVulkan::allocVertexRing(uint32 size, const char *label)
 {
+	const uint64 usedBefore = _VertexRingOffset >= _VertexRingFrameBase
+		? (uint64)(_VertexRingOffset - _VertexRingFrameBase) : 0;
+	if (usedBefore > _VertexRingFramePeak)
+		_VertexRingFramePeak = usedBefore;
 	const uint64 required = (uint64)_VertexRingOffset + size;
 	const bool grow = (_VertexRing == VK_NULL_HANDLE ||
 		required > (uint64)_VertexRingFrameBase + _VertexRingHalf);
@@ -2489,15 +2892,7 @@ uint32 CDriverVulkan::allocVertexRing(uint32 size, const char *label)
 			++warnCount;
 			return 0xFFFFFFFFu;
 		}
-		VkBufferCreateInfo bci;
-		memset(&bci, 0, sizeof(bci));
-		bci.sType = VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO;
-		bci.size = newSize;
-		// Also the staging source of flushPartialWrites() (vkCmdCopyBuffer).
-		bci.usage = VK_BUFFER_USAGE_VERTEX_BUFFER_BIT | VK_BUFFER_USAGE_TRANSFER_SRC_BIT;
-		bci.sharingMode = VK_SHARING_MODE_EXCLUSIVE;
-		VkBuffer buffer = VK_NULL_HANDLE;
-		if (vkCreateBuffer(_Device, &bci, NULL, &buffer) != VK_SUCCESS)
+		if (!createVertexRing(newSize))
 		{
 			++_StatsVertexRingDrops;
 			_StatsVertexRingDropBytes += size;
@@ -2505,53 +2900,35 @@ uint32 CDriverVulkan::allocVertexRing(uint32 size, const char *label)
 				newSize / (1024u * 1024u), size, label ? label : "unnamed", _VertexRingSize / (1024u * 1024u));
 			return 0xFFFFFFFFu;
 		}
-		VkMemoryRequirements req;
-		vkGetBufferMemoryRequirements(_Device, buffer, &req);
-		VkMemoryAllocateInfo mai;
-		memset(&mai, 0, sizeof(mai));
-		mai.sType = VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO;
-		mai.allocationSize = req.size;
-		mai.memoryTypeIndex = findMemoryType(req.memoryTypeBits,
-			VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK_MEMORY_PROPERTY_HOST_COHERENT_BIT);
-		VkDeviceMemory memory = VK_NULL_HANDLE;
-		if (vkAllocateMemory(_Device, &mai, NULL, &memory) != VK_SUCCESS)
-		{
-			vkDestroyBuffer(_Device, buffer, NULL);
-			++_StatsVertexRingDrops;
-			_StatsVertexRingDropBytes += size;
-			nlwarning("Vulkan: vertex ring memory allocation (%u MiB) failed for a %u-byte upload '%s'; keeping the %u MiB ring",
-				newSize / (1024u * 1024u), size, label ? label : "unnamed", _VertexRingSize / (1024u * 1024u));
-			return 0xFFFFFFFFu;
-		}
-		vkBindBufferMemory(_Device, buffer, memory, 0);
-		void *mapped = NULL;
-		if (vkMapMemory(_Device, memory, 0, VK_WHOLE_SIZE, 0, &mapped) != VK_SUCCESS)
-		{
-			vkDestroyBuffer(_Device, buffer, NULL);
-			vkFreeMemory(_Device, memory, NULL);
-			++_StatsVertexRingDrops;
-			_StatsVertexRingDropBytes += size;
-			nlwarning("Vulkan: vertex ring map (%u MiB) failed for a %u-byte upload '%s'; keeping the %u MiB ring",
-				newSize / (1024u * 1024u), size, label ? label : "unnamed", _VertexRingSize / (1024u * 1024u));
-			return 0xFFFFFFFFu;
-		}
-		// Draws already recorded in this frame reference the old buffer; it is
-		// released once no in-flight frame can use it.
-		if (_VertexRing)
-			deferDestroyBuffer(_VertexRing, _VertexRingMemory);
-		_VertexRing = buffer;
-		_VertexRingMemory = memory;
-		_VertexRingMapped = mapped;
-		_VertexRingSize = newSize;
-		_VertexRingHalf = newSize / 2;
-		_VertexRingFrameBase = _FrameIndex * _VertexRingHalf;
-		_VertexRingOffset = _VertexRingFrameBase;
-		++_VertexRingGeneration;
 		nlinfo("Vulkan: vertex ring grown to %u bytes", newSize);
 	}
 	const uint32 offset = (_VertexRingOffset + 3) & ~3u;
 	_VertexRingOffset = offset + size;
+	const uint64 used = (uint64)(_VertexRingOffset - _VertexRingFrameBase);
+	if (used > _VertexRingFramePeak)
+		_VertexRingFramePeak = used;
 	return offset;
+}
+
+/// Allocate a host-visible mapped vertex buffer owned by the caller. Used as
+/// FullRewrite orphan backing (kept as the latest content until replaced) and
+/// by the dynamic fallback below (queued for deferred destruction immediately).
+VkBuffer CDriverVulkan::createMappedVertexBuffer(uint32 size, VkDeviceMemory &memory, void *&mapped)
+{
+	memory = VK_NULL_HANDLE;
+	mapped = NULL;
+	VkBuffer buffer = createStagingBuffer(size, &memory, &mapped, VK_BUFFER_USAGE_VERTEX_BUFFER_BIT);
+	if (buffer == VK_NULL_HANDLE || mapped == NULL)
+	{
+		if (buffer != VK_NULL_HANDLE)
+			vkDestroyBuffer(_Device, buffer, NULL);
+		if (memory != VK_NULL_HANDLE)
+			vkFreeMemory(_Device, memory, NULL);
+		memory = VK_NULL_HANDLE;
+		mapped = NULL;
+		return VK_NULL_HANDLE;
+	}
+	return buffer;
 }
 
 /// Last-resort storage for a dynamic vertex buffer whose upload cannot use the
@@ -2563,19 +2940,67 @@ uint32 CDriverVulkan::allocVertexRing(uint32 size, const char *label)
 /// buffer's slices are rewritten next frame anyway.
 VkBuffer CDriverVulkan::createDedicatedVertexUpload(uint32 size, void *&mapped)
 {
-	mapped = NULL;
 	VkDeviceMemory memory = VK_NULL_HANDLE;
-	VkBuffer buffer = createStagingBuffer(size, &memory, &mapped, VK_BUFFER_USAGE_VERTEX_BUFFER_BIT);
+	VkBuffer buffer = createMappedVertexBuffer(size, memory, mapped);
 	if (buffer != VK_NULL_HANDLE)
 		deferDestroyBuffer(buffer, memory);
-	// A created but unmapped buffer is useless here (lock() must hand out
-	// writable memory); it is already queued for destruction above.
-	return mapped != NULL ? buffer : VK_NULL_HANDLE;
+	return buffer;
 }
 
 // ---------------------------------------------------------------------------
 // Per-frame index upload ring
 // ---------------------------------------------------------------------------
+
+bool CDriverVulkan::createIndexRing(uint32 size)
+{
+	VkBufferCreateInfo bci;
+	memset(&bci, 0, sizeof(bci));
+	bci.sType = VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO;
+	bci.size = size;
+	bci.usage = VK_BUFFER_USAGE_INDEX_BUFFER_BIT;
+	bci.sharingMode = VK_SHARING_MODE_EXCLUSIVE;
+	VkBuffer buffer = VK_NULL_HANDLE;
+	if (vkCreateBuffer(_Device, &bci, NULL, &buffer) != VK_SUCCESS)
+		return false;
+	VkMemoryRequirements req;
+	vkGetBufferMemoryRequirements(_Device, buffer, &req);
+	VkMemoryAllocateInfo mai;
+	memset(&mai, 0, sizeof(mai));
+	mai.sType = VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO;
+	mai.allocationSize = req.size;
+	mai.memoryTypeIndex = findMemoryType(req.memoryTypeBits,
+		VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK_MEMORY_PROPERTY_HOST_COHERENT_BIT);
+	VkDeviceMemory memory = VK_NULL_HANDLE;
+	if (vkAllocateMemory(_Device, &mai, NULL, &memory) != VK_SUCCESS)
+	{
+		vkDestroyBuffer(_Device, buffer, NULL);
+		return false;
+	}
+	vkBindBufferMemory(_Device, buffer, memory, 0);
+	void *mapped = NULL;
+	if (vkMapMemory(_Device, memory, 0, VK_WHOLE_SIZE, 0, &mapped) != VK_SUCCESS)
+	{
+		vkDestroyBuffer(_Device, buffer, NULL);
+		vkFreeMemory(_Device, memory, NULL);
+		return false;
+	}
+	// The old ring is still referenced by the command buffer being recorded
+	// (and possibly the other in-flight frame); release it at the next frame
+	// boundary.
+	if (_IndexRing)
+		deferDestroyBuffer(_IndexRing, _IndexRingMemory);
+	_IndexRing = buffer;
+	_IndexRingMemory = memory;
+	_IndexRingMapped = mapped;
+	_IndexRingSize = size;
+	_IndexRingHalf = size / 2;
+	_IndexRingFrameBase = _FrameIndex * _IndexRingHalf;
+	_IndexRingOffset = _IndexRingFrameBase;
+	_IndexRingDrawOffset = _IndexRingOffset;
+	_IndexRingIdleFrames = 0;
+	_IndexRingIdlePeak = 0;
+	return true;
+}
 
 VkBuffer CDriverVulkan::getIndexUploadBuffer(const void *data, uint32 size, uint32 stride)
 {
@@ -2618,49 +3043,8 @@ VkBuffer CDriverVulkan::getIndexUploadBuffer(const void *data, uint32 size, uint
 			}
 			return VK_NULL_HANDLE;
 		}
-		VkBufferCreateInfo bci;
-		memset(&bci, 0, sizeof(bci));
-		bci.sType = VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO;
-		bci.size = newSize;
-		bci.usage = VK_BUFFER_USAGE_INDEX_BUFFER_BIT;
-		bci.sharingMode = VK_SHARING_MODE_EXCLUSIVE;
-		VkBuffer buffer = VK_NULL_HANDLE;
-		if (vkCreateBuffer(_Device, &bci, NULL, &buffer) != VK_SUCCESS)
+		if (!createIndexRing(newSize))
 			return VK_NULL_HANDLE;
-		VkMemoryRequirements req;
-		vkGetBufferMemoryRequirements(_Device, buffer, &req);
-		VkMemoryAllocateInfo mai;
-		memset(&mai, 0, sizeof(mai));
-		mai.sType = VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO;
-		mai.allocationSize = req.size;
-		mai.memoryTypeIndex = findMemoryType(req.memoryTypeBits,
-			VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK_MEMORY_PROPERTY_HOST_COHERENT_BIT);
-		VkDeviceMemory memory = VK_NULL_HANDLE;
-		if (vkAllocateMemory(_Device, &mai, NULL, &memory) != VK_SUCCESS)
-		{
-			vkDestroyBuffer(_Device, buffer, NULL);
-			return VK_NULL_HANDLE;
-		}
-		vkBindBufferMemory(_Device, buffer, memory, 0);
-		void *mapped = NULL;
-		if (vkMapMemory(_Device, memory, 0, VK_WHOLE_SIZE, 0, &mapped) != VK_SUCCESS)
-		{
-			vkDestroyBuffer(_Device, buffer, NULL);
-			vkFreeMemory(_Device, memory, NULL);
-			return VK_NULL_HANDLE;
-		}
-		// The old ring is still referenced by the command buffer being
-		// recorded (and possibly the other in-flight frame); release it at the
-		// next frame boundary.
-		if (_IndexRing)
-			deferDestroyBuffer(_IndexRing, _IndexRingMemory);
-		_IndexRing = buffer;
-		_IndexRingMemory = memory;
-		_IndexRingMapped = mapped;
-		_IndexRingSize = newSize;
-		_IndexRingHalf = newSize / 2;
-		_IndexRingFrameBase = _FrameIndex * _IndexRingHalf;
-		_IndexRingOffset = _IndexRingFrameBase;
 		nlinfo("Vulkan: index ring grown to %u bytes", newSize);
 	}
 	// Always 4-byte align: 16- and 32-bit index draws share this ring, and
@@ -2821,6 +3205,7 @@ void CDriverVulkan::updateMaterialState(CMaterial &mat)
 						mat.getUserTexMat(stage).get(), 16 * sizeof(float)) != 0)
 					{
 						entry.MaterialUBOValid = 0;
+						entry.MaterialUBOOffsetValid = 0;
 						break;
 					}
 				}
@@ -2873,6 +3258,7 @@ void CDriverVulkan::updateMaterialState(CMaterial &mat)
 		entry.Color = _MaterialColor;
 		memcpy(entry.TexEnv, _TexEnv, sizeof(entry.TexEnv));
 		entry.MaterialUBOValid = 0;
+		entry.MaterialUBOOffsetValid = 0;
 		deriveMaterialObjectState(mat, entry.Object);
 	}
 	// Additive blended passes must not add the fog colour on top of the scene:
@@ -3599,6 +3985,17 @@ bool CDriverVulkan::beginVertexDraw(CVBDrvInfosVulkan &info)
 {
 	const uint64 now = getSwapBufferCounter();
 	info.beginFrameState(now, vertexRingGeneration());
+	if (info._PartialWrite && info.VertexBufferPtr &&
+		(info.currentBuffer() == VK_NULL_HANDLE || info._PartialDirtyPending ||
+		 info.hasDirty() || !info.VertexBufferPtr->getDirtyRanges().empty()))
+	{
+		// The frame fence was waited by beginFrame() and beginFrameState()
+		// reset a stale draw buffer. Flush only now that a draw consumes the
+		// buffer, so an activation that just grows or makes it resident does
+		// not copy vertices no draw will read.
+		if (!flushPartialWrites(*info.VertexBufferPtr, info))
+			return false;
+	}
 	if (info._CopyOnWrite && info._ShadowEnabled && info._Size)
 	{
 		if (_VbSnapshots)

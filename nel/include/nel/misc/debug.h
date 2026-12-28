@@ -121,9 +121,18 @@ void	setCrashAlreadyReported(bool state);
 /**
  * The log file whose end goes into the report that the handler of crash signals writes (Unix). By default that is
  * the log.log of createDebug; a program that logs to a file of its own instead names that file here. A relative
- * name is taken from the current directory of the moment of the call.
+ * name is taken from the current directory of the moment of the call. If the file is written by a CFileDisplayer
+ * other than the default one createDebug() creates, also pass that displayer to setCrashReportDisplayer() so its
+ * pending buffered lines are written before the report reads the file.
  */
 void setCrashReportLogFile(const std::string &fileName);
+
+/**
+ * The file displayer that writes setCrashReportLogFile(): before the report reads the end of that file, the handler
+ * asks this displayer to write its pending buffered lines with a raw write (best effort, never blocking on another
+ * thread). Pass null before destroying the displayer.
+ */
+void setCrashReportDisplayer(CFileDisplayer *displayer);
 
 /**
  * Tells the handler of crash signals (Unix) that the end of the program that follows, by abort() or by the trap of

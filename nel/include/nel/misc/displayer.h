@@ -19,6 +19,7 @@
 
 #include "types_nl.h"
 
+#include <atomic>
 #include <string>
 
 #include "log.h"
@@ -142,6 +143,21 @@ public:
 	/// Set Parameter of the displayer if not set at the ctor time
 	void setParam (const std::string &filename, bool eraseLastLog = false);
 
+	/** Write the buffered lines to the file from normal code (waits for an
+	 * in-progress write). Lines are normally written in bursts and flushed
+	 * once per second (errors and asserts are flushed immediately), so this is
+	 * only needed when a file has to be complete before normal destruction.
+	 * The crash signal handler uses flushForCrashSignal() instead.
+	 */
+	void flush ();
+
+	/** Best-effort flush from a crash signal handler: writes the pending lines
+	 * to the underlying file descriptor with write(2) (no stdio call, no lock
+	 * wait). Does nothing if another thread is inside doDisplay(), flush() or
+	 * setParam().
+	 */
+	void flushForCrashSignal ();
+
 protected:
 	/// Put the string into the file.
     virtual void doDisplay ( const CLog::TDisplayInfo& args, const char *message ) NL_OVERRIDE;
@@ -156,6 +172,22 @@ private:
 	uint		_LastLogSizeChecked;
 
 	bool		_Raw;
+
+	/// Local monotonic time (milliseconds) of the last periodic fflush().
+	sint64		_LastFlushTime;
+
+	/// File descriptor of _FilePointer, -1 when not open; used by the crash signal flush without calling fileno().
+	int			_FileDescriptor;
+
+	/// Lines written since the last flush; written by flushPending().
+	std::string _PendingLines;
+
+	/// True while doDisplay()/flush() is touching _FilePointer or _PendingLines;
+	/// the crash signal handler only flushes when it can claim this without waiting.
+	std::atomic<bool> _InDisplay;
+
+	/// Write _PendingLines to _FilePointer and flush the stream.
+	void flushPending ();
 };
 
 /**

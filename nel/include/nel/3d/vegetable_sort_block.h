@@ -19,6 +19,7 @@
 
 #include "nel/misc/types_nl.h"
 #include "nel/misc/vector.h"
+#include <vector>
 #include "nel/misc/object_vector.h"
 #include "nel/3d/tess_list.h"
 #include "nel/3d/index_buffer.h"
@@ -62,6 +63,16 @@ public:
 	 *	Warning! Use OptFastFloor()! So call must be enclosed with a OptFastFloorBegin()/OptFastFloorEnd().
 	 */
 	void			updateSortBlock(CVegetableManager &vegetManager);
+	/// Build the sorted index list for one quadrant on demand. updateSortBlock()
+	/// only gathers the raw z-sort indices; sorting all 8 quadrants eagerly on
+	/// every band crossing was wasted work, the renderer asks for the quadrant
+	/// the camera actually uses.
+	void			ensureSortedQuadrant(uint quadrant);
+
+	/// Unique per live sort block (constructor assigned, never reused by CBlockMemory).
+	uint64			getInstanceId() const {return _InstanceId;}
+	/// Incremented whenever updateSortBlock() actually rebuilds the geometry.
+	uint32			getRevision() const {return _Revision;}
 
 
 // ***************
@@ -103,6 +114,17 @@ private:
 	uint					_NTriangles;
 	/// number of indeices= numTriangles*3.
 	uint					_NIndices;
+	/// Raw z-sort triangle indices in instance-group order (built once per
+	/// updateSortBlock); each quadrant sorts a permutation of these.
+	std::vector<uint32>		_ZSortIndices;
+	/// Quadrant currently sorted in _SortedTriangleArray, -1 if none.
+	/// Only one permutation is kept: the renderer draws one quadrant per block
+	/// per frame, so storing all eight wasted seven eighths of the memory.
+	sint					_SortedQuadrant;
+	/// Stable identity for render-layer batch caching.
+	uint64					_InstanceId;
+	/// Geometry generation for render-layer batch caching.
+	uint32					_Revision;
 
 	// @}
 

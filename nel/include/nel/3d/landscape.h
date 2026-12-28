@@ -969,6 +969,10 @@ private:
 
 	/// List of VegetableBlock, to be tested for creation each frame.
 	CTessList<CLandscapeVegetableBlock>		_VegetableBlockList;
+	/// Last center/layout generation processed by the vegetable block distance scan.
+	CVector						_LastVegetableRefineCenter;
+	uint32						_LastVegetableBlockGeneration;
+	bool						_VegetableBlockScanValid;
 
 	/** For a given tile Id, look into tileSet, and get the tile vegetable descriptor
 	 *	\param tileId the tile [0..65535] to get the list of vegetable to create.

@@ -123,6 +123,10 @@ public:
 		/// Partial writes each frame into a static GPU buffer. Dirty pages uploaded
 		/// via a staging stream. Landscape, vegetation.
 		/// (Replaces old AGPPreferred for landscape/vegetation use.)
+		/// The driver enables dirty tracking on these buffers: every rewritten
+		/// vertex range must be reported with invalidateRange() (or the whole
+		/// buffer via setLocation/fillBuffer); lock/unlock alone does not mark it
+		/// dirty once dirty tracking is enabled.
 		PartialWrite,
 
 		/// CPU-side read/write. GPU only reads. Buffer stays in system RAM.

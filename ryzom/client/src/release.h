@@ -34,6 +34,8 @@ void release();
 void releaseOutGame();
 // The session of the user ends (shutdown, restart, log off): save, tell the server and end the process at once
 void quitAtEndOfSession();
+// Flush the buffered CLIENT.LOG displayer (safe when there is none or after release())
+void flushClientLog();
 
 
 

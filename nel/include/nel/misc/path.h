@@ -26,8 +26,11 @@
 #include "common.h"
 #include "string_mapper.h"
 
+#include <atomic>
 #include <map>
+#include <mutex>
 #include <string>
+#include <unordered_map>
 #include <vector>
 
 namespace NLMISC {
@@ -60,6 +63,7 @@ public:
 	{
 		_MemoryCompressed = false;
 		_AllFileNames = nullptr;
+		_MissingFilesNonEmpty.store(false, std::memory_order_relaxed);
 	}
 
 	~CFileContainer();
@@ -284,6 +288,17 @@ private:
 	typedef std::map<std::string, CFileEntry>	TFiles;
 	TFiles	 _Files; // first is the filename in lowercase (can be with a remapped extension)
 
+	/** Names that already failed to resolve, and whether the warning was
+	 * already shown (false for a silent miss). A caller (an entity, an item, a
+	 * texture) usually asks again for the same missing file, and each retry
+	 * used to repeat the map search, the fileExists() probes and the warning.
+	 * Cleared whenever a search path/map or a remapping changes.
+	 */
+	enum { MissingFileCacheSize = 8192 };
+	std::unordered_map<std::string, bool>	_MissingFiles;
+	std::atomic<bool>		_MissingFilesNonEmpty;
+	std::mutex				_MissingFilesMutex;
+
 
 
 	// If memory compressed use this
@@ -337,6 +352,8 @@ private:
 	CMCFileEntry	*MCfind (const std::string &filename);
 	sint			findExtension (const std::string &ext1, const std::string &ext2);
 	void			insertFileInMap (const std::string &filename, const std::string &filepath, bool remap, const std::string &extension);
+	/// Forget the files that lookup() failed to find (call when the maps change).
+	void			clearMissingFiles ();
 };
 
 

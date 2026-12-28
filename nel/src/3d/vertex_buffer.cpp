@@ -1295,6 +1295,10 @@ void CVertexBuffer::fillBuffer ()
 		uint8 *dest = DrvInfos->lock (0, size, false);
 		NLMISC::CFastMem::memcpy (dest, &(_NonResidentVertices[0]), size);
 		DrvInfos->unlock(0, size);
+		// PartialWrite with dirty tracking: unlock() does not mark the whole
+		// buffer dirty (writers report ranges with invalidateRange()), so the
+		// copy just made must be reported here.
+		invalidateRange(0, _NbVerts);
 	}
 }
 

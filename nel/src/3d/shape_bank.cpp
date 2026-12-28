@@ -152,7 +152,15 @@ void CShapeBank::processWaitingShapes ()
 				if (pShp != nullptr)
 				{
 					if (pShp == (IShape*)-1)
+					{
+						// The loading thread does not print a missing-file warning:
+						// the bank remembers the shape here so a later retry (or
+						// another instance asking for the same shape) stays quiet
+						// while add() clears the entry if the shape appears.
+						if (!rWS.Refused && _MissingShapes.insert(shapeName).second)
+							nlwarning("CShapeBank::load() : Can't open file %s", shapeName.c_str());
 						rWS.State = AsyncLoad_Error;
+					}
 					else
 						rWS.State = AsyncLoad_Texture;
 				}
@@ -485,7 +493,7 @@ void CShapeBank::load (const string &shapeNameNotLwr)
 		CShapeStream mesh;
 		CIFile meshfile;
 		const string path = CPath::lookup(shapeName, false);
-		if (meshfile.open(path))
+		if (!path.empty() && meshfile.open(path))
 		{
 			// A file its shape refuses (damaged, or not written by the build of NeL), or of a class this build does not
 			// have, is not loaded, as one that cannot be opened, rather than ending the program, and is not read again
@@ -514,7 +522,10 @@ void CShapeBank::load (const string &shapeNameNotLwr)
 		}
 		else
 		{
-			nlwarning ("CShapeBank::load() : Can't open file %s", shapeName.c_str());
+			// CPath already remembers the miss; only print the warning once
+			// instead of once per instance of the entity.
+			if (_MissingShapes.insert (shapeName).second)
+				nlwarning ("CShapeBank::load() : Can't open file %s", shapeName.c_str());
 		}
 
 		if (mesh.getShapePointer() != nullptr)
@@ -557,7 +568,10 @@ void CShapeBank::loadAsync (const std::string &shapeNameNotLwr, IDriver *pDriver
 	if (firstTime)
 	{
 		if (isRefusedShapeFile(shapeName))
+		{
 			rWS.ShapePtr = (IShape *)-1;
+			rWS.Refused = true;
+		}
 		else
 			CAsyncFileManager3D::getInstance().loadMesh(shapeName, &(rWS.ShapePtr), pDriver, position, selectedTexture, &(rWS.Refused));
 	}
@@ -683,6 +697,8 @@ void CShapeBank::add (const string &shapeNameNotLwr, IShape* pShp)
 		ShapeMap[shapeName] = spShape;
 		// the program gives the shape of this name: a file of the name refused before is read again when asked for
 		m_RefusedShapes.erase(shapeName);
+		// The shape is available now: a previous failed load must not hide it.
+		_MissingShapes.erase(shapeName);
 
 		// create the shape info
 		CShapeInfo siTemp;
@@ -764,6 +780,7 @@ void CShapeBank::reset()
 	addShapeCache( "default" );
 	// the shape files refused before are read again when asked for
 	m_RefusedShapes.clear();
+	_MissingShapes.clear();
 }
 
 // ***************************************************************************

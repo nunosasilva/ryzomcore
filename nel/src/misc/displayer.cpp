@@ -20,6 +20,7 @@
 #include "stdmisc.h"
 
 #include "nel/misc/types_nl.h"
+#include <algorithm>
 
 #ifndef NL_OS_WINDOWS
 #	define IsDebuggerPresent() false
@@ -32,6 +33,7 @@
 #	include <sys/stat.h>
 #else
 #	include <cerrno>
+#	include <unistd.h>
 #endif // NL_OS_WINDOWS
 
 #if defined(NL_HAVE_BREAKPAD) && defined(NL_OS_UNIX) && !defined(NL_OS_MAC)
@@ -42,6 +44,7 @@
 #include "nel/misc/mutex.h"
 #include "nel/misc/report.h"
 #include "nel/misc/system_utils.h"
+#include "nel/misc/time_nl.h"
 #include "nel/misc/variable.h"
 
 #include "nel/misc/debug.h"
@@ -80,26 +83,49 @@ const char *IDisplayer::dateToHumanString ()
 	return dateToHumanString (date);
 }
 
+namespace
+{
+const char *cachedHumanDate(time_t date)
+{
+	// localtime() re-reads the timezone file here (~2 us); a logging burst
+	// has many lines in the same second, so only convert when it changes.
+	// Cache per thread so concurrent displayers do not share a buffer.
+	static thread_local char cstime[25];
+	static thread_local time_t lastDate = (time_t)-1;
+	if (date == lastDate)
+		return cstime;
+	lastDate = date;
+
+	struct tm tmBuf;
+#ifdef NL_OS_WINDOWS
+	struct tm *tms = localtime_s(&tmBuf, &date) == 0 ? &tmBuf : nullptr;
+#else
+	struct tm *tms = localtime_r(&date, &tmBuf);
+#endif
+	if (tms)
+		strftime (cstime, sizeof(cstime), "%Y/%m/%d %H:%M:%S", tms);
+	else
+		smprintf (cstime, sizeof(cstime), "bad date %d", (uint32)date);
+	return cstime;
+}
+}
+
 const char *IDisplayer::dateToHumanString (time_t date)
 {
-	static char cstime[25];
-	dateToHumanString (date, cstime, 25);
-	return cstime;
+	return cachedHumanDate(date);
 }
 
 // The displayers of every thread format their dates here, each in a buffer of its own
 void IDisplayer::dateToHumanString (time_t date, char *buffer, uint size)
 {
-	struct tm tms;
-#ifdef NL_OS_WINDOWS
-	bool converted = localtime_s(&tms, &date) == 0;
-#else
-	bool converted = localtime_r(&date, &tms) != NULL;
-#endif
-	if (converted)
-		strftime (buffer, size, "%Y/%m/%d %H:%M:%S", &tms);
-	else
-		smprintf (buffer, size, "bad date %d", (uint32)date);
+	if (buffer == NULL || size == 0)
+		return;
+	const char *cached = cachedHumanDate(date);
+	size_t len = strlen(cached);
+	if (len >= size)
+		len = (size_t)size - 1;
+	memcpy(buffer, cached, len);
+	buffer[len] = '\0';
 }
 
 const char *IDisplayer::dateToComputerString (time_t date)
@@ -314,7 +340,15 @@ void CStdDisplayer::doDisplay ( const CLog::TDisplayInfo& args, const char *mess
 		if (!args.CallstackAndLog.empty())
 			wprintf(L"%s", nlUtf8ToWide(args.CallstackAndLog));
 #endif
-		fflush(stdout);
+		// Do not flush every line: on a terminal stdout is already line
+		// buffered, and when it is redirected the default buffering keeps a
+		// log burst from turning into one write() syscall per message. Only
+		// errors and asserts reach the console immediately. Redirected stdout
+		// may therefore hold buffered lines until exit (or the stdio buffer is
+		// full) and those lines are not part of a crash report; NLMISC_LOG_FLUSH
+		// controls the file displayer, not stdout.
+		if (args.LogType == CLog::LOG_ERROR || args.LogType == CLog::LOG_ASSERT)
+			fflush(stdout);
 	}
 
 #ifdef NL_OS_WINDOWS
@@ -410,30 +444,125 @@ void CStdDisplayer::doDisplay ( const CLog::TDisplayInfo& args, const char *mess
 #endif
 }
 
+namespace
+{
+	/// Marks that the calling thread is inside CFileDisplayer's file/state code.
+	/// The crash signal handler only tries to claim this flag without waiting;
+	/// a normal thread waits for that short flush if it comes in at the wrong
+	/// moment, so it cannot mutate _PendingLines while the handler reads it.
+	class CFileDisplayGuard
+	{
+	public:
+		explicit CFileDisplayGuard(std::atomic<bool> &inDisplay) : _InDisplay(inDisplay)
+		{
+			while (_InDisplay.exchange(true, std::memory_order_acquire))
+			{
+				// The crash handler holds this for one write() of the pending
+				// lines; a concurrent flush() holds it for the same reason.
+			}
+		}
+		~CFileDisplayGuard()
+		{
+			_InDisplay.store(false, std::memory_order_release);
+		}
+	private:
+		std::atomic<bool> &_InDisplay;
+		CFileDisplayGuard(const CFileDisplayGuard &);
+		CFileDisplayGuard &operator=(const CFileDisplayGuard &);
+	};
+}
+
 CFileDisplayer::CFileDisplayer (const std::string &filename, bool eraseLastLog, const char *displayerName, bool raw) :
-	IDisplayer (displayerName), _NeedHeader(true), _LastLogSizeChecked(0), _Raw(raw)
+	IDisplayer (displayerName), _NeedHeader(true), _LastLogSizeChecked(0), _Raw(raw), _LastFlushTime(0), _FileDescriptor(-1), _InDisplay(false)
 {
 	_FilePointer = (FILE*)1;
 	setParam (filename, eraseLastLog);
 }
 
 CFileDisplayer::CFileDisplayer () :
-	IDisplayer (""), _NeedHeader(true), _LastLogSizeChecked(0), _Raw(false)
+	IDisplayer (""), _NeedHeader(true), _LastLogSizeChecked(0), _Raw(false), _LastFlushTime(0), _FileDescriptor(-1), _InDisplay(false)
 {
 	_FilePointer = (FILE*)1;
 }
 
 CFileDisplayer::~CFileDisplayer ()
 {
+	// Wait for a crash-signal flush that already claimed the state, then keep
+	// the flag set: the object does not exist after this destructor.
+	while (_InDisplay.exchange(true, std::memory_order_acquire))
+	{
+	}
 	if (_FilePointer > (FILE*)1)
 	{
+		flushPending ();
 		fclose(_FilePointer);
 		_FilePointer = nullptr;
+		_FileDescriptor = -1;
 	}
+}
+
+void CFileDisplayer::flushPending ()
+{
+	if (_FilePointer > (FILE*)1 && !_PendingLines.empty())
+	{
+		if (fwrite(_PendingLines.data(), 1, _PendingLines.size(), _FilePointer) != _PendingLines.size())
+		{
+#ifndef NL_OS_WINDOWS
+			printf("Unable to write log file '%s': %s\n", _FileName.c_str(), strerror(errno));
+#else
+			wprintf(L"Unable to write log file '%s': %s\n", nlUtf8ToWide(_FileName), _wcserror(errno));
+#endif
+		}
+		fflush(_FilePointer);
+		_PendingLines.clear();
+	}
+}
+
+void CFileDisplayer::flush ()
+{
+	CFileDisplayGuard displayGuard(_InDisplay);
+	flushPending();
+}
+
+void CFileDisplayer::flushForCrashSignal ()
+{
+	// Try to claim the buffer without waiting: if a thread is inside
+	// doDisplay() or flush(), its stdio/file state cannot be touched safely.
+	if (_InDisplay.exchange(true, std::memory_order_acquire))
+		return;
+	if (_FilePointer > (FILE*)1 && !_PendingLines.empty() && _FileDescriptor >= 0)
+	{
+		{
+			const char *data = _PendingLines.data();
+			size_t remaining = _PendingLines.size();
+			while (remaining > 0)
+			{
+#ifdef NL_OS_WINDOWS
+				int written = _write(_FileDescriptor, data, (unsigned)std::min(remaining, (size_t)0x40000000));
+#else
+				ssize_t written = write(_FileDescriptor, data, remaining);
+#endif
+				if (written < 0)
+				{
+					if (errno == EINTR)
+						continue;
+					break;
+				}
+				if (written == 0)
+					break;
+				data += written;
+				remaining -= (size_t)written;
+			}
+			if (remaining == 0)
+				_PendingLines.clear();
+		}
+	}
+	_InDisplay.store(false, std::memory_order_release);
 }
 
 void CFileDisplayer::setParam (const std::string &filename, bool eraseLastLog)
 {
+	CFileDisplayGuard displayGuard(_InDisplay);
 	_FileName = filename;
 
 	if (filename.empty())
@@ -468,9 +597,13 @@ void CFileDisplayer::setParam (const std::string &filename, bool eraseLastLog)
 
 	if (_FilePointer > (FILE*)1)
 	{
+		flushPending ();
 		fclose (_FilePointer);
 		_FilePointer = (FILE*)1;
+		_FileDescriptor = -1;
+		_LastFlushTime = 0;
 	}
+	_PendingLines.clear();
 }
 
 // Log format: "2000/01/15 12:05:30 <ProcessName> <LogType> <ThreadId> <FileName> <Line> : <Msg>"
@@ -480,14 +613,9 @@ void CFileDisplayer::doDisplay ( const CLog::TDisplayInfo& args, const char *mes
 	//stringstream ss;
 	string str;
 
-	// if the filename is not set, don't log
-	if (_FileName.empty()) return;
-
 	if (args.Date != 0 && !_Raw)
 	{
-		char date[25];
-		dateToHumanString(args.Date, date, 25);
-		str += date;
+		str += dateToHumanString(args.Date);
 		needSpace = true;
 	}
 
@@ -542,15 +670,25 @@ void CFileDisplayer::doDisplay ( const CLog::TDisplayInfo& args, const char *mes
 
 	str += message;
 
+	CFileDisplayGuard displayGuard(_InDisplay);
+	// if the filename is not set, don't log (under the guard: setParam() may change it on another thread)
+	if (_FileName.empty())
+		return;
 	if (_FilePointer > (FILE *)1)
 	{
 		// if the file is too big (>5mb), rename it and create another one (check only after 20 lines to speed up)
 		if (_LastLogSizeChecked++ > 20)
 		{
-			int res = ftell(_FilePointer);
-			if (res > 5 * 1024 * 1024)
+			// Reset the counter, otherwise ftell() (an lseek syscall) is done
+			// for every line after the first 20.
+			_LastLogSizeChecked = 0;
+			long res = ftell(_FilePointer);
+			if (res >= 0 && (long long)res + (long long)_PendingLines.size() > 5LL * 1024 * 1024)
 			{
+				// Keep the pending lines in the file before it is renamed.
+				flushPending();
 				fclose(_FilePointer);
+				_FileDescriptor = -1;
 				std::string newFileName = CFile::findNewFile(_FileName);
 #ifndef NL_OS_WINDOWS
 				if (rename(_FileName.c_str(), CFile::findNewFile(_FileName).c_str()) != 0)
@@ -561,6 +699,7 @@ void CFileDisplayer::doDisplay ( const CLog::TDisplayInfo& args, const char *mes
 #endif
 				_FilePointer = (FILE *)1;
 				_LastLogSizeChecked = 0;
+				_LastFlushTime = 0;
 			}
 		}
 	}
@@ -568,6 +707,12 @@ void CFileDisplayer::doDisplay ( const CLog::TDisplayInfo& args, const char *mes
 	if (_FilePointer == (FILE*)1)
 	{
 		_FilePointer = nlfopen (_FileName, "at");
+		if (_FilePointer != nullptr)
+#ifdef NL_OS_WINDOWS
+			_FileDescriptor = _fileno(_FilePointer);
+#else
+			_FileDescriptor = fileno(_FilePointer);
+#endif
 		if (_FilePointer == nullptr)
 #ifndef NL_OS_WINDOWS
 			printf ("Can't open log file '%s': %s\n", _FileName.c_str(), strerror (errno));
@@ -582,44 +727,42 @@ void CFileDisplayer::doDisplay ( const CLog::TDisplayInfo& args, const char *mes
 		{
 			char hs[1024];
 			HeaderString(hs, 1024);
-
-			if (fwrite(hs, strlen(hs), 1, _FilePointer) != 1)
-			{
-#ifndef NL_OS_WINDOWS
-				printf("Unable to write header: %s\n", hs);
-#else
-				wprintf(L"Unable to write header: %s\n", nlUtf8ToWide(hs));
-#endif
-			}
-
+			_PendingLines += hs;
 			_NeedHeader = false;
 		}
 
 		if (!str.empty())
-		{
-			if (fwrite(str.c_str(), str.size(), 1, _FilePointer) != 1)
-			{
-#ifndef NL_OS_WINDOWS
-				printf("Unable to write string: %s\n", str.c_str());
-#else
-				wprintf(L"Unable to write string: %s\n", nlUtf8ToWide(str));
-#endif
-			}
-		}
+			_PendingLines += str;
 
 		if (!args.CallstackAndLog.empty())
+			_PendingLines += args.CallstackAndLog;
+
+		// Flushing every line costs one write() syscall per message, which
+		// shows up as jitter during the bursts of a zone load. Keep the lines
+		// in _PendingLines and flush once per second; errors and asserts still
+		// go out immediately. The crash handler writes _PendingLines with a
+		// raw write() so it does not call stdio from a signal handler.
+		//
+		// NLMISC_LOG_FLUSH is for hunting a crash in that last second: with it
+		// set, every line reaches the file before the next one is written, so
+		// a debug/DBG line that was being emitted when the process died is not
+		// lost. It costs one write() per line, so it stays opt-in.
+		static const bool flushEveryLine = getenv("NLMISC_LOG_FLUSH") != NULL;
+		const bool forceFlush = flushEveryLine ||
+			args.LogType == CLog::LOG_ERROR || args.LogType == CLog::LOG_ASSERT;
+		if (forceFlush)
 		{
-			if (fwrite(args.CallstackAndLog.c_str(), args.CallstackAndLog.size(), 1, _FilePointer) != 1)
+			flushPending();
+		}
+		else
+		{
+			const sint64 now = (sint64)CTime::getLocalTime();
+			if (_LastFlushTime == 0 || now < _LastFlushTime || now - _LastFlushTime >= 1000)
 			{
-#ifndef NL_OS_WINDOWS
-				printf("Unable to write call stack: %s\n", args.CallstackAndLog.c_str());
-#else
-				wprintf(L"Unable to write call stack: %s\n", nlUtf8ToWide(args.CallstackAndLog));
-#endif
+				flushPending();
+				_LastFlushTime = now;
 			}
 		}
-
-		fflush (_FilePointer);
 	}
 }
 
@@ -635,9 +778,7 @@ void CMsgBoxDisplayer::doDisplay ( const CLog::TDisplayInfo& args, const char *m
 
 	if (args.Date != 0)
 	{
-		char date[25];
-		dateToHumanString(args.Date, date, 25);
-		str += date;
+		str += dateToHumanString(args.Date);
 		needSpace = true;
 	}
 

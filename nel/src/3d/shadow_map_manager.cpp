@@ -321,6 +321,16 @@ void			CShadowMapManager::renderGenerate(CScene *scene)
 
 	uint	numSC= (uint)_GenerateShadowCasters.size();
 	uint	baseSC= 0;
+
+	// Vulkan copies a cell straight out of the blur atlas that is still
+	// bound. The old per-caster path below binds the destination map and
+	// draws a copy quad, which ends and resumes the main pass once per caster
+	// (and, now that the passes STORE depth, writes the whole window depth
+	// back each time). GL2/GL3 keep the quad path.
+	const bool	directCopy= driverForShadowGeneration->supportsDirectTargetCopy();
+	std::vector<TTargetCopyRequest>	copyRequests;
+	std::vector<uint8>				copySucceeded;
+
 	while(numSC>0)
 	{
 		uint	numPassSC= min(maxSCPerPass, numSC);
@@ -420,6 +430,36 @@ void			CShadowMapManager::renderGenerate(CScene *scene)
 
 		// Store Screen in ShadowMaps
 		// ********
+		const uint bts= baseTextureSize;
+		bool batchCopied= false;
+		if (directCopy)
+		{
+			// One batch for all cells of this pass: the Vulkan driver ends the
+			// blur atlas pass, copies every cell and resumes it only once.
+			copyRequests.assign(numPassSC, TTargetCopyRequest());
+			copySucceeded.assign(numPassSC, 0);
+			textX=0;
+			textY=0;
+			for(i=0;i<numPassSC;i++)
+			{
+				CTransform *sc= _GenerateShadowCasters[baseSC+i];
+				CShadowMap *sm= sc->getShadowMap();
+				if(sm)
+				{
+					ITexture *text= sm->getTexture();
+					if(text)
+						copyRequests[i]= TTargetCopyRequest(text, 0, 0, textX*bts, textY*bts, bts, bts);
+				}
+				textX++;
+				if(textX==numTextW)
+				{
+					textX= 0;
+					textY++;
+				}
+			}
+			batchCopied= driverForShadowGeneration->copyTargetToTextures(&copyRequests[0], numPassSC, &copySucceeded[0]);
+		}
+
 		textX=0;
 		textY=0;
 		for(i=0;i<numPassSC;i++)
@@ -432,12 +472,15 @@ void			CShadowMapManager::renderGenerate(CScene *scene)
 				ITexture	*text= sm->getTexture();
 				if(text)
 				{
-					uint	bts= baseTextureSize;
+					bool	cellCopied= false;
+					if(batchCopied)
+						cellCopied= copySucceeded[i] != 0;
+					else if(directCopy)
+						cellCopied= driverForShadowGeneration->copyTargetToTexture (text, 0, 0, textX*bts, textY*bts, bts, bts);
 
-					// todo hulud : Try the temporary buffer trick (openGL)
-					//if (!driverForShadowGeneration->copyTargetToTexture (text, 0, 0, textX*bts, textY*bts, bts, bts))
+					if(!cellCopied)
 					{
-						// Copy the texture
+						// Copy the texture through a temporary render target.
 						driverForShadowGeneration->setRenderTarget (text, 0, 0, bts, bts);
 						driverForShadowGeneration->clear2D (CRGBA(0,0,0,0));
 

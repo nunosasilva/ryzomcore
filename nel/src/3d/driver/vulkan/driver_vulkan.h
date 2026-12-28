@@ -82,6 +82,15 @@ static const nlCursor EmptyCursor = None;
 const uint32 NL_VK_STAGING_RING_INITIAL = 8u * 1024u * 1024u;
 const uint32 NL_VK_STAGING_RING_MAX = 64u * 1024u * 1024u;
 
+/// Idle shrink targets for the per-frame upload rings. The loading phase can
+/// grow these rings to hundreds of MiB in a single frame while steady gameplay
+/// needs only a few MiB per half; after a sustained low-water stretch the rings
+/// are rebuilt at these sizes (see CDriverVulkan::swapBuffers()).
+const uint32 NL_VK_VERTEX_RING_SHRINK_TARGET = 64u * 1024u * 1024u;
+const uint32 NL_VK_INDEX_RING_SHRINK_TARGET = 8u * 1024u * 1024u;
+const uint32 NL_VK_UNIFORM_RING_SHRINK_TARGET = 16u * 1024u * 1024u;
+const uint32 NL_VK_RING_SHRINK_IDLE_FRAMES = 1800;
+
 /// Caps for the per-frame upload rings. A ring only holds the data uploaded
 /// in one frame (a snapshot of a CpuReadWrite buffer, a stream buffer, indices
 /// or uniforms); 256 MiB of that is already pathological. The cap keeps a
@@ -188,6 +197,9 @@ public:
 	virtual ~CVBDrvInfosVulkan();
 
 	void	ensureCapacity(uint32 size);
+	/// Retire the FullRewrite spill buffer (if any) through the driver's
+	/// deferred destruction list and forget it.
+	void	retireFullRewriteSpill();
 	uint8	*lock(uint begin, uint end, bool readOnly);
 	void	unlock(uint begin, uint end);
 	/// Buffer and offset the current frame's vertices are in. Dynamic buffers
@@ -210,10 +222,13 @@ public:
 	void		*_Mapped[MaxSlots];
 	uint32		_SlotCount;
 	uint32		_Slot;
+	/// Swap-counter frame of the last draw that actually read each persistent
+	/// slot (~0 if never). FullRewrite lock() checks slot age from these, not
+	/// from lock time, so a slot written but not drawn is still reusable.
 	uint64		_SlotFrame[MaxSlots];
 	uint64		_LockFrame;
-	/// True once a draw used the current slot: the next full rewrite must go
-	/// to another copy, or the recorded draw would read the new vertices.
+	/// True once a draw used the current target since the last lock (frame
+	/// state flag; FullRewrite slot safety uses _SlotFrame/_SpillDrawFrame).
 	bool		_Drawn;
 	/// CpuReadWrite: the engine writes vertices into the buffer between draws
 	/// of the same frame (MRM geomorph) and expects the driver to keep the
@@ -276,18 +291,26 @@ public:
 	}
 	/// Point the draw back at the persistent buffer (F9: the slot that was
 	/// actually written, not always slot 0).
-	/// A PartialWrite/UnsynchronizedWrite buffer has no persistent copy: its
-	/// pixels live in the host shadow and are uploaded to the vertex ring by
-	/// flushPartialWrites(). Its _VertexBuffer is allocated but never written
-	/// (device memory is undefined), so it must never be bound; returning null
-	/// makes beginVertexDraw() skip the draw when this frame's upload was
-	/// dropped (ring exhausted) instead of drawing uninitialized vertices.
+	/// A PartialWrite/UnsynchronizedWrite buffer has two persistent mapped slot
+	/// buffers updated by flushPartialWrites(), plus the per-frame vertex ring
+	/// as fallback for writes after a draw or when a slot is unavailable. At a
+	/// frame boundary the pointer is cleared; flushPartialWrites() sets the
+	/// buffer for the frame, and a failed fallback upload leaves it null so
+	/// beginVertexDraw() skips the draw instead of reading stale vertices.
+	/// A FullRewrite buffer resets to its latest backing (spill buffer or last
+	/// written slot) so a draw next frame without a rewrite keeps its content.
 	void		resetDrawBuffer()
 	{
-		_DrawBuffer = _PartialWrite ? VK_NULL_HANDLE : _VertexBuffer[_Slot];
+		if (_PartialWrite || _Dynamic)
+			_DrawBuffer = VK_NULL_HANDLE;
+		else if (_FullRewrite && _SpillBuffer != VK_NULL_HANDLE)
+			_DrawBuffer = _SpillBuffer;
+		else
+			_DrawBuffer = (_Slot < _SlotCount && _Slot < MaxSlots) ? _VertexBuffer[_Slot] : VK_NULL_HANDLE;
 		_DrawOffset = 0;
 		_DrawBufferFrame = ~0ull;
 		_DrawBufferGeneration = 0;
+		_Drawn = false;
 	}
 	void		resetCoW()
 	{
@@ -297,23 +320,44 @@ public:
 		_CoWOffset = 0;
 		_CoWDrawn = false;
 	}
+	/// True when _DrawBuffer is one of the persistent slot buffers (or a
+	/// FullRewrite spill buffer) rather than a per-frame vertex-ring slice.
+	bool		isPersistentDrawBuffer() const
+	{
+		for (uint i = 0; i < MaxSlots; ++i)
+			if (_VertexBuffer[i] != VK_NULL_HANDLE && _DrawBuffer == _VertexBuffer[i])
+				return true;
+		return _FullRewrite && _SpillBuffer != VK_NULL_HANDLE && _DrawBuffer == _SpillBuffer;
+	}
 	/// Frame boundary: forget last frame's copy and a draw pointer that is not
 	/// from this frame. Called by the draw paths, which are the only place a
 	/// stale copy can surface. A ring growth during the frame also invalidates
-	/// every slice allocated before it.
+	/// every ring slice allocated before it, but not a persistent slot buffer.
 	void		beginFrameState(uint64 now, uint32 ringGeneration)
 	{
 		if (_CoWFrame != now || _CoWGeneration != ringGeneration)
 			resetCoW();
-		if (_DrawBufferFrame != now || _DrawBufferGeneration != ringGeneration)
+		if (_DrawBufferFrame != now ||
+			(_DrawBufferGeneration != ringGeneration && !((_PartialWrite || _FullRewrite) && isPersistentDrawBuffer())))
 			resetDrawBuffer();
 	}
 	/// A draw used the current copy in this frame: the next write needs a new
-	/// slice so the recorded draw keeps its vertices.
+	/// slice so the recorded draw keeps its vertices. FullRewrite buffers
+	/// stamp the actual persistent slot or spill buffer read by the draw so
+	/// lock() never overwrites a backing still referenced by a recorded or
+	/// in-flight frame.
 	void		markDrawn(uint64 now)
 	{
 		if (_CoWFrame == now && _CoWBuffer != VK_NULL_HANDLE && _DrawBuffer == _CoWBuffer)
 			_CoWDrawn = true;
+		if (_FullRewrite)
+		{
+			if (_SpillBuffer != VK_NULL_HANDLE && _DrawBuffer == _SpillBuffer)
+				_SpillDrawFrame = now;
+			for (uint i = 0; i < _SlotCount && i < MaxSlots; ++i)
+				if (_VertexBuffer[i] != VK_NULL_HANDLE && _DrawBuffer == _VertexBuffer[i])
+					_SlotFrame[i] = now;
+		}
 	}
 	/// Bytes a copy has to cover: the vertices the engine fills. Capacity can be
 	/// much larger than what the engine writes, and a draw can only reference
@@ -331,11 +375,35 @@ public:
 	/// PartialWrite / UnsynchronizedWrite: the engine writes parts of the buffer
 	/// every frame (landscape tiles and fars, vegetation) and GL3 gives it a host
 	/// shadow whose dirty ranges are uploaded in command-stream order. Same here:
-	/// lock() hands out the shadow, unlock() marks it dirty and
-	/// flushPartialWrites() copies the dirty bytes into the frame's command
-	/// buffer before the draws that follow.
+	/// lock() hands out the shadow; the engine reports the vertices it rewrote
+	/// with CVertexBuffer::invalidateRange(), and flushPartialWrites() copies only
+	/// dirty pages into the persistent slot for this frame (two slots alternate so
+	/// a frame still on the GPU is never overwritten).
 	bool		_PartialWrite;
 	std::vector<uint8>	_Shadow;
+	/// Dirty-page bitset per persistent slot (64-byte pages of _Shadow). Every
+	/// change is marked in all slots; a slot clears its bits when its mapped
+	/// buffer has copied those pages, so a slot only copies changes since its
+	/// last use instead of the whole buffer every frame.
+	enum { PartialDirtyPage = 64 };
+	std::vector<uint64>	_PartialDirty[MaxSlots];
+	void		partialMarkDirty(uint32 begin, uint32 end);
+	void		partialMarkAllDirty();
+	bool		partialHasDirty(uint32 slot) const;
+	uint32		partialApplyDirty(uint32 slot);
+	/// Move the CVertexBuffer dirty ranges and the driver-side dirty span into
+	/// the per-slot page bitsets. activeVertexBuffer() does this without
+	/// copying to the GPU so a buffer that is activated but never drawn cannot
+	/// accumulate unbounded dirty ranges; flushPartialWrites() uses
+	/// takePartialDirty() so it still sees those deferred updates.
+	bool		absorbPartialDirty(CVertexBuffer &vb);
+	bool		takePartialDirty(CVertexBuffer &vb)
+	{
+		absorbPartialDirty(vb);
+		const bool any = _PartialDirtyPending;
+		_PartialDirtyPending = false;
+		return any;
+	}
 	uint32		_DirtyBegin;
 	uint32		_DirtyEnd;
 	uint32		_LockBegin;
@@ -368,6 +436,19 @@ public:
 	VkBuffer	_DrawBuffer;
 	uint32		_DrawOffset;
 	uint32		_Size;
+	/// FullRewrite only: when both persistent slot buffers are still referenced
+	/// by a recorded draw or an in-flight frame, a write is orphaned into a
+	/// fresh spill buffer (owned here until replaced and then deferred-
+	/// destroyed) or, if its allocation fails, a per-frame vertex-ring slice.
+	bool		_FullRewrite;
+	/// True when activeVertexBuffer() folded dirty ranges into the per-slot
+	/// bitsets; the next draw still has to flush them.
+	bool		_PartialDirtyPending;
+	VkBuffer	_SpillBuffer;
+	VkDeviceMemory	_SpillMemory;
+	void		*_SpillMapped;
+	/// Last swap-counter frame a draw read the spill buffer, ~0 if never.
+	uint64		_SpillDrawFrame;
 };
 
 /// Driver-side data of an index buffer that has a host shadow and persistent
@@ -774,6 +855,16 @@ struct SMaterialStateCache
 	/// when a user texture matrix changed without a signature change.
 	CMaterialUBOData		MaterialUBO;
 	uint8					MaterialUBOValid;
+	/// Offset of the material block already staged in this frame's uniform
+	/// ring half. A material drawn repeatedly in one frame (same material
+	/// state, ring generation and active texture mask) reuses it instead of
+	/// copying the block again. Per-frame only (the ring half is reset at
+	/// the next frame boundary) and invalidated with MaterialUBOValid.
+	uint32					MaterialUBOOffset;
+	uint64					MaterialUBOOffsetFrame;
+	uint32					MaterialUBOOffsetGeneration;
+	uint32					MaterialUBOOffsetTextureMask;
+	uint8					MaterialUBOOffsetValid;
 };
 
 /// Key of a cached mega descriptor set: the layout variant, the sampler
@@ -987,6 +1078,7 @@ public:
 	virtual bool setRenderTarget(ITexture *tex, uint32 x, uint32 y, uint32 width, uint32 height, uint32 mipmapLevel, uint32 cubeFace) override;
 	virtual bool getRenderTargetSize(uint32 &width, uint32 &height) override;
 	virtual bool copyTargetToTexture(ITexture *tex, uint32 offsetx, uint32 offsety, uint32 x, uint32 y, uint32 width, uint32 height, uint32 mipmapLevel) override;
+	virtual bool copyTargetToTextures(const TTargetCopyRequest *requests, uint32 count, uint8 *succeeded) override;
 	virtual bool textureCoordinateAlternativeMode() const override;
 	virtual uint getMaxLight() const override;
 	virtual void setLight(uint8 num, const CLight &light) override;
@@ -1097,6 +1189,8 @@ public:
 	/// variant is needed (GL3 without GLES behaves the same way per pass).
 	virtual bool needVertexProgramClipVariant() const override { return false; }
 	virtual bool supportLargeUBOArrays() const override { return true; }
+	/// The Vulkan target copy is a direct vkCmdCopyImage from the bound offscreen target.
+	virtual bool supportsDirectTargetCopy() const override { return true; }
 	virtual bool isTripleBufferPipelined() const override { return false; }
 	/// Last frame that can still be executing, as the engine's deferred-free
 	/// queues expect it (landscape and vegetable vertex buffers free a vertex
@@ -1525,6 +1619,8 @@ private:
 	bool					setupVertexBuffer(CVertexBuffer &vb);
 	bool					drawIndexed(CMaterial &mat, uint32 firstIndex, uint32 count, VkPrimitiveTopology topo, uint32 indexStride);
 	bool					drawArrays(CMaterial &mat, uint32 firstVertex, uint32 count, VkPrimitiveTopology topo);
+	bool					createVertexRing(uint32 size);
+	bool					createIndexRing(uint32 size);
 	VkBuffer				getIndexUploadBuffer(const void *data, uint32 size, uint32 stride);
 	void					drawTestTriangle(VkCommandBuffer cmd);
 	bool					commitPushConstants(const CPipelineKey &key, VkCommandBuffer cmd, CVertexBuffer &vb);
@@ -1542,7 +1638,7 @@ private:
 	const CCameraUBOData	&stageMegaCameraUBO();
 	void					stageMegaLightTableUBO();
 	void					stageMegaObjectUBO(CVertexBuffer &vb, CObjectUBOData &data);
-	void					stageMegaMaterialUBO(CMaterial &mat, CMaterialUBOData &data);
+	void					stageMegaMaterialUBO(CMaterial &mat, CMaterialUBOData &data, uint32 textureActive);
 	/// True when this draw uses the LightMap material shader. GL3 replaces the
 	/// object's light list on these draws with the engine's dynamic lightmap
 	/// light (or none), so the baked lightmap is never doubled by scene lights.
@@ -1557,6 +1653,8 @@ private:
 	/// Make room for one more per-draw uniform block, growing the ring without
 	/// invalidating blocks a frame in flight may still reference.
 	bool					growUniformRing(uint32 required);
+	/// Allocate a fresh uniform ring and retire the old one at a frame boundary.
+	bool					createUniformRing(uint32 size);
 	void					computeLightMapInfos(const CMaterial &mat);
 
 	// --- User vertex programs (driver_vulkan_vp.cpp) ---
@@ -1676,6 +1774,9 @@ private:
 	/// VkWriteDescriptorSet records the mega path issues per window: 15 per mega
 	/// draw, i.e. the descriptor cost of the mega path's per-draw setup.
 	uint64					_StatsMegaDescWrites;
+	/// Per-draw material UBO offset cache activity in the current window.
+	uint64					_StatsMaterialUBOCacheHits;
+	uint64					_StatsMaterialUBOCacheMisses;
 	/// Vertex layouts of the draws in the window, for the vertex-format report:
 	/// {CVertexBuffer flags, stride, draw count}, most frequent first.
 	struct SVertexFormatDraw
@@ -2244,6 +2345,13 @@ private:
 	/// block frame N+1 just wrote at the same offset.
 	uint32					_UniformRingFrameBase;
 	uint32					_UniformRingHalf;
+	/// Bumped whenever the uniform ring buffer is replaced (growth or idle
+	/// shrink); per-frame cached offsets and descriptors refer to the old one.
+	uint32					_UniformRingGeneration;
+	/// Per-frame usage peak, used for the idle shrink check.
+	uint64					_UniformRingFramePeak;
+	uint32					_UniformRingIdleFrames;
+	uint64					_UniformRingIdlePeak;
 
 	// Light state tracked from the IDriver calls.
 	struct SLightState
@@ -2278,9 +2386,13 @@ private:
 	uint32					_VertexRingOffset;
 	uint32					_VertexRingFrameBase;
 	uint32					_VertexRingHalf;
-	/// Bumped whenever the ring buffer is replaced by a growth. Slices from
-	/// the old ring are then invalid even though the swap counter is unchanged.
+	/// Bumped whenever the ring buffer is replaced by a growth or idle shrink.
+	/// Slices from the old ring are then invalid even though the swap counter is unchanged.
 	uint32					_VertexRingGeneration;
+	/// Per-frame usage peak, used for the idle shrink check.
+	uint64					_VertexRingFramePeak;
+	uint32					_VertexRingIdleFrames;
+	uint64					_VertexRingIdlePeak;
 	VkBuffer				_IndexRing;
 	VkDeviceMemory			_IndexRingMemory;
 	void					*_IndexRingMapped;
@@ -2301,6 +2413,8 @@ private:
 	uint64					_IndexRingFrameDrops;
 	uint64					_IndexRingFrameDropBytes;
 	bool					_IndexRingDropReported;
+	uint32					_IndexRingIdleFrames;
+	uint64					_IndexRingIdlePeak;
 
 	/// Static quad index pattern for renderRawQuads(): one host-visible
 	/// VK_BUFFER_USAGE_INDEX_BUFFER_BIT buffer of 2048*6*2 bytes, created
@@ -2405,6 +2519,9 @@ public:
 	/// allocation fails. `mapped` is the whole buffer, so lock() can hand the
 	/// engine `mapped + begin`.
 	VkBuffer				createDedicatedVertexUpload(uint32 size, void *&mapped);
+	/// Allocate a host-visible mapped vertex buffer owned by the caller (not
+	/// queued for deferred destruction). Used for FullRewrite orphan backing.
+	VkBuffer				createMappedVertexBuffer(uint32 size, VkDeviceMemory &memory, void *&mapped);
 	/// Upload a PartialWrite buffer's dirty shadow ranges into this frame's
 	/// command buffer, in order with the draws that follow (GL3's flush()).
 	bool					flushPartialWrites(CVertexBuffer &vb, CVBDrvInfosVulkan &info);

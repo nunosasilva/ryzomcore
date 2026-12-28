@@ -137,11 +137,14 @@ CVegetableManager::CVegetableManager(uint maxVertexVbHardUnlit, uint maxVertexVb
 
 	// Misc.
 	_NumVegetableFaceRendered= 0;
+	_VegetableLayoutGeneration= 0;
 
 	for (uint k = 0; k < NL3D_VEGETABLE_NRDRPASS; ++k)
 	{
 		_VertexProgram[k][0] = nullptr;
 		_VertexProgram[k][1] = nullptr;
+		_RdrPassNTriangles[k][0] = 0;
+		_RdrPassNTriangles[k][1] = 0;
 	}
 }
 
@@ -171,6 +174,12 @@ CVegetableManager::~CVegetableManager()
 		}
 
 		_ZSortScene = nullptr;
+	}
+
+	for(uint k=0; k<NL3D_VEGETABLE_NRDRPASS; ++k)
+	{
+		_RdrPassNTriangles[k][0] = 0;
+		_RdrPassNTriangles[k][1] = 0;
 	}
 }
 
@@ -884,6 +893,11 @@ void						CVegetableManager::deleteIg(CVegetableInstanceGroup *ig)
 		// which allocator?
 		CVegetableVBAllocator	&vbAllocator= getVBAllocatorForRdrPassAndVBHardMode(rdrPass, vegetRdrPass.HardMode);
 
+		// remove the triangles of this IG from the global pass count
+		const uint	mode= vegetRdrPass.HardMode ? 1 : 0;
+		nlassert(_RdrPassNTriangles[rdrPass][mode] >= vegetRdrPass.NTriangles);
+		_RdrPassNTriangles[rdrPass][mode]-= vegetRdrPass.NTriangles;
+
 		// For all vertices of this rdrPass, delete it
 		sint	numVertices;
 		numVertices= vegetRdrPass.Vertices.size();
@@ -1051,6 +1065,8 @@ void			CVegetableManager::reserveIgCompile(CVegetableInstanceGroup *ig, const CV
 		nlassert(vegetRdrPass.TriangleLocalIndices.empty());
 		nlassert(vegetRdrPass.Vertices.empty());
 		nlassert(vegetRdrPass.LightedInstances.empty());
+		nlassert(vegetRdrPass.NTriangles==0);
+		nlassert(vegetRdrPass.NVertices==0);
 	}
 	// Do the same for all quadrants of the zsort rdrPass.
 	nlassert(ig->_TriangleQuadrantOrderArray.empty());
@@ -1635,6 +1651,7 @@ void			CVegetableManager::addInstance(CVegetableInstanceGroup *ig,
 	// new triangle and vertex size.
 	vegetRdrPass.NTriangles+= numNewTris;
 	vegetRdrPass.NVertices+= numNewVertices;
+	_RdrPassNTriangles[rdrPass][vegetRdrPass.HardMode ? 1 : 0]+= numNewTris;
 
 
 	// if lighted, must add a lightedInstance for lighting update.
@@ -1740,7 +1757,15 @@ void			CVegetableManager::swapIgRdrPassHardMode(CVegetableInstanceGroup *ig, uin
 		}
 	}
 
-	// Since change is made, flag the IG rdrpass
+	// Move the already-added triangles to the destination hard-mode bucket,
+	// then flag the IG rdrpass.
+	{
+		const uint	oldMode= vegetRdrPass.HardMode ? 1 : 0;
+		const uint	newMode= oldMode ^ 1;
+		nlassert(_RdrPassNTriangles[rdrPass][oldMode] >= vegetRdrPass.NTriangles);
+		_RdrPassNTriangles[rdrPass][oldMode]-= vegetRdrPass.NTriangles;
+		_RdrPassNTriangles[rdrPass][newMode]+= vegetRdrPass.NTriangles;
+	}
 	vegetRdrPass.HardMode= !vegetRdrPass.HardMode;
 }
 
@@ -1749,16 +1774,23 @@ void			CVegetableManager::swapIgRdrPassHardMode(CVegetableInstanceGroup *ig, uin
 void		CVegetableManager::setGlobalDensity(float density)
 {
 	clamp(density, 0.f, 100.f);
-	_GlobalDensity= density;
+	if(_GlobalDensity != density)
+	{
+		_GlobalDensity= density;
+		noteVegetableLayoutChange();
+	}
 }
 
 // ***************************************************************************
 void		CVegetableManager::setExtraEnabled(bool enabled)
 {
+	const bool	changed= _Extra.isEnabled() != enabled;
 	_Extra.setEnabled(enabled);
 	// Keep one blend-layer margin past the 100m far edge. This distance also
 	// gates vegetation fog; stock keeps its 60m default.
 	_ZSortLayerDistMax= enabled ? 2.f * NL3D_VEGETABLE_DEFAULT_DIST_MAX : NL3D_VEGETABLE_DEFAULT_DIST_MAX;
+	if(changed)
+		noteVegetableLayoutChange();
 }
 
 // ***************************************************************************
@@ -2235,8 +2267,10 @@ void			CVegetableManager::render(const CVector &viewCenter, const CVector &front
 			CVegetableVBAllocator	&vbAllocator= getVBAllocatorForRdrPassAndVBHardMode(rdrPass, vbHardMode);
 
 
-			// Do the pass only if there is some vertices to draw.
-			if(vbAllocator.getNumUserVerticesAllocated()>0)
+			// Do the pass only if this rdrPass/hard-mode actually has triangles.
+			// UNLIT, UNLIT_2SIDED and ZSort share one allocator, so allocator
+			// occupancy alone would walk the scene for empty passes.
+			if(_RdrPassNTriangles[rdrPass][vbHardMode]>0)
 			{
 				// additional setup to the material
 				bool	doubleSided= doubleSidedRdrPass(rdrPass);
@@ -2338,9 +2372,9 @@ void			CVegetableManager::render(const CVector &viewCenter, const CVector &front
 		_ZSortModelLayersUW[i]->setWorldPos(pos);
 	}
 
-	// If some vertices in arrays for ZSort rdrPass
-	if( getVBAllocatorForRdrPassAndVBHardMode(NL3D_VEGETABLE_RDRPASS_UNLIT_2SIDED_ZSORT, 0).getNumUserVerticesAllocated()>0 ||
-		getVBAllocatorForRdrPassAndVBHardMode(NL3D_VEGETABLE_RDRPASS_UNLIT_2SIDED_ZSORT, 1).getNumUserVerticesAllocated()>0 )
+	// If some triangles exist in arrays for ZSort rdrPass
+	if( _RdrPassNTriangles[NL3D_VEGETABLE_RDRPASS_UNLIT_2SIDED_ZSORT][0] > 0 ||
+		_RdrPassNTriangles[NL3D_VEGETABLE_RDRPASS_UNLIT_2SIDED_ZSORT][1] > 0 )
 	{
 		uint	rdrPass= NL3D_VEGETABLE_RDRPASS_UNLIT_2SIDED_ZSORT;
 

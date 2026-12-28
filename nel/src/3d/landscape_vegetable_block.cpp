@@ -75,6 +75,11 @@ CLandscapeVegetableBlock::CLandscapeVegetableBlock()
 {
 	_VegetableClipBlock = nullptr;
 	_CurDistType= NL3D_VEGETABLE_BLOCK_NUMDIST;
+	// No instance group created yet. init() caches the far bound of the active
+	// distance layout (stock 50m or extra 100m) so isInCurrentDistanceType()
+	// cannot skip the first update().
+	_SqrDistMin= CLVBSqrDistLUT::Array[NL3D_VEGETABLE_BLOCK_NUMDIST];
+	_SqrDistMax= FLT_MAX;
 
 	for(uint j=0;j<NL3D_TESSBLOCK_TILESIZE;j++)
 	{
@@ -118,8 +123,15 @@ void			CLandscapeVegetableBlock::init(const CVector &center, CVegetableManager *
 		}
 	}
 
+	// No IG created yet: cache the far bound of the active distance layout so
+	// isInCurrentDistanceType() cannot skip the first update().
+	const float	*distLUT= getSqrDistLUT(vegetManager);
+	_SqrDistMin= distLUT[NL3D_VEGETABLE_BLOCK_NUMDIST];
+	_SqrDistMax= FLT_MAX;
+
 	// append to list.
 	vblist.append(this);
+	vegetManager->noteVegetableLayoutChange();
 }
 
 
@@ -149,9 +161,13 @@ void			CLandscapeVegetableBlock::release(CVegetableManager *vegeManager, CTessLi
 
 	// reset state.
 	_CurDistType= NL3D_VEGETABLE_BLOCK_NUMDIST;
+	const float	*distLUT= getSqrDistLUT(vegeManager);
+	_SqrDistMin= distLUT[NL3D_VEGETABLE_BLOCK_NUMDIST];
+	_SqrDistMax= FLT_MAX;
 
 	// remove from list.
 	vblist.remove(this);
+	vegeManager->noteVegetableLayoutChange();
 }
 
 // ***************************************************************************
@@ -219,8 +235,12 @@ void			CLandscapeVegetableBlock::update(const CVector &viewCenter, CVegetableMan
 			}
 		}
 
-		// copy new dist type.
+		// copy new dist type, and cache the bucket bounds used by
+		// isInCurrentDistanceType() to skip this call while nothing can change.
 		_CurDistType= uint8(newDistType);
+		_SqrDistMin= distLUT[newDistType];
+		_SqrDistMax= (newDistType < NL3D_VEGETABLE_BLOCK_NUMDIST)
+			? distLUT[newDistType+1] : FLT_MAX;
 	}
 
 
