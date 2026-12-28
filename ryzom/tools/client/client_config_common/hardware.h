@@ -43,6 +43,7 @@ enum TDriver3D
 	Driver3DOpenGL3,
 	Driver3DDirect3D,
 	Driver3DOpenGLES3,
+	Driver3DVulkan,
 	Driver3DCount
 };
 
@@ -59,7 +60,7 @@ enum TSoundDriver
 	SoundDriverCount
 };
 
-/// The value of Driver3D for a driver ("Auto", "OpenGL", "OpenGL3", "Direct3D", "OpenGLES3")
+/// The value of Driver3D for a driver ("Auto", "OpenGL", "OpenGL3", "Direct3D", "OpenGLES3", "Vulkan")
 const char *getDriver3DConfigName(TDriver3D driver);
 /// The driver of a value of Driver3D, read as the client reads it (a name in any case, or its number);
 /// Driver3DOther for anything else

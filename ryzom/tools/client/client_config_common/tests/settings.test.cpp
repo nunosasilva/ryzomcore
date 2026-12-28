@@ -61,6 +61,7 @@ TEST(Settings, ReadTheDefaults)
 	EXPECT_EQ(settings.SoundDriver, SoundDriverAuto);
 	EXPECT_TRUE(settings.SoundOn);
 	EXPECT_FALSE(settings.UseEax);
+	EXPECT_FALSE(settings.UseHrtf);
 	EXPECT_TRUE(settings.ForceSoftwareBuffer);
 	EXPECT_EQ(settings.TrackRange.MaxPosition, 7);
 	EXPECT_EQ(settings.TrackPosition, 7);
@@ -316,16 +317,18 @@ TEST(Settings, Advanced)
 TEST(Settings, SoundIsTurnedOffToo)
 {
 	CCfgFile config;
-	loadTestConfig(config, "settings_sound", "UseEax = 1;\n");
+	loadTestConfig(config, "settings_sound", "UseEax = 1;\nUseHrtf = 1;\n");
 	CHardware hardware;
 	CSettings settings;
 	readSettings(config, hardware, settings);
 	EXPECT_TRUE(settings.SoundOn);
 	EXPECT_TRUE(settings.UseEax);
+	EXPECT_TRUE(settings.UseHrtf);
 	EXPECT_TRUE(settings.ForceSoftwareBuffer);
 
 	settings.SoundOn = false;
 	settings.UseEax = false;
+	settings.UseHrtf = false;
 	settings.ForceSoftwareBuffer = false;
 	writeSettings(settings, config);
 
@@ -333,6 +336,7 @@ TEST(Settings, SoundIsTurnedOffToo)
 	reloadTestConfig(config, reloaded);
 	EXPECT_EQ(reloaded.getInt("SoundOn"), 0);
 	EXPECT_EQ(reloaded.getInt("UseEax"), 0);
+	EXPECT_EQ(reloaded.getInt("UseHrtf"), 0);
 	EXPECT_EQ(reloaded.getInt("SoundForceSoftwareBuffer"), 0);
 }
 

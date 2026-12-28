@@ -140,6 +140,7 @@ struct CSettings
 	TSoundDriver SoundDriver;
 	bool SoundOn;
 	bool UseEax;
+	bool UseHrtf;
 	bool ForceSoftwareBuffer;
 	/// The place of the track slider, 0 to TrackRange.MaxPosition
 	sint TrackPosition;

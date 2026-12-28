@@ -47,9 +47,9 @@ namespace CLIENT_CONFIG {
 namespace {
 
 // clang-format off
-const char *s_Driver3DConfigNames[Driver3DCount] = { "Auto", "OpenGL", "OpenGL3", "Direct3D", "OpenGLES3" };
-const char *s_Driver3DNumbers[Driver3DCount]     = { "0",    "1",      "4",       "2",        "5" };
-const char *s_Driver3DTextKeys[Driver3DCount]    = { "uiConfigAuto", "uiConfigOpenGL", "uiConfigOpenGL3", "uiConfigDirect3D", "uiConfigOpenGLES3" };
+const char *s_Driver3DConfigNames[Driver3DCount] = { "Auto", "OpenGL", "OpenGL3", "Direct3D", "OpenGLES3", "Vulkan" };
+const char *s_Driver3DNumbers[Driver3DCount]     = { "0",    "1",      "4",       "2",        "5",           "6" };
+const char *s_Driver3DTextKeys[Driver3DCount]    = { "uiConfigAuto", "uiConfigOpenGL", "uiConfigOpenGL3", "uiConfigDirect3D", "uiConfigOpenGLES3", "uiConfigVulkan" };
 
 const char *s_SoundDriverConfigNames[SoundDriverCount] = { "Auto", "OpenAL", "XAudio2", "DirectSound", "FMod" };
 // clang-format on
@@ -75,7 +75,11 @@ TDriver3D getDriver3DFromConfig(const std::string &value)
 std::string getDriver3DText(TDriver3D driver)
 {
 	nlassert(driver >= 0 && driver < Driver3DCount);
-	return CI18N::get(s_Driver3DTextKeys[driver]);
+	const char *key = s_Driver3DTextKeys[driver];
+	// the texts of the game may not have a name for a driver that this branch offers yet
+	if (!CI18N::hasTranslation(key))
+		return getDriver3DConfigName(driver);
+	return CI18N::get(key);
 }
 
 const char *getDriver3DTextKey(TDriver3D driver)
@@ -212,6 +216,7 @@ void CHardware::detect()
 	m_Driver3DInstalled[Driver3DOpenGL] = NL3D::CDRU::isGlDriverInstalled();
 	m_Driver3DInstalled[Driver3DOpenGL3] = NL3D::CDRU::isGl3DriverInstalled();
 	m_Driver3DInstalled[Driver3DOpenGLES3] = NL3D::CDRU::isGlEs3DriverInstalled();
+	m_Driver3DInstalled[Driver3DVulkan] = NL3D::CDRU::isVkDriverInstalled();
 #ifdef NL_OS_WINDOWS
 	m_Driver3DInstalled[Driver3DDirect3D] = NL3D::CDRU::isD3DDriverInstalled();
 #endif
@@ -292,7 +297,7 @@ TDriver3D CHardware::getAutoDriver3D() const
 
 	// That driver is not beside the tool, so the client takes OpenGL in place of OpenGL3, or does not start with Auto.
 	// The tools then show for Auto what the next driver that is installed has, so that they still have modes to show.
-	static const TDriver3D s_Order[] = { Driver3DOpenGL, Driver3DOpenGL3, Driver3DDirect3D, Driver3DOpenGLES3 };
+	static const TDriver3D s_Order[] = { Driver3DOpenGL, Driver3DOpenGL3, Driver3DDirect3D, Driver3DOpenGLES3, Driver3DVulkan };
 	for (size_t i = 0; i < sizeof(s_Order) / sizeof(s_Order[0]); ++i)
 	{
 		if (m_Driver3DInstalled[s_Order[i]])

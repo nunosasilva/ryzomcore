@@ -115,6 +115,7 @@ TEST(DriverProbe, PagesOfTheDrivers)
 	EXPECT_EQ(getDriverPage(Driver3DOpenGL3), PageOpenGL3Info);
 	EXPECT_EQ(getDriverPage(Driver3DDirect3D), PageDirect3DInfo);
 	EXPECT_EQ(getDriverPage(Driver3DOpenGLES3), PageOpenGLES3Info);
+	EXPECT_EQ(getDriverPage(Driver3DVulkan), PageVulkanInfo);
 	for (sint i = 0; i < PageCount; ++i)
 	{
 		EXPECT_EQ(Pages[i].Id, (TPage)i);
@@ -158,7 +159,10 @@ TEST(DriverProbe, DriverThatStarts)
 	EXPECT_EQ(getDriverPageRowValue(Driver3DOpenGL3, result, 0), "Some vendor");
 	EXPECT_EQ(getDriverPageRowValue(Driver3DOpenGL3, result, 1), "Some renderer");
 	EXPECT_EQ(getDriverPageRowValue(Driver3DOpenGL3, result, 2), "4.6");
+	EXPECT_EQ(getDriverPageRowValue(Driver3DVulkan, result, 1), "Some renderer");
+	EXPECT_EQ(getDriverPageRowValue(Driver3DVulkan, result, 2), "4.6");
 	EXPECT_STREQ(getDriverPageRowKey(Driver3DOpenGL3, 0), "uiConfigVendor");
+	EXPECT_STREQ(getDriverPageRowKey(Driver3DVulkan, 0), "uiConfigVendor");
 	EXPECT_STREQ(getDriverPageRowKey(Driver3DDirect3D, 0), "uiConfigDescription");
 
 	EXPECT_EQ(getDriverReportText(result),
@@ -704,6 +708,14 @@ TEST(DriverProbe, GraphicsCardOfTheGame)
 	EXPECT_EQ(device.Device, "ANGLE (NVIDIA, NVIDIA GeForce RTX 5070 Laptop GPU (0x00002F18) Direct3D11 vs_5_0 ps_5_0, D3D11-32.0.15.8205)");
 	EXPECT_EQ(device.DriverVersion, "582.05");
 	EXPECT_EQ(device.PrimaryAdapter, "");
+
+	// a Vulkan driver names its device as the OpenGL drivers do
+	CDriverProbeResult vulkan = startedOn(Driver3DVulkan, "AMD Radeon RX 7900 XTX", "1.3.0 (driver 0x00000001)");
+	TResults vulkanOnly;
+	vulkanOnly.push_back(std::make_pair(Driver3DVulkan, &vulkan));
+	buildGameVideoDevice(one, vulkanOnly, device);
+	EXPECT_EQ(device.Device, "AMD Radeon RX 7900 XTX");
+	EXPECT_EQ(device.DriverVersion, "1.3.0 (driver 0x00000001)");
 
 	// with the probes themselves: nothing is installed before the computer is looked at
 	CDriverProbes probes;

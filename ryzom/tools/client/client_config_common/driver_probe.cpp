@@ -208,6 +208,7 @@ std::string findDriverLibrary(TDriver3D driver)
 	case Driver3DOpenGL:    name = NL3D_GL_DLL_NAME; break;
 	case Driver3DOpenGL3:   name = NL3D_GL3_DLL_NAME; break;
 	case Driver3DOpenGLES3: name = NL3D_GLES3_DLL_NAME; break;
+	case Driver3DVulkan:    name = NL3D_VK_DLL_NAME; break;
 #ifdef NL_OS_WINDOWS
 	case Driver3DDirect3D:  name = NL3D_D3D_DLL_NAME; break;
 #endif
@@ -777,6 +778,7 @@ int runDriverProbe(const std::string &driverName)
 			case Driver3DOpenGL:    driver = NL3D::CDRU::createGlDriver(); break;
 			case Driver3DOpenGL3:   driver = NL3D::CDRU::createGl3Driver(); break;
 			case Driver3DOpenGLES3: driver = NL3D::CDRU::createGlEs3Driver(); break;
+			case Driver3DVulkan:    driver = NL3D::CDRU::createVkDriver(); break;
 #ifdef NL_OS_WINDOWS
 			case Driver3DDirect3D:  driver = NL3D::CDRU::createD3DDriver(); break;
 #endif
@@ -1106,7 +1108,7 @@ void CDriverProbes::start(const CStartup &startup, const CHardware &hardware)
 		timeout = (uint)atoi(testTimeout);
 #endif
 
-	static const TDriver3D s_Drivers[] = { Driver3DOpenGL, Driver3DOpenGL3, Driver3DDirect3D, Driver3DOpenGLES3 };
+	static const TDriver3D s_Drivers[] = { Driver3DOpenGL, Driver3DOpenGL3, Driver3DDirect3D, Driver3DOpenGLES3, Driver3DVulkan };
 	for (size_t i = 0; i < sizeof(s_Drivers) / sizeof(s_Drivers[0]); ++i)
 	{
 		if (hardware.isDriver3DInstalled(s_Drivers[i]))
@@ -1750,7 +1752,7 @@ void CDriverProbes::getGameVideoDevice(const CHardware &hardware, CGameVideoDevi
 {
 	// The driver the client takes for Auto, then the others that are installed: the OpenGL drivers first, which
 	// name what they draw with, where Direct3D names an adapter
-	static const TDriver3D s_Order[] = { Driver3DOpenGL3, Driver3DOpenGL, Driver3DDirect3D, Driver3DOpenGLES3 };
+	static const TDriver3D s_Order[] = { Driver3DOpenGL3, Driver3DOpenGL, Driver3DVulkan, Driver3DDirect3D, Driver3DOpenGLES3 };
 	std::vector<std::pair<TDriver3D, const CDriverProbeResult *> > results;
 	TDriver3D autoDriver = hardware.getAutoDriver3D();
 	if (autoDriver != Driver3DAuto)

@@ -47,7 +47,8 @@ const char *s_PageNames[CLIENT_CONFIG::PageCount] = {
 	"opengl_info",
 	"opengl3_info",
 	"direct3d_info",
-	"opengles3_info"
+	"opengles3_info",
+	"vulkan_info"
 };
 
 /// The page of the controls of the dialog itself
@@ -84,6 +85,7 @@ const CControlName s_ControlNames[] = {
 	{ CLIENT_CONFIG::PageDisplay, IDC_OPENGL3, "opengl3RadioButtonContainer" },
 	{ CLIENT_CONFIG::PageDisplay, IDC_DIRECT3D, "direct3dRadioButtonContainer" },
 	{ CLIENT_CONFIG::PageDisplay, IDC_OPENGLES3, "opengles3RadioButtonContainer" },
+	{ CLIENT_CONFIG::PageDisplay, IDC_VULKAN, "vulkanRadioButtonContainer" },
 	{ CLIENT_CONFIG::PageDisplay, IDC_PARAMETERS_GROUP, "parametersGroupBox" },
 	{ CLIENT_CONFIG::PageDisplay, IDC_WINDOWED_TEXT, "windowedLabel" },
 	{ CLIENT_CONFIG::PageDisplay, IDC_FULLSCREEN, "fullscreenRadioButtonContainer" },
@@ -131,6 +133,7 @@ const CControlName s_ControlNames[] = {
 	{ CLIENT_CONFIG::PageSound, IDC_SOUND_PARAMETERS_GROUP, "parametersGroupBox" },
 	{ CLIENT_CONFIG::PageSound, IDC_SOUND_ON, "soundCheckBoxContainer" },
 	{ CLIENT_CONFIG::PageSound, IDC_EAX, "eaxCheckBoxContainer" },
+	{ CLIENT_CONFIG::PageSound, IDC_HRTF, "hrtfCheckBoxContainer" },
 	{ CLIENT_CONFIG::PageSound, IDC_FORCESOUNDSOFT, "softwareCheckBoxContainer" },
 	{ CLIENT_CONFIG::PageSound, IDC_SOUND_TEXT_SB, "soundTracksLabel" },
 	{ CLIENT_CONFIG::PageSound, IDC_SOUND_QUALITY, "tracksSlider" },
@@ -159,6 +162,8 @@ const CControlName s_ControlNames[] = {
 	{ CLIENT_CONFIG::PageSystemInfo, IDC_SYS_INFO_DIRECT3D, "direct3dStateLabel" },
 	{ CLIENT_CONFIG::PageSystemInfo, IDC_SYS_INFO_OPENGLES3_TEXT, "opengles3TextLabel" },
 	{ CLIENT_CONFIG::PageSystemInfo, IDC_SYS_INFO_OPENGLES3, "opengles3StateLabel" },
+	{ CLIENT_CONFIG::PageSystemInfo, IDC_SYS_INFO_VULKAN_TEXT, "vulkanTextLabel" },
+	{ CLIENT_CONFIG::PageSystemInfo, IDC_SYS_INFO_VULKAN, "vulkanStateLabel" },
 };
 // clang-format on
 

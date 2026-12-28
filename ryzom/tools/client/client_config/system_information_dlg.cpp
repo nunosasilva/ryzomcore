@@ -36,10 +36,10 @@ const int s_Labels[s_RowCount] = { IDC_SYS_INFO_OS_TEXT, IDC_SYS_INFO_CPU_TEXT, 
 const int s_Values[s_RowCount] = { IDC_SYS_INFO_OS, IDC_SYS_INFO_CPU, IDC_SYS_INFO_PHY_MEM, IDC_SYS_INFO_VIDEO, IDC_SYS_INFO_VIDEO_DRIVER, IDC_SYS_INFO_PRIMARY, IDC_SYS_INFO_AUTO };
 
 /// Whether each 3D driver starts on this computer: a row for each driver that is installed
-const int s_DriverCount = 4;
-const CLIENT_CONFIG::TDriver3D s_Drivers[s_DriverCount] = { CLIENT_CONFIG::Driver3DOpenGL, CLIENT_CONFIG::Driver3DOpenGL3, CLIENT_CONFIG::Driver3DDirect3D, CLIENT_CONFIG::Driver3DOpenGLES3 };
-const int s_DriverLabels[s_DriverCount] = { IDC_SYS_INFO_OPENGL_TEXT, IDC_SYS_INFO_OPENGL3_TEXT, IDC_SYS_INFO_DIRECT3D_TEXT, IDC_SYS_INFO_OPENGLES3_TEXT };
-const int s_DriverValues[s_DriverCount] = { IDC_SYS_INFO_OPENGL, IDC_SYS_INFO_OPENGL3, IDC_SYS_INFO_DIRECT3D, IDC_SYS_INFO_OPENGLES3 };
+const int s_DriverCount = 5;
+const CLIENT_CONFIG::TDriver3D s_Drivers[s_DriverCount] = { CLIENT_CONFIG::Driver3DOpenGL, CLIENT_CONFIG::Driver3DOpenGL3, CLIENT_CONFIG::Driver3DDirect3D, CLIENT_CONFIG::Driver3DOpenGLES3, CLIENT_CONFIG::Driver3DVulkan };
+const int s_DriverLabels[s_DriverCount] = { IDC_SYS_INFO_OPENGL_TEXT, IDC_SYS_INFO_OPENGL3_TEXT, IDC_SYS_INFO_DIRECT3D_TEXT, IDC_SYS_INFO_OPENGLES3_TEXT, IDC_SYS_INFO_VULKAN_TEXT };
+const int s_DriverValues[s_DriverCount] = { IDC_SYS_INFO_OPENGL, IDC_SYS_INFO_OPENGL3, IDC_SYS_INFO_DIRECT3D, IDC_SYS_INFO_OPENGLES3, IDC_SYS_INFO_VULKAN };
 
 } /* anonymous namespace */
 
