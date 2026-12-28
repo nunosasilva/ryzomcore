@@ -1147,6 +1147,33 @@ void watervkPPGenerate(std::string &result, bool calcReflectivity, bool diffuse,
 	ss << "}" << std::endl;
 	ss << std::endl;
 
+	if (depth)
+	{
+		// Depth-weighted re-aim: the vertex carries the full re-aimed sampling
+		// homogeneous coordinates Hs = (uv * q_s.y, q_s.y) in texCoord2.xy/w,
+		// and reflDeltaH.xyz is the view-space homogeneous delta to the old
+		// cached projection Hr = Hs + delta. Sample the reflected-scene depth
+		// and choose the interpolation strength from the reflected object
+		// distance: sky/far -> full re-aim, nearby geometry -> old projection.
+		// Reflection depth is written through the client's layered depth ranges
+		// (main_loop.cpp): main scene [0, 0.95] (reflNear/reflFar), canopy
+		// [0.95, 0.99] (root camera near 20 m, far 20000 m), sky [0.99, 1]
+		// (effectively infinite for reflections).
+		ss << "float reflDepthWeight(float d, float nearZ, float farZ, float camDepth) {" << std::endl;
+		ss << "  if (d >= 0.99) return 1.0;" << std::endl;
+		ss << "  float lin;" << std::endl;
+		ss << "  if (d >= 0.95) {" << std::endl;
+		ss << "    float dc = clamp((d - 0.95) / 0.04, 0.0, 1.0);" << std::endl;
+		ss << "    lin = 20.0 * 20000.0 / max(20000.0 - dc * (20000.0 - 20.0), 1e-3);" << std::endl;
+		ss << "  } else {" << std::endl;
+		ss << "    float dstd = d / 0.95;" << std::endl;
+		ss << "    lin = nearZ * farZ / max(farZ - dstd * (farZ - nearZ), 1e-3);" << std::endl;
+		ss << "  }" << std::endl;
+		ss << "  return clamp(1.0 - camDepth / max(lin, 1e-3), 0.0, 1.0);" << std::endl;
+		ss << "}" << std::endl;
+		ss << std::endl;
+	}
+
 	ss << "void main()" << std::endl;
 	ss << "{" << std::endl;
 	ss << "  vec2 b0 = texture(sampler0, texCoord0.xy).xy;" << std::endl;
@@ -1161,12 +1188,6 @@ void watervkPPGenerate(std::string &result, bool calcReflectivity, bool diffuse,
 	ss << "  vec2 uv2 = texCoord2.xy + b1;" << std::endl;
 	if (depth)
 	{
-		// Depth-weighted re-aim: the vertex carries the full re-aimed sampling
-		// homogeneous coordinates Hs = (uv * q_s.y, q_s.y) in texCoord2.xy/w,
-		// and reflDeltaH.xyz is the view-space homogeneous delta to the old
-		// cached projection Hr = Hs + delta. Sample the reflected-scene depth
-		// and choose the interpolation strength from the reflected object
-		// distance: sky/far -> full re-aim, nearby geometry -> old projection.
 		ss << "  if (reflDepth.z > 0.5) {" << std::endl;
 		ss << "    float reflNear = reflDepth.x;" << std::endl;
 		ss << "    float reflFar = reflDepth.y;" << std::endl;
@@ -1179,11 +1200,8 @@ void watervkPPGenerate(std::string &result, bool calcReflectivity, bool diffuse,
 		ss << "    if ((nlRtFlipMask & 4) != 0) { uvS.y = 1.0 - uvS.y; uvR.y = 1.0 - uvR.y; }" << std::endl;
 		ss << "    float dS = texture(sampler4, uvS).r;" << std::endl;
 		ss << "    float dR = texture(sampler4, uvR).r;" << std::endl;
-		ss << "    float linS = reflNear * reflFar / max(reflFar - dS * (reflFar - reflNear), 1e-3);" << std::endl;
-		ss << "    float linR = reflNear * reflFar / max(reflFar - dR * (reflFar - reflNear), 1e-3);" << std::endl;
-		ss << "    float sS = dS >= 0.99999 ? 1.0 : clamp(1.0 - Hs.z / linS, 0.0, 1.0);" << std::endl;
-		ss << "    float sR = dR >= 0.99999 ? 1.0 : clamp(1.0 - Hr.z / linR, 0.0, 1.0);" << std::endl;
-		ss << "    float s = min(sS, sR);" << std::endl;
+		ss << "    float s = min(reflDepthWeight(dS, reflNear, reflFar, Hs.z)," << std::endl;
+		ss << "                  reflDepthWeight(dR, reflNear, reflFar, Hr.z));" << std::endl;
 		ss << "    vec3 Hf = mix(Hr, Hs, s);" << std::endl;
 		ss << "    uv2 = Hf.xy / max(Hf.z, reflNear) + b1;" << std::endl;
 		ss << "  }" << std::endl;
