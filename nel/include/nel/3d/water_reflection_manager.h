@@ -430,7 +430,7 @@ private:
 	void computeReuseGuardMargins(const CViewport &viewport, uint32 winW, uint32 winH,
 	    float &guardH, float &guardV) const;
 	// Fixed-size reflection allocation for the window and guard margins.
-	void computePassAllocation(uint32 winW, uint32 winH,
+	void computePassAllocation(const CViewport &viewport, uint32 winW, uint32 winH,
 	    float guardH, float guardV, uint32 &allocW, uint32 &allocH) const;
 	// Size a pass's tile so its pixel margin around the rendered water+guard
 	// leaves Wobble atlas UV (pMargin / alloc) inside the tile. With

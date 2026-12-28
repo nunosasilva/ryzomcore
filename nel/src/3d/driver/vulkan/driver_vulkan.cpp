@@ -621,6 +621,7 @@ CDriverVulkan::CDriverVulkan()
 	_MegaDescCacheGeneration = 1;
 	_MegaDescCachePool = VK_NULL_HANDLE;
 	_MegaDescCachePoolSets = 0;
+	_MegaDescCachePoolHint = 0;
 	memset(_MaterialStateCache, 0, sizeof(_MaterialStateCache));
 	_LastViewportValid = false;
 	_LastPipelineLookupValid = false;
@@ -884,6 +885,7 @@ bool CDriverVulkan::createMegaDescriptorCachePool(uint32 maxSets)
 		_PendingDescriptorPoolDestroy.push_back(std::make_pair(_SwapBufferCounter, _MegaDescCachePool));
 	_MegaDescCachePool = pool;
 	_MegaDescCachePoolSets = maxSets;
+	_MegaDescCachePoolHint = maxSets;
 	return true;
 }
 
@@ -1982,6 +1984,8 @@ void CDriverVulkan::shutdownVulkan()
 			vkDestroyDescriptorPool(_Device, _MegaDescCachePool, NULL);
 			_MegaDescCachePool = VK_NULL_HANDLE;
 		}
+		_MegaDescCachePoolSets = 0;
+		_MegaDescCachePoolHint = 0;
 		_MegaDescSetCache.clear();
 	}
 
@@ -2262,14 +2266,14 @@ static std::string getVulkanVendorName(uint32 vendorId)
 
 bool CDriverVulkan::setDisplay(nlWindow wnd, const GfxMode &mode, bool show, bool resizeable)
 {
-	// the report of the driver has this display as refused, unless the end of this function is reached
-	CDisplayReportScope reportScope(*this);
-
 	if (_Display)
 	{
 		nlwarning("Vulkan: setDisplay called twice");
 		return true;
 	}
+
+	// the report of the driver has this display as refused, unless the end of this function is reached
+	CDisplayReportScope reportScope(*this);
 
 	_CurrentMode = mode;
 	_Display = XOpenDisplay(NULL);

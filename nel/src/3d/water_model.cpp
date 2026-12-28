@@ -1211,6 +1211,13 @@ void CWaterModel::setupMaterialNVertexShader(IDriver *drv, CWaterShape *shape, c
 		const float uBias = -rf.Left / (rf.Right - rf.Left) * _PlanarReflection->UVScale.U + _PlanarReflection->UVBias.U;
 		const float vScale = rf.Near / (rf.Top - rf.Bottom) * _PlanarReflection->UVScale.V;
 		const float vBias = -rf.Bottom / (rf.Top - rf.Bottom) * _PlanarReflection->UVScale.V + _PlanarReflection->UVBias.V;
+		// The water vertex writes the projected reflection UV, and the shader
+		// reconstructs the homogeneous projected coordinate H = uv * q.y. Both
+		// the x/y scale and the x/y frustum bias are linear in the view-space
+		// point q, so H is linear in q: H(q + t) = H(q) + L(t) for a pure view
+		// translation t. The cached view is q_r = q_s + delta with delta the
+		// translation difference below, so adding L(delta) to H gives H(q_r)
+		// exactly (including the bias * delta.y terms and the depth divide).
 		const NLMISC::CVector delta = _PlanarReflection->ReflViewMatrix.getPos() - _PlanarReflection->SamplingViewMatrix.getPos();
 		const float dx = delta.x * uScale + delta.y * uBias;
 		const float dy = delta.z * vScale + delta.y * vBias;

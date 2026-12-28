@@ -1652,6 +1652,7 @@ CVBDrvInfosVulkan::CVBDrvInfosVulkan(CDriverVulkan *drv, ItVBDrvInfoPtrList it, 
 	, _DrawOffset(0)
 	, _Size(0)
 	, _FullRewrite(false)
+	, _FullRewriteTransient(false)
 	, _PartialDirtyPending(false)
 	, _SpillBuffer(VK_NULL_HANDLE)
 	, _SpillMemory(VK_NULL_HANDLE)
@@ -1780,7 +1781,10 @@ void CVBDrvInfosVulkan::ensureCapacity(uint32 size)
 	// A FullRewrite spill buffer has the old size; its content is superseded by
 	// the new backing allocated below.
 	if (_FullRewrite)
+	{
 		retireFullRewriteSpill();
+		_FullRewriteTransient = false;
+	}
 	for (uint slot = 0; slot < _SlotCount; ++slot)
 	{
 		if (_VertexBuffer[slot])
@@ -2186,6 +2190,17 @@ uint8 *CVBDrvInfosVulkan::lock(uint begin, uint end, bool readOnly)
 
 		if (readOnly)
 		{
+			if (_FullRewriteTransient)
+			{
+				if (driver && _DrawBuffer == driver->vertexRingBuffer() && _DrawBufferFrame == now
+					&& _DrawBufferGeneration == driver->vertexRingGeneration())
+				{
+					void *ring = driver->vertexRingMapped();
+					if (ring != NULL)
+						return (uint8 *)ring + _DrawOffset + begin;
+				}
+				return NULL;
+			}
 			if (haveSpill)
 			{
 				_DrawBuffer = _SpillBuffer;
@@ -2232,19 +2247,52 @@ uint8 *CVBDrvInfosVulkan::lock(uint begin, uint end, bool readOnly)
 			_Drawn = false;
 			return mapped + begin;
 		};
-		auto copyCurrentTo = [&](uint8 *dest) {
-			if (fullRewrite || dest == NULL || usedBytes == 0)
-				return;
-			const uint8 *src = haveSpill ? (const uint8 *)_SpillMapped
-				: ((_Slot < slotCount && _Mapped[_Slot] != NULL) ? (const uint8 *)_Mapped[_Slot] : NULL);
-			if (src != NULL && src != dest)
-				memcpy(dest, src, usedBytes);
+		auto contentSource = [&]() -> const uint8 *
+		{
+			if (haveSpill)
+				return (const uint8 *)_SpillMapped;
+			if (_FullRewriteTransient)
+			{
+				if (driver && _DrawBuffer == driver->vertexRingBuffer() && _DrawBufferFrame == now
+					&& _DrawBufferGeneration == driver->vertexRingGeneration())
+				{
+					void *ring = driver->vertexRingMapped();
+					if (ring != NULL)
+						return (const uint8 *)ring + _DrawOffset;
+				}
+				return NULL;
+			}
+			return (_Slot < slotCount && _Mapped[_Slot] != NULL) ? (const uint8 *)_Mapped[_Slot] : NULL;
 		};
+		auto copyCurrentTo = [&](uint8 *dest) -> bool {
+			if (fullRewrite || dest == NULL || usedBytes == 0)
+				return true;
+			const uint8 *src = contentSource();
+			if (src == NULL)
+				return false;
+			if (src != dest)
+				memcpy(dest, src, usedBytes);
+			return true;
+		};
+		if (!fullRewrite && usedBytes != 0 && contentSource() == NULL)
+		{
+			static int remainNoContent = 5;
+			if (remainNoContent > 0)
+			{
+				--remainNoContent;
+				nlwarning("Vulkan: FullRewrite vertex buffer '%s' lost its transient backing and a partial lock cannot preserve its content; lock() returns NULL",
+					VertexBufferPtr ? VertexBufferPtr->getName().c_str() : "unnamed");
+			}
+			return NULL;
+		}
 
 		// Reuse the latest backing when it is still safe to write in place.
 		if (haveSpill && spillSafe())
+		{
+			_FullRewriteTransient = false;
 			return selectDraw(_SpillBuffer, 0, (uint8 *)_SpillMapped);
-		if (!haveSpill && slotUsable(_Slot) && slotSafe(_Slot))
+		}
+		if (!_FullRewriteTransient && !haveSpill && slotUsable(_Slot) && slotSafe(_Slot))
 			return selectDraw(_VertexBuffer[_Slot], 0, (uint8 *)_Mapped[_Slot]);
 
 		// Otherwise move to another persistent slot no draw can still reference.
@@ -2263,9 +2311,11 @@ uint8 *CVBDrvInfosVulkan::lock(uint begin, uint end, bool readOnly)
 			if (!slotUsable(s) || !slotSafe(s))
 				continue;
 			uint8 *dest = (uint8 *)_Mapped[s];
-			copyCurrentTo(dest);
+			if (!copyCurrentTo(dest))
+				continue;
 			if (haveSpill)
 				retireFullRewriteSpill();
+			_FullRewriteTransient = false;
 			_Slot = s;
 			return selectDraw(_VertexBuffer[s], 0, dest);
 		}
@@ -2281,8 +2331,7 @@ uint8 *CVBDrvInfosVulkan::lock(uint begin, uint end, bool readOnly)
 			{
 				if (!fullRewrite && usedBytes != 0)
 				{
-					const uint8 *src = haveSpill ? (const uint8 *)_SpillMapped
-						: ((_Slot < slotCount && _Mapped[_Slot] != NULL) ? (const uint8 *)_Mapped[_Slot] : NULL);
+					const uint8 *src = contentSource();
 					if (src != NULL)
 						memcpy(newMapped, src, usedBytes);
 				}
@@ -2292,6 +2341,7 @@ uint8 *CVBDrvInfosVulkan::lock(uint begin, uint end, bool readOnly)
 				_SpillMemory = newMemory;
 				_SpillMapped = newMapped;
 				_SpillDrawFrame = ~0ull;
+				_FullRewriteTransient = false;
 				return selectDraw(newBuffer, 0, (uint8 *)newMapped);
 			}
 
@@ -2303,13 +2353,13 @@ uint8 *CVBDrvInfosVulkan::lock(uint begin, uint end, bool readOnly)
 			{
 				if (!fullRewrite && usedBytes != 0)
 				{
-					const uint8 *src = haveSpill ? (const uint8 *)_SpillMapped
-						: ((_Slot < slotCount && _Mapped[_Slot] != NULL) ? (const uint8 *)_Mapped[_Slot] : NULL);
+					const uint8 *src = contentSource();
 					if (src != NULL)
 						memcpy((uint8 *)ring + ringOffset, src, usedBytes);
 				}
 				if (haveSpill)
 					retireFullRewriteSpill();
+				_FullRewriteTransient = true;
 				return selectDraw(driver->vertexRingBuffer(), ringOffset, (uint8 *)ring + ringOffset);
 			}
 		}

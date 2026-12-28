@@ -305,6 +305,8 @@ public:
 			_DrawBuffer = VK_NULL_HANDLE;
 		else if (_FullRewrite && _SpillBuffer != VK_NULL_HANDLE)
 			_DrawBuffer = _SpillBuffer;
+		else if (_FullRewrite && _FullRewriteTransient)
+			_DrawBuffer = VK_NULL_HANDLE;
 		else
 			_DrawBuffer = (_Slot < _SlotCount && _Slot < MaxSlots) ? _VertexBuffer[_Slot] : VK_NULL_HANDLE;
 		_DrawOffset = 0;
@@ -441,6 +443,12 @@ public:
 	/// fresh spill buffer (owned here until replaced and then deferred-
 	/// destroyed) or, if its allocation fails, a per-frame vertex-ring slice.
 	bool		_FullRewrite;
+	/// FullRewrite: the latest content lives only in a per-frame ring slice (the
+	/// spill/persistent fallback allocation failed). No persistent slot or spill
+	/// buffer may be read as that content; a draw without a rewrite must skip
+	/// and a partial rewrite that cannot recover the slice must fail instead of
+	/// copying stale vertices.
+	bool		_FullRewriteTransient;
 	/// True when activeVertexBuffer() folded dirty ranges into the per-slot
 	/// bitsets; the next draw still has to flush them.
 	bool		_PartialDirtyPending;
@@ -2118,6 +2126,9 @@ private:
 	uint32					_MegaDescCacheGeneration;
 	VkDescriptorPool			_MegaDescCachePool;
 	uint32					_MegaDescCachePoolSets;
+	/// Last pool size the descriptor cache grew to; kept across invalidations so a
+	/// ring replacement does not restart the cache at the initial size.
+	uint32					_MegaDescCachePoolHint;
 	std::vector<std::pair<uint64, VkDescriptorPool> > _PendingDescriptorPoolDestroy;
 
 	// --- User vertex programs (driver_vulkan_vp.cpp) ---

@@ -1405,7 +1405,7 @@ bool CDriverVulkan::bindMegaDescriptors(VkCommandBuffer cmd, CVertexBuffer &vb, 
 		{
 			if (_MegaDescCachePool == VK_NULL_HANDLE)
 			{
-				if (!createMegaDescriptorCachePool(8192))
+				if (!createMegaDescriptorCachePool(_MegaDescCachePoolHint ? _MegaDescCachePoolHint : 8192u))
 					return false;
 			}
 			descriptorSet = allocDescriptorSetFromPool(_MegaDescCachePool, descriptorSetLayout);

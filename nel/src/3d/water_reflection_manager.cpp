@@ -911,6 +911,8 @@ void CWaterReflectionManager::selectPasses()
 				seen->WorldPoints.clear();
 			}
 		}
+		seen->Allowed = seen->Allowed || reported.Allowed;
+		seen->Wobble = std::max(seen->Wobble, reported.Wobble);
 	}
 
 	IDriver *drv = _Scene->getDriver();
@@ -1000,15 +1002,19 @@ void CWaterReflectionManager::computeReflectedBounds(const CPlaneStats &stats, f
 }
 
 // ***************************************************************************
-void CWaterReflectionManager::computePassAllocation(uint32 winW, uint32 winH,
+void CWaterReflectionManager::computePassAllocation(const CViewport &viewport, uint32 winW, uint32 winH,
     float guardH, float guardV, uint32 &allocW, uint32 &allocH) const
 {
 	// Fixed allocation from the window size plus the reuse guard margins:
-	// stable across frames, no reallocation stutter. The wobble margin is not
-	// part of the allocation size; it is enforced in active tile pixels
-	// (computePassTileSize) so the too-small pow2 rounding cannot erode it.
-	uint marginPxH = (uint)ceilf(std::max(0.f, guardH) * (float)winW);
-	uint marginPxV = (uint)ceilf(std::max(0.f, guardV) * (float)winH);
+	// stable across frames, no reallocation stutter. The guard margins are
+	// viewport fractions, so convert them with the viewport pixel size (a
+	// sub-viewport or letterboxed view does not inflate the allocation). The
+	// wobble margin is not part of the allocation size; it is enforced in
+	// active tile pixels (computePassTileSize) so pow2 rounding cannot erode it.
+	const float vpPixW = (float)winW * viewport.getWidth();
+	const float vpPixH = (float)winH * viewport.getHeight();
+	uint marginPxH = (uint)ceilf(std::max(0.f, guardH) * vpPixW);
+	uint marginPxV = (uint)ceilf(std::max(0.f, guardV) * vpPixH);
 	allocW = snapUp(winW + 2 * marginPxH, WATER_REFLECTION_SNAP);
 	allocH = snapUp(winH + 2 * marginPxV, WATER_REFLECTION_SNAP);
 	if (_HalfRes)
@@ -1143,7 +1149,7 @@ void CWaterReflectionManager::planTiles(const CViewport &viewport, uint32 winW, 
 	m_PlanGuardH = guardH;
 	m_PlanGuardV = guardV;
 	uint32 allocW, allocH;
-	computePassAllocation(winW, winH, guardH, guardV, allocW, allocH);
+	computePassAllocation(viewport, winW, winH, guardH, guardV, allocW, allocH);
 	if (allocW == 0 || allocH == 0)
 	{
 		_Passes.clear();
