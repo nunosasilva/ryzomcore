@@ -57,15 +57,15 @@ class CCluster;
   * cameraDistance: 0 keeps the cached projection, 1 fully moves the sampling
   * origin to the current mirrored camera position. Near water is weighted
   * down because the reflected objects close to it also have the most
-  * parallax; from 20 m out the water takes the full re-aim (previous
-  * behavior), so distant reflected scenery such as the sky branches does
-  * not lag behind the camera. Piecewise linear: <=5 m 25%, 10 m 50%,
-  * >=20 m 100%. */
+  * parallax; far water reflects distant scenery and takes the full re-aim.
+  * Starting curve (piecewise linear): <=5 m 25%, 10 m 50%, 20 m 85%,
+  * >=30 m 100%. */
 inline float waterReflectionReaimStrength(float cameraDistance)
 {
 	if (cameraDistance <= 5.f) return 0.25f;
 	if (cameraDistance <= 10.f) return 0.25f + (cameraDistance - 5.f) * 0.05f;
-	if (cameraDistance < 20.f) return 0.50f + (cameraDistance - 10.f) * 0.05f;
+	if (cameraDistance <= 20.f) return 0.50f + (cameraDistance - 10.f) * 0.035f;
+	if (cameraDistance <= 30.f) return 0.85f + (cameraDistance - 20.f) * 0.015f;
 	return 1.f;
 }
 
