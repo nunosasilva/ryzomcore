@@ -387,6 +387,38 @@ u32char CUtfStringView::utf32Iterator(const void **addr)
 	return c;
 }
 
+bool CUtfStringView::decodeStrict(const std::string &s, std::string::size_type &offset, uint32 &c)
+{
+	const uint8 b0 = (uint8)s[offset];
+	uint len;
+	uint32 minValue;
+	if (b0 < 0x80)
+	{
+		c = b0;
+		offset += 1;
+		return true;
+	}
+	else if ((b0 & 0xE0) == 0xC0) { len = 2; c = b0 & 0x1F; minValue = 0x80; }
+	else if ((b0 & 0xF0) == 0xE0) { len = 3; c = b0 & 0x0F; minValue = 0x800; }
+	else if ((b0 & 0xF8) == 0xF0) { len = 4; c = b0 & 0x07; minValue = 0x10000; }
+	else return false; // a continuation byte or a 0xF8+ lead byte
+	if (offset + len > s.size())
+		return false;
+	for (uint i = 1; i < len; ++i)
+	{
+		const uint8 b = (uint8)s[offset + i];
+		if ((b & 0xC0) != 0x80)
+			return false;
+		c = (c << 6) | (b & 0x3F);
+	}
+	if (c < minValue)
+		return false; // overlong
+	if (c > 0x10FFFF || (c >= 0xD800 && c <= 0xDFFF))
+		return false;
+	offset += len;
+	return true;
+}
+
 } /* namespace NLMISC */
 
 /* end of file */

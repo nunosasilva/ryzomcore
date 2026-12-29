@@ -4,7 +4,7 @@ Read [README.md](README.md) first.
 
 ## Files
 
-`<lua file="my_window.lua"/>` runs the file during the second pass of the parser, in the order of the document. An error in it is fatal (`nlerror`): the client does not start. Put the functions in a global table named after the window:
+`<lua file="my_window.lua"/>` runs the file during the second pass of the parser, in the order of the document. An error in a file of the client is fatal (`nlerror`): the client does not start (one in an add-on is only logged, see below). Put the functions in a global table named after the window:
 
 ```lua
 if MyWindow == nil then
@@ -20,6 +20,42 @@ RYZOM_MY_WINDOW_VERSION = 335
 ```
 
 The number of the `-- VERSION --` block is compared with the one in `check_lua_versions.lua`, for the files listed there.
+
+## Files of an add-on
+
+A Lua file cannot open or write files itself (there is no `io` in a released client). While the in-game interface loads, each Lua file that the .xml of an add-on in `uiaddon/<name>/` loads gets a storage as its `...`:
+
+```lua
+local storage = ...
+if not storage then return end -- a client from before this
+
+local text, err = storage.read("state.json")
+if text == nil and err == nil then
+	-- no such file yet
+	text = "{}"
+	local ok, why = storage.write("state.json", text)
+	if not ok then displaySystemInfo(why, "SYS") end
+elseif err then
+	-- the file is there but cannot be read: do not write over it
+	displaySystemInfo(err, "SYS")
+end
+```
+
+The files lie in `uiaddon/<name>/saved/`, from which the client itself loads no Lua, no interface file and no picture. The functions raise no error, they return `nil` and a message.
+
+| Function | Result |
+|---|---|
+| `storage.read(name)` | The text, `nil` without a message when there is no such file. |
+| `storage.write(name, text)` | True. Replaces the whole file, in one step. |
+| `storage.remove(name)` | True, also when there is no such file. |
+| `storage.list()` | A table of the names. |
+| `storage.path()` | The path of `saved/`, to show it to the player. |
+
+- Names: a-z, 0-9, `_` and `-`, starting with a letter or digit, up to 64 characters, then `.txt` or `.json`; capitals become small. Names of Windows devices (`con`, `nul`, ...) are refused. Texts are UTF-8 without zero bytes, a byte order mark is left out when reading, up to 8 MB each, 32 MB and 50 files for an add-on.
+- A client from before this has no storage: an add-on that shall run there too tests `storage` for `nil`.
+- The Lua file must lie in the folder of the .xml or below it, and the `<lua>` not in a template. An .xml directly in `uiaddon/`, in `user/` or in a .bnp gets a storage whose functions all fail.
+- A Lua file that is loaded again with `/loadui` or `/luaReload` (needs `AllowDebugLua`) gets a storage whose functions all fail. It gets a new one when the interface is loaded again, at the next login or after a change of the character.
+- A Lua file that is closed, empty, not readable or on a network path (`//host/...`) is skipped with a warning, also one that is missing or ends with an error if the .xml or the Lua file lies below `uiaddon/`, or in a template or a text that a script had parsed. An error in a script of the client itself still ends it, also when it needs what a replaced file no longer defines. Lua files are text: precompiled ones (`luac`, `string.dump`) are refused like a file with an error.
 
 ## Elements
 
