@@ -37,6 +37,7 @@
 #include "interface_manager.h"
 #include "action_handler_base.h"
 #include "interface_config.h"
+#include "add_on_storage.h"
 #include "task_bar_manager.h"
 #include "guild_manager.h"
 #include "../client_cfg.h"
@@ -505,6 +506,7 @@ CInterfaceManager::CInterfaceManager()
 #endif
 
 	parser->setSetupOptionsCallback( this );
+	parser->setLuaFileCallback( this );
 	parser->addModule( "scene3d", new CIF3DSceneParser() );
 	parser->addModule( "ddx", new CIFDDXParser() );
 	parser->addModule( "action_category", new CActionCategoryParser() );
@@ -553,6 +555,7 @@ CInterfaceManager::CInterfaceManager()
 	_DescTextTarget = NULL;
 	_ConfigLoaded = false;
 	_LogState = false;
+	_LoadingUI = false;
 	_KeysLoaded = false;
 	CWidgetManager::getInstance()->resetColorProps();
 	CWidgetManager::getInstance()->resetAlphaRolloverSpeedProps();
@@ -1268,7 +1271,10 @@ void CInterfaceManager::loadUI()
 	// Copy the array of file to load
 	vector<string> xmlFilesToParse = getInGameXMLInterfaceFiles();
 
-	if (!parseInterface (xmlFilesToParse, false))
+	_LoadingUI = true;
+	const bool parsed = parseInterface (xmlFilesToParse, false);
+	_LoadingUI = false;
+	if (!parsed)
 	{
 		badXMLParseMessageBox();
 	}
@@ -1832,6 +1838,32 @@ void CInterfaceManager::updateFrameViews(NL3D::UCamera camera)
 	// The interface manager may change usual Global setup. reset them.
 	CViewRenderer::getTextContext()->setShadeColor(CRGBA::Black);
 
+}
+
+// ------------------------------------------------------------------------------------------------
+int CInterfaceManager::pushLuaFileArguments(CLuaState &ls, const std::string &xmlFile, const std::string &luaFile)
+{
+	string directory;
+	string error;
+	// a page can run a command that loads a file of an add-on again: only the loading of the interface gives a storage
+	if (_LoadingUI && !xmlFile.empty())
+		directory = CAddOnStorage::getAddOnDirectory(xmlFile, luaFile, error);
+	else
+		error = "no storage: only a file named in the .xml of the add-on, not in a template, has one, and only when it is loaded at login";
+
+	// where the directory of the add-on is a link, its files have another path too
+	if (!directory.empty())
+		CPath::addClosedDirectory(CPath::standardizePath(CFile::getResolvedPath(directory)) + CAddOnStorage::SavedName);
+
+	CAddOnStorage::push(ls, directory, error);
+	return 1;
+}
+
+// ------------------------------------------------------------------------------------------------
+bool CInterfaceManager::isLuaFileOptional(const std::string &xmlFile, const std::string &luaFile)
+{
+	// (an add-on can replace a script of the client by one of its name)
+	return xmlFile.empty() || CAddOnStorage::isAddOnFile(xmlFile) || (!luaFile.empty() && CAddOnStorage::isAddOnFile(luaFile));
 }
 
 void CInterfaceManager::setupOptions()

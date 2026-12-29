@@ -25,6 +25,7 @@
 
 #include "nel/misc/types_nl.h"
 
+#include <map>
 #include <stack>
 
 #include "nel/3d/u_texture.h"
@@ -109,6 +110,21 @@ namespace NLGUI
 		{
 		public:
 			virtual void setupOptions() = 0;
+		};
+
+		/// Interface for what the application adds to the scripts loaded through <lua file="...">
+		class ILuaFileCallbackClass
+		{
+		public:
+			/** Pushes the values the script gets as its "...", and returns their number
+			  * \param xmlFile path of the interface file with the <lua>, empty when a running script had the file loaded, or
+			  * for a <lua> of a template
+			  */
+			virtual int pushLuaFileArguments(CLuaState &ls, const std::string &xmlFile, const std::string &luaFile) = 0;
+			/// Is the interface loaded without a script that is not found or fails? If not, the application ends.
+			/// \param xmlFile as above, empty also for a document that is no file
+			/// \param luaFile as above, empty when it is not found
+			virtual bool isLuaFileOptional(const std::string &xmlFile, const std::string &luaFile) = 0;
 		};
 
 		CInterfaceParser();
@@ -368,6 +384,15 @@ namespace NLGUI
 		bool cacheUIParsing;
 		bool luaInitialized;
 		ISetupOptionCallbackClass *setupCallback;
+		ILuaFileCallbackClass *m_LuaFileCallback;
+
+		/// The interface file each <lua> node comes from, as all files are merged into one document
+		typedef std::map<xmlNodePtr, std::string> TLuaNodeFiles;
+		/// Those of the document being parsed; a document that a script loads meanwhile does not replace them
+		const TLuaNodeFiles *m_LuaNodeFiles;
+
+		/// loadLUA() for the <lua> of an interface file
+		bool loadLUA(const std::string &luaFile, const std::string &xmlFile, std::string &error);
 
 		uint32 linkId;
 		std::map< uint32, SLinkData > links;
@@ -402,6 +427,7 @@ namespace NLGUI
 		void reloadAllLuaFileScripts() NL_OVERRIDE;
 
 		void setSetupOptionsCallback( ISetupOptionCallbackClass *cb ){ setupCallback = cb; }
+		void setLuaFileCallback( ILuaFileCallbackClass *cb ){ m_LuaFileCallback = cb; }
 
 		bool hasProc( const std::string &name ) const NL_OVERRIDE;
 		bool addProc( const std::string &name ) NL_OVERRIDE;

@@ -28,6 +28,7 @@
 #include "nel/misc/file.h"
 #include "nel/misc/xml_pack.h"
 #include "nel/misc/streamed_package_manager.h"
+#include "nel/misc/utf_string_view.h"
 
 #ifdef NL_OS_WINDOWS
 #	include <sys/types.h>
@@ -490,7 +491,9 @@ string CFileContainer::lookup (const string &filename, bool throwException, bool
 	map<string, string>::iterator itss;
 
 	// If the file already contains a @, it means that a lookup already proceed and returning a big file, do nothing
-	if (filename.find ("@") != string::npos)
+	// (a path can have a @ too, and it is opened as a plain file when there is no such big file)
+	if (filename.find ("@") != string::npos
+	    && (filename.find_first_of ("/\\") == string::npos || !isClosed (filename)))
 	{
 		NL_DISPLAY_PATH("PATH: CPath::lookup(%s):	already found", filename.c_str());
 		itss = _RemappedFiles.find(filename);
@@ -588,7 +591,7 @@ string CFileContainer::lookup (const string &filename, bool throwException, bool
 	}
 
 	// Try to find in the current directory
-	if ( lookupInLocalDirectory && CFile::fileExists(filename) )
+	if ( lookupInLocalDirectory && CFile::fileExists(filename) && !isClosed(filename) )
 	{
 		NL_DISPLAY_PATH("PATH: CPath::lookup(%s): found in the current directory: '%s'", str.c_str(), filename.c_str());
 		return filename;
@@ -962,6 +965,14 @@ void CFileContainer::getPathContent (const string &path, bool recurse, bool want
 			}
 
 			string stdName = standardizePath(standardizePath(path) + fn);
+			if (isClosed(stdName))
+			{
+				// It can be reached by another path when it is below a link. When it is a link itself, it leads to files
+				// that nothing was stored in, perhaps those of the client: they stay open.
+				addClosedDirectory(CPath::standardizePath(CFile::getResolvedPath(path)) + fn);
+				continue;
+			}
+
 			if (recurse)
 			{
 				NL_DISPLAY_PATH("PATH: CPath::getPathContent(%s, %d, %d, %d): need to recurse into '%s'", path.c_str(), recurse, wantDir, wantFile, stdName.c_str());
@@ -1014,6 +1025,68 @@ void CFileContainer::getPathContent (const string &path, bool recurse, bool want
 			progressCallBack->popCropedValues ();
 		}
 	}
+}
+
+void CPath::setClosedDirectories (const std::string &root, const std::string &name)
+{
+	getInstance()->_FileContainer.setClosedDirectories(root, name);
+}
+
+void CFileContainer::setClosedDirectories (const std::string &root, const std::string &name)
+{
+	_ClosedRoot = "/" + toLowerAscii(root) + "/";
+	_ClosedName = "/" + toLowerAscii(name) + "/";
+}
+
+void CPath::addClosedDirectory (const std::string &path)
+{
+	getInstance()->_FileContainer.addClosedDirectory(path);
+}
+
+void CFileContainer::addClosedDirectory (const std::string &path)
+{
+	const std::string directory = toLowerAscii(standardizePath(path));
+	{
+		CAutoMutex<CMutex> lock(_ClosedDirectoriesMutex);
+		if (std::find(_ClosedDirectories.begin(), _ClosedDirectories.end(), directory) != _ClosedDirectories.end())
+			return;
+		_ClosedDirectories.push_back(directory);
+	}
+	nlinfo("PATH: '%s' is closed, nothing is loaded from it", directory.c_str());
+}
+
+bool CPath::isClosed (const std::string &path)
+{
+	return getInstance()->_FileContainer.isClosed(path);
+}
+
+bool CFileContainer::isClosed (const std::string &path)
+{
+	if (_ClosedName.empty() || path.empty())
+		return false;
+
+	// as it is written, as a directory below the root can be a link to another place, and where it really is
+	return isInClosedDirectory(CPath::makePathAbsolute(standardizePath(path, false), CPath::getCurrentPath(), true))
+	    || isInClosedDirectory(CFile::getResolvedPath(path));
+}
+
+bool CFileContainer::isInClosedDirectory (const std::string &absolutePath)
+{
+	if (absolutePath.empty())
+		return false;
+
+	const std::string path = toLowerAscii(standardizePath(absolutePath));
+	const std::string::size_type root = path.find(_ClosedRoot);
+	if (root != std::string::npos && path.find(_ClosedName, root + _ClosedRoot.size() - 1) != std::string::npos)
+		return true;
+
+	CAutoMutex<CMutex> lock(_ClosedDirectoriesMutex);
+	for (uint i = 0; i < _ClosedDirectories.size(); ++i)
+	{
+		if (startsWith(path, _ClosedDirectories[i]))
+			return true;
+	}
+	return false;
 }
 
 void CPath::removeAllAlternativeSearchPath ()
@@ -1089,6 +1162,16 @@ void CFileContainer::addSearchPath (const string &path, bool recurse, bool alter
 	}
 
 	string newPath = standardizePath(path);
+
+	if (isClosed (newPath))
+	{
+		nlwarning ("PATH: CPath::addSearchPath(%s, %s, %s): '%s' is closed, skip it",
+			path.c_str(),
+			recurse ? "recursive" : "not recursive",
+			alternative ? "alternative" : "not alternative",
+			newPath.c_str());
+		return;
+	}
 
 	// check if it s a directory
 	if (!CFile::isExists (newPath))
@@ -1236,6 +1319,16 @@ void CFileContainer::addSearchFile (const string &file, bool remap, const string
 	if (CFile::isDirectory (newFile))
 	{
 		nlwarning ("PATH: CPath::addSearchFile(%s, %d, '%s'): '%s' is not a file, skip it",
+			file.c_str(),
+			remap,
+			virtual_ext.c_str(),
+			newFile.c_str());
+		return;
+	}
+
+	if (isClosed (newFile))
+	{
+		nlwarning ("PATH: CPath::addSearchFile(%s, %d, '%s'): '%s' is in a closed directory, skip it",
 			file.c_str(),
 			remap,
 			virtual_ext.c_str(),
@@ -2087,41 +2180,6 @@ string CFile::normalizeRelativePath (const string &path)
 	return result;
 }
 
-// Strict UTF-8 decoding for isSafeFilename(): false for a truncated, malformed or overlong sequence,
-// a surrogate or a code point above U+10FFFF. CUtfStringView is deliberately lenient and would
-// decode an overlong "\xC0\xAF" as '/', which is exactly the kind of input this check exists for.
-static bool decodeStrictUtf8 (const string &s, string::size_type &offset, uint32 &c)
-{
-	const uint8 b0 = (uint8)s[offset];
-	uint len;
-	uint32 minValue;
-	if (b0 < 0x80)
-	{
-		c = b0;
-		offset += 1;
-		return true;
-	}
-	else if ((b0 & 0xE0) == 0xC0) { len = 2; c = b0 & 0x1F; minValue = 0x80; }
-	else if ((b0 & 0xF0) == 0xE0) { len = 3; c = b0 & 0x0F; minValue = 0x800; }
-	else if ((b0 & 0xF8) == 0xF0) { len = 4; c = b0 & 0x07; minValue = 0x10000; }
-	else return false; // a continuation byte or a 0xF8+ lead byte
-	if (offset + len > s.size())
-		return false;
-	for (uint i = 1; i < len; ++i)
-	{
-		const uint8 b = (uint8)s[offset + i];
-		if ((b & 0xC0) != 0x80)
-			return false;
-		c = (c << 6) | (b & 0x3F);
-	}
-	if (c < minValue)
-		return false; // overlong
-	if (c > 0x10FFFF || (c >= 0xD800 && c <= 0xDFFF))
-		return false;
-	offset += len;
-	return true;
-}
-
 bool CFile::isSafeFilename (const string &filename, bool allowSubdirs)
 {
 	if (filename.empty())
@@ -2138,7 +2196,7 @@ bool CFile::isSafeFilename (const string &filename, bool allowSubdirs)
 	while (offset < filename.size())
 	{
 		uint32 c;
-		if (!decodeStrictUtf8(filename, offset, c))
+		if (!CUtfStringView::decodeStrict(filename, offset, c))
 			return false;
 
 		// Forbidden code points: control characters, the Unicode equivalents of path characters
@@ -2260,6 +2318,44 @@ string CFile::getFilenameAfterAnySeparator(const string &path)
 	if (pos == string::npos)
 		return path;
 	return path.substr(pos + 1);
+}
+
+#ifdef NL_OS_WINDOWS
+typedef DWORD(WINAPI *TGetFinalPathNameByHandleW)(HANDLE file, LPWSTR path, DWORD size, DWORD flags);
+#endif
+
+string CFile::getResolvedPath(const string &path)
+{
+#ifdef NL_OS_WINDOWS
+	static const TGetFinalPathNameByHandleW getFinalPathNameByHandle
+	    = (TGetFinalPathNameByHandleW)GetProcAddress(GetModuleHandleW(L"kernel32.dll"), "GetFinalPathNameByHandleW");
+	if (!getFinalPathNameByHandle)
+		return "";
+
+	// no access right is asked for, only the name; the flag is needed to open a directory
+	HANDLE file = CreateFileW(nlUtf8ToWide(path), 0, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, NULL, OPEN_EXISTING, FILE_FLAG_BACKUP_SEMANTICS, NULL);
+	if (file == INVALID_HANDLE_VALUE)
+		return "";
+
+	std::vector<WCHAR> name(getFinalPathNameByHandle(file, NULL, 0, 0) + 1);
+	const DWORD length = getFinalPathNameByHandle(file, &name[0], (DWORD)name.size(), 0);
+	CloseHandle(file);
+	if (length == 0 || length >= name.size())
+		return "";
+
+	// the system gives "\\?\C:\dir" and, for a network drive, "\\?\UNC\host\share"
+	string resolved = CPath::standardizePath(wideToUtf8(&name[0]), false);
+	if (startsWith(resolved, "//?/UNC/"))
+		return "/" + resolved.substr(7);
+	return startsWith(resolved, "//?/") ? resolved.substr(4) : resolved;
+#else
+	char *resolved = realpath(path.c_str(), NULL);
+	if (!resolved)
+		return "";
+	const string result = resolved;
+	free(resolved);
+	return result;
+#endif
 }
 
 string CFile::getFilenameWithoutExtension (const string &filename)
@@ -3257,7 +3353,7 @@ std::string CPath::makePathAbsolute( const std::string &relativePath, const std:
 
 	// Normal Windows absolute path. Eg.: C:\something
 	//
-	else if (isalpha(relativePath[0]) && (relativePath[1] == ':') && ((relativePath[2] == '\\') || (relativePath[2] == '/')))
+	else if (isalpha((unsigned char)relativePath[0]) && (relativePath[1] == ':') && ((relativePath[2] == '\\') || (relativePath[2] == '/')))
 	{
 		absolutePath = relativePath;
 	}
@@ -3302,6 +3398,9 @@ std::string CPath::makePathAbsolute( const std::string &relativePath, const std:
 		// split all components path to manage parent directories
 		std::vector<std::string> tokens;
 		explode(absolutePath, std::string("/"), tokens, false);
+#ifdef NL_OS_WINDOWS
+		const bool networkPath = startsWith(absolutePath, "//");
+#endif
 
 		std::vector<std::string> directoryParts;
 
@@ -3341,6 +3440,10 @@ std::string CPath::makePathAbsolute( const std::string &relativePath, const std:
 
 			// add trailing slash
 			absolutePath += "/";
+#ifdef NL_OS_WINDOWS
+			if (networkPath)
+				absolutePath.insert(0, 1, '/');
+#endif
 		}
 		else
 		{

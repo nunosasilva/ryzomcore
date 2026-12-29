@@ -29,6 +29,7 @@
 #define NL_UT_PIPELINE_SCRATCH_H
 
 #include <nel/misc/types_nl.h>
+#include <nel/misc/app_context.h>
 #include <nel/misc/file.h>
 #include <nel/misc/path.h>
 
@@ -39,6 +40,7 @@
 
 #ifndef NL_OS_WINDOWS
 #include <sys/wait.h>
+#include <unistd.h>
 #endif
 
 #ifndef NEL_UNIT_SCRATCH
@@ -46,6 +48,15 @@
 #endif
 
 namespace NLUTPIPELINE {
+
+/// CScratchDir and CPath need a NeL context: a member before the scratch directory makes it
+struct CNelContext
+{
+	CNelContext()
+	{
+		NLMISC::INelContext::getInstance();
+	}
+};
 
 /// Removes a directory and everything under it.
 inline void removeTree(const std::string &dir)
@@ -144,6 +155,28 @@ inline int runProgram(const std::string &program, const std::string &arguments, 
 #else
 	const int status = pclose(child);
 	return WIFEXITED(status) ? WEXITSTATUS(status) : -1;
+#endif
+}
+
+/// Makes a link to a directory (a junction on Windows, as it needs no administrator); the target can be missing.
+inline bool linkDirectory(const std::string &name, const std::string &target)
+{
+#ifdef NL_OS_WINDOWS
+	std::string output;
+	const std::string link = NLMISC::CPath::standardizeDosPath(name), directory = NLMISC::CPath::standardizeDosPath(target);
+	return runProgram("cmd.exe", "/c mklink /J \"" + link + "\" \"" + directory + "\"", output) == 0;
+#else
+	return symlink(target.c_str(), name.c_str()) == 0;
+#endif
+}
+
+/// Removes such a link, not what it leads to.
+inline bool unlinkDirectory(const std::string &name)
+{
+#ifdef NL_OS_WINDOWS
+	return NLMISC::CFile::deleteDirectory(name);
+#else
+	return unlink(name.c_str()) == 0;
 #endif
 }
 

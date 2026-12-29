@@ -24,6 +24,7 @@
 #include "types_nl.h"
 #include "time_nl.h"
 #include "common.h"
+#include "mutex.h"
 #include "string_mapper.h"
 
 #include <map>
@@ -99,6 +100,11 @@ public:
 
 	// Remove a set of big file from the search paths (and also from CBigFile)
 	void			removeBigFiles(const std::vector<std::string> &bnpFilenames);
+
+	// See CPath
+	void			setClosedDirectories (const std::string &root, const std::string &name);
+	void			addClosedDirectory (const std::string &path);
+	bool			isClosed (const std::string &path);
 
 	/** Returns the long name (path + filename) for the specified file.
 	 * The directory separator is always '/'.
@@ -177,7 +183,7 @@ public:
 	std::string	standardizeDosPath (const std::string &path);
 
 
-	/** List all files in a directory.
+	/** List all files in a directory. A closed directory in it is left out, see setClosedDirectories().
 	 *	\param path path where files are scanned. No-op if empty
 	 *	\param recurse true if want to recurs directories
 	 *	\param wantDir true if want to add directories in result
@@ -261,6 +267,14 @@ private:
 	std::vector<std::string> IgnoredFiles;
 
 	std::map<std::string, std::string> _RemappedFiles;
+
+	// In lowercase, each with a '/' at its end, root and name also at the start. The mutex is for the list: lookup() reads it in other threads.
+	std::string _ClosedRoot;
+	std::string _ClosedName;
+	std::vector<std::string> _ClosedDirectories;
+	CMutex _ClosedDirectoriesMutex;
+
+	bool			isInClosedDirectory (const std::string &absolutePath);
 
 	// ----------------------------------------------
 	// MEMORY WISE
@@ -408,6 +422,18 @@ public:
 	// Remove a set of big file from the search paths (and also from CBigFile)
 	static void			removeBigFiles(const std::vector<std::string> &bnpFilenames);
 
+	/** Closes each directory with the given name, at any depth below a directory named root: its files are not added to
+	 * the search paths, and lookup() does not find them, however their path is written. For files that a script may
+	 * write and that must not be loaded. To be set before the search paths are added.
+	 */
+	static void			setClosedDirectories (const std::string &root, const std::string &name);
+
+	/// Closes one more directory, given as getResolvedPath() returns it (the target of a link below the root)
+	static void			addClosedDirectory (const std::string &path);
+
+	/// Is it a closed directory, or in one?
+	static bool			isClosed (const std::string &path);
+
 	/** Returns the long name (path + filename) for the specified file.
 	 * The directory separator is always '/'.
 	 * First, the lookup() lookups in standard directories (Alternative=false).
@@ -494,7 +520,7 @@ public:
 	static std::string	standardizeDosPath (const std::string &path);
 
 
-	/** List all files in a directory.
+	/** List all files in a directory. A closed directory in it is left out, see setClosedDirectories().
 	 *	\param path path where files are scanned. No-op if empty
 	 *	\param recurse true if want to recurs directories
 	 *	\param wantDir true if want to add directories in result
@@ -666,6 +692,13 @@ struct CFile
 	 * look a network or device path up by its file name: CPath::lookup returns a name containing '@' as it is.
 	 */
 	static std::string getFilenameAfterAnySeparator(const std::string &path);
+
+	/**
+	 * The full path of an existing file or directory as the system resolves it: without links, "..", short names and
+	 * other spellings, with '/' as separator. Empty when it does not exist. The file is opened for this, so a network
+	 * path connects to the host.
+	 */
+	static std::string getResolvedPath(const std::string &path);
 
 	/**
 	 * Just to know if it is a directory.

@@ -50,6 +50,7 @@ add_test_executable(nel_misc_test
         ut_misc_i18n.test.cpp
         ut_misc_json.test.cpp
         ut_misc_pack_file.test.cpp
+        ut_misc_path_closed.test.cpp
         ut_misc_path_safety.test.cpp
         ut_misc_singleton.test.cpp
         ut_misc_sstring.test.cpp
@@ -68,6 +69,7 @@ target_link_libraries(nel_misc_test
 target_compile_definitions(nel_misc_test
         PUBLIC
         NEL_UNIT_BASE="${CMAKE_CURRENT_SOURCE_DIR}/"
+        NEL_UNIT_SCRATCH="${CMAKE_CURRENT_BINARY_DIR}/nel_misc_test_scratch/"
 )
 
 if (WITH_3D)
