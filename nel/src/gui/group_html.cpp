@@ -534,15 +534,20 @@ namespace NLGUI
 	// Check if domain is on TrustedDomain
 	bool CGroupHTML::isTrustedDomain(const string &domain)
 	{
+		return isTrustedHost(domain);
+	}
+
+	bool CGroupHTML::isTrustedHost(const string &host)
+	{
 		// an empty host (an empty or relative url) is never trusted, in particular it must not match an
 		// empty web server domain when the shard has not sent one
-		if (domain.empty())
+		if (host.empty())
 			return false;
-		if (domain == options.webServerDomain)
+		if (host == options.webServerDomain)
 			return true;
 
 		vector<string>::iterator it;
-		it = find(options.trustedDomains.begin(), options.trustedDomains.end(), domain);
+		it = find(options.trustedDomains.begin(), options.trustedDomains.end(), host);
 		return it != options.trustedDomains.end();
 	}
 

@@ -41,6 +41,7 @@
 #include "guild_manager.h"
 #include "../client_cfg.h"
 #include "encyclopedia_manager.h"
+#include "lua_web_get.h"
 #include "gm_window.h"
 // Expr
 #include "nel/gui/interface_expr.h"
@@ -875,6 +876,8 @@ void CInterfaceManager::uninitLogin()
 	}
 
 	// Close LUA Scripting
+	// (the callbacks of webGet() belong to the Lua state)
+	CLuaWebGet::getInstance().cancelAll();
 	parser->uninitLUA();
 }
 
@@ -1018,6 +1021,8 @@ void CInterfaceManager::uninitOutGame()
 	}
 
 	// Close LUA Scripting
+	// (the callbacks of webGet() belong to the Lua state)
+	CLuaWebGet::getInstance().cancelAll();
 	parser->uninitLUA();
 
 	//NLMEMORY::CheckHeap (true);
@@ -1646,6 +1651,8 @@ void CInterfaceManager::uninitInGame1 ()
 	CGuildManager::release();
 
 	// Close LUA Scripting
+	// (the callbacks of webGet() belong to the Lua state)
+	CLuaWebGet::getInstance().cancelAll();
 	parser->uninitLUA();
 
 	setInGame( false );
@@ -1697,6 +1704,9 @@ void CInterfaceManager::updateFrameEvents()
 
 	// lua scripts from different thread
 	flushScriptQueue();
+
+	// answers for webGet()
+	CLuaWebGet::getInstance().update();
 
 	flushDebugWindow();
 

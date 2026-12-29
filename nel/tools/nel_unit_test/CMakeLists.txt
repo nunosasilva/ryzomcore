@@ -386,6 +386,15 @@ target_link_libraries(nel_web_http_client_it
         NeL::web
 )
 
+add_test_executable(nel_web_test
+        ut_web_json_fetcher.test.cpp
+)
+target_link_libraries(nel_web_test
+        PRIVATE
+        NeL::misc
+        NeL::web
+)
+
 # The Vorbis targets are the ones found for the directory of nel. With Hunter they belong to the directory of the sound
 # library and cannot be used from here: the decoder tests are then left out.
 if (WITH_SOUND AND TARGET Vorbis::vorbisfile AND TARGET Vorbis::vorbis)

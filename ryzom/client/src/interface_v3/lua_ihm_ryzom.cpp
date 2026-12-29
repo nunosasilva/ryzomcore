@@ -67,6 +67,7 @@
 #endif
 
 #include "lua_ihm_ryzom.h"
+#include "lua_web_get.h"
 #include "nel/gui/lua_ihm_ucstring.h"
 #include "interface_manager.h"
 #include "nel/gui/lua_helper.h"
@@ -586,6 +587,7 @@ void CLuaIHMRyzom::RegisterRyzomFunctions(NLGUI::CLuaState &ls)
 	ls.registerFunc("getActualMapZoom",  getActualMapZoom);
 	ls.registerFunc("setActualMapZoom",  setActualMapZoom);
 	ls.registerFunc("saveUserChannels", saveUserChannels);
+	ls.registerFunc("webGet", CLuaWebGet::luaWebGet);
 	ls.registerFunc("readUserChannels", readUserChannels);
 	ls.registerFunc("getMaxDynChan", getMaxDynChan);
 	ls.registerFunc("scrollElement", scrollElement);
