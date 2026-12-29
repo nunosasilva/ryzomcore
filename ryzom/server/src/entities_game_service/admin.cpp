@@ -1250,6 +1250,132 @@ ENTITY_VARIABLE (FBT, "Focus Beta Tester")
 	}
 }
 
+// Find where the command Position leads when it is given a name instead of coordinates: the nearest creature of a
+// sheet, a player or a NPC. Sets x, y, z (in millimeters) and the cell of the destination, and leaves them as they
+// are when the name gives none. Returns false when the command has to give up.
+static bool findPositionDestination(CEntityBase *e, const std::string &value, sint32 &x, sint32 &y, sint32 &z, sint32 &cell)
+{
+	if ( value.find(".creature") != string::npos )
+	{
+		CSheetId creatureSheetId(value);
+		if( creatureSheetId != CSheetId::Unknown )
+		{
+			double minDistance = -1.;
+			CCreature * creature = NULL;
+
+			TMapCreatures::const_iterator it;
+			const TMapCreatures& creatures = CreatureManager.getCreature();
+			for( it = creatures.begin(); it != creatures.end(); ++it )
+			{
+				CSheetId sheetId = (*it).second->getType();
+				if( sheetId == creatureSheetId )
+				{
+					double distance = PHRASE_UTILITIES::getDistance( e->getEntityRowId(), (*it).second->getEntityRowId() );
+					if( !creature || (creature && distance < minDistance) )
+					{
+						creature = (*it).second;
+						minDistance = distance;
+					}
+				}
+			}
+			if( creature )
+			{
+				x = creature->getState().X();
+				y = creature->getState().Y();
+				z = creature->getState().Z();
+			}
+		}
+		else
+		{
+			nlwarning ("<Position> '%s' is an invalid creature", value.c_str());
+		}
+	}
+	else
+	{
+		// try to find the player name
+		CCharacter *c = dynamic_cast<CCharacter*>(e);
+		if (c == NULL)
+		{
+			nlwarning ("<Position> '%s' is not a player", e->getId().toString().c_str());
+			return false;
+		}
+		CEntityBase *entityBase = PlayerManager.getCharacterByName (CShardNames::getInstance().makeFullNameFromRelative(c->getHomeMainlandSessionId(), value));
+		if (entityBase == NULL)
+		{
+			// try to find the bot name
+			vector<TAIAlias> aliases;
+			CAIAliasTranslator::getInstance()->getNPCAliasesFromName( value, aliases );
+			if ( aliases.empty() )
+			{
+				nldebug ("<Position> Ignoring attempt to teleport because no NPC found matching name '%s'", value.c_str());
+				return false;
+			}
+
+			TAIAlias alias = aliases[0];
+
+			const CEntityId & botId = CAIAliasTranslator::getInstance()->getEntityId (alias);
+			if ( botId != CEntityId::Unknown )
+			{
+				entityBase = CreatureManager.getCreature (botId);
+			}
+			else
+			{
+				nlwarning ("'%s' has no eId. Is it Spawned???", value.c_str());
+				return false;
+			}
+
+		}
+		if (entityBase != NULL)
+		{
+			x = entityBase->getState().X + sint32 (cos (entityBase->getState ().Heading) * 2000);
+			y = entityBase->getState().Y + sint32 (sin (entityBase->getState ().Heading) * 2000);
+			z = entityBase->getState().Z;
+
+			TDataSetRow dsr = entityBase->getEntityRowId();
+			CMirrorPropValueRO<TYPE_CELL> mirrorCell( TheDataset, dsr, DSPropertyCELL );
+			cell = mirrorCell;
+		}
+	}
+	return true;
+}
+
+// The destination of "Position <name>" for the admin log, as " -> <posx>,<posy>,<posz>[@<cell>]" in meters: the log
+// has the command as it was typed, and a name alone does not say where the character went. Empty for any other
+// command, for coordinates (they are in the command already) and when the name gives no destination.
+static std::string positionDestinationForLog(const std::string &cmdName, const NLMISC::CEntityId &entity, const std::string &arg)
+{
+	if ( cmdName != "Position" )
+		return string();
+
+	// the variable only takes the first argument
+	string value = trim(arg);
+	if ( !value.empty() && value[0] == '"' )
+		value = value.substr(1, value.find('"', 1) - 1);
+	else
+		value = value.substr(0, value.find(' '));
+
+	CEntityBase *e = CEntityBaseManager::getEntityBasePtr(entity);
+	if ( e == NULL || !TheDataset.isAccessible(e->getEntityRowId()) )
+		return string();
+
+	CMirrorPropValueRO<TYPE_CELL> entityCell(TheDataset, e->getEntityRowId(), DSPropertyCELL);
+	sint32 x = 0, y = 0, z = 0, cell = entityCell;
+	string::size_type at = value.find('@');
+	if ( at != string::npos )
+	{
+		fromString(value.substr(at + 1), cell);
+		value = value.substr(0, at);
+	}
+	if ( value.empty() || value.find(',') != string::npos )
+		return string();
+	if ( !findPositionDestination(e, value, x, y, z, cell) || (x == 0 && y == 0 && z == 0) )
+		return string();
+
+	if ( cell < 0 )
+		return toString(" -> %.2f,%.2f,%.2f@%d", x / 1000.f, y / 1000.f, z / 1000.f, cell);
+	return toString(" -> %.2f,%.2f,%.2f", x / 1000.f, y / 1000.f, z / 1000.f);
+}
+
 ENTITY_VARIABLE(Position, "Position of a player (in meter) <eid> <posx>,<posy>[,<posz>][,<season>] | <bot_name> | <player_name> | home | <creature>; append @<cell> to any form to enter that building cell (apartment, guild hall), or give @<cell> alone to change only the cell")
 {
 	H_AUTO(Position);
@@ -1308,89 +1434,9 @@ ENTITY_VARIABLE(Position, "Position of a player (in meter) <eid> <posx>,<posy>[,
 				z =  sint32(fz*1000);
 			}
 		}
-		else
+		else if ( !findPositionDestination(e, value, x, y, z, cell) )
 		{
-			if ( value.find(".creature") != string::npos )
-			{
-				CSheetId creatureSheetId(value);
-				if( creatureSheetId != CSheetId::Unknown )
-				{
-					double minDistance = -1.;
-					CCreature * creature = NULL;
-
-					TMapCreatures::const_iterator it;
-					const TMapCreatures& creatures = CreatureManager.getCreature();
-					for( it = creatures.begin(); it != creatures.end(); ++it )
-					{
-						CSheetId sheetId = (*it).second->getType();
-						if( sheetId == creatureSheetId )
-						{
-							double distance = PHRASE_UTILITIES::getDistance( e->getEntityRowId(), (*it).second->getEntityRowId() );
-							if( !creature || (creature && distance < minDistance) )
-							{
-								creature = (*it).second;
-								minDistance = distance;
-							}
-						}
-					}
-					if( creature )
-					{
-						x = creature->getState().X();
-						y = creature->getState().Y();
-						z = creature->getState().Z();
-					}
-				}
-				else
-				{
-					nlwarning ("<Position> '%s' is an invalid creature", value.c_str());
-				}
-			}
-			else
-			{
-				// try to find the player name
-				CCharacter *c = dynamic_cast<CCharacter*>(e);
-				if (c == NULL)
-				{
-					nlwarning ("<Position> '%s' is not a player", entity.toString().c_str());
-					return;
-				}
-				CEntityBase *entityBase = PlayerManager.getCharacterByName (CShardNames::getInstance().makeFullNameFromRelative(c->getHomeMainlandSessionId(), value));
-				if (entityBase == NULL)
-				{
-					// try to find the bot name
-					vector<TAIAlias> aliases;
-					CAIAliasTranslator::getInstance()->getNPCAliasesFromName( value, aliases );
-					if ( aliases.empty() )
-					{
-						nldebug ("<Position> Ignoring attempt to teleport because no NPC found matching name '%s'", value.c_str());
-						return;
-					}
-
-					TAIAlias alias = aliases[0];
-
-					const CEntityId & botId = CAIAliasTranslator::getInstance()->getEntityId (alias);
-					if ( botId != CEntityId::Unknown )
-					{
-						entityBase = CreatureManager.getCreature (botId);
-					}
-					else
-					{
-						nlwarning ("'%s' has no eId. Is it Spawned???", value.c_str());
-						return;
-					}
-
-				}
-				if (entityBase != NULL)
-				{
-					x = entityBase->getState().X + sint32 (cos (entityBase->getState ().Heading) * 2000);
-					y = entityBase->getState().Y + sint32 (sin (entityBase->getState ().Heading) * 2000);
-					z = entityBase->getState().Z;
-
-					TDataSetRow dsr = entityBase->getEntityRowId();
-					CMirrorPropValueRO<TYPE_CELL> mirrorCell( TheDataset, dsr, DSPropertyCELL );
-					cell = mirrorCell;
-				}
-			}
+			return;
 		}
 
 		if (x == 0 && y == 0 && z == 0)
@@ -3576,7 +3622,7 @@ void cbClientAdmin (NLNET::CMessage& msgin, const std::string &serviceName, NLNE
 			strFindReplace(res, "#target", c->getTarget().toString().c_str());
 			strFindReplace(res, "#gtarget", string("#"+c->getTarget().toString()).c_str());
 		}
-		ADMINLOG("/a %s %s %s", csName.c_str(), targetName.c_str(), res.c_str());
+		ADMINLOG("/a %s %s %s%s", csName.c_str(), targetName.c_str(), res.c_str(), cmd->AddEId ? positionDestinationForLog(cmdName, targetEid, arg).c_str() : "");
 //		nlinfo ("ADMIN: Player (%s,%s) will execute client admin command '%s' on target %s", eid.toString().c_str(), csName.c_str(), res.c_str(), targetName.c_str());
 
 		//audit(cmd, res, eid, csName, targetName);
@@ -3735,7 +3781,7 @@ void cbClientAdminOffline (NLNET::CMessage& msgin, const std::string &serviceNam
 	std::string targetName = NLMISC::toString("(%s,%s)", CEntityIdTranslator::getInstance()->getByEntity( ucstring(characterName) ).toString().c_str(), characterName.c_str() );
 
 	CGmCaller gmCaller(eid);
-	ADMINLOG("/o %s %s %s", csName.c_str(), targetName.c_str(), res.c_str());
+	ADMINLOG("/o %s %s %s%s", csName.c_str(), targetName.c_str(), res.c_str(), cmd->AddEId ? positionDestinationForLog(cmdName, charEid, arg).c_str() : "");
 	//nlinfo("ADMINOFFLINE: Player (%s,%s) will execute client admin command '%s' on target %s", eid.toString().c_str(), csName.c_str(), res.c_str(), targetName.c_str());
 	CallerPriv = PlayerManager.getPlayer(PlayerManager.getPlayerId(eid))->getUserPriv();
 	NLMISC::ICommand::execute(res, *InfoLog);
