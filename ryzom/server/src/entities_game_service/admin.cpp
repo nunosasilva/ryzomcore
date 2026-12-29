@@ -1339,15 +1339,26 @@ static bool findPositionDestination(CEntityBase *e, const std::string &value, si
 	return true;
 }
 
-// The destination of "Position <name>" for the admin log, as " -> <posx>,<posy>,<posz>[@<cell>]" in meters: the log
-// has the command as it was typed, and a name alone does not say where the character went. Empty for any other
-// command, for coordinates (they are in the command already) and when the name gives no destination.
-static std::string positionDestinationForLog(const std::string &cmdName, const NLMISC::CEntityId &entity, const std::string &arg)
+// A position for the admin log, as " -> <posx>,<posy>,<posz>[@<cell>]" in meters
+static std::string destinationForLog(sint32 x, sint32 y, sint32 z, sint32 cell)
 {
-	if ( cmdName != "Position" )
+	if ( cell < 0 )
+		return toString(" -> %.2f,%.2f,%.2f@%d", x / 1000.f, y / 1000.f, z / 1000.f, cell);
+	return toString(" -> %.2f,%.2f,%.2f", x / 1000.f, y / 1000.f, z / 1000.f);
+}
+
+// The destination of a move given a name ("Position <name>", "teleport <name>", "summon <name>") for the admin log:
+// the log has the command as it was typed, and a name alone does not say where the character went. entity is the
+// one the command runs for. Empty for any other command, for coordinates (they are in the command already) and
+// when the name gives no destination.
+static std::string moveDestinationForLog(const std::string &cmdName, const NLMISC::CEntityId &entity, const std::string &arg)
+{
+	const bool position = cmdName == "Position";
+	const bool teleport = cmdName == "teleport";
+	if ( !position && !teleport && cmdName != "summon" )
 		return string();
 
-	// the variable only takes the first argument
+	// these commands only take the first argument
 	string value = trim(arg);
 	if ( !value.empty() && value[0] == '"' )
 		value = value.substr(1, value.find('"', 1) - 1);
@@ -1357,6 +1368,21 @@ static std::string positionDestinationForLog(const std::string &cmdName, const N
 	CEntityBase *e = CEntityBaseManager::getEntityBasePtr(entity);
 	if ( e == NULL || !TheDataset.isAccessible(e->getEntityRowId()) )
 		return string();
+
+	if ( !position )
+	{
+		// teleport brings the CSR to the character it names, summon brings that character to the CSR. A character
+		// that is not online here has no position to give.
+		CCharacter *csr = dynamic_cast<CCharacter*>(e);
+		if ( csr == NULL || value.empty() )
+			return string();
+		CCharacter *named = PlayerManager.getCharacterByName(CShardNames::getInstance().makeFullNameFromRelative(csr->getHomeMainlandSessionId(), value));
+		if ( named == NULL || !TheDataset.isAccessible(named->getEntityRowId()) )
+			return string();
+		CEntityBase *destination = teleport ? named : csr;
+		CMirrorPropValueRO<TYPE_CELL> destinationCell(TheDataset, destination->getEntityRowId(), DSPropertyCELL);
+		return destinationForLog(destination->getState().X(), destination->getState().Y(), destination->getState().Z(), destinationCell);
+	}
 
 	CMirrorPropValueRO<TYPE_CELL> entityCell(TheDataset, e->getEntityRowId(), DSPropertyCELL);
 	sint32 x = 0, y = 0, z = 0, cell = entityCell;
@@ -1370,10 +1396,7 @@ static std::string positionDestinationForLog(const std::string &cmdName, const N
 		return string();
 	if ( !findPositionDestination(e, value, x, y, z, cell) || (x == 0 && y == 0 && z == 0) )
 		return string();
-
-	if ( cell < 0 )
-		return toString(" -> %.2f,%.2f,%.2f@%d", x / 1000.f, y / 1000.f, z / 1000.f, cell);
-	return toString(" -> %.2f,%.2f,%.2f", x / 1000.f, y / 1000.f, z / 1000.f);
+	return destinationForLog(x, y, z, cell);
 }
 
 ENTITY_VARIABLE(Position, "Position of a player (in meter) <eid> <posx>,<posy>[,<posz>][,<season>] | <bot_name> | <player_name> | home | <creature>; append @<cell> to any form to enter that building cell (apartment, guild hall), or give @<cell> alone to change only the cell")
@@ -3622,7 +3645,7 @@ void cbClientAdmin (NLNET::CMessage& msgin, const std::string &serviceName, NLNE
 			strFindReplace(res, "#target", c->getTarget().toString().c_str());
 			strFindReplace(res, "#gtarget", string("#"+c->getTarget().toString()).c_str());
 		}
-		ADMINLOG("/a %s %s %s%s", csName.c_str(), targetName.c_str(), res.c_str(), cmd->AddEId ? positionDestinationForLog(cmdName, targetEid, arg).c_str() : "");
+		ADMINLOG("/a %s %s %s%s", csName.c_str(), targetName.c_str(), res.c_str(), cmd->AddEId ? moveDestinationForLog(cmdName, targetEid, arg).c_str() : "");
 //		nlinfo ("ADMIN: Player (%s,%s) will execute client admin command '%s' on target %s", eid.toString().c_str(), csName.c_str(), res.c_str(), targetName.c_str());
 
 		//audit(cmd, res, eid, csName, targetName);
@@ -3781,7 +3804,7 @@ void cbClientAdminOffline (NLNET::CMessage& msgin, const std::string &serviceNam
 	std::string targetName = NLMISC::toString("(%s,%s)", CEntityIdTranslator::getInstance()->getByEntity( ucstring(characterName) ).toString().c_str(), characterName.c_str() );
 
 	CGmCaller gmCaller(eid);
-	ADMINLOG("/o %s %s %s%s", csName.c_str(), targetName.c_str(), res.c_str(), cmd->AddEId ? positionDestinationForLog(cmdName, charEid, arg).c_str() : "");
+	ADMINLOG("/o %s %s %s%s", csName.c_str(), targetName.c_str(), res.c_str(), cmd->AddEId ? moveDestinationForLog(cmdName, charEid, arg).c_str() : "");
 	//nlinfo("ADMINOFFLINE: Player (%s,%s) will execute client admin command '%s' on target %s", eid.toString().c_str(), csName.c_str(), res.c_str(), targetName.c_str());
 	CallerPriv = PlayerManager.getPlayer(PlayerManager.getPlayerId(eid))->getUserPriv();
 	NLMISC::ICommand::execute(res, *InfoLog);
