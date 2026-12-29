@@ -887,32 +887,35 @@ void CWaterReflectionManager::selectPasses()
 		{
 			m_PlanStats.push_back(reported);
 		}
-		else if (m_LastFrameViews > 1)
-		{
-			// The reported boxes are in the frustum of each view, the camera's
-			// in the frustum of all the views: the whole view covers both
-			seen->Min.set(0.f, 0.f);
-			seen->Max.set(1.f, 1.f);
-		}
 		else
 		{
-			seen->Min.x = std::min(seen->Min.x, reported.Min.x);
-			seen->Min.y = std::min(seen->Min.y, reported.Min.y);
-			seen->Max.x = std::max(seen->Max.x, reported.Max.x);
-			seen->Max.y = std::max(seen->Max.y, reported.Max.y);
-			if (seen->HasWorldPoints && reported.HasWorldPoints)
+			seen->Allowed = seen->Allowed || reported.Allowed;
+			seen->Wobble = std::max(seen->Wobble, reported.Wobble);
+			if (m_LastFrameViews > 1)
 			{
-				seen->WorldPoints.insert(seen->WorldPoints.end(),
-					reported.WorldPoints.begin(), reported.WorldPoints.end());
+				// The reported boxes are in the frustum of each view, the camera's
+				// in the frustum of all the views: the whole view covers both
+				seen->Min.set(0.f, 0.f);
+				seen->Max.set(1.f, 1.f);
 			}
 			else
 			{
-				seen->HasWorldPoints = false;
-				seen->WorldPoints.clear();
+				seen->Min.x = std::min(seen->Min.x, reported.Min.x);
+				seen->Min.y = std::min(seen->Min.y, reported.Min.y);
+				seen->Max.x = std::max(seen->Max.x, reported.Max.x);
+				seen->Max.y = std::max(seen->Max.y, reported.Max.y);
+				if (seen->HasWorldPoints && reported.HasWorldPoints)
+				{
+					seen->WorldPoints.insert(seen->WorldPoints.end(),
+						reported.WorldPoints.begin(), reported.WorldPoints.end());
+				}
+				else
+				{
+					seen->HasWorldPoints = false;
+					seen->WorldPoints.clear();
+				}
 			}
 		}
-		seen->Allowed = seen->Allowed || reported.Allowed;
-		seen->Wobble = std::max(seen->Wobble, reported.Wobble);
 	}
 
 	IDriver *drv = _Scene->getDriver();
