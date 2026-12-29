@@ -9,6 +9,10 @@ site: https://chat.ryzom.com
 # (empty = no image link, only a hint to open Zulip outside the game), and how many days a link works (1 to 30).
 game_image_secret:
 game_image_days: 7
+# CSR bot (csr_bot.py): its Zulip account, and the ONLY channel whose messages are commands (required: without it the bot stops)
+csr_email: xxx
+csr_key: xxx
+csr_stream: Support Team
 
 [memcached]
 pool_interval: 0.005
