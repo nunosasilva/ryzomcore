@@ -2187,6 +2187,20 @@ uint8 *CVBDrvInfosVulkan::lock(uint begin, uint end, bool readOnly)
 		const uint64 now = driver ? driver->getSwapBufferCounter() : 0;
 		const uint32 slotCount = std::min(_SlotCount, MaxSlots);
 		const bool haveSpill = (_SpillBuffer != VK_NULL_HANDLE && _SpillMapped != NULL);
+		auto scratchFallback = [&](uint begin) -> uint8 *
+		{
+			const size_t size = std::max<size_t>(_Size, 1);
+			if (_FullRewriteScratch.size() < size)
+				_FullRewriteScratch.resize(size);
+			_DrawBuffer = VK_NULL_HANDLE;
+			_DrawOffset = 0;
+			_DrawBufferFrame = now;
+			_DrawBufferGeneration = driver ? driver->vertexRingGeneration() : 0;
+			_LockFrame = now;
+			_Drawn = false;
+			_FullRewriteTransient = true;
+			return _FullRewriteScratch.data() + begin;
+		};
 
 		if (readOnly)
 		{
@@ -2199,7 +2213,7 @@ uint8 *CVBDrvInfosVulkan::lock(uint begin, uint end, bool readOnly)
 					if (ring != NULL)
 						return (uint8 *)ring + _DrawOffset + begin;
 				}
-				return NULL;
+				return scratchFallback(begin);
 			}
 			if (haveSpill)
 			{
@@ -2280,10 +2294,10 @@ uint8 *CVBDrvInfosVulkan::lock(uint begin, uint end, bool readOnly)
 			if (remainNoContent > 0)
 			{
 				--remainNoContent;
-				nlwarning("Vulkan: FullRewrite vertex buffer '%s' lost its transient backing and a partial lock cannot preserve its content; lock() returns NULL",
+				nlwarning("Vulkan: FullRewrite vertex buffer '%s' lost its transient backing and a partial lock cannot preserve its content; serving host scratch and skipping the draw",
 					VertexBufferPtr ? VertexBufferPtr->getName().c_str() : "unnamed");
 			}
-			return NULL;
+			return scratchFallback(begin);
 		}
 
 		// Reuse the latest backing when it is still safe to write in place.
@@ -2363,10 +2377,10 @@ uint8 *CVBDrvInfosVulkan::lock(uint begin, uint end, bool readOnly)
 						if (remainRingGrowWarn > 0)
 						{
 							--remainRingGrowWarn;
-							nlwarning("Vulkan: FullRewrite vertex buffer '%s' grew the vertex ring during fallback and lost its transient backing; partial lock cannot preserve its content and returns NULL",
+							nlwarning("Vulkan: FullRewrite vertex buffer '%s' grew the vertex ring during fallback and lost its transient backing; partial lock cannot preserve its content; serving host scratch and skipping the draw",
 								VertexBufferPtr ? VertexBufferPtr->getName().c_str() : "unnamed");
 						}
-						return NULL;
+						return scratchFallback(begin);
 					}
 					memcpy((uint8 *)ring + ringOffset, src, usedBytes);
 				}
@@ -2381,10 +2395,10 @@ uint8 *CVBDrvInfosVulkan::lock(uint begin, uint end, bool readOnly)
 		if (remainWarnings > 0)
 		{
 			--remainWarnings;
-			nlwarning("Vulkan: FullRewrite vertex buffer '%s' has no free slot and could not allocate a %u-byte orphan buffer or ring slice; lock() returns NULL",
+			nlwarning("Vulkan: FullRewrite vertex buffer '%s' has no free slot and could not allocate a %u-byte orphan buffer or ring slice; serving host scratch and skipping the draw",
 				VertexBufferPtr ? VertexBufferPtr->getName().c_str() : "unnamed", _Size);
 		}
-		return NULL;
+		return scratchFallback(begin);
 	}
 
 	// Static buffers use one persistent copy. (FullRewrite, PartialWrite and

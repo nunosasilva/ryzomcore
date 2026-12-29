@@ -446,9 +446,14 @@ public:
 	/// FullRewrite: the latest content lives only in a per-frame ring slice (the
 	/// spill/persistent fallback allocation failed). No persistent slot or spill
 	/// buffer may be read as that content; a draw without a rewrite must skip
-	/// and a partial rewrite that cannot recover the slice must fail instead of
-	/// copying stale vertices.
+	/// and a partial rewrite that cannot recover the slice uses the host fallback
+	/// scratch below (also draw-skipped) instead of copying stale vertices or
+	/// returning null to callers that write through the lock.
 	bool		_FullRewriteTransient;
+	/// Host scratch handed out by FullRewrite lock() only when no safe GPU
+	/// backing can be provided; _DrawBuffer stays null so the frame's draw is
+	/// skipped and engine writers never dereference a null lock result.
+	std::vector<uint8> _FullRewriteScratch;
 	/// True when activeVertexBuffer() folded dirty ranges into the per-slot
 	/// bitsets; the next draw still has to flush them.
 	bool		_PartialDirtyPending;
