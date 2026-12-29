@@ -113,6 +113,32 @@ local win = createRootGroupInstance("webig_browser", "my_browser", { w = "480", 
 
 `RyzomApi`, `ApiBinding`, `BBCode`: the calls to ryzom-openapi and the texts of the players, see [api.md](api.md). `nlfile.getFilename`, `nlfile.getExtension`, `nlfile.getFilenameWithoutExtension`; `nltime.getPreciseLocalTime`, `nltime.getSecondsSince1970`, `nltime.getLocalTime`; `CRGBA(r, g, b, a)`, `CVector2f(x, y)`, `SNode()` (a node of a `tree`). `openDoc`, `launchProgram` and `shellExecute` are deliberately not available.
 
+## JSON from the web
+
+A script cannot open a file or a connection itself. `webGet` reads one JSON text from a trusted domain of the client (`WebIgTrustedDomains`, and the web server of the shard), for the data that change more often than the client: a list, a table of ryzom-openapi (`https://api.ryzom.com/api/v1/data`).
+
+```lua
+local ok, why = webGet("https://api.ryzom.com/api/v1/data/maps", function(text, problem)
+	if text == nil then
+		-- problem.reason: "network", "timeout", "status" (with problem.status), "type" or "size"
+		return
+	end
+	local decoded, maps = pcall(Json.decode, text)
+	if decoded and type(maps) == "table" then
+		-- use maps
+	end
+end)
+if not ok then displaySystemInfo(why, "SYS") end
+```
+
+- `webGet(url, callback [, options])` returns true, or `nil` and a message when the call is refused at once; it raises no error. The callback is called later, once, from the loop of the interface: `callback(text, nil)` or `callback(nil, problem)`. It is not called when the interface is loaded again meanwhile (change of character, `/loadui`).
+- Only a GET, only `https://`, only the name of a trusted host: no port, no login, no `#`, and no space or character that is not ASCII (encode a value with `encodeURLParam`). A redirection is not followed: it is a "status".
+- Only an answer with the status 200 and the type `application/json` is given, up to 8 MB. Anything else is not loaded and its text is not given, also the text of an error of the server.
+- The text is data. It is not run (no `<lua>`, no `text/lua`) and not written to a file. Decode it with `Json.decode` under `pcall`, and check what it holds: never give it to `load`.
+- No cookie is sent or kept. With `{ identity = true }` as options the address gets what a page of a trusted domain gets (`shardid`, `name`, `cid`, `authkey`...), so the server knows the character; without a character connected the call is refused. Ask for it only when the server needs it.
+- Four requests run at the same time, 32 more wait, the next one is refused. A request ends after 30 seconds ("timeout").
+- For the calls of ryzom-openapi as the character (`/ryzom/v1`, `/app/v1`), use `RyzomApi`, see [api.md](api.md).
+
 ## All the functions
 
 The arguments are the ones checked by the code, when a script could find them; `(...)`: read the function. A function of `elem` type wants an element, not an id.
