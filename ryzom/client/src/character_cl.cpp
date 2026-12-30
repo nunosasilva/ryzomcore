@@ -1311,8 +1311,10 @@ void CCharacterCL::updateVisualPropertyMode(const NLMISC::TGameCycle &gameCycle,
 		double x = (double)(nodeX->getValue64())/1000.0;
 		double y = (double)(nodeY->getValue64())/1000.0;
 		double z = (double)(nodeZ->getValue64())/1000.0;
-		// Set the primitive position.
-		pacsPosOnFloor(CVectorD(x, y, z), z);
+		// Set the primitive position. The mode comes with x and y only: the height in the database is the one of
+		// the last position received for this slot, which can be the one of the entity that had the slot before.
+		// It only helps to choose the floor, the first position puts the entity at its own height.
+		pacsPos(CVectorD(x, y, z));
 		// SET THE FIRST ORIENTATION
 		//--------------------------
 		// Get The property 'PROPERTY_ORIENTATION'.
