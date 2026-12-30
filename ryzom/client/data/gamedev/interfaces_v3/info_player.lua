@@ -1798,6 +1798,11 @@ function game:onLoadedUi()
 	addOnDbChange(getUI("ui:interface:webig"), "@UI:VARIABLES:CURRENT_SERVER_TICK", "game:browseWebIgHomeWhenNamed()")
 	setOnDraw(getUI("ui:interface:ryzhomeMain"), "RyzhomeBar:close()")
 	setOnDraw(getUI("ui:interface:encyclopedia"), "ArkMissionCatalog:startResize()")
+
+	local autoLight = getDbProp("UI:SAVE:AUTO_LIGHT")
+	if autoLight ~= 0 then
+		setDbProp("UI:SAVE:PLAYER_LIGHT", autoLight == 1 and 1 or 0)
+	end
 end
 
 function game:browseWebIgHomeWhenNamed()
