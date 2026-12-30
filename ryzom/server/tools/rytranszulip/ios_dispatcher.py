@@ -72,6 +72,7 @@ class IosDispatcher(RyzomService):
 		self.updateInfos()
 
 	def runIOSCommand(self, command):
+		self.refused = False
 		if not self.ryzomAS.connect("127.0.0.1", 46700):
 			print("🛑 Connection failed")
 			self.unreachable = True
@@ -81,6 +82,8 @@ class IosDispatcher(RyzomService):
 				return False
 			result = self.ryzomAS.command_return_data.lstrip()
 			if "chat_bridge_reject|1|" in result:
+				print("IOS refused", command.split(" ", 1)[0])
+				self.refused = True
 				return None
 			rejected = "not found, try 'help'" in result or "Bad command usage" in result
 			if rejected or result.startswith("ERROR"):
@@ -176,20 +179,36 @@ class IosDispatcher(RyzomService):
 			if message.channel == "player":
 				# The IOS knows a character by its full name
 				channel += self.domain
-		arguments = [
-			self.encodeChatText(message.sender),
-			self.encodeChatText(channel),
-			self.encodeChatText(chat.get("external_id", "")),
-			message_id or "-", chat.get("quote_id") or "-",
-			message.source_lang or "wk",
-			"-" if message.translated_lang == "WK" else message.translated_lang.lower(),
-			self.encodeChatText(text)]
-		if message.translated_lang != "WK" and chat.get("translation_parts"):
-			parts = chat["translation_parts"]
-			arguments.append(self.encodeChatText(str(len(parts))+":"+"".join(
-				str(len(part.encode("utf-8")))+":"+part for part in parts)))
-		command = "bridgeChat "+" ".join(arguments)
-		return self.runIOSCommand(command)
+		external_id = chat.get("external_id", "")
+		# The game got the message without its quote (see below): its translations name none either
+		no_quote_key = "Chat-External-NoQuote-"+external_id
+		quote_id = chat.get("quote_id") or ""
+		if quote_id and message.source == "zulip" and external_id and self.client.get(no_quote_key):
+			quote_id = ""
+		def send(quote_id):
+			arguments = [
+				self.encodeChatText(message.sender),
+				self.encodeChatText(channel),
+				self.encodeChatText(external_id),
+				message_id or "-", quote_id or "-",
+				message.source_lang or "wk",
+				"-" if message.translated_lang == "WK" else message.translated_lang.lower(),
+				self.encodeChatText(text)]
+			if message.translated_lang != "WK" and chat.get("translation_parts"):
+				parts = chat["translation_parts"]
+				arguments.append(self.encodeChatText(str(len(parts))+":"+"".join(
+					str(len(part.encode("utf-8")))+":"+part for part in parts)))
+			return self.runIOSCommand("bridgeChat "+" ".join(arguments))
+		status = send(quote_id)
+		if (status is None and self.refused and quote_id and message.source == "zulip"
+			and message.translated_lang == "WK" and external_id):
+			# The game refuses a quote of a message it doesn't know any more (its history is lost when it
+			# restarts) or that the receiver may not read: the answer is sent without the quote, not lost
+			status = send("")
+			if status is True:
+				print("Message", message.source_message_id, "sent to the game without its quote")
+				self.client.set(no_quote_key, 1, 24*60*60)
+		return status
 
 	def sendReaction(self, m):
 		reaction = m.chat["reaction"]

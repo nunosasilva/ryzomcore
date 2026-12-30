@@ -28,7 +28,8 @@ def fence_quote(text):
 def extract_quote(message, base_url, fetch_original, can_reference):
 	"""Return the answer and quoted Zulip ID after checking the original.
 
-    The ID is None when the game doesn't know the quoted message.
+    The ID is None when the game doesn't know the quoted message. An original
+    that can't be read is not checked here: the game checks its own copy.
 
     ``fetch_original`` receives the linked ID and returns the Zulip message.
     ``can_reference`` confirms that the original has a game message.
@@ -47,7 +48,9 @@ def extract_quote(message, base_url, fetch_original, can_reference):
 	original_id = int(near.group(1))
 	original = fetch_original(original_id)
 	if not original:
-		raise ValueError("Quoted message is unavailable")
+		# The bot cannot read a direct message between two other users. The game, which accepts a quote
+		# only in the channel or between the participants of the quoted message, checks it alone
+		return message["content"][match.end():].lstrip("\r\n"), original_id if can_reference(original_id) else None
 	if message["type"] != original["type"]:
 		raise ValueError("Quoted message belongs to another conversation")
 	if message["type"] == "stream":
