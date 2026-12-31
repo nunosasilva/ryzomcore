@@ -4,7 +4,7 @@ Read [README.md](README.md) first.
 
 ## Files
 
-`<lua file="my_window.lua"/>` runs the file during the second pass of the parser, in the order of the document. An error in it is fatal (`nlerror`): the client does not start. Put the functions in a global table named after the window:
+`<lua file="my_window.lua"/>` runs the file during the second pass of the parser, in the order of the document. An error in a file of the client is fatal (`nlerror`): the client does not start (one in an add-on is only logged, see below). Put the functions in a global table named after the window:
 
 ```lua
 if MyWindow == nil then
@@ -20,6 +20,42 @@ RYZOM_MY_WINDOW_VERSION = 335
 ```
 
 The number of the `-- VERSION --` block is compared with the one in `check_lua_versions.lua`, for the files listed there.
+
+## Files of an add-on
+
+A Lua file cannot open or write files itself (there is no `io` in a released client). While the in-game interface loads, each Lua file that the .xml of an add-on in `uiaddon/<name>/` loads gets a storage as its `...`:
+
+```lua
+local storage = ...
+if not storage then return end -- a client from before this
+
+local text, err = storage.read("state.json")
+if text == nil and err == nil then
+	-- no such file yet
+	text = "{}"
+	local ok, why = storage.write("state.json", text)
+	if not ok then displaySystemInfo(why, "SYS") end
+elseif err then
+	-- the file is there but cannot be read: do not write over it
+	displaySystemInfo(err, "SYS")
+end
+```
+
+The files lie in `uiaddon/<name>/saved/`, from which the client itself loads no Lua, no interface file and no picture. The functions raise no error, they return `nil` and a message.
+
+| Function | Result |
+|---|---|
+| `storage.read(name)` | The text, `nil` without a message when there is no such file. |
+| `storage.write(name, text)` | True. Replaces the whole file, in one step. |
+| `storage.remove(name)` | True, also when there is no such file. |
+| `storage.list()` | A table of the names. |
+| `storage.path()` | The path of `saved/`, to show it to the player. |
+
+- Names: a-z, 0-9, `_` and `-`, starting with a letter or digit, up to 64 characters, then `.txt` or `.json`; capitals become small. Names of Windows devices (`con`, `nul`, ...) are refused. Texts are UTF-8 without zero bytes, a byte order mark is left out when reading, up to 8 MB each, 32 MB and 50 files for an add-on.
+- A client from before this has no storage: an add-on that shall run there too tests `storage` for `nil`.
+- The Lua file must lie in the folder of the .xml or below it, and the `<lua>` not in a template. An .xml directly in `uiaddon/`, in `user/` or in a .bnp gets a storage whose functions all fail.
+- A Lua file that is loaded again with `/loadui` or `/luaReload` (needs `AllowDebugLua`) gets a storage whose functions all fail. It gets a new one when the interface is loaded again, at the next login or after a change of the character.
+- A Lua file that is closed, empty, not readable or on a network path (`//host/...`) is skipped with a warning, also one that is missing or ends with an error if the .xml or the Lua file lies below `uiaddon/`, or in a template or a text that a script had parsed. An error in a script of the client itself still ends it, also when it needs what a replaced file no longer defines. Lua files are text: precompiled ones (`luac`, `string.dump`) are refused like a file with an error.
 
 ## Elements
 
@@ -76,6 +112,32 @@ local win = createRootGroupInstance("webig_browser", "my_browser", { w = "480", 
 ## Libraries
 
 `RyzomApi`, `ApiBinding`, `BBCode`: the calls to ryzom-openapi and the texts of the players, see [api.md](api.md). `nlfile.getFilename`, `nlfile.getExtension`, `nlfile.getFilenameWithoutExtension`; `nltime.getPreciseLocalTime`, `nltime.getSecondsSince1970`, `nltime.getLocalTime`; `CRGBA(r, g, b, a)`, `CVector2f(x, y)`, `SNode()` (a node of a `tree`). `openDoc`, `launchProgram` and `shellExecute` are deliberately not available.
+
+## JSON from the web
+
+A script cannot open a file or a connection itself. `webGet` reads one JSON text from a trusted domain of the client (`WebIgTrustedDomains`, and the web server of the shard), for the data that change more often than the client: a list, a table of ryzom-openapi (`https://api.ryzom.com/api/v1/data`).
+
+```lua
+local ok, why = webGet("https://api.ryzom.com/api/v1/data/maps", function(text, problem)
+	if text == nil then
+		-- problem.reason: "network", "timeout", "status" (with problem.status), "type" or "size"
+		return
+	end
+	local decoded, maps = pcall(Json.decode, text)
+	if decoded and type(maps) == "table" then
+		-- use maps
+	end
+end)
+if not ok then displaySystemInfo(why, "SYS") end
+```
+
+- `webGet(url, callback [, options])` returns true, or `nil` and a message when the call is refused at once; it raises no error. The callback is called later, once, from the loop of the interface: `callback(text, nil)` or `callback(nil, problem)`. It is not called when the interface is loaded again meanwhile (change of character, `/loadui`).
+- Only a GET, only `https://`, only the name of a trusted host: no port, no login, no `#`, and no space or character that is not ASCII (encode a value with `encodeURLParam`). A redirection is not followed: it is a "status".
+- Only an answer with the status 200 and the type `application/json` is given, up to 8 MB. Anything else is not loaded and its text is not given, also the text of an error of the server.
+- The text is data. It is not run (no `<lua>`, no `text/lua`) and not written to a file. Decode it with `Json.decode` under `pcall`, and check what it holds: never give it to `load`.
+- No cookie is sent or kept. With `{ identity = true }` as options the address gets what a page of a trusted domain gets (`shardid`, `name`, `cid`, `authkey`...), so the server knows the character; without a character connected the call is refused. Ask for it only when the server needs it.
+- Four requests run at the same time, 32 more wait, the next one is refused. A request ends after 30 seconds ("timeout").
+- For the calls of ryzom-openapi as the character (`/ryzom/v1`, `/app/v1`), use `RyzomApi`, see [api.md](api.md).
 
 ## All the functions
 

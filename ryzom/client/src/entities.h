@@ -257,7 +257,8 @@ public:
 	void reinit();
 
 
-	CShapeInstanceReference createInstance(const string& shape, const CVector &pos, const string &text, const string &url, bool haveCollisions, uint16 inIgZone, sint32 &idx);
+	/// igZone: the zone whose script runs (CContinentManager::getZoneLuaId), read for a shape inIgZone only
+	CShapeInstanceReference createInstance(const string& shape, const CVector &pos, const string &text, const string &url, bool haveCollisions, bool inIgZone, uint16 igZone, sint32 &idx);
 	bool deleteInstance(uint32 idx, bool force = false);
 	bool removeInstances();
 	void removeInstancesInIgZone(uint16 igZone);
@@ -283,7 +284,8 @@ public:
 	CVector getInstanceBBoxMax(uint32 idx);
 	bool setInstanceRot(uint32 idx, CVector pos);
 	bool setupInstance(uint32 idx, const std::vector<std::string> &keys, const std::vector<std::string> &values);
-	CShapeInstanceReference getShapeInstanceUnderPos(float x, float y, sint32 &idx);
+	/// with an entity, only the shapes wholly in front of it: their box ends before the box of the entity begins
+	CShapeInstanceReference getShapeInstanceUnderPos(float x, float y, sint32 &idx, CEntityCL *entityBehind = nullptr);
 
 	/**
 	 * Create an entity according to the slot and the form.

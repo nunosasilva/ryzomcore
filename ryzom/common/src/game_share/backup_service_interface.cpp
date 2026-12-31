@@ -342,6 +342,11 @@ void	CBackupServiceInterface::syncLoadFileClass(const std::string& directory, co
 }
 
 
+bool CBackupServiceInterface::isConnected() const
+{
+	return CBackupInterfaceSingleton::getInstance()->isConnected();
+}
+
 NLMISC::TTime CBackupServiceInterface::getLastAckTime() const
 {
 	// if there's no BS connected then give up

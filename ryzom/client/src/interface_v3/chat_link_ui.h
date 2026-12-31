@@ -45,6 +45,8 @@ namespace CHAT_SHARE
 
 	void share(const std::string &name, const CChatMessageReference &reference, const std::string &destination);
 	bool canShareItem(const NLMISC::CSheetId &sheetId);
+	// Open the item help on an item that is in no inventory of the player. attachmentId: the chat link that was clicked.
+	void openItemHelp(const CChatMessageItem &item, uint64 attachmentId = 0);
 	const CChatMessageRequest *getCurrentRequest();
 	void setCurrentRequestSent(bool sent);
 	bool isChatCommand(const CChatMessageRequest &request, std::string &name);

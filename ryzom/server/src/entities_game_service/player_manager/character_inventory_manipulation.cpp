@@ -2494,6 +2494,143 @@ void CCharacter::sendItemInfos(uint32 slotId)
 }
 
 // ****************************************************************************
+void CCharacter::fillItemInfos(const CGameItemPtr &item, const CSkills &skills, TSessionId sessionId, CChatMessageItem &chatItem)
+{
+	// get pointer on static skills tree definition
+	static CSheetId sheet("skills.skill_tree");
+	const CStaticSkillsTree* SkillsTree = CSheets::getSkillsTreeForm(sheet);
+	nlassert(SkillsTree);
+	CItemInfos &infos = chatItem.Info;
+
+	infos.Hp = item->durability();
+	infos.HpMax = item->maxDurability();
+
+	sint32 skillVal = 0;
+	const CStaticItem* form = item->getStaticForm();
+
+	if (form)
+	{
+		if (form->Skill != SKILLS::unknown)
+		{
+			SKILLS::ESkills skill = form->Skill;
+
+			// Found compatible unlocked skill
+			while (skills.getSkillStruct(skill)->Base == 0
+					&& SkillsTree->SkillsTree[skill].ParentSkill != SKILLS::unknown)
+			{
+				skill = SkillsTree->SkillsTree[skill].ParentSkill;
+			}
+
+			skillVal = skills.getSkillStruct(skill)->Current;
+		}
+
+		infos.WearEquipmentMalus = form->WearEquipmentMalus;
+
+		if (item->getStaticForm()->Family == ITEMFAMILY::SCROLL_R2)
+		{
+			// sessionId() don't works with edition session
+			const R2::TMissionItem* itemDesc
+				= CR2MissionItem::getInstance().getR2ItemDefinition(sessionId, item->getSheetId());
+
+			if (itemDesc != 0)
+			{
+				infos.R2ItemDescription = itemDesc->Description;
+				infos.R2ItemComment = itemDesc->Comment;
+				chatItem.Name = itemDesc->Name;
+			}
+		}
+	}
+
+	item->damage(skillVal, infos.CurrentDamage, infos.MaxDamage);
+	// nb hit per minute, to one decimal: the latency of an attack follows the float hit rate (CCombatWeapon)
+	infos.HitRate = floorf(item->hitRate() * 60.0f + 0.5f) / 10.0f;
+
+	infos.SapLoadCurrent = item->sapLoad();
+	infos.SapLoadMax = item->maxSapLoad();
+	infos.Range = item->range();
+	infos.ParryModifier = item->parryModifier();
+	infos.DodgeModifier = item->dodgeModifier();
+	infos.AdversaryParryModifier = item->adversaryParryModifier();
+	infos.AdversaryDodgeModifier = item->adversaryDodgeModifier();
+	infos.ProtectionFactor = item->protectionFactor();
+	infos.MaxSlashingProtection = item->maxSlashingProtection();
+	infos.MaxBluntProtection = item->maxBluntProtection();
+	infos.MaxPiercingProtection = item->maxPiercingProtection();
+	nlctassert(CItemInfos::MaxMagicProtectionByJewel == 3);
+	item->magicProtection(1, infos.MagicProtection[0], infos.MagicProtectionFactor[0]);
+	item->magicProtection(2, infos.MagicProtection[1], infos.MagicProtectionFactor[1]);
+	item->magicProtection(3, infos.MagicProtection[2], infos.MagicProtectionFactor[2]);
+	infos.DesertMagicResistance = item->magicResistance(RESISTANCE_TYPE::Desert);
+	infos.ForestMagicResistance = item->magicResistance(RESISTANCE_TYPE::Forest);
+	infos.LacustreMagicResistance = item->magicResistance(RESISTANCE_TYPE::Lacustre);
+	infos.JungleMagicResistance = item->magicResistance(RESISTANCE_TYPE::Jungle);
+	infos.PrimaryRootMagicResistance = item->magicResistance(RESISTANCE_TYPE::PrimaryRoot);
+	infos.HpBuff = item->hpBuff();
+	infos.SapBuff = item->sapBuff();
+	infos.StaBuff = item->staBuff();
+	infos.FocusBuff = item->focusBuff();
+	infos.Enchantment.Bricks = item->getEnchantment();
+	infos.CastingSpeedFactor[CItemInfos::OffensiveElemental] = item->getElementalCastingTimeFactor();
+	infos.MagicPowerFactor[CItemInfos::OffensiveElemental] = item->getElementalPowerFactor();
+	infos.CastingSpeedFactor[CItemInfos::OffensiveAffliction] = item->getOffensiveAfflictionCastingTimeFactor();
+	infos.MagicPowerFactor[CItemInfos::OffensiveAffliction] = item->getOffensiveAfflictionPowerFactor();
+	infos.CastingSpeedFactor[CItemInfos::DefensiveHeal] = item->getHealCastingTimeFactor();
+	infos.MagicPowerFactor[CItemInfos::DefensiveHeal] = item->getHealPowerFactor();
+	infos.CastingSpeedFactor[CItemInfos::DefensiveAffliction] = item->getDefensiveAfflictionCastingTimeFactor();
+	infos.MagicPowerFactor[CItemInfos::DefensiveAffliction] = item->getDefensiveAfflictionPowerFactor();
+	infos.RequiredSkill = item->getRequiredSkill();
+	infos.RequiredSkillLevel = item->getRequiredSkillLevel();
+	infos.RequiredSkill2 = item->getRequiredSkill2();
+	infos.RequiredSkillLevel2 = item->getRequiredSkillLevel2();
+	infos.RequiredCharac = item->getRequiredCharac();
+	infos.RequiredCharacLevel = item->getRequiredCharacLevel();
+	infos.TypeSkillMods = item->getTypeSkillMods();
+
+	// Special case of web missions items
+	if (item->getStaticForm()->Name == "Web Transaction")
+	{
+		string cText = item->getCustomText().toString();
+		string::size_type sPos = cText.find(" ");
+		string::size_type ePos = cText.find("\n---\n");
+
+		if (sPos != string::npos && sPos != (cText.length() - 1) && ePos != string::npos
+				&& ePos != (cText.length() - 1))
+		{
+			string cUrl = cText.substr(sPos, ePos - sPos);
+			infos.CustomText = ucstring("@WEBIG " + cUrl);
+		}
+	}
+	else
+	{
+		infos.CustomText = item->getCustomText();
+	}
+
+	if (item->getPetIndex() < MAX_INVENTORY_ANIMAL)
+	{
+		infos.PetNumber = item->getPetIndex() + 1;
+	}
+}
+
+// ****************************************************************************
+void CCharacter::fillItemLink(const CGameItemPtr &item, CChatMessageItem &chatItem)
+{
+	// Share scroll properties without exposing their private text or commands.
+	if (item->getStaticForm()->Family == ITEMFAMILY::SCROLL)
+		chatItem.Info.CustomText.clear();
+	chatItem.Info.slotId = 0;
+	chatItem.Info.versionInfo = 0;
+	chatItem.SheetId = item->getSheetId();
+	chatItem.Quality = item->quality();
+	chatItem.Quantity = item->getStackSize();
+	chatItem.Weight = item->weight() / 10;
+	chatItem.UserColor = item->color();
+	chatItem.NamePhraseId = item->getStaticForm()->Family == ITEMFAMILY::SCROLL_R2 ? std::string() : item->getPhraseId();
+	chatItem.Enchant = item->getClientEnchantValue();
+	chatItem.RMClassType = item->getItemClass();
+	chatItem.RMFaberStatType = item->getCraftParameters() == 0 ? RM_FABER_STAT_TYPE::Unknown : item->getCraftParameters()->getBestItemStat();
+}
+
+// ****************************************************************************
 bool CCharacter::buildItemInfos(uint32 slotId, CChatMessageItem &chatItem, bool sendToClient)
 {
 	TLogNoContext_Item noContext;
@@ -2501,10 +2638,6 @@ bool CCharacter::buildItemInfos(uint32 slotId, CChatMessageItem &chatItem, bool 
 	try
 	{
 		CSmartPtr<CItemPtr> itemPtrSmart = new CItemPtr();
-		// get pointer on static skills tree definition
-		static CSheetId sheet("skills.skill_tree");
-		const CStaticSkillsTree* SkillsTree = CSheets::getSkillsTreeForm(sheet);
-		nlassert(SkillsTree);
 		INVENTORIES::TInventory inventory = INVENTORIES::TInventory(slotId >> CItemInfos::SlotIdIndexBitSize);
 		uint32 slot = (slotId & CItemInfos::SlotIdIndexBitMask);
 		CItemInfos &infos = chatItem.Info;
@@ -2750,8 +2883,7 @@ bool CCharacter::buildItemInfos(uint32 slotId, CChatMessageItem &chatItem, bool 
 			return false;
 		}
 
-		infos.Hp = item->durability();
-		infos.HpMax = item->maxDurability();
+		fillItemInfos(item, _Skills, currentSessionId(), chatItem);
 
 		// Yoyo: HACK for trading: force item to be at max durability (because getCopy() copy the max durability!!)
 		if (inventory == INVENTORIES::trading)
@@ -2771,128 +2903,10 @@ bool CCharacter::buildItemInfos(uint32 slotId, CChatMessageItem &chatItem, bool 
 		}
 		*/
 		infos.slotId = slotId;
-		sint32 skillVal = 0;
-		const CStaticItem* form = item->getStaticForm();
-
-		if (form)
-		{
-			if (form->Skill != SKILLS::unknown)
-			{
-				SKILLS::ESkills skill = form->Skill;
-
-				// Found compatible unlocked skill
-				while (_Skills.getSkillStruct(skill)->Base == 0
-						&& SkillsTree->SkillsTree[skill].ParentSkill != SKILLS::unknown)
-				{
-					skill = SkillsTree->SkillsTree[skill].ParentSkill;
-				}
-
-				skillVal = _Skills.getSkillStruct(skill)->Current;
-			}
-
-			infos.WearEquipmentMalus = form->WearEquipmentMalus;
-
-			if (item->getStaticForm()->Family == ITEMFAMILY::SCROLL_R2)
-			{
-				// sessionId() don't works with edition session
-				const R2::TMissionItem* itemDesc
-					= CR2MissionItem::getInstance().getR2ItemDefinition(currentSessionId(), item->getSheetId());
-
-				if (itemDesc != 0)
-				{
-					infos.R2ItemDescription = itemDesc->Description;
-					infos.R2ItemComment = itemDesc->Comment;
-					if (!sendToClient)
-						chatItem.Name = itemDesc->Name;
-				}
-			}
-		}
-
-		item->damage(skillVal, infos.CurrentDamage, infos.MaxDamage);
-		// nb hit per minute, to one decimal: the latency of an attack follows the float hit rate (CCombatWeapon)
-		infos.HitRate = floorf(item->hitRate() * 60.0f + 0.5f) / 10.0f;
-
-		infos.SapLoadCurrent = item->sapLoad();
-		infos.SapLoadMax = item->maxSapLoad();
-		infos.Range = item->range();
-		infos.ParryModifier = item->parryModifier();
-		infos.DodgeModifier = item->dodgeModifier();
-		infos.AdversaryParryModifier = item->adversaryParryModifier();
-		infos.AdversaryDodgeModifier = item->adversaryDodgeModifier();
-		infos.ProtectionFactor = item->protectionFactor();
-		infos.MaxSlashingProtection = item->maxSlashingProtection();
-		infos.MaxBluntProtection = item->maxBluntProtection();
-		infos.MaxPiercingProtection = item->maxPiercingProtection();
-		nlctassert(CItemInfos::MaxMagicProtectionByJewel == 3);
-		item->magicProtection(1, infos.MagicProtection[0], infos.MagicProtectionFactor[0]);
-		item->magicProtection(2, infos.MagicProtection[1], infos.MagicProtectionFactor[1]);
-		item->magicProtection(3, infos.MagicProtection[2], infos.MagicProtectionFactor[2]);
-		infos.DesertMagicResistance = item->magicResistance(RESISTANCE_TYPE::Desert);
-		infos.ForestMagicResistance = item->magicResistance(RESISTANCE_TYPE::Forest);
-		infos.LacustreMagicResistance = item->magicResistance(RESISTANCE_TYPE::Lacustre);
-		infos.JungleMagicResistance = item->magicResistance(RESISTANCE_TYPE::Jungle);
-		infos.PrimaryRootMagicResistance = item->magicResistance(RESISTANCE_TYPE::PrimaryRoot);
-		infos.HpBuff = item->hpBuff();
-		infos.SapBuff = item->sapBuff();
-		infos.StaBuff = item->staBuff();
-		infos.FocusBuff = item->focusBuff();
-		infos.Enchantment.Bricks = item->getEnchantment();
-		infos.CastingSpeedFactor[CItemInfos::OffensiveElemental] = item->getElementalCastingTimeFactor();
-		infos.MagicPowerFactor[CItemInfos::OffensiveElemental] = item->getElementalPowerFactor();
-		infos.CastingSpeedFactor[CItemInfos::OffensiveAffliction] = item->getOffensiveAfflictionCastingTimeFactor();
-		infos.MagicPowerFactor[CItemInfos::OffensiveAffliction] = item->getOffensiveAfflictionPowerFactor();
-		infos.CastingSpeedFactor[CItemInfos::DefensiveHeal] = item->getHealCastingTimeFactor();
-		infos.MagicPowerFactor[CItemInfos::DefensiveHeal] = item->getHealPowerFactor();
-		infos.CastingSpeedFactor[CItemInfos::DefensiveAffliction] = item->getDefensiveAfflictionCastingTimeFactor();
-		infos.MagicPowerFactor[CItemInfos::DefensiveAffliction] = item->getDefensiveAfflictionPowerFactor();
-		infos.RequiredSkill = item->getRequiredSkill();
-		infos.RequiredSkillLevel = item->getRequiredSkillLevel();
-		infos.RequiredSkill2 = item->getRequiredSkill2();
-		infos.RequiredSkillLevel2 = item->getRequiredSkillLevel2();
-		infos.RequiredCharac = item->getRequiredCharac();
-		infos.RequiredCharacLevel = item->getRequiredCharacLevel();
-		infos.TypeSkillMods = item->getTypeSkillMods();
-
-		// Special case of web missions items
-		if (item->getStaticForm()->Name == "Web Transaction")
-		{
-			string cText = item->getCustomText().toString();
-			string::size_type sPos = cText.find(" ");
-			string::size_type ePos = cText.find("\n---\n");
-
-			if (sPos != string::npos && sPos != (cText.length() - 1) && ePos != string::npos
-					&& ePos != (cText.length() - 1))
-			{
-				string cUrl = cText.substr(sPos, ePos - sPos);
-				infos.CustomText = ucstring("@WEBIG " + cUrl);
-			}
-		}
-		else
-		{
-			infos.CustomText = item->getCustomText();
-		}
-
-		if (item->getPetIndex() < MAX_INVENTORY_ANIMAL)
-		{
-			infos.PetNumber = item->getPetIndex() + 1;
-		}
 
 		if (!sendToClient)
 		{
-			// Share scroll properties without exposing their private text or commands.
-			if (form->Family == ITEMFAMILY::SCROLL)
-				infos.CustomText.clear();
-			infos.slotId = 0;
-			infos.versionInfo = 0;
-			chatItem.SheetId = item->getSheetId();
-			chatItem.Quality = item->quality();
-			chatItem.Quantity = item->getStackSize();
-			chatItem.Weight = item->weight() / 10;
-			chatItem.UserColor = item->color();
-			chatItem.NamePhraseId = form->Family == ITEMFAMILY::SCROLL_R2 ? std::string() : item->getPhraseId();
-			chatItem.Enchant = item->getClientEnchantValue();
-			chatItem.RMClassType = item->getItemClass();
-			chatItem.RMFaberStatType = item->getCraftParameters() == 0 ? RM_FABER_STAT_TYPE::Unknown : item->getCraftParameters()->getBestItemStat();
+			fillItemLink(item, chatItem);
 			return true;
 		}
 

@@ -73,6 +73,9 @@ namespace NLGUI
 		void show(bool s) {_PointerVisible = s;}
 
 		static void setHWMouse( bool hw ){ hwMouse = hw; }
+
+		// Where the pointer is in the picture of its cursor, which has textureScale pixels for one of the interface
+		void getHotspot(float textureScale, uint32 &x, uint32 &y) const;
 		static void forceLink();
 
 	private:

@@ -74,6 +74,8 @@ class CNiceInputAuto
 public:
 	CNiceInputAuto();
 	~CNiceInputAuto();
+	/// Give the cursor of a running loading the place of the pointer in the textures loaded now
+	static void updateCursor();
 private:
 	static sint _Count;
 };

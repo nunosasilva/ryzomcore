@@ -164,6 +164,8 @@
 			<item name="cnr_ok"/>
 			<item name="cnr_invalid_name"/>
 			<item name="cnr_already_exist"/>
+			<item name="cnr_renamed_meanwhile"/>
+			<item name="cnr_not_available"/>
 		</enum>
 
 		<class name="CValidateNameResult">
@@ -265,6 +267,29 @@
 
 				<param type="uint32"		name="shardId"/>
 				<param type="uint32"		name="guildId"/>
+			</method>
+
+			<!-- ========================================================== -->
+			<method name="csrRenameCharacter" msg="NU_CSRRC">
+				<doc line="A CSR renames a character. EGS has checked his rights, the unifier checks the names."/>
+				<doc line="Refused when the character has no more the old name. Answered by csrRenameResult."/>
+
+				<param type="uint32"		name="requestId"/>
+				<param type="uint32"		name="charId"/>
+				<param type="ucstring"		name="oldName" byref="true"/>
+				<param type="ucstring"		name="newName" byref="true"/>
+			</method>
+
+			<!-- ========================================================== -->
+			<method name="csrRenameGuild" msg="NU_CSRRG">
+				<doc line="A CSR renames a guild. EGS has checked his rights, the unifier checks the new name."/>
+				<doc line="The old name is the one EGS has. Answered by guildRenamed when it is done, then by csrRenameResult."/>
+
+				<param type="uint32"		name="requestId"/>
+				<param type="uint32"		name="shardId"/>
+				<param type="uint32"		name="guildId"/>
+				<param type="ucstring"		name="oldName" byref="true"/>
+				<param type="ucstring"		name="newName" byref="true"/>
 			</method>
 
 
@@ -373,9 +398,11 @@
 
 			<!-- ========================================================== -->
 			<method name="guildRenamed" msg="NUC_GR">
-				<doc line="The name unifier has renamed a guild to resolve a name conflict"/>
+				<doc line="The name unifier has renamed a guild, to resolve a name conflict or for a CSR"/>
+				<doc line="oldName is the name EGS gave for the guild"/>
 
 				<param type="uint32"				name="guildId"/>
+				<param type="ucstring"				name="oldName" byref="true"/>
 				<param type="ucstring"				name="newName" byref="true"/>
 			</method>
 
@@ -396,6 +423,18 @@
 
 				<param type="uint32"				name="charId"/>
 				<param type="uint32"				name="guildId"/>
+
+			</method>
+
+			<!-- ========================================================== -->
+			<method name="csrRenameResult" msg="NUC_CSRRR">
+				<doc line="The name unifier respond to EGS about csrRenameCharacter and csrRenameGuild"/>
+
+				<param type="uint32"				name="requestId"/>
+				<param type="bool"					name="guild"/>
+				<param type="uint32"				name="id"/>
+				<param type="ucstring"				name="newName" byref="true"/>
+				<param type="TCharacterNameResult"	name="result"/>
 
 			</method>
 

@@ -158,6 +158,8 @@
 <variable entry="UI:TEMP:CHAT:EMOJI_MODE" type="sint32" value="2" />
 <!-- edited by the dropdown, applied to UI:SAVE:WORLD_BUILDER:WINDOW_STYLE (world_builder.xml) -->
 <variable entry="UI:TEMP:WORLD_BUILDER:WINDOW_STYLE" type="sint32" value="0" />
+<!-- edited by the dropdown, applied to UI:SAVE:AUTO_LIGHT -->
+<variable entry="UI:TEMP:AUTO_LIGHT" type="sint32" value="0" />
 
 <define id="game_config_screen_ratio_eb" value="ui:interface:game_config:content:general:screen_ratio:edit:eb" />
 <define id="game_config_screen_ratio_cb" value="ui:interface:game_config:content:general:screen_ratio:combo" />
@@ -168,6 +170,7 @@
 	<action handler="set" params="dblink=UI:VARIABLES:ISACTIVE:GAME_CONFIG|value=1" />
 	<action handler="set" params="dblink=UI:TEMP:CHAT:EMOJI_MODE|value=@UI:SAVE:CHAT:EMOJI_MODE" />
 	<action handler="set" params="dblink=UI:TEMP:WORLD_BUILDER:WINDOW_STYLE|value=@UI:SAVE:WORLD_BUILDER:WINDOW_STYLE" />
+	<action handler="set" params="dblink=UI:TEMP:AUTO_LIGHT|value=@UI:SAVE:AUTO_LIGHT" />
 	<action handler="ddx_init" params="ui:interface:game_config:content:all" />
 	<action handler="tree_reset" params="ui:interface:game_config:content:sbtree:tree_list" />
 	<action handler="lua" params="game:configShowOne('explanation')" />
@@ -189,6 +192,7 @@
 <proc id="game_config_apply">
 	<action handler="set" params="dblink=UI:SAVE:CHAT:EMOJI_MODE|value=@UI:TEMP:CHAT:EMOJI_MODE" />
 	<action handler="set" params="dblink=UI:SAVE:WORLD_BUILDER:WINDOW_STYLE|value=@UI:TEMP:WORLD_BUILDER:WINDOW_STYLE" />
+	<action handler="set" params="dblink=UI:SAVE:AUTO_LIGHT|value=@UI:TEMP:AUTO_LIGHT" />
 	<action handler="game_config_change_screen_ratio_custom" params="" />
 	<action handler="ddx_update" params="ui:interface:game_config:content:all" />
 	<action handler="game_config_apply" params="" />
@@ -458,7 +462,18 @@
 			<instance template="tgcw_checkbox" id="aos" text="uiAtkOnSelect" posref="BL TL" posparent="foa" x="0" y="-12" />
 			<instance template="tgcw_checkbox" id="aet" text="uiAutoEquipTool" posref="BL TL" posparent="aos" x="0" y="-12" />
 			<instance template="tgcw_checkbox" id="auc" text="uiAutomaticCamera" posref="BL TL" posparent="aet" x="0" y="-12" />
-			<instance template="tgcw_checkbox" id="fade" text="uiCharFade" posref="BL TL" posparent="auc" x="0" y="-12" />
+			<!-- its link enables the Apply button, as for wb_windows -->
+			<group id="auto_light" posparent="auc" posref="BL TL" x="0" y="-12" w="280" h="38">
+				<view type="text" id="text" posref="TL TL" x="0" y="0" color="255 255 255 192" fontsize="12" shadow="true" hardtext="uiAutomaticLight" />
+				<group type="combo_box" id="combo" w="150" h="20" value="UI:TEMP:AUTO_LIGHT" posref="BL BL" x="20" y="0">
+					<instance template="combo_box_def1" />
+					<combo_text name="uiAutomaticLightLast" />
+					<combo_text name="uiYes" />
+					<combo_text name="uiNo" />
+				</group>
+				<link expr="@UI:TEMP:AUTO_LIGHT" cond="ne(@UI:TEMP:AUTO_LIGHT, @UI:SAVE:AUTO_LIGHT)" action="set" params="target_property=ui:interface:game_config:content:apply:frozen|value=0" />
+			</group>
+			<instance template="tgcw_checkbox" id="fade" text="uiCharFade" posref="BL TL" posparent="auto_light" x="0" y="-12" />
 			<instance template="tgcw_scrollbarint" id="opamin" text="uiCharOpacityMin" posref="BL TL" posparent="fade" x="20" y="-2" />
 			<instance template="tgcw_checkbox" id="cao" text="uiCurrentActionOut" tooltip="uittCurrentActionOut" posref="BL TL" posparent="opamin" x="-20" y="-12" />
 			<instance template="tgcw_checkbox" id="show_icon_buffs" text="uiShowIconBuffs" tooltip="uittShowIconBuffs" posref="BL TL" posparent="cao" x="0" y="-12" />
@@ -466,6 +481,7 @@
 			<instance template="tgcw_checkbox" id="show_clock_12h" text="uiShowClock12h" tooltip="uittShowClock12h" posref="BL TL" posparent="show_clock" x="0" y="-12" />
 			<instance template="tgcw_checkbox" id="show_reticle" text="uiShowReticle" tooltip="uittShowReticle" posref="BL TL" posparent="show_clock_12h" x="0" y="-12" />
 			<instance template="tgcw_checkbox" id="radar_use_camera" text="uiRadarUseCamera" tooltip="uittRadarUseCamera" posref="BL TL" posparent="show_reticle" x="0" y="-12" />
+			<instance template="tgcw_checkbox" id="quit_on_close_request" text="uiQuitOnCloseRequest" tooltip="uittQuitOnCloseRequest" posref="BL TL" posparent="radar_use_camera" x="0" y="-12" />
 		</group>
 		<ctrl style="skin_scroll" id="sb_hud" align="T" target="hud" posparent="crop" posref="TL TR" x="-8" y="0" />
 
@@ -675,8 +691,8 @@
 			<instance template="tgcw_checkbox" id="is_friend_rptags" text="uiRpTags" tooltip="uittRpTags" posref="BL TL" posparent="is_friend_title" x="0" y="-4" />
 			<instance template="tgcw_checkbox" id="is_friend_guild_name" text="uigcGuildName" tooltip="uittGuildName" posref="BL TL" posparent="is_friend_rptags" x="0" y="-4" />
 			<instance template="tgcw_checkbox" id="is_friend_hp" text="uiHP" tooltip="uittHP" posref="BL TL" posparent="is_friend_guild_name" x="0" y="-4" />
-			<instance template="tgcw_checkbox" id="is_friend_sap" text="uiSAP" tooltip="uittSTA" posref="BL TL" posparent="is_friend_hp" x="0" y="-4" />
-			<instance template="tgcw_checkbox" id="is_friend_sta" text="uiSTA" tooltip="uittSAP" posref="BL TL" posparent="is_friend_sap" x="0" y="-4" />
+			<instance template="tgcw_checkbox" id="is_friend_sap" text="uiSAP" tooltip="uittSAP" posref="BL TL" posparent="is_friend_hp" x="0" y="-4" />
+			<instance template="tgcw_checkbox" id="is_friend_sta" text="uiSTA" tooltip="uittSTA" posref="BL TL" posparent="is_friend_sap" x="0" y="-4" />
 			<instance template="tgcw_checkbox" id="is_friend_focus" text="uiFOC" tooltip="uittFocus" posref="BL TL" posparent="is_friend_sta" x="0" y="-4" />
 			<instance template="tgcw_checkbox" id="is_friend_pvp_logo" text="uiPvpLogo" tooltip="uittPvpLogo" posref="BL TL" posparent="is_friend_focus" x="0" y="-4" />
 			<instance template="tgcw_checkbox" id="is_friend_npcname" text="uiWindowNpcName" tooltip="uittNpcName" posref="BL TL" posparent="is_friend_pvp_logo" x="0" y="-8" />
@@ -984,6 +1000,7 @@
 			<param ui="hud:show_clock_12h:c" type="db" widget="boolbut" link="UI:SAVE:SHOW_CLOCK_12H" realtime="true" />
 			<param ui="hud:show_reticle:c" type="db" widget="boolbut" link="UI:SAVE:SHOW_RETICLE" realtime="true" />
 			<param ui="hud:radar_use_camera:c" type="db" widget="boolbut" link="UI:SAVE:RADAR:USE_CAMERA" realtime="true" />
+			<param ui="hud:quit_on_close_request:c" type="db" widget="boolbut" link="UI:SAVE:QUIT_ON_CLOSE_REQUEST" realtime="true" />
 			<param ui="alpha_colors:col_day:c" type="db" widget="colbut" link="UI:SAVE:DAY_COLOR" realtime="true" />
 			<param ui="alpha_colors:col_night:c" type="db" widget="colbut" link="UI:SAVE:NIGHT_COLOR" realtime="true" />
 			<param ui="alpha_colors:ga_win:c" type="db" widget="sbint" link="UI:SAVE:CONTAINER_ALPHA" min="0" max="255" realtime="true" />

@@ -58,6 +58,7 @@ CUnixEventEmitter::CUnixEventEmitter ():_dpy(nullptr)
 	_SelectionOwned = false;
 	m_LostIM = false;
 	m_Focus = false;
+	m_PointerUngrabbed = false;
 	m_LastKeyReconcile = 0;
 }
 
@@ -244,6 +245,12 @@ static void addKeyName(std::string &names, TKey key)
 		names += ", ";
 	names += CEventKey::getStringFromKey(key);
 }
+
+// X11 has names for the first five buttons only; 6 and 7 are the horizontal wheel
+static const uint s_SideButton1 = 8;
+static const uint s_SideButton2 = 9;
+// The buttons that are keys are kept with the held keycodes, which are below 256
+static const uint s_KeyButtonKeycodes = 256;
 
 void CUnixEventEmitter::releasePressedKeys(CEventServer *server, int focusMode, int focusDetail)
 {
@@ -805,6 +812,31 @@ static bool keyRepeat(Display *display, XEvent *event)
 	return false;
 }
 
+void CUnixEventEmitter::pressKeyButton(uint button, uint state, CEventServer *server)
+{
+	// as the keys, only with the focus
+	if (!m_Focus)
+		return;
+	const uint keycode = s_KeyButtonKeycodes + button;
+	const TKey key = button == Button2 ? KeyMBUTTON : button == s_SideButton1 ? KeyXBUTTON1 : KeyXBUTTON2;
+	m_PressedKeycodes[keycode] = key;
+	m_SentKeycodes.insert(keycode);
+	m_PointerUngrabbed = false; // a press grabs the pointer until the last button is up
+	server->postEvent(new CEventKeyDown(key, getKeyButton(state), true, this));
+}
+
+void CUnixEventEmitter::releaseKeyButton(uint button, uint state, CEventServer *server)
+{
+	// not there when it was released before: the focus was lost, or the pointer left without a grab
+	std::map<uint, TKey>::iterator it = m_PressedKeycodes.find(s_KeyButtonKeycodes + button);
+	if (it != m_PressedKeycodes.end())
+	{
+		server->postEvent(new CEventKeyUp(it->second, getKeyButton(state), this));
+		m_SentKeycodes.erase(it->first);
+		m_PressedKeycodes.erase(it);
+	}
+}
+
 bool CUnixEventEmitter::processMessage (XEvent &event, CEventServer *server)
 {
 	if (!server)
@@ -828,6 +860,8 @@ bool CUnixEventEmitter::processMessage (XEvent &event, CEventServer *server)
 			break;
 		case Button2:
 			server->postEvent(new CEventMouseDown(fX, fY, (TMouseButton)(middleButton|(button&~(leftButton|middleButton|rightButton))), this));
+			// a key too, so that the player can assign an action to it, as to the side buttons
+			pressKeyButton(event.xbutton.button, event.xbutton.state, server);
 			break;
 		case Button3:
 			server->postEvent(new CEventMouseDown(fX, fY, (TMouseButton)(rightButton|(button&~(leftButton|middleButton|rightButton))), this));
@@ -838,9 +872,22 @@ bool CUnixEventEmitter::processMessage (XEvent &event, CEventServer *server)
 		case Button5:
 			server->postEvent(new CEventMouseWheel(fX, fY, button, false, this));
 			break;
+		case s_SideButton1:
+		case s_SideButton2:
+			pressKeyButton(event.xbutton.button, event.xbutton.state, server);
+			break;
 		}
 		break;
 	}
+	case LeaveNotify:
+		// the release of a button that is still held may not come any more
+		if (m_PointerUngrabbed && event.xcrossing.mode != NotifyGrab)
+		{
+			releaseKeyButton(Button2, event.xcrossing.state, server);
+			releaseKeyButton(s_SideButton1, event.xcrossing.state, server);
+			releaseKeyButton(s_SideButton2, event.xcrossing.state, server);
+		}
+		return false;
 	case ButtonRelease:
 	{
 		//nlinfo("%d %d %d", event.xbutton.button, event.xbutton.x, event.xbutton.y);
@@ -853,9 +900,14 @@ bool CUnixEventEmitter::processMessage (XEvent &event, CEventServer *server)
 			break;
 		case Button2:
 			server->postEvent(new CEventMouseUp(fX, fY, middleButton, this));
+			releaseKeyButton(event.xbutton.button, event.xbutton.state, server);
 			break;
 		case Button3:
 			server->postEvent(new CEventMouseUp(fX, fY, rightButton, this));
+			break;
+		case s_SideButton1:
+		case s_SideButton2:
+			releaseKeyButton(event.xbutton.button, event.xbutton.state, server);
 			break;
 		}
 		break;

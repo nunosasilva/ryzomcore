@@ -73,7 +73,10 @@ static const CStringConversion<TKey>::CPair stringTable [] =
 	{ "KeyLBUTTON", KeyLBUTTON },
 	{ "KeyRBUTTON", KeyRBUTTON },
 	{ "KeyCANCEL", KeyCANCEL },
-	{ "KeyMBUTTON", KeyMBUTTON },
+	// the middle button and the side buttons of the mouse
+	{ "Mouse3", KeyMBUTTON },
+	{ "Mouse4", KeyXBUTTON1 },
+	{ "Mouse5", KeyXBUTTON2 },
 	{ "KeyBACK", KeyBACK },
 	{ "KeyTAB", KeyTAB },
 	{ "KeyCLEAR", KeyCLEAR },

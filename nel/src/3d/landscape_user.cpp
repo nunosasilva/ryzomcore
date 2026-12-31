@@ -204,7 +204,11 @@ void	CLandscapeUser::refreshAllZonesAround(const CVector &pos, float radius, std
 	std::string		za, zr;
 
 	_ZoneManager.checkZonesAround ((uint)pos.x, (uint)(-pos.y), (uint)radius, validZoneIds);
-	refreshZonesAround (pos, radius, za, zr);
+	refreshZonesAround (pos, radius, za, zr, validZoneIds);
+	if(!za.empty())
+		zonesAdded.push_back(za);
+	if(!zr.empty())
+		zonesRemoved.push_back(zr);
 
 	// Zone to load
 	uint zoneToLoad = _ZoneManager.getNumZoneLeftToLoad ();
@@ -214,15 +218,19 @@ void	CLandscapeUser::refreshAllZonesAround(const CVector &pos, float radius, std
 		if (zoneToLoad != 0)
 			progress.progress ((float)(zoneToLoad-_ZoneManager.getNumZoneLeftToLoad ())/(float)zoneToLoad);
 
-		refreshZonesAround (pos, radius, za, zr);
+		refreshZonesAround (pos, radius, za, zr, validZoneIds);
 
 		// some zone added or removed??
 		if(!za.empty())
 			zonesAdded.push_back(za);
 		if(!zr.empty())
+		{
+			// it can have come in earlier in this refresh, and the callers load the added zones last
+			zonesAdded.erase(std::remove(zonesAdded.begin(), zonesAdded.end(), zr), zonesAdded.end());
 			zonesRemoved.push_back(zr);
+		}
 
-		_ZoneManager.checkZonesAround ((uint)pos.x, (uint)(-pos.y), (uint)radius);
+		_ZoneManager.checkZonesAround ((uint)pos.x, (uint)(-pos.y), (uint)radius, validZoneIds);
 
 		if (_ZoneManager.isLoading())
 			nlSleep (0);

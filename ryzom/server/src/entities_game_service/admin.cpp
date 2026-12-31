@@ -86,7 +86,10 @@
 #include "egs_variables.h"
 #include "building_manager/building_manager.h"
 #include "building_manager/building_physical.h"
-#include "player_manager/gm_tp_pending_command.h"
+#include "player_manager/gm_actions.h"
+#include "player_manager/gm_history.h"
+#include "player_manager/gm_window.h"
+#include "guild_manager/gm_guild_actions.h"
 #include "guild_manager/guild_manager.h"
 #include "guild_manager/guild.h"
 #include "guild_manager/guild_member.h"
@@ -94,6 +97,7 @@
 #include "guild_manager/guild_char_proxy.h"
 #include "guild_manager/fame_manager.h"
 #include "mission_manager/mission_solo.h"
+#include "mission_manager/mission_guild.h"
 #include "position_flag_manager.h"
 //#include "name_manager.h"
 #include "zone_manager.h"
@@ -147,6 +151,7 @@ using namespace NLWEB;
 using namespace std;
 
 extern CVariable<string>	BannerPriv;
+extern CVariable<string>	TeamGuilds;
 #ifdef RYZOM_FORGE
 extern CVariable<string> ArkSalt;
 #endif
@@ -255,6 +260,8 @@ AdminCommandsInit[] =
 		"guildMOTD",						true,
 
 		// CSR commands
+		"playerinfo",						true, // opens a window (CGmWindow::open)
+		"guildinfo",						true, // opens a window (CGmWindow::open)
 		"motd",								false,
 		"broadcast",						false,
 		"summon",							true,
@@ -262,6 +269,7 @@ AdminCommandsInit[] =
 		"teleport",							true,
 		"renamePlayerForEvent",				true,
 		"renamePlayer",						true,
+		"kickPlayer",						true,
 		"renameGuild",						true,
 		"setGuildDescription",				false,
 		"setGuildIcon",						false,
@@ -292,6 +300,7 @@ AdminCommandsInit[] =
 		"updateGuildMembersList",			true,
 		"listGuildMembers",					true,
 		"addGuildMember",					true,
+		"removeGuildMember",				true,
 		"setGuildMemberGrade",				true,
 		"setGuildLeader",					true,
 		"startEvent",						true,
@@ -428,6 +437,7 @@ static vector<CAdminCommand>	AdminCommands;
 static string					CommandsPrivilegesFileName;
 static string					PositionFlagsFileName;
 static const char *				DefaultPriv = ":DEV:";
+string							CallerPriv;
 
 // forward declarations
 static void loadCommandsPrivileges(const string & fileName, bool init);
@@ -563,6 +573,9 @@ void initAdmin ()
 	}
 
 	setRemoteClientCallback (cbRemoteClientCallback);
+
+	if (TeamGuilds.get().empty())
+		nlwarning("ADMIN: TeamGuilds is empty: a GM can edit the guilds of the Ryzom Team");
 }
 
 void initCommandsPrivileges(const std::string & fileName)
@@ -862,8 +875,59 @@ void __name##Class::pointer(CEntityId entity, bool get, std::string &value)
 
 void GET_CHARACTER_Helper(std::string& command, const NLMISC::CEntityId& id, const std::string& adminCommand)
 {
-	CAdminOfflineCommand::makeStringCommande( command, id, adminCommand );
+	CAdminOfflineCommand::makeStringCommande( command, id, adminCommand, CallerPriv );
 	COfflineCharacterCommand::getInstance()->addOfflineCommandWithoutApply( command );
+}
+
+static void sendNameMessage(const CEntityId &addressee, const string &msgName, const ucstring &name)
+{
+	SM_STATIC_PARAMS_1(params, STRING_MANAGER::literal);
+	params[0].Literal = name;
+	CCharacter::sendDynamicSystemMessage(addressee, msgName, params);
+}
+
+void tellOfflinePlayer(const NLMISC::CEntityId& id)
+{
+	if (CGmCaller::get() != NULL)
+		sendNameMessage(CGmCaller::get()->getId(), "CSR_OFFLINE_PLAYER", CEntityIdTranslator::getInstance()->getByEntity(id));
+}
+
+/// The character that a command names, Unknown when there is none and who typed it is told
+static CEntityId getCommandTarget(CCharacter *csr, const string &name)
+{
+	const string fullName = CShardNames::getInstance().makeFullNameFromRelative(csr->getHomeMainlandSessionId(), name);
+	CCharacter *target = PlayerManager.getCharacterByName(fullName);
+	const CEntityId targetId = target != NULL ? target->getId() : CEntityIdTranslator::getInstance()->getByEntity(ucstring::makeFromUtf8(fullName));
+	if (targetId == CEntityId::Unknown)
+		sendNameMessage(CGmCaller::get() != NULL ? CGmCaller::get()->getId() : csr->getId(), "CSR_UNKNOWN_PLAYER", ucstring::makeFromUtf8(fullName));
+	return targetId;
+}
+
+/// False when who typed the command may not edit the guild that has the mission, or when it could not be written down.
+/// guild is NULL for a mission of a character or a team.
+static bool checkMissionRight(CMission *mission, CCharacter *c, CGuild *&guild)
+{
+	guild = NULL;
+	if (dynamic_cast<CMissionGuild *>(mission) != NULL)
+	{
+		CCharacter *member = mission->getMainEntity();
+		guild = member != NULL ? CGuildManager::getInstance()->getGuildFromId(member->getGuildId()) : NULL;
+		if (guild == NULL || !callerMayEditGuild(guild))
+			return false;
+	}
+	if (GM_HISTORY::isAvailable())
+		return true;
+	CCharacter::sendDynamicSystemMessage(c->getEntityRowId(), "CSR_NOT_AVAILABLE");
+	return false;
+}
+
+/// True when this character may read the answer to a command about the other one
+static bool checkAnswerRight(CCharacter *addressee, CCharacter *c)
+{
+	if (PlayerManager.hasBetterCSRGrade(addressee, c))
+		return true;
+	CCharacter::sendDynamicSystemMessage(addressee->getEntityRowId(), "CSR_BAD_RIGHTS");
+	return false;
 }
 
 #define TRY_GET_CHARACTER \
@@ -879,16 +943,6 @@ void GET_CHARACTER_Helper(std::string& command, const NLMISC::CEntityId& id, con
 
 
 
-#define CHECK_RIGHT( csr, target ) \
-	{\
-		if ( !PlayerManager.hasBetterCSRGrade( csr, target ) )\
-		{\
-			if ( csr )\
-				CCharacter::sendDynamicSystemMessage( csr->getEntityRowId(), "CSR_BAD_RIGHTS" );\
-			return false;\
-		}\
-	}
-
 #define GET_GUILD(argPos, onlyLocal, eId) \
 	CGuild * guild = CGuildManager::getInstance()->getGuildByName( args[argPos] );\
 	if ( guild == NULL )\
@@ -903,7 +957,7 @@ void GET_CHARACTER_Helper(std::string& command, const NLMISC::CEntityId& id, con
 		{ \
 			if (eId != NLMISC::CEntityId::Unknown)\
 			{\
-				CCharacter::sendDynamicSystemMessage(eId, "GUILD_IS_PROXY");\
+				CCharacter::sendDynamicSystemMessage(eId, "CSR_BAD_GUILD");\
 			}\
 			log.displayNL("Invalid guild '%s'",args[argPos].c_str());\
 			return true;\
@@ -914,6 +968,8 @@ void GET_CHARACTER_Helper(std::string& command, const NLMISC::CEntityId& id, con
 		log.displayNL("The guild '%s' is a foreign guild, operation forbidden", guild->getName().toString().c_str());\
 		return true;\
 	}\
+	if (onlyLocal && !callerMayEditGuild(guild))\
+		return true;\
 
 //
 // You can here all variables for a player.
@@ -1043,6 +1099,9 @@ ENTITY_VARIABLE(MoneyGuild, "MoneyGuild")
 	}
 	else
 	{
+		if (!callerMayEditGuild(guild))
+			return;
+
 		sint dir = 0;
 
 		if (!value.empty())
@@ -1191,6 +1250,155 @@ ENTITY_VARIABLE (FBT, "Focus Beta Tester")
 	}
 }
 
+// Find where the command Position leads when it is given a name instead of coordinates: the nearest creature of a
+// sheet, a player or a NPC. Sets x, y, z (in millimeters) and the cell of the destination, and leaves them as they
+// are when the name gives none. Returns false when the command has to give up.
+static bool findPositionDestination(CEntityBase *e, const std::string &value, sint32 &x, sint32 &y, sint32 &z, sint32 &cell)
+{
+	if ( value.find(".creature") != string::npos )
+	{
+		CSheetId creatureSheetId(value);
+		if( creatureSheetId != CSheetId::Unknown )
+		{
+			double minDistance = -1.;
+			CCreature * creature = NULL;
+
+			TMapCreatures::const_iterator it;
+			const TMapCreatures& creatures = CreatureManager.getCreature();
+			for( it = creatures.begin(); it != creatures.end(); ++it )
+			{
+				CSheetId sheetId = (*it).second->getType();
+				if( sheetId == creatureSheetId )
+				{
+					double distance = PHRASE_UTILITIES::getDistance( e->getEntityRowId(), (*it).second->getEntityRowId() );
+					if( !creature || (creature && distance < minDistance) )
+					{
+						creature = (*it).second;
+						minDistance = distance;
+					}
+				}
+			}
+			if( creature )
+			{
+				x = creature->getState().X();
+				y = creature->getState().Y();
+				z = creature->getState().Z();
+			}
+		}
+		else
+		{
+			nlwarning ("<Position> '%s' is an invalid creature", value.c_str());
+		}
+	}
+	else
+	{
+		// try to find the player name
+		CCharacter *c = dynamic_cast<CCharacter*>(e);
+		if (c == NULL)
+		{
+			nlwarning ("<Position> '%s' is not a player", e->getId().toString().c_str());
+			return false;
+		}
+		CEntityBase *entityBase = PlayerManager.getCharacterByName (CShardNames::getInstance().makeFullNameFromRelative(c->getHomeMainlandSessionId(), value));
+		if (entityBase == NULL)
+		{
+			// try to find the bot name
+			vector<TAIAlias> aliases;
+			CAIAliasTranslator::getInstance()->getNPCAliasesFromName( value, aliases );
+			if ( aliases.empty() )
+			{
+				nldebug ("<Position> Ignoring attempt to teleport because no NPC found matching name '%s'", value.c_str());
+				return false;
+			}
+
+			TAIAlias alias = aliases[0];
+
+			const CEntityId & botId = CAIAliasTranslator::getInstance()->getEntityId (alias);
+			if ( botId != CEntityId::Unknown )
+			{
+				entityBase = CreatureManager.getCreature (botId);
+			}
+			else
+			{
+				nlwarning ("'%s' has no eId. Is it Spawned???", value.c_str());
+				return false;
+			}
+
+		}
+		if (entityBase != NULL)
+		{
+			x = entityBase->getState().X + sint32 (cos (entityBase->getState ().Heading) * 2000);
+			y = entityBase->getState().Y + sint32 (sin (entityBase->getState ().Heading) * 2000);
+			z = entityBase->getState().Z;
+
+			TDataSetRow dsr = entityBase->getEntityRowId();
+			CMirrorPropValueRO<TYPE_CELL> mirrorCell( TheDataset, dsr, DSPropertyCELL );
+			cell = mirrorCell;
+		}
+	}
+	return true;
+}
+
+// A position for the admin log, as " -> <posx>,<posy>,<posz>[@<cell>]" in meters
+static std::string destinationForLog(sint32 x, sint32 y, sint32 z, sint32 cell)
+{
+	if ( cell < 0 )
+		return toString(" -> %.2f,%.2f,%.2f@%d", x / 1000.f, y / 1000.f, z / 1000.f, cell);
+	return toString(" -> %.2f,%.2f,%.2f", x / 1000.f, y / 1000.f, z / 1000.f);
+}
+
+// The destination of a move given a name ("Position <name>", "teleport <name>", "summon <name>") for the admin log:
+// the log has the command as it was typed, and a name alone does not say where the character went. entity is the
+// one the command runs for. Empty for any other command, for coordinates (they are in the command already) and
+// when the name gives no destination.
+static std::string moveDestinationForLog(const std::string &cmdName, const NLMISC::CEntityId &entity, const std::string &arg)
+{
+	const bool position = cmdName == "Position";
+	const bool teleport = cmdName == "teleport";
+	if ( !position && !teleport && cmdName != "summon" )
+		return string();
+
+	// these commands only take the first argument
+	string value = trim(arg);
+	if ( !value.empty() && value[0] == '"' )
+		value = value.substr(1, value.find('"', 1) - 1);
+	else
+		value = value.substr(0, value.find(' '));
+
+	CEntityBase *e = CEntityBaseManager::getEntityBasePtr(entity);
+	if ( e == NULL || !TheDataset.isAccessible(e->getEntityRowId()) )
+		return string();
+
+	if ( !position )
+	{
+		// teleport brings the CSR to the character it names, summon brings that character to the CSR. A character
+		// that is not online here has no position to give.
+		CCharacter *csr = dynamic_cast<CCharacter*>(e);
+		if ( csr == NULL || value.empty() )
+			return string();
+		CCharacter *named = PlayerManager.getCharacterByName(CShardNames::getInstance().makeFullNameFromRelative(csr->getHomeMainlandSessionId(), value));
+		if ( named == NULL || !TheDataset.isAccessible(named->getEntityRowId()) )
+			return string();
+		CEntityBase *destination = teleport ? named : csr;
+		CMirrorPropValueRO<TYPE_CELL> destinationCell(TheDataset, destination->getEntityRowId(), DSPropertyCELL);
+		return destinationForLog(destination->getState().X(), destination->getState().Y(), destination->getState().Z(), destinationCell);
+	}
+
+	CMirrorPropValueRO<TYPE_CELL> entityCell(TheDataset, e->getEntityRowId(), DSPropertyCELL);
+	sint32 x = 0, y = 0, z = 0, cell = entityCell;
+	string::size_type at = value.find('@');
+	if ( at != string::npos )
+	{
+		fromString(value.substr(at + 1), cell);
+		value = value.substr(0, at);
+	}
+	if ( value.empty() || value.find(',') != string::npos )
+		return string();
+	if ( !findPositionDestination(e, value, x, y, z, cell) || (x == 0 && y == 0 && z == 0) )
+		return string();
+	return destinationForLog(x, y, z, cell);
+}
+
 ENTITY_VARIABLE(Position, "Position of a player (in meter) <eid> <posx>,<posy>[,<posz>][,<season>] | <bot_name> | <player_name> | home | <creature>; append @<cell> to any form to enter that building cell (apartment, guild hall), or give @<cell> alone to change only the cell")
 {
 	H_AUTO(Position);
@@ -1249,89 +1457,9 @@ ENTITY_VARIABLE(Position, "Position of a player (in meter) <eid> <posx>,<posy>[,
 				z =  sint32(fz*1000);
 			}
 		}
-		else
+		else if ( !findPositionDestination(e, value, x, y, z, cell) )
 		{
-			if ( value.find(".creature") != string::npos )
-			{
-				CSheetId creatureSheetId(value);
-				if( creatureSheetId != CSheetId::Unknown )
-				{
-					double minDistance = -1.;
-					CCreature * creature = NULL;
-
-					TMapCreatures::const_iterator it;
-					const TMapCreatures& creatures = CreatureManager.getCreature();
-					for( it = creatures.begin(); it != creatures.end(); ++it )
-					{
-						CSheetId sheetId = (*it).second->getType();
-						if( sheetId == creatureSheetId )
-						{
-							double distance = PHRASE_UTILITIES::getDistance( e->getEntityRowId(), (*it).second->getEntityRowId() );
-							if( !creature || (creature && distance < minDistance) )
-							{
-								creature = (*it).second;
-								minDistance = distance;
-							}
-						}
-					}
-					if( creature )
-					{
-						x = creature->getState().X();
-						y = creature->getState().Y();
-						z = creature->getState().Z();
-					}
-				}
-				else
-				{
-					nlwarning ("<Position> '%s' is an invalid creature", value.c_str());
-				}
-			}
-			else
-			{
-				// try to find the player name
-				CCharacter *c = dynamic_cast<CCharacter*>(e);
-				if (c == NULL)
-				{
-					nlwarning ("<Position> '%s' is not a player", entity.toString().c_str());
-					return;
-				}
-				CEntityBase *entityBase = PlayerManager.getCharacterByName (CShardNames::getInstance().makeFullNameFromRelative(c->getHomeMainlandSessionId(), value));
-				if (entityBase == NULL)
-				{
-					// try to find the bot name
-					vector<TAIAlias> aliases;
-					CAIAliasTranslator::getInstance()->getNPCAliasesFromName( value, aliases );
-					if ( aliases.empty() )
-					{
-						nldebug ("<Position> Ignoring attempt to teleport because no NPC found matching name '%s'", value.c_str());
-						return;
-					}
-
-					TAIAlias alias = aliases[0];
-
-					const CEntityId & botId = CAIAliasTranslator::getInstance()->getEntityId (alias);
-					if ( botId != CEntityId::Unknown )
-					{
-						entityBase = CreatureManager.getCreature (botId);
-					}
-					else
-					{
-						nlwarning ("'%s' has no eId. Is it Spawned???", value.c_str());
-						return;
-					}
-
-				}
-				if (entityBase != NULL)
-				{
-					x = entityBase->getState().X + sint32 (cos (entityBase->getState ().Heading) * 2000);
-					y = entityBase->getState().Y + sint32 (sin (entityBase->getState ().Heading) * 2000);
-					z = entityBase->getState().Z;
-
-					TDataSetRow dsr = entityBase->getEntityRowId();
-					CMirrorPropValueRO<TYPE_CELL> mirrorCell( TheDataset, dsr, DSPropertyCELL );
-					cell = mirrorCell;
-				}
-			}
+			return;
 		}
 
 		if (x == 0 && y == 0 && z == 0)
@@ -1422,6 +1550,8 @@ NLMISC_COMMAND(checkTargetSP," check target player skill points (if there is los
 		return false;
 
 	GET_CHARACTER
+	if (!checkCallerGrade(c->getTarget(), log))
+		return true;
 
 	CCharacter *targetPlayer = PlayerManager.getChar( c->getTargetDataSetRow() );
 	if (!targetPlayer)
@@ -1834,6 +1964,8 @@ NLMISC_COMMAND (displayInfosOnTarget, "display info on entity target", "<eid>")
 {
 	if (args.size () < 1) return false;
 	GET_CHARACTER
+	if (!checkCallerGrade(c->getTarget(), log))
+		return true;
 
 	TDataSetRow target = c->getTargetDataSetRow();
 	if (TheDataset.isAccessible(target))
@@ -1859,6 +1991,9 @@ NLMISC_COMMAND (forceTargetToDie, "(debug) Force entity target to die", "<eid>")
 		return false;
 
 	GET_CHARACTER
+
+	if (!checkCallerGrade(c->getTarget(), log))
+		return true;
 
 	// force sending of target as dead (can only be done on creature)
 	CCreature *target = CreatureManager.getCreature(c->getTargetDataSetRow());
@@ -2453,7 +2588,8 @@ NLMISC_COMMAND(addPetAnimal,"Add pet animal to character","<eid> <PetTicket>")
 NLMISC_COMMAND(setPetAnimalSatiety,"Set the satiety of pet animal (petIndex in 0..3)","<eid> <petIndex> full|<value> [<nameForAnswer>]")
 {
 	if (args.size () < 3) return false;
-	GET_CHARACTER
+	GET_ONLINE_CHARACTER
+	CHECK_RIGHT( c, c );
 
 	if ( c )
 	{
@@ -2464,13 +2600,9 @@ NLMISC_COMMAND(setPetAnimalSatiety,"Set the satiety of pet animal (petIndex in 0
 		float previousSatiety, maxSatiety;
 		if ( c->getAnimalSatiety( petIndex, previousSatiety, maxSatiety ) )
 		{
-			if ( args[2] == "full" )
-				c->setAnimalSatietyToMax( petIndex );
-			else
-			{
-				float value = (float)atof( args[2].c_str() );
-				c->setAnimalSatiety( petIndex, value );
-			}
+			const float value = args[2] == "full" ? maxSatiety : (float)atof( args[2].c_str() );
+			if ( !GM_PLAYER::setAnimalSatiety( GM_PLAYER::getTypedRequest("feedAnimal", eid), eid, petIndex, c->getPlayerPets()[petIndex].TicketPetSheetId, value ) )
+				return true;
 			float currentSatiety;
 			if ( c->getAnimalSatiety( petIndex, currentSatiety, maxSatiety ) )
 				result = toString( "Satiety changed from %.1f to %.1f / %.1f", previousSatiety, currentSatiety, maxSatiety );
@@ -2486,7 +2618,8 @@ NLMISC_COMMAND(setPetAnimalSatiety,"Set the satiety of pet animal (petIndex in 0
 			CCharacter *addressee = PlayerManager.getCharacterByName( CShardNames::getInstance().makeFullNameFromRelative(c->getHomeMainlandSessionId(), args[3]) );
 			if ( addressee )
 			{
-				CHECK_RIGHT( addressee, c );
+				if ( !checkAnswerRight( addressee, c ) )
+					return false;
 				SM_STATIC_PARAMS_1(params, STRING_MANAGER::literal);
 				params[0].Literal = trim(result);
 				CCharacter::sendDynamicSystemMessage(addressee->getId(), "LITERAL", params);
@@ -2524,7 +2657,8 @@ NLMISC_COMMAND(getPetAnimalSatiety,"Get the satiety of pet animal (petIndex in 0
 			CCharacter *addressee = PlayerManager.getCharacterByName( CShardNames::getInstance().makeFullNameFromRelative(c->getHomeMainlandSessionId(), args[2] ));
 			if ( addressee )
 			{
-				CHECK_RIGHT( addressee, c );
+				if ( !checkAnswerRight( addressee, c ) )
+					return false;
 				SM_STATIC_PARAMS_1(params, STRING_MANAGER::literal);
 				params[0].Literal = trim(result);
 				CCharacter::sendDynamicSystemMessage(addressee->getId(), "LITERAL", params);
@@ -2732,6 +2866,8 @@ NLMISC_COMMAND(execPhrase,"execute a sabrina phrase","<player id(id:type:crea:dy
 	if ( args.size() >= 3 )
 	{
 		GET_CHARACTER
+		if (!checkCallerGrade(c->getTarget(), log))
+			return true;
 		bool cyclic;
 		NLMISC::fromString(args[1], cyclic);
 
@@ -2757,6 +2893,8 @@ NLMISC_COMMAND(executeSabrinaPhrase,"execute a sabrina phrase, an sphrase","<pla
 	if ( args.size() == 3 )
 	{
 		GET_CHARACTER
+		if (!checkCallerGrade(c->getTarget(), log))
+			return true;
 
 		bool cyclic;
 		NLMISC::fromString(args[1], cyclic);
@@ -3035,7 +3173,8 @@ NLMISC_COMMAND( allowSummonPet, "autorize player summon it's pet one time only",
 {
 	if ( args.size() != 2 )
 		return false;
-	GET_CHARACTER
+	GET_ONLINE_CHARACTER
+	CHECK_RIGHT( c, c );
 
 	uint32 index;
 	NLMISC::fromString(args[1], index);
@@ -3046,7 +3185,7 @@ NLMISC_COMMAND( allowSummonPet, "autorize player summon it's pet one time only",
 	{
 		if( pet[ index ].PetStatus != CPetAnimal::not_present )
 		{
-			c->petTpAllowed( index, true );
+			GM_PLAYER::allowSummonAnimal( GM_PLAYER::getTypedRequest("allowSummon", eid), eid, index, pet[ index ].TicketPetSheetId );
 		}
 	}
 	return true;
@@ -3192,6 +3331,33 @@ void audit(const CAdminCommand *cmd, const string &rawCommand, const CEntityId &
 
 #endif // RYZOM_FORGE
 
+static bool isWindowCommand(const string &cmdName)
+{
+	return cmdName == "playerinfo" || cmdName == "guildinfo";
+}
+
+/// The name behind playerinfo or guildinfo: the rest of the line, with or without quotes
+static string getWindowName(const string &arg)
+{
+	const string name = trim(arg);
+	if (name.size() >= 2 && name[0] == '"' && name[name.size() - 1] == '"')
+		return name.substr(1, name.size() - 2);
+	return name;
+}
+
+/// A command that is open to all works with the rights of the character it is executed for, not with those of the caller.
+/// So on another character it needs the grade of that one.
+static bool mayExecuteFor(CCharacter *caller, const CAdminCommand &cmd, const CEntityId &target)
+{
+	if (!CPlayer::havePriv("", cmd.Priv) || target.getType() != RYZOMID::player || target.getShortId() == caller->getId().getShortId())
+		return true;
+	if (getGmCharacterState(target) == GmCharacterOn && PlayerManager.hasBetterCSRGrade(caller->getId(), target))
+		return true;
+	nlwarning("ADMIN: Player %s may not execute '%s' for %s", caller->getId().toString().c_str(), cmd.Name.c_str(), target.toString().c_str());
+	CCharacter::sendDynamicSystemMessage(caller->getEntityRowId(), "CSR_BAD_RIGHTS");
+	return false;
+}
+
 // Number of commands NLMISC::ICommand::execute() would run for this line, following its parser: a ';' outside
 // quotes separates two commands, '\' escapes the next character and a '"' only opens a quoted argument at the
 // start of a word. A line that parser rejects (missing end quote, trailing backslash) counts as 0.
@@ -3266,6 +3432,64 @@ static uint countCommandsInLine(const std::string &line)
 	}
 }
 
+/// The owner of a pet, any other entity itself
+static CEntityId getOwnerOrSelf(const CEntityId &id)
+{
+	const TDataSetRow row = TheDataset.getDataSetRow(id);
+	if (id.getType() == RYZOMID::player || !TheDataset.isAccessible(row))
+		return id;
+	for (CPlayerManager::TMapPlayers::const_iterator it = PlayerManager.getPlayers().begin(); it != PlayerManager.getPlayers().end(); ++it)
+	{
+		const CCharacter *c = (*it).second.Player != NULL ? (*it).second.Player->getActiveCharacter() : NULL;
+		if (c != NULL && c->getPlayerPet(row) != -1)
+			return c->getId();
+	}
+	return id;
+}
+
+bool checkCallerGrade(const CEntityId &targetOrPet, CLog &log, bool mustBeOnline)
+{
+	const CEntityId target = getOwnerOrSelf(targetOrPet);
+	if (CallerPriv.empty() || target.getType() != RYZOMID::player)
+		return true;
+	CPlayer *player = PlayerManager.getPlayer(PlayerManager.getPlayerId(target));
+	if (player == NULL && mustBeOnline && !PlayerManager.hasBetterCSRGrade(CallerPriv, DefaultPriv))
+	{
+		log.displayNL("Player %s is not connected", target.toString().c_str());
+		return false;
+	}
+	if (player == NULL || PlayerManager.hasBetterCSRGrade(CallerPriv, player->getUserPriv()))
+		return true;
+	log.displayNL("You don't have the grade of player %s", target.toString().c_str());
+	return false;
+}
+
+/// checkCallerGrade for every player id in the text of a script
+static bool checkCallerGradeInScript(const string &script, CLog &log)
+{
+	for (size_t pos = script.find('('); pos != string::npos; pos = script.find('(', pos + 1))
+	{
+		CEntityId id;
+		id.fromString(script.c_str() + pos);
+		if (!checkCallerGrade(id, log))
+			return false;
+	}
+	return true;
+}
+
+/// A command for another player needs the grade of that player. A stored command is checked at the login (CAdminOfflineCommand::apply).
+static bool checkTargetGrade(CCharacter *c, const CAdminCommand *cmd, const CEntityId &targetOrPet)
+{
+	const CEntityId target = getOwnerOrSelf(targetOrPet);
+	if (!cmd->AddEId || target.getType() != RYZOMID::player || PlayerManager.getPlayerId(target) == PlayerManager.getPlayerId(c->getId()))
+		return true;
+	if (PlayerManager.getPlayer(PlayerManager.getPlayerId(target)) == NULL || PlayerManager.hasBetterCSRGrade(c->getId(), target))
+		return true;
+	nlwarning("ADMIN: Player %s doesn't have the grade to execute the client admin command '%s' on %s", c->getId().toString().c_str(), cmd->Name.c_str(), target.toString().c_str());
+	CCharacter::sendDynamicSystemMessage(c->getEntityRowId(), "CSR_BAD_RIGHTS");
+	return false;
+}
+
 // all admin /a /b commands executed by the client go in this callback
 void cbClientAdmin (NLNET::CMessage& msgin, const std::string &serviceName, NLNET::TServiceId serviceId)
 {
@@ -3329,6 +3553,16 @@ void cbClientAdmin (NLNET::CMessage& msgin, const std::string &serviceName, NLNE
 		return;
 	}
 
+	if (isWindowCommand(cmdName))
+	{
+		ADMINLOG("%s %s %s %s", onTarget ? "/b" : "/a", CEntityIdTranslator::getInstance()->getByEntity(eid).toString().c_str(), cmdName.c_str(), arg.c_str());
+		CGmWindow::open(c, cmdName, c->getTarget(), onTarget ? string() : getWindowName(arg));
+		return;
+	}
+
+	if (onTarget && !mayExecuteFor(c, *cmd, c->getTarget()))
+		return;
+
 	// the arguments must not chain another command, it would run without any privilege check
 	if (countCommandsInLine(cmdName + " " + arg) > 1)
 	{
@@ -3336,6 +3570,9 @@ void cbClientAdmin (NLNET::CMessage& msgin, const std::string &serviceName, NLNE
 		chatToPlayer (eid, "Only one command can be executed at a time");
 		return;
 	}
+
+	if (onTarget && !checkTargetGrade(c, cmd, c->getTarget()))
+		return;
 
 	if (!cmd->ForwardToservice.empty())
 	{
@@ -3408,15 +3645,18 @@ void cbClientAdmin (NLNET::CMessage& msgin, const std::string &serviceName, NLNE
 			strFindReplace(res, "#target", c->getTarget().toString().c_str());
 			strFindReplace(res, "#gtarget", string("#"+c->getTarget().toString()).c_str());
 		}
-		ADMINLOG("/a %s %s %s", csName.c_str(), targetName.c_str(), res.c_str());
+		ADMINLOG("/a %s %s %s%s", csName.c_str(), targetName.c_str(), res.c_str(), cmd->AddEId ? moveDestinationForLog(cmdName, targetEid, arg).c_str() : "");
 //		nlinfo ("ADMIN: Player (%s,%s) will execute client admin command '%s' on target %s", eid.toString().c_str(), csName.c_str(), res.c_str(), targetName.c_str());
 
 		//audit(cmd, res, eid, csName, targetName);
 
+		CGmCaller gmCaller(eid);
 		CLightMemDisplayer *CmdDisplayer = new CLightMemDisplayer("CmdDisplayer");
 		CLog *CmdLogger = new CLog( CLog::LOG_NO );
 		CmdLogger->addDisplayer( CmdDisplayer );
+		CallerPriv = PlayerManager.getPlayer(PlayerManager.getPlayerId(eid))->getUserPriv();
 		NLMISC::ICommand::execute(res, *CmdLogger, true);
+		CallerPriv.clear();
 		const std::deque<std::string>	&strs = CmdDisplayer->lockStrings ();
 		for (uint i = 0; i < strs.size(); i++)
 		{
@@ -3447,8 +3687,18 @@ void cbClientAdminOffline (NLNET::CMessage& msgin, const std::string &serviceNam
 	string cmdName, arg;
 	msgin.serial (cmdName, arg);
 
-	ADMINLOG("/c %s %s %s", eid.toString().c_str(), characterName.c_str(), cmdName.c_str(), arg.c_str());
+	ADMINLOG("/c %s %s %s %s", eid.toString().c_str(), characterName.c_str(), cmdName.c_str(), arg.c_str());
 	//nlinfo("ADMIN: Executing admin /c command: eid=%s onTarget=%s cmdName=%s arg=%s",eid.toString().c_str(),characterName.c_str(),cmdName.c_str(),arg.c_str());
+
+	// "/c playerinfo Aniro" is the same as "/c Aniro playerinfo", and the name of a guild can have several words
+	string windowName;
+	if (isWindowCommand(characterName))
+	{
+		windowName = getWindowName(cmdName + " " + arg);
+		cmdName = characterName;
+		characterName.clear();
+		arg.clear();
+	}
 
 	// find the character
 	CCharacter *c = PlayerManager.getChar( eid );
@@ -3502,6 +3752,17 @@ void cbClientAdminOffline (NLNET::CMessage& msgin, const std::string &serviceNam
 		return;
 	}
 
+	if (isWindowCommand(cmdName))
+	{
+		CEntityId target;
+		if (cmdName == "playerinfo" && windowName.empty())
+			windowName = characterName;
+		else if (windowName.empty())
+			target = CEntityIdTranslator::getInstance()->getByEntity(ucstring::makeFromUtf8(CShardNames::getInstance().makeFullNameFromRelative(c->getHomeMainlandSessionId(), characterName)));
+		CGmWindow::open(c, cmdName, target, windowName);
+		return;
+	}
+
 	// find the character eid
 	CEntityId charEid = CEntityIdTranslator::getInstance()->getByEntity(characterName);
 	if (charEid == CEntityId::Unknown)
@@ -3509,6 +3770,9 @@ void cbClientAdminOffline (NLNET::CMessage& msgin, const std::string &serviceNam
 		nlwarning ("ADMIN: Unknown character %s", characterName.c_str());
 		return;
 	}
+
+	if (!checkTargetGrade(c, cmd, charEid))
+		return;
 
 	if( cmdName == string("Position") )
 	{
@@ -3520,6 +3784,9 @@ void cbClientAdminOffline (NLNET::CMessage& msgin, const std::string &serviceNam
 			return;
 		}
 	}
+
+	if (!mayExecuteFor(c, *cmd, charEid))
+		return;
 
 	// create the command line
 	string res = cmdName + " ";
@@ -3536,9 +3803,12 @@ void cbClientAdminOffline (NLNET::CMessage& msgin, const std::string &serviceNam
 	std::string csName = CEntityIdTranslator::getInstance()->getByEntity(eid).toString();
 	std::string targetName = NLMISC::toString("(%s,%s)", CEntityIdTranslator::getInstance()->getByEntity( ucstring(characterName) ).toString().c_str(), characterName.c_str() );
 
-	ADMINLOG("/o %s %s %s", csName.c_str(), targetName.c_str(), res.c_str());
+	CGmCaller gmCaller(eid);
+	ADMINLOG("/o %s %s %s%s", csName.c_str(), targetName.c_str(), res.c_str(), cmd->AddEId ? moveDestinationForLog(cmdName, charEid, arg).c_str() : "");
 	//nlinfo("ADMINOFFLINE: Player (%s,%s) will execute client admin command '%s' on target %s", eid.toString().c_str(), csName.c_str(), res.c_str(), targetName.c_str());
+	CallerPriv = PlayerManager.getPlayer(PlayerManager.getPlayerId(eid))->getUserPriv();
 	NLMISC::ICommand::execute(res, *InfoLog);
+	CallerPriv.clear();
 }
 
 // The remote admin commands sent to clients and not answered yet, by request id and character: a client answers only a
@@ -3716,50 +3986,10 @@ NLMISC_COMMAND( summon, "summon a player in front of the CSR", "<CSR eId><player
 {
 	if ( args.size() !=2 )
 		return false;
-	GET_CHARACTER
-	CCharacter * target = PlayerManager.getCharacterByName( CShardNames::getInstance().makeFullNameFromRelative(c->getHomeMainlandSessionId(), args[1]) );
-	if ( !target || !TheDataset.isAccessible( target->getEntityRowId() ) )
-	{
-		CCharacter::sendDynamicSystemMessage( eid, "CSR_PENDING_CHARACTER_LOG" );
-
-		COfflineEntityState state;
-		state.X = c->getState().X;
-		state.Y = c->getState().Y;
-		state.Z = c->getState().Z;
-		state.Heading = c->getState().Heading;
-		CGmTpPendingCommand::getInstance()->addTpPendingforCharacter( args[1], state );
-
-		return true;
-	}
-	CHECK_RIGHT( c,target );
-
-/*	if(target->getCurrentContinent() == CONTINENT::NEWBIELAND )
-	{
-		if( c->getCurrentContinent() != CONTINENT::NEWBIELAND )
-		{
-			log.displayNL( "Summon player outside NEWBIELAND is forbiden, <CSR eId %s> try to made an illegal action, this is loged.", eid.toString().c_str());
-			chatToPlayer (eid, "You don't have privilege to execute this command");
-			return true;
-		}
-	}
-*/
-
-	COfflineEntityState state;
-	state.X = target->getState().X;
-	state.Y = target->getState().Y;
-	state.Z = target->getState().Z;
-	state.Heading = target->getState().Heading;
-	PlayerManager.addSummonnedUser( target->getEntityRowId(), state  );
-
-	state.X = c->getState().X + sint32 (cos (c->getState().Heading) * 2000);
-	state.Y = c->getState().Y + sint32 (sin (c->getState().Heading) * 2000);
-	state.Z = c->getState().Z;
-	state.Heading = c->getState().Heading + (float)NLMISC::Pi;
-	if ( state.Heading >= (float)NLMISC::Pi )
-		state.Heading -= 2* (float)NLMISC::Pi;
-
-	target->allowNearPetTp();
-	target->tpWanted( state.X, state.Y, state.Z, true, state.Heading );
+	GET_ONLINE_CHARACTER
+	const CEntityId targetId = getCommandTarget( c, args[1] );
+	if ( targetId != CEntityId::Unknown )
+		GM_PLAYER::summon( GM_PLAYER::getTypedRequest("summon", targetId, eid), targetId, c );
 	return true;
 }
 
@@ -3768,30 +3998,10 @@ NLMISC_COMMAND( dismiss, "teleport a player back to its former position ( before
 {
 	if ( args.size() !=2 )
 		return false;
-	TRY_GET_CHARACTER
-	CCharacter * target = PlayerManager.getCharacterByName( CShardNames::getInstance().makeFullNameFromRelative(c->getHomeMainlandSessionId(),args[1]) );
-	if ( !target || !TheDataset.isAccessible( target->getEntityRowId() ) )
-	{
-		CCharacter::sendDynamicSystemMessage( eid, "CSR_BAD_TARGET" );
-		return true;
-	}
-	CHECK_RIGHT( c,target );
-	COfflineEntityState state;
-	if ( PlayerManager.getDismissCoords( target->getEntityRowId(), state ) )
-	{
-		target->allowNearPetTp();
-		target->tpWanted( state.X, state.Y, state.Z, true, state.Heading );
-		CContinent * cont = CZoneManager::getInstance().getContinent(state.X, state.Y);
-		if ( cont )
-		{
-			target->getRespawnPoints().addDefaultRespawnPoint( CONTINENT::TContinent(cont->getId()) );
-		}
-		PlayerManager.removeSummonedUser( target->getEntityRowId() );
-	}
-	else
-	{
-		CCharacter::sendDynamicSystemMessage( eid, "CSR_NOT_SUMMONED" );
-	}
+	GET_ONLINE_CHARACTER
+	const CEntityId targetId = getCommandTarget( c, args[1] );
+	if ( targetId != CEntityId::Unknown )
+		GM_PLAYER::dismiss( GM_PLAYER::getTypedRequest("dismiss", targetId, eid), targetId );
 	return true;
 }
 
@@ -3800,28 +4010,10 @@ NLMISC_COMMAND( teleport, "teleport the CSR in front of a player", "<CSR eId><pl
 {
 	if ( args.size() !=2 )
 		return false;
-	GET_CHARACTER
-	CCharacter * target = PlayerManager.getCharacterByName( CShardNames::getInstance().makeFullNameFromRelative(c->getHomeMainlandSessionId(),args[1]) );
-	if ( !target || !TheDataset.isAccessible( target->getEntityRowId() ) )
-	{
-		CCharacter::sendDynamicSystemMessage( eid, "CSR_BAD_TARGET" );
-		return true;
-	}
-	float heading = target->getState().Heading;
-	sint32 x = target->getState().X + sint32 (cos (target->getState ().Heading) * 2000);
-	sint32 y = target->getState().Y + sint32 (sin (target->getState ().Heading) * 2000);
-	sint32 z = target->getState().Z;
-	heading += (float)NLMISC::Pi;
-	if ( heading >= (float)NLMISC::Pi )
-		heading -= 2* (float)NLMISC::Pi;
-
-	c->allowNearPetTp();
-	c->teleportCharacter(x, y, z, true, true, heading);
-	CContinent * continent = CZoneManager::getInstance().getContinent(x, y);
-	if (continent != NULL)
-	{
-		c->getRespawnPoints().addDefaultRespawnPoint( CONTINENT::TContinent(continent->getId()) );
-	}
+	GET_ONLINE_CHARACTER
+	const CEntityId targetId = getCommandTarget( c, args[1] );
+	if ( targetId != CEntityId::Unknown )
+		GM_PLAYER::teleport( GM_PLAYER::getTypedRequest("teleport", targetId, eid), targetId, c );
 	return true;
 }
 
@@ -3859,81 +4051,35 @@ NLMISC_COMMAND( renamePlayerForEvent, "rename a player for the event", "<CSR eId
 }
 
 //----------------------------------------------------------------------------
-//NLMISC_COMMAND( renamePlayer, "rename a player", "<CSR eId><player name><new playerName>" )
-//{
-//	if ( args.size() != 3 )
-//		return false;
-//
-//	ucstring oldName( capitalize(args[1]) );
-//	ucstring newName( capitalize(args[2]) );
-//	TRY_GET_CHARACTER
-//	CCharacter * target = PlayerManager.getCharacterByName( args[1] );
-//	if ( !target || !TheDataset.isAccessible( target->getEntityRowId() ) )
-//	{
-//		CCharacter::sendDynamicSystemMessage( eid, "CSR_BAD_TARGET" );
-//		return true;
-//	}
-//	CHECK_RIGHT( c,target );
-//
-//	if ( CEntityIdTranslator::getInstance()->entityNameExists( newName ) )
-//	{
-//		CCharacter::sendDynamicSystemMessage( eid, "CSR_NAME_EXISTS" );
-//		return true;
-//	}
-//
-//	// assign new name to player
-//	bool result = CNameManager::getInstance()->assignName( target->getId(), newName );
-//	if ( !result )
-//	{
-//		CCharacter::sendDynamicSystemMessage( eid, "CSR_BAD_NAME" );
-//		nlwarning("assignName failed for name: %s", newName.toUtf8().c_str() );
-//		return true;
-//	}
-//	PlayerManager.addEntityForStringIdRequest( target->getId() );
-//	target->setName( newName );
-//	target->registerName();
-//
-//	if ( toLower(newName) != toLower(oldName) )
-//	{
-//		// liberate old name
-//		CNameManager::getInstance()->liberateName( target->getId(), oldName );
-//	}
-//
-//	return true;
-//}
+NLMISC_COMMAND( renamePlayer, "rename a player", "<CSR eId><player name><new playerName>" )
+{
+	if ( args.size() != 3 )
+		return false;
+	GET_ONLINE_CHARACTER
+	const CEntityId targetId = getCommandTarget( c, args[1] );
+	if ( targetId == CEntityId::Unknown )
+		return true;
+
+	const CGmRequest request = GM_PLAYER::getTypedRequest("rename", targetId, eid);
+#ifdef RYZOM_FORGE
+	audit(findAdminCommand("renamePlayer"), "renamePlayer " + args[1] + " " + args[2], request.Gm, CEntityIdTranslator::getInstance()->getByEntity(request.Gm).toString(), request.Name);
+#endif
+	GM_PLAYER::rename( request, targetId, ucstring::makeFromUtf8(args[2]) );
+	return true;
+}
 
 //----------------------------------------------------------------------------
 NLMISC_COMMAND( renameGuild, "rename a guild", "<CSR_eId> <guild_name>|<shardId:guildId> <new_guild_name>" )
 {
 	if ( args.size() != 3 )
 		return false;
+	CEntityId eid;
 	if (args[0]!="admin_tool")
-	{
-		TRY_GET_CHARACTER
-	}
-	GET_GUILD(1, true, NLMISC::CEntityId::Unknown);
+		eid = CEntityId(args[0]);
+	GET_GUILD(1, true, eid);
 
-	ucstring name( args[2] );
-	// check if name already exists in the player list
-	if ( NLMISC::CEntityIdTranslator::getInstance()->entityNameExists( name ) /*|| EGSPD::PDSLib.getStringManager().stringExists(name, RYZOMID::guildName)*/ )
-	{
-		if (args[0]=="admin_tool")
-		{
-			log.displayNL("renameGuild failed because the name is already taken: ",args[2].c_str());
-		}
-		else
-		{
-			TRY_GET_CHARACTER
-			CCharacter::sendDynamicSystemMessage( eid,"CSR_NAME_EXISTS" );
-		}
-		return false;
-	}
-
-	guild->setName( name );
-
-	if (IGuildUnifier::getInstance() != NULL)
-		IGuildUnifier::getInstance()->broadcastGuildUpdate(guild);
-//	CGuildManager::getInstance()->addGuildsAwaitingString(name,guild->getId());
+	GM_GUILD::rename( GM_GUILD::getTypedRequest("rename", guild, eid), guild->getId(), guild->getName().toUtf8(), ucstring::makeFromUtf8(args[2]) );
+	log.displayNL("Rename of guild %s requested, see the log for the result", args[1].c_str());
 	return true;
 }
 
@@ -3943,13 +4089,8 @@ NLMISC_COMMAND( setGuildDescription, "set a guild description", "<guild_name>|<s
 	if ( args.size() != 2)
 		return false;
 	GET_GUILD(0, true, NLMISC::CEntityId::Unknown);
-	ucstring desc( args[1] );
-	guild->setDescription( desc );
 
-	if (IGuildUnifier::getInstance() != NULL)
-		IGuildUnifier::getInstance()->broadcastGuildUpdate(guild);
-
-//	CGuildManager::getInstance()->addGuildsAwaitingString(desc,guild->getId());
+	GM_GUILD::setDescription( GM_GUILD::getTypedRequest("description", guild, CEntityId::Unknown, &log), guild->getId(), guild->getName().toUtf8(), ucstring::makeFromUtf8(args[1]) );
 	return true;
 }
 
@@ -3975,6 +4116,9 @@ NLMISC_COMMAND( killMob, "kill a mob ( /a killMob )", "<CSR eId>" )
 	if ( args.size() != 1 )
 		return false;
 	TRY_GET_CHARACTER
+
+	if (!checkCallerGrade(c->getTarget(), log))
+		return true;
 
 	CCreature * creature = CreatureManager.getCreature( c->getTarget() );
 	if (creature == NULL)
@@ -4059,19 +4203,12 @@ NLMISC_COMMAND( root, "root a player", "<CSR id><player name><time in second>" )
 {
 	if ( args.size() != 3 )
 		return false;
-	TRY_GET_CHARACTER
-	CCharacter * target = PlayerManager.getCharacterByName( CShardNames::getInstance().makeFullNameFromRelative(c->getHomeMainlandSessionId(),args[1]) );
-	if ( !target || !TheDataset.isAccessible( target->getEntityRowId() ) )
-	{
-		CCharacter::sendDynamicSystemMessage( eid, "CSR_BAD_TARGET" );
-		return true;
-	}
-	CHECK_RIGHT( c,target );
-
-	NLMISC::TGameCycle cycle;
-	NLMISC::fromString(args[2], cycle);
-	cycle = TGameCycle(NLMISC::TGameTime(cycle) / CTickEventHandler::getGameTimeStep() + CTickEventHandler::getGameCycle());
-	PlayerManager.addGMRoot( eid, target->getId(), cycle );
+	GET_ONLINE_CHARACTER
+	uint32 duration;
+	NLMISC::fromString(args[2], duration);
+	const CEntityId targetId = getCommandTarget( c, args[1] );
+	if ( targetId != CEntityId::Unknown )
+		GM_PLAYER::root( GM_PLAYER::getTypedRequest("root", targetId, eid), targetId, duration );
 	return true;
 }
 
@@ -4080,15 +4217,22 @@ NLMISC_COMMAND( unroot, "stop rooting a player", "<CSR id> <player name>" )
 {
 	if ( args.size() != 2 )
 		return false;
-	TRY_GET_CHARACTER
-	CCharacter * target = PlayerManager.getCharacterByName( CShardNames::getInstance().makeFullNameFromRelative(c->getHomeMainlandSessionId(),args[1]) );
-	if ( !target || !TheDataset.isAccessible( target->getEntityRowId() ) )
-	{
-		CCharacter::sendDynamicSystemMessage( eid, "CSR_BAD_TARGET" );
-		return true;
-	}
-	CHECK_RIGHT( c,target );
-	PlayerManager.removeGMRoot(eid , target->getId() );
+	GET_ONLINE_CHARACTER
+	const CEntityId targetId = getCommandTarget( c, args[1] );
+	if ( targetId != CEntityId::Unknown )
+		GM_PLAYER::unroot( GM_PLAYER::getTypedRequest("unroot", targetId, eid), targetId );
+	return true;
+}
+
+//----------------------------------------------------------------------------
+NLMISC_COMMAND( kickPlayer, "disconnect a player", "<CSR id> <player name>" )
+{
+	if ( args.size() != 2 )
+		return false;
+	GET_ONLINE_CHARACTER
+	const CEntityId targetId = getCommandTarget( c, args[1] );
+	if ( targetId != CEntityId::Unknown )
+		GM_PLAYER::kick( GM_PLAYER::getTypedRequest("kick", targetId, eid), targetId );
 	return true;
 }
 
@@ -4135,7 +4279,7 @@ NLMISC_COMMAND( monitorMissions, "monitor a player missions", "<CSR id><player n
 {
 	if ( args.size() != 2 )
 		return false;
-	GET_CHARACTER;
+	GET_ONLINE_CHARACTER;
 	CCharacter * target = PlayerManager.getCharacterByName( CShardNames::getInstance().makeFullNameFromRelative(c->getHomeMainlandSessionId(),args[1]) );
 	if ( !target || !TheDataset.isAccessible( target->getEntityRowId() ) )
 	{
@@ -4187,7 +4331,7 @@ NLMISC_COMMAND( failMission, "force mission failure", "<CSR id><mission idx>" )
 {
 	if ( args.size() != 2 )
 		return false;
-	GET_CHARACTER;
+	GET_ONLINE_CHARACTER;
 
 	uint index;
 	NLMISC::fromString(args[1], index);
@@ -4198,7 +4342,13 @@ NLMISC_COMMAND( failMission, "force mission failure", "<CSR id><mission idx>" )
 		CCharacter::sendDynamicSystemMessage( c->getEntityRowId(), "CSR_BAD_MISSION" );
 		return true;
 	}
+	CGuild * guild;
+	if ( !checkMissionRight( mission, c, guild ) )
+		return true;
+	CCharacter * user = mission->getMainEntity();
+	const TAIAlias alias = mission->getTemplateId();
 	mission->onFailure(true);
+	GM_PLAYER::addMissionToHistory( "failMission", eid, user, guild, alias, true );
 	return true;
 }
 
@@ -4207,7 +4357,7 @@ NLMISC_COMMAND( progressMission, "force mission progression", "<CSR id><mission 
 {
 	if ( args.size() != 2  && args.size() != 3 )
 		return false;
-	GET_CHARACTER;
+	GET_ONLINE_CHARACTER;
 
 	uint index;
 	NLMISC::fromString(args[1], index);
@@ -4223,6 +4373,9 @@ NLMISC_COMMAND( progressMission, "force mission progression", "<CSR id><mission 
 		CCharacter::sendDynamicSystemMessage( c->getEntityRowId(), "CSR_BAD_MISSION" );
 		return true;
 	}
+	CGuild * guild;
+	if ( !checkMissionRight( mission, c, guild ) )
+		return true;
 	uint repeat = 1;
 	if ( args.size() == 3 )
 		NLMISC::fromString(args[2], repeat);
@@ -4230,11 +4383,13 @@ NLMISC_COMMAND( progressMission, "force mission progression", "<CSR id><mission 
 	// takes it. A step that ends the mission removes it: the event is then no longer taken.
 	const TAIAlias alias = mission->getTemplateId();
 	CMissionEventDebug event;
-	for ( uint i = 0; i < repeat; i++ )
-	{
-		if ( !user->processMissionEvent(event, alias) )
-			break;
-	}
+	// nothing processed: an action of the step failed, and the mission with it
+	bool isDone = true;
+	CRefPtr<CMission> openMission = mission;
+	for ( uint i = 0; i < repeat && isDone && openMission != NULL && !openMission->getFinished(); ++i )
+		isDone = user->processMissionEvent(event, alias);
+	if ( repeat > 0 )
+		GM_PLAYER::addMissionToHistory( "advanceMission", eid, user, guild, alias, isDone );
 	return true;
 }
 
@@ -4268,18 +4423,12 @@ NLMISC_COMMAND (mute, "mute a user", "<csr id> <player name><duration>")
 {
 	if ( args.size() != 3 )
 		return false;
-	GET_CHARACTER;
-	CCharacter * target = PlayerManager.getCharacterByName( CShardNames::getInstance().makeFullNameFromRelative(c->getHomeMainlandSessionId(),args[1]) );
-	if ( !target || !TheDataset.isAccessible( target->getEntityRowId() ) )
-	{
-		CCharacter::sendDynamicSystemMessage( eid, "CSR_BAD_TARGET" );
-		return true;
-	}
-	CHECK_RIGHT( c,target );
+	GET_ONLINE_CHARACTER;
 	uint32 duration;
 	NLMISC::fromString(args[2], duration);
-	NLMISC::TGameCycle cycle = (NLMISC::TGameCycle) ( duration / CTickEventHandler::getGameTimeStep() + CTickEventHandler::getGameCycle() );
-	PlayerManager.addGMMute( eid, target->getId(), cycle );
+	const CEntityId targetId = getCommandTarget( c, args[1] );
+	if ( targetId != CEntityId::Unknown )
+		GM_PLAYER::mute( GM_PLAYER::getTypedRequest("mute", targetId, eid), targetId, duration );
 	return true;
 }
 
@@ -4288,15 +4437,10 @@ NLMISC_COMMAND (unmute, "unmute a user", "<csr id> <player name>")
 {
 	if ( args.size() != 2 )
 		return false;
-	GET_CHARACTER;
-	CCharacter * target = PlayerManager.getCharacterByName( CShardNames::getInstance().makeFullNameFromRelative(c->getHomeMainlandSessionId(),args[1]) );
-	if ( !target || !TheDataset.isAccessible( target->getEntityRowId() ) )
-	{
-		CCharacter::sendDynamicSystemMessage( eid, "CSR_BAD_TARGET" );
-		return true;
-	}
-
-	PlayerManager.removeGMMute( eid, target->getId() );
+	GET_ONLINE_CHARACTER;
+	const CEntityId targetId = getCommandTarget( c, args[1] );
+	if ( targetId != CEntityId::Unknown )
+		GM_PLAYER::unmute( GM_PLAYER::getTypedRequest("unmute", targetId, eid), targetId );
 	return true;
 }
 
@@ -4321,35 +4465,13 @@ NLMISC_COMMAND (muteUniverse, "mute the univers chat", "<csr id><player name><du
 {
 	if ( args.size() != 3 )
 		return false;
-	GET_CHARACTER;
-
-	CCharacter * target = PlayerManager.getCharacterByName( CShardNames::getInstance().makeFullNameFromRelative(c->getHomeMainlandSessionId(),args[1]) );
-	if ( !target || !TheDataset.isAccessible( target->getEntityRowId() ) )
-	{
-		CCharacter::sendDynamicSystemMessage( eid, "CSR_BAD_TARGET" );
-		return true;
-	}
-
-	// find if the command is available
-	const CAdminCommand * cmd = findAdminCommand("muteUniverse");
-	if (!cmd)
-	{
-		nlwarning ("ADMIN: Player %s tried to execute a no valid client admin command '%s'", c->getId().toString().c_str(), "muteUniverse");
-		chatToPlayer (c->getId(), "Unknown command");
-		return true;
-	}
-
-	if (!c->havePriv(cmd->Priv))
-	{
-		nlwarning ("ADMIN: Player %s doesn't have privilege to execute the client admin command '%s' ", c->getId().toString().c_str(), "muteUniverse");
-		chatToPlayer (c->getId(), "You don't have privilege to execute this command");
-		return true;
-	}
+	GET_ONLINE_CHARACTER;
 
 	uint32 duration;
 	NLMISC::fromString(args[2], duration);
-	NLMISC::TGameCycle cycle = (NLMISC::TGameCycle) (duration  / CTickEventHandler::getGameTimeStep() + CTickEventHandler::getGameCycle() );
-	PlayerManager.muteUniverse( eid, cycle, target->getId() );
+	const CEntityId targetId = getCommandTarget( c, args[1] );
+	if ( targetId != CEntityId::Unknown )
+		GM_PLAYER::muteUniverse( GM_PLAYER::getTypedRequest("muteUniverse", targetId, eid), targetId, duration );
 	return true;
 }
 
@@ -4358,40 +4480,26 @@ NLMISC_COMMAND (unmuteUniverse, "unmute the univers chat", "<csr id><player name
 {
 	if ( args.size() != 2 )
 		return false;
-	GET_CHARACTER;
+	GET_ONLINE_CHARACTER;
 
-	CCharacter * target = PlayerManager.getCharacterByName( CShardNames::getInstance().makeFullNameFromRelative(c->getHomeMainlandSessionId(),args[1]) );
-	if ( !target || !TheDataset.isAccessible( target->getEntityRowId() ) )
-	{
-		CCharacter::sendDynamicSystemMessage( eid, "CSR_BAD_TARGET" );
-		return true;
-	}
-
-	// find if the command is available
-	const CAdminCommand * cmd = findAdminCommand("unmuteUniverse");
-	if (!cmd)
-	{
-		nlwarning ("ADMIN: Player %s tried to execute a no valid client admin command '%s'", c->getId().toString().c_str(), "unmuteUniverse");
-		chatToPlayer (c->getId(), "Unknown command");
-		return true;
-	}
-
-	if (!c->havePriv(cmd->Priv))
-	{
-		nlwarning ("ADMIN: Player %s doesn't have privilege to execute the client admin command '%s' ", c->getId().toString().c_str(), "unmuteUniverse");
-		chatToPlayer (c->getId(), "You don't have privilege to execute this command");
-		return true;
-	}
-
-	PlayerManager.unmuteUniverse(eid, target->getId());
+	const CEntityId targetId = getCommandTarget( c, args[1] );
+	if ( targetId != CEntityId::Unknown )
+		GM_PLAYER::unmuteUniverse( GM_PLAYER::getTypedRequest("unmuteUniverse", targetId, eid), targetId );
 	return true;
 }
 
 //----------------------------------------------------------------------------
 NLMISC_COMMAND (setGMGuild, "set the current GM guild", "")
 {
-	GET_CHARACTER;
+	GET_ONLINE_CHARACTER;
 	uint32 guildId = c->getGuildId();
+
+	// the mark takes the limit of the grades off a guild: it changes the guild that gets it and the one that loses it
+	CGuild *guild = CGuildManager::getInstance()->getGuildFromId( guildId );
+	CGuild *oldGuild = getTeamGuildWithGMMark();
+	if ( ( guild != NULL && !callerMayEditGuild( guild ) ) || ( oldGuild != NULL && !callerMayEditGuild( oldGuild ) ) )
+		return true;
+
 	CGuildManager::getInstance()->setGMGuild( guildId );
 	return true;
 }
@@ -4402,6 +4510,8 @@ NLMISC_COMMAND (targetInfos, "give infos on the target", "")
 	if ( args.size() != 1 )
 		return false;
 	GET_CHARACTER;
+	if (!checkCallerGrade(c->getTarget(), log))
+		return true;
 
 	string answer = "displaying info on target : \n";
 	if ( c->getTarget().getType() == RYZOMID::creature || c->getTarget().getType() == RYZOMID::npc )
@@ -6185,15 +6295,8 @@ NLMISC_COMMAND (webExecCommand, "Execute a web command", "<user id> <web_app_url
 	{
 		if (command_args.size () != 3) return false;
 		string arg = command_args[1]+" "+command_args[2];
-		const CAdminCommand * cmd = findAdminCommand("renamePlayer");
-		if (cmd != NULL && !cmd->ForwardToservice.empty())
-		{
-			// we need to forward the command to another service
-			if (IClientCommandForwader::getInstance())
-			{
-				IClientCommandForwader::getInstance()->sendCommand(cmd->ForwardToservice, "renamePlayer", c->getId(), false, CEntityId::Unknown, arg);
-			}
-		}
+		if (IClientCommandForwader::getInstance())
+			IClientCommandForwader::getInstance()->sendCommand("SU", "renamePlayer", c->getId(), false, CEntityId::Unknown, arg);
 	}
 
 	//*************************************************
@@ -7500,6 +7603,10 @@ NLMISC_COMMAND(guildInvite, "send a guild invite to a player character", "<eid> 
 		return true;
 	}
 
+	// with /b and /c a GM acts as a member of the guild
+	if (CGmCaller::get() != user && !callerMayEditGuild(guild))
+		return true;
+
 	gmModule->inviteCharacterInGuild(PlayerManager.getCharacterByName(CShardNames::getInstance().makeFullNameFromRelative(user->getHomeMainlandSessionId(), args[1])));
 	return true;
 }
@@ -7515,70 +7622,24 @@ NLMISC_COMMAND(addGuildMember, "add a new member to a guild", "<csr eid> <guild_
 	GET_GUILD(1, true, eid);
 
 	string memberName = CShardNames::getInstance().makeFullNameFromRelative(c->getHomeMainlandSessionId(), args[2]);
-	CCharacter * memberChar = PlayerManager.getCharacterByName( memberName);
-	if ( !memberChar || !memberChar->getEnterFlag() || !TheDataset.isAccessible(memberChar->getEntityRowId()) )
-	{
-		if ( CEntityIdTranslator::getInstance()->getByEntity( ucstring(memberName) ) == CEntityId::Unknown )
-		{
-			SM_STATIC_PARAMS_1(params, STRING_MANAGER::literal);
-			params[0].Literal.fromUtf8( memberName );
-			CCharacter::sendDynamicSystemMessage(eid, "CSR_UNKNOWN_PLAYER", params);
-		}
-		else
-		{
-			SM_STATIC_PARAMS_1(params, STRING_MANAGER::literal);
-			params[0].Literal.fromUtf8( memberName );
-			CCharacter::sendDynamicSystemMessage(eid, "CSR_OFFLINE_PLAYER", params);
-		}
-		return true;
-	}
+	GM_GUILD::addMember( GM_GUILD::getTypedRequest("add", guild, eid), guild->getId(), guild->getName().toUtf8(), memberName );
 
-	CGuildCharProxy proxy(memberChar);
+	return true;
+}
 
-	CGuildMemberModule * module;
-	if ( proxy.getModule(module) )
-	{
-		SM_STATIC_PARAMS_1(params, STRING_MANAGER::player);
-		params[0].setEIdAIAlias( proxy.getId(), CAIAliasTranslator::getInstance()->getAIAlias(proxy.getId()) );
-		CCharacter::sendDynamicSystemMessage(eid, "CSR_GUILD_ALREADY_MEMBER", params);
-		return true;
-	}
+//----------------------------------------------------------------------------
+NLMISC_COMMAND(removeGuildMember, "remove a member of a guild", "<csr eid> <guild_name>|<shardId:guildId> <member name>")
+{
+	if (args.size() != 3)
+		return false;
 
-	// message for all guild members about the new member
-	{
-		SM_STATIC_PARAMS_1(params, STRING_MANAGER::player);
-		params[0].setEIdAIAlias( proxy.getId(), CAIAliasTranslator::getInstance()->getAIAlias(proxy.getId()) );
-		guild->sendMessageToGuildMembers("GUILD_JOIN", params);
-	}
+	TRY_GET_CHARACTER;
 
-	proxy.setGuildId( guild->getId() );
+	GET_GUILD(1, true, eid);
 
-	// message for the new member
-	{
-		SM_STATIC_PARAMS_1(params, STRING_MANAGER::string_id);
-		params[0].StringId = guild->getNameId();
-		proxy.sendSystemMessage("GUILD_YOU_JOIN", params);
-	}
-
-	CGuildMember * member = guild->newMember( proxy.getId() );
-	BOMB_IF( !member, "created null guild member!", return true );
-
-	// ask the client to open it's guild interface
-	PlayerManager.sendImpulseToClient( proxy.getId(),"GUILD:OPEN_GUILD_WINDOW" );
-
-//	module = new CGuildMemberModule( proxy, member );
-//	BOMB_IF( !module, "created null guild member module!", return true );
-//
-//	member->setMemberGrade( EGSPD::CGuildGrade::Member );
-//	guild->setMemberOnline( member, proxy.getId().getDynamicId() );
-
-	log.displayNL("%s now is a member of guild '%s'", memberName.c_str(), guild->getName().toString().c_str() );
-	{
-		SM_STATIC_PARAMS_2(params, STRING_MANAGER::player, STRING_MANAGER::string_id);
-		params[0].setEIdAIAlias( proxy.getId(), CAIAliasTranslator::getInstance()->getAIAlias(proxy.getId()) );
-		params[1].StringId = guild->getNameId();
-		CCharacter::sendDynamicSystemMessage(eid, "CSR_GUILD_NEW_MEMBER", params);
-	}
+	const CEntityId memberEId = getCommandTarget( c, args[2] );
+	if ( memberEId != CEntityId::Unknown )
+		GM_GUILD::removeMember( GM_GUILD::getTypedRequest("remove", guild, eid), guild->getId(), guild->getName().toUtf8(), memberEId, "" );
 
 	return true;
 }
@@ -7593,29 +7654,12 @@ NLMISC_COMMAND(setGuildMemberGrade, "set the grade of a guild member", "<csr eid
 
 	GET_GUILD(1, true, eid);
 
-	string memberName = CShardNames::getInstance().makeFullNameFromRelative(c->getHomeMainlandSessionId(), args[2]);
-	CEntityId memberEId = CEntityIdTranslator::getInstance()->getByEntity( ucstring(memberName) );
-	if (memberEId == CEntityId::Unknown)
-	{
-		SM_STATIC_PARAMS_1(params, STRING_MANAGER::literal);
-		params[0].Literal.fromUtf8( memberName );
-		CCharacter::sendDynamicSystemMessage(eid, "CSR_UNKNOWN_PLAYER", params);
+	const CEntityId memberEId = getCommandTarget( c, args[2] );
+	if ( memberEId == CEntityId::Unknown )
 		return true;
-	}
 
 	EGSPD::CGuildGrade::TGuildGrade grade = EGSPD::CGuildGrade::fromString( args[3] );
-
-	CGuildMember * member = guild->getMemberFromEId( memberEId );
-	if ( !member )
-	{
-		SM_STATIC_PARAMS_2(params, STRING_MANAGER::literal, STRING_MANAGER::string_id);
-		params[0].Literal.fromUtf8( memberName );
-		params[1].StringId = uint32(guild->getNameId());
-		CCharacter::sendDynamicSystemMessage(eid, "CSR_GUILD_NOT_MEMBER", params);
-		return true;
-	}
-
-	guild->setMemberGrade( member, grade, &log, eid );
+	GM_GUILD::setGrade( GM_GUILD::getTypedRequest("grade", guild, eid), guild->getId(), guild->getName().toUtf8(), memberEId, "", grade );
 
 	return true;
 }
@@ -7630,39 +7674,9 @@ NLMISC_COMMAND(setGuildLeader, "set the leader of a guild", "<csr eid> <guild_na
 
 	GET_GUILD(1, true, eid);
 
-	string memberName = CShardNames::getInstance().makeFullNameFromRelative(c->getHomeMainlandSessionId(), args[2]);
-	CEntityId memberEId = CEntityIdTranslator::getInstance()->getByEntity( ucstring(memberName) );
-	if (memberEId == CEntityId::Unknown)
-	{
-		SM_STATIC_PARAMS_1(params, STRING_MANAGER::literal);
-		params[0].Literal.fromUtf8( memberName );
-		CCharacter::sendDynamicSystemMessage(eid, "CSR_UNKNOWN_PLAYER", params);
-		return true;
-	}
-
-	CGuildMember * member = guild->getMemberFromEId( memberEId );
-	if ( !member )
-	{
-		SM_STATIC_PARAMS_2(params, STRING_MANAGER::literal, STRING_MANAGER::string_id);
-		params[0].Literal.fromUtf8( memberName );
-		params[1].StringId = guild->getNameId();
-		CCharacter::sendDynamicSystemMessage(eid, "CSR_GUILD_NOT_MEMBER", params);
-		return true;
-	}
-
-	if (member->getGrade() == EGSPD::CGuildGrade::Leader)
-	{
-		SM_STATIC_PARAMS_1(params, STRING_MANAGER::literal);
-		params[0].Literal.fromUtf8( memberName );
-		CCharacter::sendDynamicSystemMessage(eid, "CSR_GUILD_ALREADY_HAS_GRADE", params);
-		return true;
-	}
-
-	CGuildMember * leader = guild->getLeader();
-	if (leader)
-		guild->setMemberGrade( leader, EGSPD::CGuildGrade::Member, &log, eid );
-
-	guild->setMemberGrade( member, EGSPD::CGuildGrade::Leader, &log, eid );
+	const CEntityId memberEId = getCommandTarget( c, args[2] );
+	if ( memberEId != CEntityId::Unknown )
+		GM_GUILD::setLeader( GM_GUILD::getTypedRequest("leader", guild, eid), guild->getId(), guild->getName().toUtf8(), memberEId, "", CEntityId::Unknown );
 
 	return true;
 }
@@ -7766,6 +7780,8 @@ NLMISC_COMMAND(setEventFaction, "set the event faction of player", "<csr eid> <p
 		CCharacter::sendDynamicSystemMessage(eid, "CSR_UNKNOWN_PLAYER", params);
 		return true;
 	}
+	if (!checkCallerGrade(player->getId(), log))
+		return true;
 
 	player->getGameEvent().setEventFaction(eventFaction);
 
@@ -7795,6 +7811,8 @@ NLMISC_COMMAND(clearEventFaction, "clear the event faction of player", "<csr eid
 		CCharacter::sendDynamicSystemMessage(eid, "CSR_UNKNOWN_PLAYER", params);
 		return true;
 	}
+	if (!checkCallerGrade(player->getId(), log))
+		return true;
 
 	player->getGameEvent().clearEventFaction();
 
@@ -7823,6 +7841,8 @@ NLMISC_COMMAND(getEventFaction, "get the event faction of player", "<csr eid> <p
 		CCharacter::sendDynamicSystemMessage(eid, "CSR_UNKNOWN_PLAYER", params);
 		return true;
 	}
+	if (!checkCallerGrade(player->getId(), log))
+		return true;
 
 	SM_STATIC_PARAMS_2(params, STRING_MANAGER::player, STRING_MANAGER::event_faction);
 	params[0].setEIdAIAlias( player->getId(), CAIAliasTranslator::getInstance()->getAIAlias(player->getId()) );
@@ -8546,6 +8566,8 @@ NLMISC_COMMAND(eventNpcGroupScript, "executes a script on an event npc group", "
 	for (uint32 i=0; i<nbString; ++i)
 	{
 		string arg = args[i];
+		if (!checkCallerGradeInScript(arg, log))
+			return true;
 		msgout.serial(arg);
 	}
 	CWorldInstances::instance().msgToAIInstance2(instanceNumber, msgout);
@@ -8604,11 +8626,13 @@ NLMISC_COMMAND(eScript, "executes a script on an event npc group", "<player eid>
 				}
 				strFindReplace(arg, s, id.toString());
 			}
-			pos = arg.find("(eid:");
+			pos = arg.find("(eid:", pos + 1);
 		}
 
 		strFindReplace(arg, "#item:", "");
 		strFindReplace(arg, "#rrp:", "");
+		if (!checkCallerGradeInScript(arg, log))
+			return true;
 		msgout.serial(arg);
 	}
 	CWorldInstances::instance().msgToAIInstance2(instanceNumber, msgout);
@@ -8683,6 +8707,9 @@ NLMISC_COMMAND(eventSetNpcGroupEmote, "Set emote animation to a npc group", "<bo
 {
 	if (args.size() < 2) return false;
 	GET_ENTITY
+
+	if (!checkCallerGradeInScript(args[1], log))
+		return true;
 
 	CEntityId entityId(args[0]);
 
@@ -9373,7 +9400,7 @@ NLMISC_COMMAND(resetPVPTimers, "Reset the pvp timers of a player", "<CSR eId><pl
 	if ( args.size() < 2 )
 		return false;
 
-	GET_CHARACTER
+	GET_ONLINE_CHARACTER
 
 	CCharacter * target = PlayerManager.getCharacterByName( CShardNames::getInstance().makeFullNameFromRelative(c->getHomeMainlandSessionId(),args[1] ));
 	if ( !target || !TheDataset.isAccessible( target->getEntityRowId() ) )
@@ -9702,7 +9729,8 @@ NLMISC_COMMAND(deleteInventoryItem, "Delete an item from a characters inventory"
 		return false;
 	}
 
-	GET_CHARACTER
+	GET_ONLINE_CHARACTER
+	CHECK_RIGHT( c, c );
 
 	string selected_inv = args[1];
 
@@ -9728,7 +9756,12 @@ NLMISC_COMMAND(deleteInventoryItem, "Delete an item from a characters inventory"
 		return false;
 	}
 
-	if (slot < 0 || quality == 0 || quantity == 0)
+	// the inventory of the guild is the chest of the guild of the character
+	CGuild *guild = CGuildManager::getInstance()->getGuildFromId(c->getGuildId());
+	if (INVENTORIES::toInventory(selected_inv) == INVENTORIES::guild && guild != NULL && !callerMayEditGuild(guild))
+		return true;
+
+	if (slot < 0 || slot >= (sint32)inventory->getSlotCount() || quality == 0 || quantity == 0)
 	{
 		log.displayNL("Invalid slot or quantity.");
 		return false;
@@ -9878,6 +9911,9 @@ NLMISC_COMMAND(eventGiveControl, "Give control of entity A to entity B", "<eid> 
 	CEntityId masterEid(args[1]);
 	CEntityId slaveEid(args[2]);
 
+	if (!checkCallerGrade(masterEid, log) || !checkCallerGrade(slaveEid, log))
+		return true;
+
 	nlinfo("%s takes control of %s", args[1].c_str(), args[2].c_str());
 
 	CMessage msgout("ACQUIRE_CONTROL");
@@ -9898,6 +9934,9 @@ NLMISC_COMMAND(eventLeaveControl, "Leave control of entity", "<eid> <master eid>
 	if (args.size() != 2) return false;
 
 	CEntityId masterEid(args[1]);
+
+	if (!checkCallerGrade(masterEid, log))
+		return true;
 
 	nlinfo("%s leaves control", args[1].c_str());
 

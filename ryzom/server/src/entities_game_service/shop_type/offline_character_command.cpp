@@ -26,6 +26,7 @@
 
 #include "../egs_variables.h"
 
+#include "admin.h"
 #include "player_manager/character.h"
 #include "player_manager/player_manager.h"
 #include "player_manager/player.h"
@@ -42,6 +43,7 @@ COfflineCharacterCommand * COfflineCharacterCommand::_Instance = 0;
 const string CSoldItem::_Token = string("ItemSold");
 const string CMaximumShopStoreTimeReached::_Token = string("ItemMaxSaleStoreReached");
 const string CAdminOfflineCommand::_Token = string("AdminOfflineCommand");
+const string CAdminOfflineCommand::_TokenWithPriv = string("AdminOfflineCommandWithPriv");
 const string CModifyContactCommand::_Token = string("ModifyContactCommand");
 string DummyOfflineCommand = string("Dummy");
 
@@ -86,7 +88,7 @@ IOfflineCommand * COfflineCharacterCommand::factory( const std::string& command 
 		{
 			commandInterface = new CMaximumShopStoreTimeReached( command );
 		}
-		else if( commandToken == CAdminOfflineCommand::_Token )
+		else if( commandToken == CAdminOfflineCommand::_Token || commandToken == CAdminOfflineCommand::_TokenWithPriv )
 		{
 			commandInterface = new CAdminOfflineCommand( command );
 		}
@@ -309,9 +311,12 @@ CAdminOfflineCommand::CAdminOfflineCommand( const std::string& command )
 	{
 		CSString c = command;
 		string extract = c.strtok(",");
-		nlassert( extract == _Token );
+		nlassert( extract == _Token || extract == _TokenWithPriv );
+		const bool withPriv = extract == _TokenWithPriv;
 		extract = c.strtok(",");
 		_EntityId.fromString( extract.c_str() );
+		if( withPriv )
+			_CallerPriv = c.strtok(",");
 		_AdminCommand = c;
 	}
 }
@@ -326,17 +331,35 @@ bool CAdminOfflineCommand::apply(bool offline)
 			return false;
 		if(!TheDataset.isAccessible(c->getEntityRowId()))
 			return false;
-		nlwarning ("CAdminOfflineCommand::apply: Execute client admin offline command '%s' on character", _AdminCommand.c_str(), _EntityId.toString().c_str());
-		NLMISC::ICommand::execute(_AdminCommand, *InfoLog);
+		const string userPriv = PlayerManager.getPlayer( PlayerManager.getPlayerId( _EntityId ) )->getUserPriv();
+		// the same privilege: also another character of the caller, whose grade may not be one of those that are compared
+		if( !_CallerPriv.empty() && _CallerPriv != userPriv && !PlayerManager.hasBetterCSRGrade( _CallerPriv, userPriv ) )
+		{
+			nlwarning ("CAdminOfflineCommand::apply: Client admin offline command '%s' of a '%s' on character %s, refused", _AdminCommand.c_str(), _CallerPriv.c_str(), _EntityId.toString().c_str());
+			return true;
+		}
+		vector<CParsedCommand> commands;
+		if (!ICommand::parseCommandLine(_AdminCommand, commands, *InfoLog) || commands.size() != 1)
+		{
+			nlwarning ("CAdminOfflineCommand::apply: Invalid client admin offline command '%s' on character %s, refused", _AdminCommand.c_str(), _EntityId.toString().c_str());
+			return true;
+		}
+		nlwarning ("CAdminOfflineCommand::apply: Execute client admin offline command '%s' on character %s", _AdminCommand.c_str(), _EntityId.toString().c_str());
+		CallerPriv = _CallerPriv;
+		ICommand::executeParsed(commands[0], *InfoLog);
+		CallerPriv.clear();
 		return true;
 	}
 	return false;
 }
 
 //-----------------------------------------------------------------------------
-void CAdminOfflineCommand::makeStringCommande( std::string& command, const NLMISC::CEntityId& id, const std::string& adminCommand )
+void CAdminOfflineCommand::makeStringCommande( std::string& command, const NLMISC::CEntityId& id, const std::string& adminCommand, const std::string& callerPriv )
 {
-	command = _Token + string(",") + id.toString() + string(",") + adminCommand;
+	if( callerPriv.empty() )
+		command = _Token + string(",") + id.toString() + string(",") + adminCommand;
+	else
+		command = _TokenWithPriv + string(",") + id.toString() + string(",") + callerPriv + string(",") + adminCommand;
 }
 
 

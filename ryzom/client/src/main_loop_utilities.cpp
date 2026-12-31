@@ -184,9 +184,10 @@ void updateFromClientCfg()
 					const R2::CScenarioEntryPoints::CCompleteIsland *ci = R2::CScenarioEntryPoints::getInstance().getCompleteIslandFromCoords(CVector2f((float) UserEntity->pos().x, (float) UserEntity->pos().y));
 					Landscape->refreshAllZonesAround(View.refinePos(), ClientCfg.Vision + ExtraZoneLoadingVision, zonesAdded, zonesRemoved, ProgressBar, ci ? &(ci->ZoneIDs) : nullptr);
 					LandscapeIGManager.unloadArrayZoneIG(zonesRemoved);
+					ContinentMngr.updateZonesLua();
 					LandscapeIGManager.loadArrayZoneIG(zonesAdded);
-					// also when no zone was reported: refreshAllZonesAround leaves out the ones of its first step
-					WorldBuilder.landscapeZonesChanged();
+					if (!zonesAdded.empty() || !zonesRemoved.empty())
+						WorldBuilder.landscapeZonesChanged();
 				}
 			}
 		}

@@ -59,6 +59,16 @@
 				<param type="NLMISC::CEntityId"	name="charEId"		byref="true"/>
 			</method>
 
+			<!-- ========================================================== -->
+			<method name="getCharacterInfos" msg="EL_GCI">
+				<doc line="Ask for the last connection of some characters and, when userId is not 0, for an account"/>
+				<doc line="Answered by characterInfos"/>
+
+				<param type="uint32"							name="requestId"/>
+				<param type="std::vector &lt; uint32 &gt;"		name="charIds"	serial="Cont" byref="true"/>
+				<param type="uint32"							name="userId"/>
+			</method>
+
 		</module_interface>
 
 		<!-- ############################################################## -->
@@ -72,6 +82,29 @@
 			<property type="bool"			name="Connection"	doc="Type of the event : true for a connection, false otherwise"/>
 			<property type="std::string"	name="Privilege"	doc="The privilege of the character (e.g :GM:DEV:)"/>
 			<property type="uint32"			name="lastConnectionDate"		doc="Last Connection Date"/>
+		</class>
+
+		<!-- ############################################################## -->
+		<class name="TCharacterDate">
+			<doc line="The last connection of a character"/>
+
+			<!-- activate serial generation -->
+			<serial/>
+
+			<property type="uint32"			name="CharId"/>
+			<property type="uint32"			name="LastPlayedDate"	doc="Seconds since 1970, 0 when it never connected"/>
+		</class>
+
+		<!-- ############################################################## -->
+		<class name="TAccountInfo">
+			<doc line="Info about an account"/>
+
+			<!-- activate serial generation -->
+			<serial/>
+
+			<property type="uint32"			name="UserId"		default="0"		doc="0 when no account was asked for"/>
+			<property type="bool"			name="Found"		default="false"	doc="false when the account does not exist"/>
+			<property type="std::string"	name="Privilege"	byref="true"	doc="The privilege of the account (e.g :GM:DEV:)"/>
 		</class>
 
 
@@ -93,6 +126,15 @@
 				<doc line="fast disconnection with, chosen at random when the SU starts: the EGS checks the code a client presents with it"/>
 
 				<param type="std::string"	name="secret"	byref="true"/>
+			</method>
+
+			<!-- ========================================================== -->
+			<method name="characterInfos" msg="ELC_CI">
+				<doc line="Answer to getCharacterInfos. A character that does not exist is left out."/>
+
+				<param type="uint32"									name="requestId"/>
+				<param type="std::vector &lt; TCharacterDate &gt;"		name="dates"	serial="Cont" byref="true"/>
+				<param type="TAccountInfo"								name="account"	byref="true"/>
 			</method>
 
 		</module_interface>

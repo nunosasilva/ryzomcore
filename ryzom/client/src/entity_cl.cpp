@@ -110,6 +110,8 @@ extern bool						ShowInterface;
 ////////////
 
 #define RYZOM_EPSILON_SQRT_POSITION (1.f*1.f)
+// Heights further apart are on different floors (m). The ones of the server and of PACS are in steps of 2 m.
+#define RYZOM_FLOOR_TOLERANCE 4.5
 NLMISC::CRGBA	CEntityCL::_EntitiesColor[TypeCount];
 NLMISC::CRGBA	CEntityCL::_DeadColor;
 NLMISC::CRGBA	CEntityCL::_TargetColor;
@@ -727,6 +729,8 @@ void CEntityCL::init()
 	// Must do a setGlobalPosition
 	_SetGlobalPositionDone = false;
 	_SnapToGroundDone = false;
+	_FloorLost = false;
+	_InWater = false;
 
 	// Entity are not displayed at the beginning.
 	_Displayable = true;
@@ -1403,6 +1407,7 @@ void CEntityCL::pacsPos(const CVectorD &vect, const UGlobalPosition &globPos)
 {
 	// Set then entity position
 	pos(vect);
+	_FloorLost = false;
 
 	if(!_Primitive)
 		return;
@@ -1501,6 +1506,45 @@ void CEntityCL::pacsMove(const CVectorD &vect)
 
 }// pacsMove //
 
+//---------------------------------------------------
+// pacsFloor :
+// Put the entity on the floor of a position it has reached.
+//---------------------------------------------------
+void CEntityCL::pacsFloor(const CVectorD &vect)
+{
+	if(!flyer() && !isUser() && (_FloorLost || fabs(vect.z - _FinalPacsPos.z) > RYZOM_FLOOR_TOLERANCE))
+		pacsPosOnFloor(vect, vect.z);
+}// pacsFloor //
+
+//---------------------------------------------------
+// pacsPosOnFloor :
+// Like pacsPos, but keep the height if there is no floor or only one far above or below. Beside a wall it can be the top of the rock.
+//---------------------------------------------------
+void CEntityCL::pacsPosOnFloor(const CVectorD &vect, double otherHeight)
+{
+	// vect can be pos(), pacsPos changes it
+	const double height = vect.z;
+	pacsPos(vect);
+	if(!_Primitive || !GR || flyer() || isUser())
+		return;
+
+	UGlobalPosition gPos;
+	_Primitive->getGlobalPosition(gPos, dynamicWI);
+	// The AI service sends the height 0 for a bot placed outside its map, the interior bit adds 34 mm.
+	if(gPos.InstanceId != -1 && fabs(height) < 0.05 && !isPlayer())
+		return;
+
+	// The height sent for a creature in water can be the one of the bottom.
+	float waterHeight;
+	if(gPos.InstanceId == -1 || _FinalPacsPos.z < min(height, otherHeight) - RYZOM_FLOOR_TOLERANCE ||
+		(_FinalPacsPos.z > max(height, otherHeight) + RYZOM_FLOOR_TOLERANCE && !GR->isWaterPosition(gPos, waterHeight)))
+	{
+		_FloorLost = true;
+		_FinalPacsPos.z = height;
+		pos().z = height;
+	}
+}// pacsPosOnFloor //
+
 //-----------------------------------------------
 // updateDisplay :
 // Update the PACS position after the evalCollision. The entity position is set too. This is fast.
@@ -1514,6 +1558,7 @@ void CEntityCL::pacsFinalizeMove()	// virtual
 		return;
 	}
 
+	const double lastHeight = _FinalPacsPos.z;
 	// Get the global position
 	_FinalPacsPos = _Primitive->getFinalPosition (dynamicWI);
 
@@ -1533,9 +1578,11 @@ void CEntityCL::pacsFinalizeMove()	// virtual
 			deltaPos -= _FinalPacsPos;
 
 			// Too far from real value ?
-			if ( ((deltaPos.x*deltaPos.x+deltaPos.y*deltaPos.y) > (double)RYZOM_EPSILON_SQRT_POSITION) )
+			if ( _FloorLost || ((deltaPos.x*deltaPos.x+deltaPos.y*deltaPos.y) > (double)RYZOM_EPSILON_SQRT_POSITION) )
 			{
-				pacsPos (pos ());
+				if(_FloorLost)
+					pos().z = lastHeight;
+				pacsPosOnFloor (pos (), heightToReach());
 			}
 
 			// If the entity do not fly, update Z value (X,Y should be the same or close and to avoid a pb with a too small move, just keep them)
@@ -1545,6 +1592,12 @@ void CEntityCL::pacsFinalizeMove()	// virtual
 	}
 	else
 	{
+		// No floor at all here: the next one can be another one.
+		if((_FloorLost || _SetGlobalPositionDone) && !flyer())
+		{
+			_FloorLost = true;
+			_FinalPacsPos.z = lastHeight;
+		}
 		_SetGlobalPositionDone = false;
 		_SnapToGroundDone = false;
 	}
@@ -1608,8 +1661,8 @@ NL3D::UInstanceGroup *CEntityCL::getClusterSystem()
 //-----------------------------------------------
 void CEntityCL::updateCluster()
 {
-	// Check there is a primitive.
-	if(_Primitive)
+	// Check there is a primitive. A floor at another height can be the one of another building.
+	if(_Primitive && !_FloorLost)
 	{
 		// Get the global position.
 		UGlobalPosition gPos;
@@ -1622,6 +1675,45 @@ void CEntityCL::updateCluster()
 
 
 //---------------------------------------------------
+// swimHeight :
+// Return the height of the entity in water, the given height for the water fauna.
+//---------------------------------------------------
+float CEntityCL::swimHeight(float waterHeight, float height)
+{
+	if ( isUser() || isPlayer() || isNPC())
+	{
+		float waterOffset = ClientCfg.WaterOffset;
+		switch(people())
+		{
+			case EGSPD::CPeople::Unknown :
+				break;
+			case EGSPD::CPeople::Fyros :
+				waterOffset = ClientCfg.FyrosWaterOffset;
+				break;
+			case EGSPD::CPeople::Matis :
+				waterOffset = ClientCfg.MatisWaterOffset;
+				break;
+			case EGSPD::CPeople::Tryker :
+				waterOffset = ClientCfg.TrykerWaterOffset;
+				break;
+			case EGSPD::CPeople::Zorai :
+				waterOffset = ClientCfg.ZoraiWaterOffset;
+				break;
+			default:
+				break;
+		}
+
+		return waterHeight + waterOffset;
+	}
+
+	// creature
+	CCharacterCL * c = dynamic_cast<CCharacterCL*>(this);
+	if (c && c->getSheet()->Race != EGSPD::CPeople::WaterFauna)
+		return waterHeight + ClientCfg.WaterOffsetCreature;
+	return height;
+}// swimHeight //
+
+//---------------------------------------------------
 // snapToGround :
 // Snap entity to the ground.
 //---------------------------------------------------
@@ -1629,7 +1721,13 @@ void CEntityCL::snapToGround()
 {
 	// While PACS not done, do not try to snap.
 	if(_SetGlobalPositionDone == false)
+	{
+		if(_FloorLost && _InWater)
+			pos().z = swimHeight((float)_FinalPacsPos.z, (float)_FinalPacsPos.z);
+		// The entity is clipped with its box.
+		posBox(pos());
 		return;
+	}
 
 	// If the entity is a flyer no snap to ground will be done.
 	if(!flyer())
@@ -1638,7 +1736,7 @@ void CEntityCL::snapToGround()
 		bool needSnap = true;
 
 		// Check there is a primitive.
-		if(_Primitive && GR)
+		if(_Primitive && GR && !_FloorLost)
 		{
 			// Get the right pos from PACS.
 			UGlobalPosition gPos;
@@ -1655,50 +1753,28 @@ void CEntityCL::snapToGround()
 				float waterHeight = 0.0f;
 				if(GR->isWaterPosition(gPos, waterHeight))
 				{
-					if ( isUser() || isPlayer() || isNPC())
-					{
-
-						float waterOffset = ClientCfg.WaterOffset;
-						switch(people())
-						{
-							case EGSPD::CPeople::Unknown :
-								break;
-							case EGSPD::CPeople::Fyros :
-								waterOffset = ClientCfg.FyrosWaterOffset;
-								break;
-							case EGSPD::CPeople::Matis :
-								waterOffset = ClientCfg.MatisWaterOffset;
-								break;
-							case EGSPD::CPeople::Tryker :
-								waterOffset = ClientCfg.TrykerWaterOffset;
-								break;
-							case EGSPD::CPeople::Zorai :
-								waterOffset = ClientCfg.ZoraiWaterOffset;
-								break;
-							default:
-								break;
-						}
-
-						vect.z = waterHeight + waterOffset;
-					}
-					else // creature
-					{
-						CCharacterCL * c = dynamic_cast<CCharacterCL*>(this);
-						if (c && c->getSheet()->Race != EGSPD::CPeople::WaterFauna)
-						vect.z = waterHeight + ClientCfg.WaterOffsetCreature;
-					}
-
+					vect.z = swimHeight(waterHeight, vect.z);
 					needSnap= false;
 				}
 			}
 		}
-		// No primitive, vect = current pos.
+		// No primitive or no floor, vect = current pos.
 		else
+		{
 			vect = pos();
+			// The ground below a swimmer is the bottom.
+			if(_FloorLost && _InWater)
+			{
+				vect.z = swimHeight((float)_FinalPacsPos.z, vect.z);
+				needSnap = false;
+			}
+		}
 
 		// Snap to the ground.
 		if(needSnap && _CollisionEntity)
 		{
+			const float floorHeight = _FloorLost ? (float)_FinalPacsPos.z : vect.z;
+
 			// for Snap on landscape, use always current 3d position, for snap cache performance.
 			vect = pos();
 
@@ -1709,6 +1785,10 @@ void CEntityCL::snapToGround()
 				_CollisionEntity->snapToGround(vectNull);
 			}
 			_SnapToGroundDone = _CollisionEntity->snapToGround(vect);
+
+			// Beside a wall the only ground can be the one above the ceiling.
+			if(_Primitive && GR && fabs(vect.z - floorHeight) > RYZOM_FLOOR_TOLERANCE)
+				vect.z = floorHeight;
 		}
 
 		// Change the entity position.

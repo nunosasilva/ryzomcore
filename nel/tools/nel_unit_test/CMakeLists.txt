@@ -12,10 +12,18 @@ if (WITH_GUI)
     add_test_executable(nel_gui_test
             ut_gui_window_placement.test.cpp
             ut_gui_box_layout.test.cpp
+            ut_gui_edit_box.test.cpp
+            ut_gui_interface_parser.test.cpp
+            ut_pipeline_scratch.h
     )
     target_link_libraries(nel_gui_test
             PRIVATE
             NeL::gui
+    )
+    # The interface parser tests read their files from here
+    target_compile_definitions(nel_gui_test
+            PRIVATE
+            NEL_UNIT_SCRATCH="${CMAKE_CURRENT_BINARY_DIR}/nel_gui_test_scratch/"
     )
 endif ()
 
@@ -42,6 +50,7 @@ add_test_executable(nel_misc_test
         ut_misc_i18n.test.cpp
         ut_misc_json.test.cpp
         ut_misc_pack_file.test.cpp
+        ut_misc_path_closed.test.cpp
         ut_misc_path_safety.test.cpp
         ut_misc_singleton.test.cpp
         ut_misc_sstring.test.cpp
@@ -60,6 +69,7 @@ target_link_libraries(nel_misc_test
 target_compile_definitions(nel_misc_test
         PUBLIC
         NEL_UNIT_BASE="${CMAKE_CURRENT_SOURCE_DIR}/"
+        NEL_UNIT_SCRATCH="${CMAKE_CURRENT_BINARY_DIR}/nel_misc_test_scratch/"
 )
 
 if (WITH_3D)
@@ -74,6 +84,7 @@ if (WITH_3D)
             ut_3d_shape_bank.test.cpp
             ut_3d_skeleton_shape.test.cpp
             ut_3d_skyline_packer.test.cpp
+            ut_3d_texture_blend.test.cpp
             ut_3d_mrm_levels.h
             ut_pipeline_scratch.h
     )
@@ -374,6 +385,15 @@ add_test_executable(nel_web_http_client_it
 )
 target_link_libraries(nel_web_http_client_it
         PRIVATE
+        NeL::web
+)
+
+add_test_executable(nel_web_test
+        ut_web_json_fetcher.test.cpp
+)
+target_link_libraries(nel_web_test
+        PRIVATE
+        NeL::misc
         NeL::web
 )
 

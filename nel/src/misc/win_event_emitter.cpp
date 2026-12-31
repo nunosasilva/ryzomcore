@@ -54,6 +54,8 @@ void CWinEventEmitter::submitEvents(CEventServer & server, bool allWindows)
 		DispatchMessageW(&msg);
 	}
 
+	releaseKeyButtons();
+
 	// Dispatch sent messages
 	_InternalServer.setServer (&server);
 	_InternalServer.pump (allWindows);
@@ -75,6 +77,26 @@ TKeyButton getKeyButton (bool _altButton, bool _shiftButton, bool _ctrlButton)
 		(int&)button|=ctrlKeyButton;
 
 	return button;
+}
+
+void CWinEventEmitter::postKeyButton(CEventServer *server, int button, bool down)
+{
+	const TKey key = (TKey)(KeyMBUTTON + button);
+	if (down)
+		server->postEvent(new CEventKeyDown(key, getKeyButton(_AltButton, _ShiftButton, _CtrlButton), true, this));
+	else if (_KeyButtons[button])
+		server->postEvent(new CEventKeyUp(key, getKeyButton(_AltButton, _ShiftButton, _CtrlButton), this));
+	_KeyButtons[button] = down;
+}
+
+void CWinEventEmitter::releaseKeyButtons()
+{
+	// a button released outside the window sends no message to it
+	for (int i = 0; i < 3; ++i)
+	{
+		if (_KeyButtons[i] && (GetAsyncKeyState(VK_MBUTTON + i) & 0x8000) == 0)
+			postKeyButton(&_InternalServer, i, false);
+	}
 }
 
 /*TMouseButton getMouseButton (uint32 wParam, bool _altButton)
@@ -253,6 +275,10 @@ bool CWinEventEmitter::processMessage (HWND hWnd, uint32 msg, WPARAM wParam, LPA
 	case WM_MBUTTONDBLCLK:
 	case WM_LBUTTONDBLCLK:
 		{
+			// the middle button is a key too, so that the player can assign an action to it
+			if (_KeyboardEventsEnabled && (msg == WM_MBUTTONDOWN || msg == WM_MBUTTONDBLCLK || msg == WM_MBUTTONUP))
+				postKeyButton(server, 0, msg != WM_MBUTTONUP);
+
 			if (_MouseEventsEnabled)
 			{
 				// MSWindows coordinates to NeL window coordinate
@@ -316,6 +342,15 @@ bool CWinEventEmitter::processMessage (HWND hWnd, uint32 msg, WPARAM wParam, LPA
 			}
 			break;
 		}
+	case WM_XBUTTONDOWN:
+	case WM_XBUTTONDBLCLK:
+	case WM_XBUTTONUP:
+		if (_KeyboardEventsEnabled)
+		{
+			postKeyButton(server, HIWORD(wParam) == XBUTTON2 ? 2 : 1, msg != WM_XBUTTONUP);
+			return true; // the side buttons are keys: DefWindowProc would make "browser back" or "browser forward" of them
+		}
+		break;
 	case WM_DESTROY:
 		server->postEvent (new CEventDestroyWindow (this));
 		break;

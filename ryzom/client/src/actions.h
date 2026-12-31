@@ -216,6 +216,12 @@ public:
 
 			// The localized value
 			std::string		LocalizedValue;
+
+			// Interface expression that gives the localized value (optional)
+			std::string		LocalizedExpr;
+
+			// Get the text to display
+			std::string		getText () const;
 		};
 		std::vector<CValue>	Values;
 	};
@@ -376,6 +382,9 @@ public:
 
 	/// A key has been pushed. Return true if an action handler is associated with this key.
 	bool keyPushed (const NLMISC::CEventKeyDown &keyDown);
+
+	/// true if an action of the current context is assigned to this key, alone or with some of the held modifiers
+	bool isKeyAssigned (const NLMISC::CEventKeyDown &keyDown) const;
 
 	/// A key has been released
 	void keyReleased (const NLMISC::CEventKeyUp &keyUp);

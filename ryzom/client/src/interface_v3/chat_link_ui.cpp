@@ -445,12 +445,7 @@ namespace CHAT_SHARE
 						return;
 					if (CInterfaceHelp::activateChatItemWindow(view->AttachmentId))
 						return;
-					CDBCtrlSheet *sheet = prepareItem(view->Part.ItemValue);
-					if (sheet && sheet->asItemSheet())
-						CAHManager::getInstance()->runActionHandler("open_item_help", sheet,
-							"force_keep=0|prefer_new=1|chat_link_id=" + toString(view->AttachmentId));
-					else if (sheet)
-						getInventory().removeItemLinkInfo(getInventory().getItemSlotId(sheet));
+					openItemHelp(view->Part.ItemValue, view->AttachmentId);
 				}
 				else if (view->Part.Type == CChatMessagePart::Phrase)
 				{
@@ -756,6 +751,16 @@ namespace CHAT_SHARE
 	{
 		const CItemSheet *item = dynamic_cast<const CItemSheet*>(SheetMngr.get(sheetId));
 		return item != NULL;
+	}
+
+	void openItemHelp(const CChatMessageItem &item, uint64 attachmentId)
+	{
+		CDBCtrlSheet *sheet = prepareItem(item);
+		if (sheet && sheet->asItemSheet())
+			CAHManager::getInstance()->runActionHandler("open_item_help", sheet,
+				"force_keep=0|prefer_new=1|chat_link_id=" + toString(attachmentId));
+		else if (sheet)
+			getInventory().removeItemLinkInfo(getInventory().getItemSlotId(sheet));
 	}
 
 	const CChatMessageRequest *getCurrentRequest()

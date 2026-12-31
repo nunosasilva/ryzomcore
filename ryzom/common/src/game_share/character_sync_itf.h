@@ -946,15 +946,17 @@ namespace CHARSYNC
 			cnr_ok,
 			cnr_invalid_name,
 			cnr_already_exist,
+			cnr_renamed_meanwhile,
+			cnr_not_available,
 			/// the highest valid value in the enum
-			last_enum_item = cnr_already_exist,
+			last_enum_item = cnr_not_available,
 			/// a value equal to the last enum item +1
 			end_of_enum,
 
 			invalid_val,
 
 			/// Number of enumerated values
-			nb_enum_items = 3
+			nb_enum_items = 5
 		};
 
 		/// Index table to convert enum value to linear index table
@@ -968,6 +970,8 @@ namespace CHARSYNC
 				indexTable.insert(std::make_pair(cnr_ok, 0));
 				indexTable.insert(std::make_pair(cnr_invalid_name, 1));
 				indexTable.insert(std::make_pair(cnr_already_exist, 2));
+				indexTable.insert(std::make_pair(cnr_renamed_meanwhile, 3));
+				indexTable.insert(std::make_pair(cnr_not_available, 4));
 
 				init = true;
 			}
@@ -982,6 +986,8 @@ namespace CHARSYNC
 				NL_STRING_CONVERSION_TABLE_ENTRY(cnr_ok)
 				NL_STRING_CONVERSION_TABLE_ENTRY(cnr_invalid_name)
 				NL_STRING_CONVERSION_TABLE_ENTRY(cnr_already_exist)
+				NL_STRING_CONVERSION_TABLE_ENTRY(cnr_renamed_meanwhile)
+				NL_STRING_CONVERSION_TABLE_ENTRY(cnr_not_available)
 				NL_STRING_CONVERSION_TABLE_ENTRY(invalid_val)
 			};
 			static NLMISC::CStringConversion<TValues>
@@ -1281,6 +1287,10 @@ namespace CHARSYNC
 
 		void removeGuild_skel(NLNET::IModuleProxy *sender, const NLNET::CMessage &__message);
 
+		void csrRenameCharacter_skel(NLNET::IModuleProxy *sender, const NLNET::CMessage &__message);
+
+		void csrRenameGuild_skel(NLNET::IModuleProxy *sender, const NLNET::CMessage &__message);
+
 		// declare one interceptor member of the skeleton
 		TInterceptor	_Interceptor;
 
@@ -1317,6 +1327,12 @@ namespace CHARSYNC
 		virtual void addGuild(NLNET::IModuleProxy *sender, uint32 shardId, uint32 guildId, const ucstring &guildName) =0;
 		// EGS remove deleted guild info
 		virtual void removeGuild(NLNET::IModuleProxy *sender, uint32 shardId, uint32 guildId) =0;
+		// A CSR renames a character. EGS has checked his rights, the unifier checks the names.
+		// Refused when the character has no more the old name. Answered by csrRenameResult.
+		virtual void csrRenameCharacter(NLNET::IModuleProxy *sender, uint32 requestId, uint32 charId, const ucstring &oldName, const ucstring &newName) =0;
+		// A CSR renames a guild. EGS has checked his rights, the unifier checks the new name.
+		// The old name is the one EGS has. Answered by guildRenamed when it is done, then by csrRenameResult.
+		virtual void csrRenameGuild(NLNET::IModuleProxy *sender, uint32 requestId, uint32 shardId, uint32 guildId, const ucstring &oldName, const ucstring &newName) =0;
 
 
 	};
@@ -1392,6 +1408,12 @@ namespace CHARSYNC
 		void addGuild(NLNET::IModule *sender, uint32 shardId, uint32 guildId, const ucstring &guildName);
 		// EGS remove deleted guild info
 		void removeGuild(NLNET::IModule *sender, uint32 shardId, uint32 guildId);
+		// A CSR renames a character. EGS has checked his rights, the unifier checks the names.
+		// Refused when the character has no more the old name. Answered by csrRenameResult.
+		void csrRenameCharacter(NLNET::IModule *sender, uint32 requestId, uint32 charId, const ucstring &oldName, const ucstring &newName);
+		// A CSR renames a guild. EGS has checked his rights, the unifier checks the new name.
+		// The old name is the one EGS has. Answered by guildRenamed when it is done, then by csrRenameResult.
+		void csrRenameGuild(NLNET::IModule *sender, uint32 requestId, uint32 shardId, uint32 guildId, const ucstring &oldName, const ucstring &newName);
 
 		// Message serializer. Return the message received in reference for easier integration
 		static const NLNET::CMessage &buildMessageFor_registerNameUnifierClient(NLNET::CMessage &__message);
@@ -1416,6 +1438,12 @@ namespace CHARSYNC
 
 		// Message serializer. Return the message received in reference for easier integration
 		static const NLNET::CMessage &buildMessageFor_removeGuild(NLNET::CMessage &__message, uint32 shardId, uint32 guildId);
+
+		// Message serializer. Return the message received in reference for easier integration
+		static const NLNET::CMessage &buildMessageFor_csrRenameCharacter(NLNET::CMessage &__message, uint32 requestId, uint32 charId, const ucstring &oldName, const ucstring &newName);
+
+		// Message serializer. Return the message received in reference for easier integration
+		static const NLNET::CMessage &buildMessageFor_csrRenameGuild(NLNET::CMessage &__message, uint32 requestId, uint32 shardId, uint32 guildId, const ucstring &oldName, const ucstring &newName);
 
 
 
@@ -1716,6 +1744,8 @@ namespace CHARSYNC
 
 		void removeCharFromGuild_skel(NLNET::IModuleProxy *sender, const NLNET::CMessage &__message);
 
+		void csrRenameResult_skel(NLNET::IModuleProxy *sender, const NLNET::CMessage &__message);
+
 		// declare one interceptor member of the skeleton
 		TInterceptor	_Interceptor;
 
@@ -1755,13 +1785,16 @@ namespace CHARSYNC
 		// EGS can proceed to send the characters summary to client
 		// but the character names are perhaps not good ?
 		virtual void userCharSyncFailed(NLNET::IModuleProxy *sender, uint32 userId) =0;
-		// The name unifier has renamed a guild to resolve a name conflict
-		virtual void guildRenamed(NLNET::IModuleProxy *sender, uint32 guildId, const ucstring &newName) =0;
+		// The name unifier has renamed a guild, to resolve a name conflict or for a CSR
+		// oldName is the name EGS gave for the guild
+		virtual void guildRenamed(NLNET::IModuleProxy *sender, uint32 guildId, const ucstring &oldName, const ucstring &newName) =0;
 		// The name unifier respond to EGS about guild name validation request
 		virtual void validateGuildNameResult(NLNET::IModuleProxy *sender, uint32 guildId, const ucstring &guildName, TCharacterNameResult result) =0;
 		// The unifier has detected an invalid guild/character association
 		// and ask to the EGS to remove the character from the guild
 		virtual void removeCharFromGuild(NLNET::IModuleProxy *sender, uint32 charId, uint32 guildId) =0;
+		// The name unifier respond to EGS about csrRenameCharacter and csrRenameGuild
+		virtual void csrRenameResult(NLNET::IModuleProxy *sender, uint32 requestId, bool guild, uint32 id, const ucstring &newName, TCharacterNameResult result) =0;
 
 
 	};
@@ -1840,13 +1873,16 @@ namespace CHARSYNC
 		// EGS can proceed to send the characters summary to client
 		// but the character names are perhaps not good ?
 		void userCharSyncFailed(NLNET::IModule *sender, uint32 userId);
-		// The name unifier has renamed a guild to resolve a name conflict
-		void guildRenamed(NLNET::IModule *sender, uint32 guildId, const ucstring &newName);
+		// The name unifier has renamed a guild, to resolve a name conflict or for a CSR
+		// oldName is the name EGS gave for the guild
+		void guildRenamed(NLNET::IModule *sender, uint32 guildId, const ucstring &oldName, const ucstring &newName);
 		// The name unifier respond to EGS about guild name validation request
 		void validateGuildNameResult(NLNET::IModule *sender, uint32 guildId, const ucstring &guildName, TCharacterNameResult result);
 		// The unifier has detected an invalid guild/character association
 		// and ask to the EGS to remove the character from the guild
 		void removeCharFromGuild(NLNET::IModule *sender, uint32 charId, uint32 guildId);
+		// The name unifier respond to EGS about csrRenameCharacter and csrRenameGuild
+		void csrRenameResult(NLNET::IModule *sender, uint32 requestId, bool guild, uint32 id, const ucstring &newName, TCharacterNameResult result);
 		// The name unifier send an update for the EID translator.
 		// releasedNames contains a list of charId whose names have been released
 		// changedNames contains a list of add or update entries
@@ -1907,13 +1943,16 @@ namespace CHARSYNC
 		static const NLNET::CMessage &buildMessageFor_userCharSyncFailed(NLNET::CMessage &__message, uint32 userId);
 
 		// Message serializer. Return the message received in reference for easier integration
-		static const NLNET::CMessage &buildMessageFor_guildRenamed(NLNET::CMessage &__message, uint32 guildId, const ucstring &newName);
+		static const NLNET::CMessage &buildMessageFor_guildRenamed(NLNET::CMessage &__message, uint32 guildId, const ucstring &oldName, const ucstring &newName);
 
 		// Message serializer. Return the message received in reference for easier integration
 		static const NLNET::CMessage &buildMessageFor_validateGuildNameResult(NLNET::CMessage &__message, uint32 guildId, const ucstring &guildName, TCharacterNameResult result);
 
 		// Message serializer. Return the message received in reference for easier integration
 		static const NLNET::CMessage &buildMessageFor_removeCharFromGuild(NLNET::CMessage &__message, uint32 charId, uint32 guildId);
+
+		// Message serializer. Return the message received in reference for easier integration
+		static const NLNET::CMessage &buildMessageFor_csrRenameResult(NLNET::CMessage &__message, uint32 requestId, bool guild, uint32 id, const ucstring &newName, TCharacterNameResult result);
 
 
 

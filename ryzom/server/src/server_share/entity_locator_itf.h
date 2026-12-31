@@ -39,6 +39,10 @@ namespace ENTITYLOC
 
 	class TCharConnectionEvent;
 
+	class TCharacterDate;
+
+	class TAccountInfo;
+
 	// Info about a connected character, used for block tranfert
 	/////////////////////////////////////////////////////////////////
 	// WARNING : this is a generated file, don't change it !
@@ -152,6 +156,8 @@ namespace ENTITYLOC
 
 		void charDisconnected_skel(NLNET::IModuleProxy *sender, const NLNET::CMessage &__message);
 
+		void getCharacterInfos_skel(NLNET::IModuleProxy *sender, const NLNET::CMessage &__message);
+
 		// declare one interceptor member of the skeleton
 		TInterceptor	_Interceptor;
 
@@ -172,6 +178,9 @@ namespace ENTITYLOC
 		virtual void charConnected(NLNET::IModuleProxy *sender, const NLMISC::CEntityId &charEId, uint32 lastDisconnectionDate) =0;
 		// A character has disconnected
 		virtual void charDisconnected(NLNET::IModuleProxy *sender, const NLMISC::CEntityId &charEId) =0;
+		// Ask for the last connection of some characters and, when userId is not 0, for an account
+		// Answered by characterInfos
+		virtual void getCharacterInfos(NLNET::IModuleProxy *sender, uint32 requestId, const std::vector < uint32 > &charIds, uint32 userId) =0;
 
 
 	};
@@ -231,6 +240,9 @@ namespace ENTITYLOC
 		void charConnected(NLNET::IModule *sender, const NLMISC::CEntityId &charEId, uint32 lastDisconnectionDate);
 		// A character has disconnected
 		void charDisconnected(NLNET::IModule *sender, const NLMISC::CEntityId &charEId);
+		// Ask for the last connection of some characters and, when userId is not 0, for an account
+		// Answered by characterInfos
+		void getCharacterInfos(NLNET::IModule *sender, uint32 requestId, const std::vector < uint32 > &charIds, uint32 userId);
 
 		// Message serializer. Return the message received in reference for easier integration
 		static const NLNET::CMessage &buildMessageFor_initState(NLNET::CMessage &__message, const std::vector < uint32 > &connectedUsers, const std::vector < TConnectedCharInfo > &connectedChars);
@@ -246,6 +258,9 @@ namespace ENTITYLOC
 
 		// Message serializer. Return the message received in reference for easier integration
 		static const NLNET::CMessage &buildMessageFor_charDisconnected(NLNET::CMessage &__message, const NLMISC::CEntityId &charEId);
+
+		// Message serializer. Return the message received in reference for easier integration
+		static const NLNET::CMessage &buildMessageFor_getCharacterInfos(NLNET::CMessage &__message, uint32 requestId, const std::vector < uint32 > &charIds, uint32 userId);
 
 
 
@@ -337,6 +352,145 @@ namespace ENTITYLOC
 	};
 
 
+	// The last connection of a character
+	/////////////////////////////////////////////////////////////////
+	// WARNING : this is a generated file, don't change it !
+	/////////////////////////////////////////////////////////////////
+	class TCharacterDate
+	{
+	protected:
+		//
+		uint32	_CharId;
+		// Seconds since 1970, 0 when it never connected
+		uint32	_LastPlayedDate;
+	public:
+		//
+		uint32 getCharId() const
+		{
+			return _CharId;
+		}
+
+		void setCharId(uint32 value)
+		{
+				_CharId = value;
+		}
+		// Seconds since 1970, 0 when it never connected
+		uint32 getLastPlayedDate() const
+		{
+			return _LastPlayedDate;
+		}
+
+		void setLastPlayedDate(uint32 value)
+		{
+				_LastPlayedDate = value;
+		}
+
+		bool operator == (const TCharacterDate &other) const
+		{
+			return _CharId == other._CharId
+				&& _LastPlayedDate == other._LastPlayedDate;
+		}
+
+
+		// constructor
+		TCharacterDate()
+		{
+		}
+
+		void serial(NLMISC::IStream &s)
+		{
+			s.serial(_CharId);
+			s.serial(_LastPlayedDate);
+		}
+
+
+	private:
+
+
+	};
+
+
+	// Info about an account
+	/////////////////////////////////////////////////////////////////
+	// WARNING : this is a generated file, don't change it !
+	/////////////////////////////////////////////////////////////////
+	class TAccountInfo
+	{
+	protected:
+		// 0 when no account was asked for
+		uint32	_UserId;
+		// false when the account does not exist
+		bool	_Found;
+		// The privilege of the account (e.g :GM:DEV:)
+		std::string	_Privilege;
+	public:
+		// 0 when no account was asked for
+		uint32 getUserId() const
+		{
+			return _UserId;
+		}
+
+		void setUserId(uint32 value)
+		{
+				_UserId = value;
+		}
+		// false when the account does not exist
+		bool getFound() const
+		{
+			return _Found;
+		}
+
+		void setFound(bool value)
+		{
+				_Found = value;
+		}
+		// The privilege of the account (e.g :GM:DEV:)
+		const std::string &getPrivilege() const
+		{
+			return _Privilege;
+		}
+
+		std::string &getPrivilege()
+		{
+			return _Privilege;
+		}
+
+		void setPrivilege(const std::string &value)
+		{
+				_Privilege = value;
+		}
+
+		bool operator == (const TAccountInfo &other) const
+		{
+			return _UserId == other._UserId
+				&& _Found == other._Found
+				&& _Privilege == other._Privilege;
+		}
+
+
+		// constructor
+		TAccountInfo()
+		{
+			// Default initialisation
+			_UserId = 0;
+			_Found = false;
+
+		}
+
+		void serial(NLMISC::IStream &s)
+		{
+			s.serial(_UserId);
+			s.serial(_Found);
+			s.serial(_Privilege);
+		}
+
+
+	private:
+
+
+	};
+
+
 
 	/////////////////////////////////////////////////////////////////
 	// WARNING : this is a generated file, don't change it !
@@ -381,6 +535,8 @@ namespace ENTITYLOC
 
 		void setFastDisconnectionSecret_skel(NLNET::IModuleProxy *sender, const NLNET::CMessage &__message);
 
+		void characterInfos_skel(NLNET::IModuleProxy *sender, const NLNET::CMessage &__message);
+
 		// declare one interceptor member of the skeleton
 		TInterceptor	_Interceptor;
 
@@ -396,6 +552,8 @@ namespace ENTITYLOC
 		// The entity locator answers initState with the secret the ring session manager makes the codes for
 		// fast disconnection with, chosen at random when the SU starts: the EGS checks the code a client presents with it
 		virtual void setFastDisconnectionSecret(NLNET::IModuleProxy *sender, const std::string &secret) =0;
+		// Answer to getCharacterInfos. A character that does not exist is left out.
+		virtual void characterInfos(NLNET::IModuleProxy *sender, uint32 requestId, const std::vector < TCharacterDate > &dates, const TAccountInfo &account) =0;
 
 
 	};
@@ -450,6 +608,8 @@ namespace ENTITYLOC
 		// The entity locator answers initState with the secret the ring session manager makes the codes for
 		// fast disconnection with, chosen at random when the SU starts: the EGS checks the code a client presents with it
 		void setFastDisconnectionSecret(NLNET::IModule *sender, const std::string &secret);
+		// Answer to getCharacterInfos. A character that does not exist is left out.
+		void characterInfos(NLNET::IModule *sender, uint32 requestId, const std::vector < TCharacterDate > &dates, const TAccountInfo &account);
 		// The entity locator send a list of connection event to EGS
 
 		// This is the broadcast version of the method.
@@ -473,6 +633,9 @@ namespace ENTITYLOC
 
 		// Message serializer. Return the message received in reference for easier integration
 		static const NLNET::CMessage &buildMessageFor_setFastDisconnectionSecret(NLNET::CMessage &__message, const std::string &secret);
+
+		// Message serializer. Return the message received in reference for easier integration
+		static const NLNET::CMessage &buildMessageFor_characterInfos(NLNET::CMessage &__message, uint32 requestId, const std::vector < TCharacterDate > &dates, const TAccountInfo &account);
 
 
 

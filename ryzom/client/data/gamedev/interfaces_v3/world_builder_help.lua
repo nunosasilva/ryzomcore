@@ -27,12 +27,8 @@ end
 
 local function helpHtml()
 	local html = blockHtml("uiWbHelpGuide", NumberColumn)..blockHtml("uiWbHelpSelect", KeyColumn)..
-		blockHtml("uiWbHelpMove", KeyColumn)..blockHtml("uiWbHelpView", KeyColumn)
-	-- players keep the game camera
-	if worldBuilderAllows("OpenAnywhere") then
-		html = html..blockHtml("uiWbHelpCamera", KeyColumn)
-	end
-	html = html..blockHtml("uiWbHelpEdit", KeyColumn)..blockHtml("uiWbHelpWindows", KeyColumn)
+		blockHtml("uiWbHelpMove", KeyColumn)..blockHtml("uiWbHelpView", KeyColumn)..blockHtml("uiWbHelpCamera", KeyColumn)..
+		blockHtml("uiWbHelpEdit", KeyColumn)..blockHtml("uiWbHelpWindows", KeyColumn)
 	-- the keys a player's scene leaves to the game while nothing is selected (CWorldBuilder::handleEvent)
 	if getDbProp("UI:TEMP:WORLD_BUILDER:PLAYER_SCENE") == 1 then
 		html = html..blockHtml("uiWbHelpPlayer", KeyColumn)

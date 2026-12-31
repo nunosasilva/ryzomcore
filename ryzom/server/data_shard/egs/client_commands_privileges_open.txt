@@ -45,9 +45,11 @@ leagueInvite				::			audit		// Send a League invite to a Team Leader character w
 leagueKick					::			audit		// Kick a player or team from league
 roomInvite					::			audit		// Send a room invite
 roomKick					::			audit		// Remove a room invite
+guildinfo					:DEV:SGM:GM:	audit	// Open the window of a guild: <guild name>
 guildMOTD					::			audit		// Set the guild message of the day, command effective only for officer and more graded guild members
 ignoreTells					::			audit		// Ignore incoming tell: <0/false/1/true>
 infos						::			audit		// Give info on character (GodMode, Invisible...)
+kickPlayer					:DEV:SGM:GM:	audit	// Disconnect a player: <player name>
 killMob						::			audit		// Kill a mob (/b killMob)
 learnAllBricks				::			audit		// Specified player learns all possible bricks for his skill values
 learnAllForagePhrases		::			audit		// Learn all forage phrases, begin at specified index: <index>
@@ -70,9 +72,11 @@ outpostBanPlayer			::			audit		// Ban a character for an outpost conflit: <outpo
 outpostUnbanGuild			::			audit		// Unban a guild for an outpost conflit: <outpost_id> <guild_name> [<all|atk|def>]
 outpostUnbanPlayer			::			audit		// Unban a character for an outpost conflit: <outpost_id> <eid> [<all|atk|def>]
 parry						::			audit		// Set the defense mode to parry
+playerinfo					:DEV:SGM:GM:	audit	// Open the window of a player: <player name>
 progressMission				::			audit		// Force mission progression: <mission idx> [repeat]
 renameGuild					::			audit		// Rename a guild: <guild name> <new guild name>
-renamePlayer		[SU]	::			audit		// Rename a player: <player name> <new playerName>
+removeGuildMember			:DEV:SGM:GM:	audit	// Remove a member of a guild: <guild name> <member name>
+renamePlayer				::			audit		// Rename a player: <player name> <new playerName>
 renamePlayerForEvent		::			audit		// Rename a player temporarily for an event: <player name> <new playerName>
 resetPowerFlags				::			audit		// Reset the ineffective aura and the power flags for given character
 root						::			audit		// Root a player: <player name> <time in seconds>

@@ -98,12 +98,19 @@ static const sint GizmoCenter = 3;
 // The cosine between a ring's axis and the way to the camera above which the ring counts as seen from the front: 45
 // degrees.
 static const float RingFrontCos = 0.7071f;
-// Handle boxes, as a fraction of the arm length.
+// The handles, as a fraction of the arm length: half a box, half the middle one and an arrow head's length and radius.
 static const float GizmoHandleRatio = 0.05f;
 static const float GizmoCenterRatio = 0.07f;
-// the collision boxes of the selection but the gizmo's one, and removed decor
+static const float GizmoArrowLength = 0.2f;
+static const float GizmoArrowRadius = 0.06f;
+static const uint GizmoArrowSides = 12;
+// of 256: the base of an arrow head, darker than its sides
+static const uint GizmoArrowShade = 150;
+// the collision boxes that are not drawn yellow, and removed decor
 static const CRGBA OtherCollisionColor(255, 140, 0);
 static const CRGBA RemovedDecorColor(128, 0, 0);
+// as far as displayPACSPrimitive draws the others
+static const float CollisionShowDist = 200.f;
 // Dragging a scale handle by one arm length doubles the size; the center handle does so for half a screen width.
 static const float ScreenScaleFactor = 2.f;
 // A scale drag stops at this fraction of the size it started with, a typed size at this fraction of 100 % or, below
@@ -171,6 +178,8 @@ static const float CameraUpAxisSine = 1e-6f;
 static const float CameraTurnAngle = 1e-4f;
 // The tile near distance of NeL's default (client_default.cfg) bounds a zoom's step without a landscape.
 static const float DefaultTileNear = 50.f;
+// A player's free camera stays this near the character, in meters; the team has no limit.
+static const float PlayerCameraReach = 500.f;
 // The landscape faces of the eye's column: the finest tessellation buildTrianglesInBBox has (landscape.h), 0.5 m.
 static const uint8 ColumnTessLevel = 2;
 // Half the size of the eye's column. The height, also the one of the grid's cells, spans every place: a world coordinate
@@ -199,6 +208,8 @@ static const float PositionMatch = 0.01f;
 // Changes below these count as none: the Euler, quaternion and text round trips are not exact.
 static const float TransformMatch = 0.001f;
 static const float AngleMatch = 0.001f; // radians
+// Ark stores millimeters, and the float of a large coordinate is off by up to another one
+static const float StoredPosMatch = 0.002f;
 // Angles are written in degrees with three decimals (vectorToString): half the last one.
 static const float WrittenDegreeHalf = 0.0005f;
 // A scale along an axis scales an object's own axis only when they are this parallel (sine of the angle); along
@@ -291,7 +302,7 @@ static const char *EditDecorLeaf = "UI:TEMP:WORLD_BUILDER:EDIT_DECOR";
 
 static const char *DecorChangesHeader = "continent\tig\tig_pos x y z\tinstance_index\tshape\taction\tx y z\tnew x y z\trot x y z\tscale";
 static const uint DecorChangesColumns = 10;
-static const char *FreeCameraLeaf = "UI:SAVE:WORLD_BUILDER:FREE_CAMERA";
+static const char *FreeCameraLeaf = "UI:TEMP:WORLD_BUILDER:FREE_CAMERA";
 // the builder's windows, whose fields are edit boxes named "eb" (world_builder.xml)
 static const char *BuilderWindowPrefix = "ui:interface:world_builder";
 
@@ -959,20 +970,20 @@ static bool indexFromString(const std::string &s, uint32 &dest)
 // ***************************************************************************
 
 CWorldBuilder::CWorldBuilder()
-	: _Active(false), _PrevFlyMode(false), _FreeCamera(true), _EyeAtViewPos(false), _RightUsed(false),
+	: _Active(false), _PrevFlyMode(false), _FreeCamera(false), _EyeAtViewPos(false), _RightUsed(false),
 	  _RiseDown(false), _SinkDown(false), _ZoomNotches(0), _LastTileNear(FLT_MAX), _LoadingFrames(false),
 	  _TeleportWheelDrop(false), _CameraSurfaces(NULL), _CameraPan(false), _CameraPivot(CVector::Null),
-	  _Focusing(false), _FocusTime(0.f), _FocusFrom(CVector::Null), _FocusCenter(CVector::Null), _FocusDist(0.f),
-	  _OwnsClick(false), _GizmoMode(Move), _CollisionMode(false), _LocalSpace(false), _Snap(false),
+	  _Focusing(false), _FocusDue(false), _FocusTime(0.f), _FocusFrom(CVector::Null), _FocusCenter(CVector::Null), _FocusDist(0.f),
+	  _OwnsClick(false), _GizmoMode(Move), _CollisionMode(false), _CollisionsShown(false), _LocalSpace(false), _Snap(false),
 	  _MoveStep(1.f), _RotateStep(0.f), _SurfaceSnap(false), _AlignToNormal(false), _ObjectSnap(false),
 	  _VertexSnap(false), _Placing(false), _FlySpeed(1.f), _DecorLoaded(false), _GroupListKept(false), _GroupListFailed(false), _SelectedSlot(0),
 	  _SlotSent(false), _EntryTaken(false), _EntryAwaited(false), _MergeBlocked(false),
 	  _ShapesRead(false), _ShapesVersion(0), _ShapesPlayer(false), _WindowScene(false), _ArkEditing(false),
 	  _CatalogStaff(false), _CatalogAnyIsland(false), _CatalogAnyFile(false), _CatalogFlagActive(false),
 	  _CatalogFlagGi(false), _CatalogLinks(false), _EditGroupGone(false), _ArkBrowsing(false), _RefreshBrowsing(false),
-	  _Teleported(false), _DragLost(false), _ResolveDue(false), _TeleportHold(0),
-	  _LastContinent(NULL), _IGAdded(false), _IGStreamed(false), _IGRevision(0), _DisplayIGRevision(0), _MergeRowId(0),
-	  _MergeReply(false), _Drag(NoDrag), _DragAxis(-1), _DragStartX(0), _DragStartY(0),
+	  _RequestBrowsing(false), _Teleported(false), _DragLost(false), _ResolveDue(false), _TeleportHold(0),
+	  _LastContinent(NULL), _ViewedShape(0), _ViewedStamp(0), _IGAdded(false), _IGStreamed(false), _IGRevision(0), _DisplayIGRevision(0), _MergeRowId(0),
+	  _MergeReply(false), _Drag(NoDrag), _DragAxis(-1), _DragStartX(0), _DragStartY(0), _SecondClick(false),
 	  _DragGizmoSize(0.f), _DragStartParam(0.f), _DragTurn(0.f), _DragTurnX(0), _DragTurnY(0), _DragTurnLine(CVector2f::Null),
 	  _DragKey(KeyCount), _DragKeyStep(0.f), _DragKeySteps(0), _RefreshDue(false),
 	  _DragFactor(1.f), _ScaleSkewed(false), _CollisionTooLarge(false), _MirrorGone(false), _Typing(false), _EndedGroups(0),
@@ -1026,7 +1037,7 @@ bool CWorldBuilder::allows(TBuilderAction action)
 	case ExportDecor:
 	case MoveCharacter:
 		return hasPrivilegeDEV() || hasPrivilegeSGM() || hasPrivilegeEM();
-	// /builder, the milko menu's line, the free camera and the team's close and teleport
+	// /builder, the milko menu's line and the team's close and teleport
 	case OpenAnywhere:
 		break;
 	}
@@ -1075,7 +1086,7 @@ bool CWorldBuilder::actionFromName(const std::string &name, TBuilderAction &dest
 	return false;
 }
 
-// the team also with nothing in edit: it moves the free camera, and saves after a teleport
+// the team also with nothing in edit: it saves after a teleport
 bool CWorldBuilder::canEdit()
 {
 	return isAllowed() || allows(EditScene);
@@ -1293,8 +1304,9 @@ void CWorldBuilder::close()
 	_Active = false;
 	_OwnsClick = false;
 	setPlacing("");
-	// the fixed decor is edited only until the builder closes, also at a logout
+	// the fixed decor is edited and the camera free only until the builder closes, also at a logout
 	NLGUI::CDBManager::getInstance()->getDbProp(EditDecorLeaf)->setValue32(0);
+	NLGUI::CDBManager::getInstance()->getDbProp(FreeCameraLeaf)->setValueBool(false);
 	clearSelection();
 	// the same objects selected in the next session count from there
 	_SizeSelection.clear();
@@ -1311,6 +1323,7 @@ void CWorldBuilder::close()
 	}
 	_HiddenWindows.clear();
 	stopCameraMoves();
+	_FocusDue = false;
 	if (_EyeAtViewPos)
 	{
 		leaveFreeEye();
@@ -1334,7 +1347,7 @@ void CWorldBuilder::toggle()
 {
 	if (_Active)
 	{
-		// as the close button, which asks a player with unsaved changes first; no drag goes on under the question
+		// as the close button, which asks about unsaved changes first; no drag goes on under the question
 		stopDrag();
 		callWorldBuilderLua("close");
 	}
@@ -1362,7 +1375,6 @@ void CWorldBuilder::privilegesChanged()
 {
 	if (!CInterfaceManager::getInstance()->isInGame())
 		return;
-	readFreeCamera();
 	if (_Active)
 	{
 		// open skips the decor change list without the team's right
@@ -1415,6 +1427,7 @@ void CWorldBuilder::release()
 	_EditGroupGone = false;
 	_ArkBrowsing = false;
 	_RefreshBrowsing = false;
+	_RequestBrowsing = false;
 	_HiddenGroups.clear();
 	_HiddenObjects.clear();
 	_ClosedHiddenObjects.clear();
@@ -2903,7 +2916,10 @@ void CWorldBuilder::decideEditTables(std::set<std::string> &asked)
 					if (!getStartTransform(igs, member->first, start))
 						continue;
 					known = true;
-					stored = stored && sameTransform(start, member->second);
+					CTransform put = member->second;
+					if ((start.Pos - put.Pos).norm() <= StoredPosMatch)
+						put.Pos = start.Pos;
+					stored = stored && sameTransform(start, put);
 				}
 				if (p != _Pivots.end() && known && stored)
 					p->second.Loaded = pivot->second.Pivot;
@@ -3464,7 +3480,7 @@ void CWorldBuilder::addedShapes(const std::vector<uint32> &shapeIdx, const std::
 }
 
 // the copy of "Camp" is "Camp 2", and of "Camp 2" "Camp 3"
-std::string CWorldBuilder::freeGroupName(const std::string &name, uint first)
+std::string CWorldBuilder::freeGroupName(const std::string &name, uint first, bool clear)
 {
 	std::string base = name, free;
 	std::string::size_type last = base.find_last_not_of("0123456789");
@@ -3476,7 +3492,7 @@ std::string CWorldBuilder::freeGroupName(const std::string &name, uint first)
 	{
 		free = base + toString(" %u", n);
 		// the undo of an earlier copy leaves its group empty, and the step of this one ends the redo that would fill it
-		if (_Pivots.count(free) && isEmptied(igs, pivotId(free)) && !hasUndo(pivotId(free)))
+		if (clear && _Pivots.count(free) && isEmptied(igs, pivotId(free)) && !hasUndo(pivotId(free)))
 			deleteGroup(free);
 	}
 	return free;
@@ -3647,6 +3663,12 @@ bool CWorldBuilder::cancelPlacing()
 bool CWorldBuilder::cancelSorting()
 {
 	return _Active && callWorldBuilderLua("cancelSorting");
+}
+
+bool CWorldBuilder::cancelNaming()
+{
+	const CCtrlBase *field = CWidgetManager::getInstance()->getCaptureKeyboard();
+	return _Active && !callWorldBuilderLua("cancelNaming", field ? field->getId() : std::string()).empty();
 }
 
 UInstance CWorldBuilder::createGhost(const std::string &file)
@@ -3827,21 +3849,25 @@ void CWorldBuilder::showLayers(bool keepDecor)
 
 void CWorldBuilder::setObjectVisible(const CObjectId &object, bool visible)
 {
-	CObjectId id = windowObject(object);
+	const std::vector<CObjectId> ids(1, windowObject(object));
+	std::vector<CObjectId> list;
+	const std::vector<CObjectId> &objects = withMembers(ids, list);
 	if (!visible)
 	{
-		hideObjects(std::vector<CObjectId>(1, id));
+		hideObjects(objects);
 		return;
 	}
-	THiddenObjects::iterator it = _HiddenObjects.find(id);
-	// else dropped since the windows were drawn (another object at its place)
-	if (it != _HiddenObjects.end())
+	THiddenObjects shown;
+	for (uint i = 0; i < objects.size(); ++i)
 	{
-		THiddenObjects shown;
+		THiddenObjects::iterator it = _HiddenObjects.find(objects[i]);
+		// else dropped since the windows were drawn (another object at its place)
+		if (it == _HiddenObjects.end())
+			continue;
 		shown.insert(*it);
 		_HiddenObjects.erase(it);
-		updateObjectVisibility(shown);
 	}
+	updateObjectVisibility(shown);
 	onChange();
 }
 
@@ -4700,18 +4726,21 @@ bool CWorldBuilder::setTransformWithChildren(const std::vector<CDecorIG> &igs, c
 	return true;
 }
 
-CWorldBuilder::CCollision CWorldBuilder::getCollision(const CObjectId &id) const
+static CWorldBuilder::CCollision getShapeCollision(uint32 idx)
 {
-	CCollision collision;
-	sint32 idx = id.Type == SceneShape ? getShapeIdx(id) : -1;
-	if (idx < 0)
-		return collision;
-	collision.Size = EntitiesMngr.getInstanceColScale((uint32)idx);
+	CWorldBuilder::CCollision collision;
+	collision.Size = EntitiesMngr.getInstanceColScale(idx);
 	if (collision.Size == CVector::Null)
 		return collision;
-	collision.Pos = EntitiesMngr.getInstanceColPos((uint32)idx);
-	collision.Orientation = EntitiesMngr.getInstanceColOrient((uint32)idx);
+	collision.Pos = EntitiesMngr.getInstanceColPos(idx);
+	collision.Orientation = EntitiesMngr.getInstanceColOrient(idx);
 	return collision;
+}
+
+CWorldBuilder::CCollision CWorldBuilder::getCollision(const CObjectId &id) const
+{
+	sint32 idx = id.Type == SceneShape ? getShapeIdx(id) : -1;
+	return idx < 0 ? CCollision() : getShapeCollision((uint32)idx);
 }
 
 void CWorldBuilder::setCollision(const CObjectId &id, const CCollision &collision)
@@ -4837,10 +4866,11 @@ void CWorldBuilder::posePlaced(uint32 shapeIdx)
 		return;
 	const CTransform own = t;
 	keepPose(t);
-	if (t == own)
-		return;
-	setTransform(std::vector<CDecorIG>(), id->second, t, true);
-	_CollisionStart.clear();
+	if (!(t == own))
+	{
+		setTransform(std::vector<CDecorIG>(), id->second, t, true);
+		_CollisionStart.clear();
+	}
 	const CCollision collision = getCollision(id->second);
 	if (!isCollisionOff(t, collision) && collisionTooLarge(collision.Size, collision.Orientation))
 		displayWarning("uiWbCollisionTooLarge");
@@ -4866,10 +4896,10 @@ void CWorldBuilder::getCollisionTargets(std::vector<CObjectId> &dest) const
 	}
 }
 
-void CWorldBuilder::getCollisionBox(const CObjectId &id, const CCollision &collision, CMatrix &box) const
+void CWorldBuilder::getCollisionBox(uint32 shapeIdx, const CCollision &collision, CMatrix &box) const
 {
 	box.identity();
-	box.setPos(getCollisionPlace(id) + CVector::K * collision.Size.z / 2.f);
+	box.setPos(getCollisionPlace(shapeIdx) + CVector::K * collision.Size.z / 2.f);
 	box.rotateZ((float)collision.Orientation);
 	box.scale(collision.Size / 2.f);
 }
@@ -4912,10 +4942,9 @@ static void getHeadingBounds(const CMatrix &box, float heading, CVector &lo, CVe
   * measured along the shape's heading, as the box can only turn around OZ, and the height of the whole mesh. Not
   * getWorldBox, which pads them for picking; a mesh without bounds has its middle at the pivot and nothing to fit.
   */
-bool CWorldBuilder::getCollisionUnderShape(const CObjectId &id, CCollision &collision, bool fit)
+bool CWorldBuilder::getCollisionUnderShape(const CObjectRef &object, CCollision &collision, bool fit)
 {
 	CTransform t;
-	CObjectRef object = resolve(id);
 	UInstance inst = object.Instance;
 	if (inst.empty() || !getTransform(object, t))
 		return false;
@@ -4946,6 +4975,17 @@ bool CWorldBuilder::getCollisionUnderShape(const CObjectId &id, CCollision &coll
 		collision.Size.set(std::max(MinCollisionSize, size.x), std::max(MinCollisionSize, size.y), std::max(MinCollisionSize, hi.z - lo.z));
 	}
 	return true;
+}
+
+void CWorldBuilder::fitPlaced(uint32 shapeIdx)
+{
+	CObjectRef object;
+	object.IG = NULL;
+	object.Instance = EntitiesMngr.getInstance(shapeIdx);
+	CCollision collision;
+	// PACS takes the floor nearest to the base: from the foot of roots it would be the one below
+	if (getCollisionUnderShape(object, collision, true))
+		EntitiesMngr.setInstanceCollision(shapeIdx, CVector(collision.Pos.x, collision.Pos.y, 0.f), collision.Size, collision.Orientation);
 }
 
 void CWorldBuilder::changeCollision(const CObjectId &id, const CCollision &collision, bool heading)
@@ -5018,7 +5058,7 @@ void CWorldBuilder::collisionToShape(bool fit)
 	for (uint i = 0; i < targets.size(); ++i)
 	{
 		CCollision collision = getCollision(targets[i]);
-		if (getCollisionUnderShape(targets[i], collision, fit))
+		if (getCollisionUnderShape(resolve(targets[i]), collision, fit))
 		{
 			changeCollision(targets[i], collision, true);
 			tooLarge = tooLarge || collisionTooLarge(collision.Size, collision.Orientation);
@@ -5053,7 +5093,7 @@ void CWorldBuilder::toggleCollision()
 		// on as Ark's On: x, y, z and heading from the shape, the size kept
 		if (off)
 			collision.Pos.x = -t.Pos.x;
-		else if (!getCollisionUnderShape(targets[i], collision, false))
+		else if (!getCollisionUnderShape(resolve(targets[i]), collision, false))
 			continue;
 		changeCollision(targets[i], collision, !off);
 		tooLarge = tooLarge || (!off && collisionTooLarge(collision.Size, collision.Orientation));
@@ -5150,8 +5190,36 @@ bool CWorldBuilder::isSelected(const CObjectId &id) const
 	return std::find(_Selection.begin(), _Selection.end(), id) != _Selection.end();
 }
 
+void CWorldBuilder::viewShape(uint32 idx)
+{
+	clearSelection();
+	_ViewedShape = idx;
+	_ViewedStamp = EntitiesMngr.getInstanceStamp(idx);
+	onChange();
+}
+
+sint32 CWorldBuilder::getViewedShape() const
+{
+	CObjectRef viewed;
+	return getViewed(viewed) ? (sint32)_ViewedShape : -1;
+}
+
+// a shape of getOtherShapes; one hidden or loaded again since is another instance
+bool CWorldBuilder::getViewed(CObjectRef &dest) const
+{
+	if (_ViewedStamp == 0 || _ViewedStamp != EntitiesMngr.getInstanceStamp(_ViewedShape))
+		return false;
+	dest.Id = CObjectId(SceneShape, std::string(), CVector::Null, _ViewedShape);
+	dest.Instance = EntitiesMngr.getInstance(_ViewedShape);
+	dest.IG = NULL;
+	return true;
+}
+
 void CWorldBuilder::onChange()
 {
+	// an object added to the selection by Ctrl or placed ends it too
+	if (!_Selection.empty())
+		_ViewedStamp = 0;
 	_RefreshDue = false;
 	// a shape moved, hidden or shown by the builder raises no revision
 	_PointerSurface.Asked = false;
@@ -5173,17 +5241,22 @@ CWorldBuilder::CObjectId CWorldBuilder::windowObject(const CObjectId &object) co
 	return id;
 }
 
-void CWorldBuilder::select(const CObjectId &object, bool add)
+bool CWorldBuilder::canSelect(const CObjectId &id) const
 {
-	CObjectId id = windowObject(object);
 	if (!isInEditGroup(id))
-		return;
-	// a click on an object that cannot be taken (hidden, decor while Edit decor is off) keeps the selection. The tree
-	// lists door parts, which getCandidates leaves out of picking and the box.
+		return false;
+	// the tree lists door parts, which getCandidates leaves out of picking and the box
 	std::vector<CDecorIG> igs;
 	if (id.Type == Decor)
 		getDecorIGs(igs);
-	if (!isSelected(id) && (isHidden(id) || !isSelectable(id) || isDoorPart(igs, id)))
+	return isSelected(id) || !(isHidden(id) || !isSelectable(id) || isDoorPart(igs, id));
+}
+
+void CWorldBuilder::select(const CObjectId &object, bool add)
+{
+	CObjectId id = windowObject(object);
+	// a click on an object that cannot be taken (hidden, decor while Edit decor is off) keeps the selection
+	if (!canSelect(id))
 		return;
 	if (!add)
 		clearSelection();
@@ -5220,6 +5293,7 @@ void CWorldBuilder::selectMenuLayer()
 void CWorldBuilder::clearSelection()
 {
 	_Selection.clear();
+	_ViewedStamp = 0;
 	_HasCustomPivot = false;
 	if (_PivotMode == PivotCustom)
 		setPivotMode(_ChosenPivotMode);
@@ -5277,6 +5351,42 @@ CWorldBuilder::CObjectId CWorldBuilder::clickedObject(const CObjectId &id) const
 	CObjectId root = linkRoot(id);
 	CTransform t;
 	return root.Type == Pivot && !R2::CTool::isAltDown() && isInEditGroup(root) && isSelectable(root) && getTransform(root, t) ? root : id;
+}
+
+void CWorldBuilder::pressClick(sint32 x, sint32 y)
+{
+	const TTime now = CTime::getLocalTime();
+	_SecondClick = now - _LastClick.Time <= CWidgetManager::getInstance()->getUserDblClickDelay()
+		&& abs(x - _LastClick.X) <= ClickPixels && abs(y - _LastClick.Y) <= ClickPixels && _Selection == _LastClick.After;
+	if (_SecondClick)
+		return;
+	_LastClick = CClick();
+	_LastClick.Time = now;
+	_LastClick.X = x;
+	_LastClick.Y = y;
+}
+
+void CWorldBuilder::releaseClick(const CObjectId &object, const std::vector<CObjectId> &before)
+{
+	if (_SecondClick)
+	{
+		_LastClick = CClick();
+		return;
+	}
+	_LastClick.Object = object;
+	_LastClick.Before = before;
+	_LastClick.After = _Selection;
+}
+
+bool CWorldBuilder::doubleClick(const CObjectId &object, bool add)
+{
+	if (!_SecondClick || !(object == _LastClick.Object) || !canSelect(object))
+		return false;
+	// the first click may have taken the object's group out
+	if (add)
+		_Selection = _LastClick.Before;
+	select(object, add);
+	return true;
 }
 
 bool CWorldBuilder::hasMember(const CObjectId &pivot, TObjectType type) const
@@ -5507,6 +5617,45 @@ bool CWorldBuilder::hasUndo(const CObjectId &pivot) const
 	return false;
 }
 
+void CWorldBuilder::getRecentChanges(std::vector<CObjectId> &dest) const
+{
+	std::set<CObjectId> seen;
+	std::set<std::vector<CObjectId> > steps;
+	for (sint i = (sint)_Undo.size() - 1; i >= 0 && dest.size() < RecentChanges; --i)
+	{
+		const CEdit &edit = _Undo[i];
+		// a step over the same objects as a newer one has nothing new
+		if (edit.Kind == CEdit::Group || edit.Kind == CEdit::Rename || !steps.insert(edit.Objects).second)
+			continue;
+		const std::set<CObjectId> changed(edit.Objects.begin(), edit.Objects.end());
+		// whether the step has all of a builder group, as its copy does
+		std::map<CObjectId, bool> whole;
+		for (sint k = (sint)edit.Objects.size() - 1; k >= 0 && dest.size() < RecentChanges; --k)
+		{
+			CObjectId id = edit.Objects[k];
+			const CObjectId root = linkRoot(id);
+			if (!(root == id) && changed.count(root))
+				continue;
+			if (root.Type == Pivot && !whole.count(root))
+			{
+				// both in the order of the ids
+				std::vector<CObjectId> members;
+				getMembers(root, members);
+				whole[root] = std::includes(changed.begin(), changed.end(), members.begin(), members.end());
+			}
+			if (whole[root])
+				id = root;
+			if (!seen.insert(id).second)
+				continue;
+			if (edit.hasRecords() && edit.removes(k, false))
+				continue;
+			const bool listed = id.Type == SceneShape ? _ShapeIdx.count(id) != 0 : (id.Type == Pivot ? _Pivots.count(id.Group) != 0 : isDecorChanged(id) && isSelectable(id));
+			if (listed)
+				dest.push_back(id);
+		}
+	}
+}
+
 /// The builder groups of this continent, the editable scene shapes and the changed decor; unchanged decor is
 /// reached by picking.
 void CWorldBuilder::getObjects(std::vector<CObjectInfo> &dest) const
@@ -5578,6 +5727,14 @@ void CWorldBuilder::getObjects(std::vector<CObjectInfo> &dest) const
 			info.BuilderGroup = getBuilderGroup(info.Id);
 			dest.push_back(info);
 		}
+	}
+	std::vector<CObjectId> recent;
+	getRecentChanges(recent);
+	for (uint i = 0; i < dest.size() && !recent.empty(); ++i)
+	{
+		std::vector<CObjectId>::const_iterator it = std::find(recent.begin(), recent.end(), dest[i].Id);
+		if (it != recent.end())
+			dest[i].Recent = (uint32)(it - recent.begin()) + 1;
 	}
 	// a layer hidden as a whole keeps its line too: without a listed object it has one without a shape (WorldBuilder:layers)
 	std::set<std::string> listed;
@@ -6005,8 +6162,8 @@ bool CWorldBuilder::raySurface(sint32 x, sint32 y, CVector &pos, CVector *normal
 	return true;
 }
 
-// the pivots and box face centers of the objects that stay in place during a drag
-void CWorldBuilder::getSnapPoints(std::vector<CVector> &dest) const
+// the pivots, middles and box face centers of the objects that stay in place during a drag
+void CWorldBuilder::getSnapPoints(std::vector<CVector> &dest)
 {
 	dest.clear();
 	std::vector<CObjectRef> candidates;
@@ -6019,6 +6176,9 @@ void CWorldBuilder::getSnapPoints(std::vector<CVector> &dest) const
 		if ((!movesPivot() && movesInDrag(candidates[i].Id)) || isDecorRemoved(candidates[i].Id) || !getWorldBox(candidates[i], box) || !getTransform(candidates[i], t))
 			continue;
 		dest.push_back(t.Pos);
+		CVector arm;
+		if (getMiddleArm(candidates[i], arm))
+			dest.push_back(getWorldMatrix(candidates[i].Id, t) * (getAnchorOffset(candidates[i].Id) + arm));
 		for (uint f = 0; f < 6; ++f)
 			dest.push_back(box * faces[f]);
 	}
@@ -6253,20 +6413,54 @@ uint CWorldBuilder::getMiddle(const std::vector<CDecorIG> &igs, const std::vecto
 	return read;
 }
 
+bool CWorldBuilder::getMiddleArm(const CObjectRef &object, CVector &arm)
+{
+	if (object.Instance.empty() || isEffect(object.Instance))
+		return false;
+	const CAABBox &body = getBody(object.Instance);
+	if (body.getHalfSize() == CVector::Null)
+		return false;
+	arm = body.getCenter() - getAnchorOffset(object.Id);
+	arm.z = 0.f;
+	return true;
+}
+
+CVectorD CWorldBuilder::getOwnMiddle(const CObjectId &id, const CTransform &t) const
+{
+	const CVector &arm = _Sized.MiddleArm;
+	return CVectorD(t.Pos) + CVectorD(getAnchorOffset(id)) + CVectorD(rotateVector(t.Rot, CVector(arm.x * t.Scale.x, arm.y * t.Scale.y, 0.f)));
+}
+
+bool CWorldBuilder::hasOwnMiddle() const
+{
+	return _Selection.size() == 1 && _Selection[0].Type != Pivot && pivotInUse() == PivotCenter;
+}
+
+CWorldBuilder::CTransform CWorldBuilder::aboutOwnMiddle(const CObjectId &id, const CTransform &t) const
+{
+	CTransform about = t;
+	about.Pos = (_Sized.Middle - (getOwnMiddle(id, t) - CVectorD(t.Pos))).asVector();
+	return about;
+}
+
 CVectorD CWorldBuilder::getDragWay(const std::vector<CDecorIG> &igs) const
 {
 	CTransform t;
 	for (sint i = (sint)_DragStart.size() - 1; i >= 0 && dragsObjects() && _GizmoMode == Move; --i)
 	{
-		if (_DragStartRead[i] && getTransform(resolve(igs, _Selection[i]), t))
-			return CVectorD(t.Pos) - CVectorD(_DragStart[i].Pos);
+		if (!_DragStartRead[i] || !getTransform(resolve(igs, _Selection[i]), t))
+			continue;
+		// an object aligned to the slope turns, too
+		if (hasOwnMiddle())
+			return getOwnMiddle(_Selection[i], t) - getOwnMiddle(_Selection[i], _DragStart[i]);
+		return CVectorD(t.Pos) - CVectorD(_DragStart[i].Pos);
 	}
 	return CVectorD(0.0, 0.0, 0.0);
 }
 
 /** The one place that decides where the handles stand, and so what turns, sizes and snaps go by: at the point set by hand,
-  * in the middle of several objects or of a builder group, or at the last selected object, as a single one always does. A
-  * builder group whose own pivot was put somewhere by hand has it there.
+  * in the middle of the selection, or at the last selected object, as with one that has no middle (updateMiddle). A builder
+  * group whose own pivot was put somewhere by hand has it there.
   */
 CWorldBuilder::TPivotMode CWorldBuilder::pivotInUse() const
 {
@@ -6274,9 +6468,9 @@ CWorldBuilder::TPivotMode CWorldBuilder::pivotInUse() const
 		return PivotCustom;
 	if (_PivotMode == PivotLast || !_Sized.MiddleOf || _Selection.empty())
 		return PivotLast;
-	if (_Selection.size() > 1)
+	if (_Selection.size() > 1 || _Selection[0].Type != Pivot)
 		return PivotCenter;
-	if (_Selection[0].Type != Pivot || (_Drag == GizmoDrag && movesPivot() && _PivotPut))
+	if (_Drag == GizmoDrag && movesPivot() && _PivotPut)
 		return PivotLast;
 	std::map<std::string, CPivot>::const_iterator group = _Pivots.find(_Selection[0].Group);
 	return group != _Pivots.end() && !group->second.ByHand ? PivotCenter : PivotLast;
@@ -6318,7 +6512,7 @@ bool CWorldBuilder::getCollisionGizmo(CMatrix &gizmo, float &size) const
 		CCollision collision;
 		if (!isCollisionTarget(objects[i], true, t, collision))
 			continue;
-		const CVector pos = getCollisionPlace(objects[i]);
+		const CVector pos = getCollisionPlace((uint32)getShapeIdx(objects[i]));
 		gizmo.identity();
 		gizmo.setPos(pos);
 		if (_GizmoMode == Scale || (_LocalSpace && _GizmoMode == Move))
@@ -6424,9 +6618,11 @@ sint CWorldBuilder::pickGizmoAxis(const CMatrix &gizmo, float size, sint32 x, si
 	if (!proj.project(gizmo.getPos(), origin))
 		return -1;
 
-	float best = GizmoPickPixels;
+	// arrow heads and boxes are wider than a line on a large screen
+	const float pixels = size / pixelSize(gizmo.getPos());
+	float best = _GizmoMode == Rotate ? GizmoPickPixels : std::max(GizmoPickPixels, pixels * GizmoArrowRadius);
 	sint axis = -1;
-	if (_GizmoMode != Rotate && CVector2f(origin.x - x, origin.y - y).norm() < best)
+	if (_GizmoMode != Rotate && CVector2f(origin.x - x, origin.y - y).norm() < std::max(best, pixels * GizmoCenterRatio + GizmoLinePixels / 2.f))
 		return GizmoCenter;
 	for (uint a = 0; a < 3; ++a)
 	{
@@ -6587,15 +6783,19 @@ void CWorldBuilder::startDrag(const std::vector<CDecorIG> &igs, sint axis, sint3
 		takeCollisions(igs, _Selection);
 		takeCollisions(igs, _DragFollowers);
 	}
-	// With the last object as the pivot a free move puts its place on the surface under the pointer. From another
-	// pivot (the center, a point, a builder pivot) it carries the surface point the pointer starts on, so the
-	// objects do not sink to the pivot's height; the ray skips the selection now that the drag runs.
+	// With the last object as the pivot a free move puts its place on the surface under the pointer, and a single object's
+	// middle. From another pivot (the center, a point, a builder pivot) it carries the surface point the pointer starts on,
+	// so the objects do not sink to the pivot's height; the ray skips the selection now that the drag runs.
 	_DragMoveFrom = _DragGizmo.getPos();
 	_DragSnapOffset = CVector::Null;
 	CVector surface;
 	if (freeMove && pivotInUse() == PivotLast && _Selection.back().Type != Pivot && _DragStartRead.back())
 	{
 		_DragMoveFrom = _DragStart.back().Pos;
+	}
+	else if (freeMove && hasOwnMiddle())
+	{
+		_DragMoveFrom = _DragGizmo.getPos() - getAnchorOffset(_Selection[0]);
 	}
 	else if (freeMove && raySurface(x, y, surface))
 	{
@@ -6900,6 +7100,8 @@ void CWorldBuilder::updateDrag(sint32 x, sint32 y)
 				{
 					// from the up of the object as the drag started, so an aligned object does not tilt again
 					t.Rot = alignedToNormal(start.Rot, normal);
+					if (hasOwnMiddle())
+						t.Pos = (CVectorD(t.Pos) + getOwnMiddle(_Selection[i], start) + CVectorD(surfacePos - _DragMoveFrom) - getOwnMiddle(_Selection[i], t)).asVector();
 				}
 			}
 		}
@@ -6915,6 +7117,8 @@ void CWorldBuilder::updateDrag(sint32 x, sint32 y)
 		{
 			t = scaledTransform(_Selection[i], start, _DragGizmo, _DragAxis, factor);
 		}
+		if (_GizmoMode != Move && !sizes && hasOwnMiddle())
+			t = aboutOwnMiddle(_Selection[i], t);
 		if (failed.count(_Selection[i]))
 			continue;
 		if (!setTransformWithChildren(igs, children, _Selection[i], t, _DragFixed, sizes, &start))
@@ -7439,7 +7643,6 @@ void CWorldBuilder::applyEdit(CEdit &edit, bool undo)
 	if (edit.Kind == CEdit::Transform || (edit.Kind == CEdit::Add && !undo))
 		takeLast(edit);
 	callWorldBuilderLua("updateForm");
-	onChange();
 }
 
 // the history mixes decor and the scene shapes of earlier groups in edit: a step runs whole or not at all
@@ -7491,6 +7694,7 @@ void CWorldBuilder::applyLastEdit(std::vector<CEdit> &from, std::vector<CEdit> &
 		from.push_back(notApplied);
 	if (!edit.Objects.empty())
 		pushStep(to, edit);
+	onChange();
 	runDueResolve();
 }
 
@@ -7536,13 +7740,8 @@ void CWorldBuilder::deleteSelection()
 			edit.addRecord(id, removed);
 	}
 	clearSelection();
-	// applyEdit refreshes the windows; a selection of nothing editable still has to show as cleared
-	if (edit.Objects.empty())
-	{
-		onChange();
-		return;
-	}
-	applyEdit(edit, false);
+	if (!edit.Objects.empty())
+		applyEdit(edit, false);
 	// a scene shape whose record removeShape could not write is still there: no step for it, and none clears redo
 	for (sint i = (sint)edit.Objects.size() - 1; i >= 0; --i)
 	{
@@ -7551,6 +7750,7 @@ void CWorldBuilder::deleteSelection()
 	}
 	if (!edit.Objects.empty())
 		pushEdit(edit);
+	onChange();
 }
 
 void CWorldBuilder::takeFromGround(const std::vector<CDecorIG> &igs, const std::vector<CObjectId> &moving, std::vector<CObjectRef> &shapes)
@@ -7775,6 +7975,7 @@ void CWorldBuilder::resetObjects(const std::vector<CObjectId> &ids, uint parts, 
 	if (places)
 		readSizeStarts(igs);
 	const CSelectionSize before = _Sized;
+	const bool own = hasOwnMiddle();
 	// the members of a pivot follow it in a drag, but here each one has its own start
 	std::vector<CObjectId> followers;
 	std::vector<CTransform> followStart;
@@ -7864,6 +8065,24 @@ void CWorldBuilder::resetObjects(const std::vector<CObjectId> &ids, uint parts, 
 		const CQuat startRot = atScale(start, reset.Scale).Rot;
 		if ((parts & ResetRot) && !sameRotation(reset.Rot, startRot, ResetAngleMatch))
 			reset.Rot = startRot;
+		if (own && (parts & (ResetPos | ResetRot | ResetScale)))
+		{
+			// back about its middle, as it was turned and sized; one at its loaded place keeps it
+			if ((parts & ResetPos) || t.Pos == start.Pos)
+				reset.Pos = start.Pos;
+			else if (reset.Rot == t.Rot && reset.Scale == t.Scale)
+				reset.Pos = t.Pos;
+			else
+			{
+				const CVector pos = aboutOwnMiddle(objects[i], reset).Pos;
+				reset.Pos.set(keptPosition(pos.x, start.Pos.x), keptPosition(pos.y, start.Pos.y), keptPosition(pos.z, start.Pos.z));
+			}
+			if (sizeStart)
+			{
+				restartOwnMiddle(objects[i], reset);
+				kept->Objects[objects[i]].Arm = findSizeStart(objects[i])->Arm;
+			}
+		}
 		// the collision parts from the start, compared exactly: a reset writes the start's own values, and a match
 		// distance would swallow a small edit
 		CCollision collision = getCollision(objects[i]), startCollision, resetCollision;
@@ -8298,7 +8517,6 @@ void CWorldBuilder::applyGroupEdit(CEdit &edit, bool undo)
 		const std::string name = _Pivots.count(edit.Name) ? freeGroupName(edit.Name, 2) : edit.Name;
 		edit.Name = parent.Group;
 		changeGroupName(parent.Group, name, edit);
-		onChange();
 		return;
 	}
 	const bool detach = parent == pivotId(std::string());
@@ -8357,7 +8575,6 @@ void CWorldBuilder::applyGroupEdit(CEdit &edit, bool undo)
 		selectGroupPivot(parent);
 	// the last object in view may have left a selected group
 	unselectHidden();
-	onChange();
 }
 
 // the group may be one with fixed decor, or hidden since the step that is done again
@@ -8390,6 +8607,7 @@ void CWorldBuilder::renameGroup(const std::string &name)
 	edit.Name = name;
 	applyEdit(edit, false);
 	pushEdit(edit);
+	onChange();
 }
 
 void CWorldBuilder::groupSelection(const std::string &name)
@@ -8562,22 +8780,51 @@ void CWorldBuilder::unparentSelection()
 		return;
 	applyEdit(edit, false);
 	pushEdit(edit);
+	onChange();
 }
 
-// The selection's sphere fills the narrower side of the view, and no part of it comes nearer than the near plane.
 void CWorldBuilder::focusSelection()
 {
 	CVector center;
 	float radius;
-	if (!_EyeAtViewPos || !getSelectionSphere(center, radius))
-		return;
+	std::vector<CObjectRef> viewed(1);
+	CAABBox bounds;
+	if (getSelectionSphere(center, radius))
+		focus(center, radius);
+	else if (getViewed(viewed[0]) && getBounds(viewed, bounds))
+		focus(bounds.getCenter(), bounds.getRadius());
+}
+
+void CWorldBuilder::focusGroup(TObjectType type, const std::string &group, const std::set<uint32> &shapes)
+{
+	std::vector<CObjectRef> candidates, objects;
+	getCandidates(candidates, true);
+	for (uint i = 0; i < candidates.size(); ++i)
+	{
+		const CObjectId &id = candidates[i].Id;
+		// getOtherShapes gives the shapes of a group only shown without its name
+		if (id.Type == type && (id.Group == group || (id.Group.empty() && shapes.count(id.Index))))
+			objects.push_back(candidates[i]);
+	}
+	CAABBox bounds;
+	if (getBounds(objects, bounds))
+		focus(bounds.getCenter(), bounds.getRadius());
+}
+
+// The sphere fills the narrower side of the view, and no part of it comes nearer than the near plane.
+void CWorldBuilder::focus(const CVector &center, float radius)
+{
 	const CFrustum &frustum = MainCam.getFrustum();
 	float halfTan = std::min(frustum.Right - frustum.Left, frustum.Top - frustum.Bottom) / 2.f / frustum.Near;
 	_FocusDist = std::max(radius * sqrtf(1.f + 1.f / (halfTan * halfTan)), radius + frustum.Near);
-	_FocusFrom = View.viewPos();
 	_FocusCenter = center;
-	_FocusTime = 0.f;
-	_Focusing = true;
+	_Focusing = false;
+	_FocusDue = true;
+	if (!_FreeCamera)
+	{
+		toggleFreeCamera();
+		readFreeCamera();
+	}
 }
 
 // the file of the name an .ig has for a shape, as the scene loads it (CInstanceGroup::addToSceneAsync)
@@ -8623,6 +8870,7 @@ void CWorldBuilder::setSelectionTransform(const std::string &part, const CVector
 	getDecorIGs(igs);
 	if (!areGroupsLoaded(igs))
 		return;
+	const bool about = part != "pos" && hasOwnMiddle();
 	CEdit edit;
 	edit.Kind = CEdit::Transform;
 	for (uint i = 0; i < _Selection.size(); ++i)
@@ -8654,6 +8902,10 @@ void CWorldBuilder::setSelectionTransform(const std::string &part, const CVector
 			after.Rot = fromEulerZXY(typed * (float)(Pi / 180.0));
 		else if (part == "scale")
 			after.Scale = typed;
+		if (about)
+			after = aboutOwnMiddle(id, after);
+		if (!isWritable(after.Pos))
+			return;
 		edit.Objects.push_back(id);
 		edit.Before.push_back(t);
 		edit.After.push_back(typed == was ? t : after);
@@ -8679,7 +8931,7 @@ void CWorldBuilder::setSelectionTransform(const std::string &part, const CVector
 		getTransform(resolve(igs, edit.Objects[i]), edit.After[i]);
 	}
 	_Typing = false;
-	pushTransformEdit(edit, followers, followStart);
+	pushTransformEdit(edit, followers, followStart, NULL, about);
 	onChange();
 }
 
@@ -8704,9 +8956,27 @@ void CWorldBuilder::updateSelectionSize()
 }
 
 // it stays the point it was read as while the selection is the same: a turned box has another middle, so one read again
-// after each step would wander
+// after each step would wander. That of a single object is read again once the object went without it, and none where its
+// pivot stands there already.
 void CWorldBuilder::updateMiddle()
 {
+	if (_Selection.size() == 1 && _Selection[0].Type != Pivot)
+	{
+		const CObjectId &id = _Selection[0];
+		const CObjectRef object = resolve(id);
+		CTransform t;
+		if (!getTransform(object, t) || !getMiddleArm(object, _Sized.MiddleArm))
+		{
+			_Sized.MiddleOf = 0;
+			return;
+		}
+		const CVectorD middle = getOwnMiddle(id, t);
+		if (_Sized.MiddleOf && (middle - _Sized.Middle).norm() <= PositionMatch)
+			return;
+		_Sized.Middle = middle;
+		_Sized.MiddleOf = (middle - CVectorD(t.Pos) - CVectorD(getAnchorOffset(id))).norm() > PositionMatch ? 1 : 0;
+		return;
+	}
 	std::vector<CObjectId> list;
 	const std::vector<CObjectId> &objects = withMembers(_Selection, list);
 	// an undo took one out of the group
@@ -8751,7 +9021,7 @@ void CWorldBuilder::readSizeStarts(const std::vector<CDecorIG> &igs)
 	CMatrix gizmo;
 	float gizmoSize;
 	if (!_Sized.Starts && getGizmo(igs, gizmo, gizmoSize))
-		_Sized.Origin = gizmo.getPos();
+		_Sized.Origin = hasOwnMiddle() ? _Sized.Middle : CVectorD(gizmo.getPos());
 	CSmartPtr<CSizeStarts> starts = new CSizeStarts;
 	bool changed = !_Sized.Starts;
 	for (uint i = 0; i < objects.size(); ++i)
@@ -8900,7 +9170,8 @@ void CWorldBuilder::takeMiddle(const std::vector<CDecorIG> &igs, const CEdit &ed
 		_CustomPivot += way;
 	if (kept)
 		return;
-	if (move)
+	// that of a single object is read from how it stands
+	if (move && (_Selection.size() > 1 || _Selection[0].Type == Pivot))
 		_Sized.Middle += way;
 	else
 		_Sized.MiddleOf = 0;
@@ -9208,6 +9479,17 @@ void CWorldBuilder::takeLoadedPlaces(const std::vector<CDecorIG> &igs, const std
 		it->second.Arm -= way;
 	_Sized.Origin = origin;
 	_Sized.Size = size;
+	_Sized.Starts = starts;
+}
+
+void CWorldBuilder::restartOwnMiddle(const CObjectId &id, const CTransform &t)
+{
+	const CVectorD origin = getOwnMiddle(id, t);
+	const CVectorD arm = (CVectorD(t.Pos) + CVectorD(getAnchorOffset(id)) - origin) / _Sized.Size, way = arm - findSizeStart(id)->Arm;
+	CSmartPtr<CSizeStarts> starts = new CSizeStarts(*_Sized.Starts);
+	for (std::map<CObjectId, CSizeStart>::iterator it = starts->Objects.begin(); it != starts->Objects.end(); ++it)
+		it->second.Arm += way;
+	_Sized.Origin = origin;
 	_Sized.Starts = starts;
 }
 
@@ -10131,20 +10413,6 @@ static bool isKeyboardTaken()
 	return CWidgetManager::getInstance()->getCaptureKeyboard() || CWidgetManager::getInstance()->hasModal();
 }
 
-/** End in a field of the builder goes to the end of its text. Left to the game, as in the chat, it would turn the auto
-  * walk on, and the character would walk off out of the free camera's sight.
-  */
-static bool endsField(const CEventDescriptorKey &key)
-{
-	if (key.getKeyEventType() != CEventDescriptorKey::keydown || key.getKey() != KeyEND || key.getKeyCtrl() || key.getKeyShift() || key.getKeyAlt())
-		return false;
-	CCtrlBase *field = CWidgetManager::getInstance()->getCaptureKeyboard();
-	if (!field || !startsWith(field->getId(), BuilderWindowPrefix))
-		return false;
-	CAHManager::getInstance()->runActionHandler("edit_goto_line_end", field);
-	return true;
-}
-
 static bool isStepKey(TKey key)
 {
 	return key == KeyLEFT || key == KeyRIGHT || key == KeyUP || key == KeyDOWN || key == KeyPRIOR || key == KeyNEXT;
@@ -10278,11 +10546,11 @@ bool CWorldBuilder::handleEvent(const CEventDescriptor &event, bool repeat)
 		}
 		return false;
 	}
-	// the search and the names are typed with nothing to edit too
-	if (event.getType() == CEventDescriptor::key && endsField((const CEventDescriptorKey &)event))
-		return true;
-	// with nothing to edit no click, key or wheel is the builder's; input comes before the frame's update()
-	if (!canEdit())
+	// with nothing to edit only what moves the free camera is the builder's, and F for a shape viewed; input comes before
+	// the frame's update()
+	const bool edits = canEdit();
+	const bool viewing = getViewedShape() >= 0;
+	if (!edits && !_EyeAtViewPos && !(viewing && event.getType() == CEventDescriptor::key))
 		return false;
 
 	if (event.getType() == CEventDescriptor::key)
@@ -10306,7 +10574,7 @@ bool CWorldBuilder::handleEvent(const CEventDescriptor &event, bool repeat)
 			held = true;
 			return true;
 		}
-		if (key.getKeyEventType() != CEventDescriptorKey::keydown || isKeyboardTaken())
+		if (!(edits || (viewing && k == KeyF)) || key.getKeyEventType() != CEventDescriptorKey::keydown || isKeyboardTaken())
 			return false;
 		// Ctrl+Alt+Z, Ctrl+Alt+D and Ctrl+Shift+D keep their game actions (keys.xml)
 		bool ctrlKey = (k == KeyZ || k == KeyY || k == KeyD) && !key.getKeyAlt() && !key.getKeyShift();
@@ -10314,9 +10582,9 @@ bool CWorldBuilder::handleEvent(const CEventDescriptor &event, bool repeat)
 		bool gridKey = k == KeyG && plain;
 		// a digit with Shift, Ctrl or Alt keeps its game action (shortcuts, shortcut bars, hotbar, 3d filters: keys.xml)
 		bool modeKey = (k == Key0 || k == Key1 || k == Key2 || k == Key3 || k == Key4) && plain;
-		// with the game camera, F stays the game's (contact list); Shift+F and Alt+F always do
-		bool builderKey = k == KeyDELETE || k == KeyEND || modeKey || (k == KeyH && !key.getKeyCtrl())
-			|| (k == KeyF && plain && _EyeAtViewPos) || gridKey;
+		// with the game camera and nothing to focus on, F stays the game's (contact list); Shift+F and Alt+F always do
+		bool focusKey = k == KeyF && plain && (_EyeAtViewPos || !_Selection.empty() || viewing);
+		bool builderKey = k == KeyDELETE || k == KeyEND || modeKey || (k == KeyH && !key.getKeyCtrl()) || focusKey || gridKey;
 		// a step key held since before the selection goes on walking, and flies while a mouse button is held
 		bool stepKey = isStepKey(k) && !repeat && !key.getKeyCtrl() && !key.getKeyAlt() && _GizmoMode != Select && !_Placing
 			&& GetMouseButtonsState() == noButton;
@@ -10342,7 +10610,7 @@ bool CWorldBuilder::handleEvent(const CEventDescriptor &event, bool repeat)
 				return false;
 		}
 		// a player keeps the game's auto walk, run / walk and action bars (keys.xml) where the builder has nothing to do
-		if (isPlayer() && (((k == KeyEND || k == KeyF || modeKey || k == KeyDELETE || k == KeyD) && _Selection.empty())
+		if (isPlayer() && (((k == KeyEND || (k == KeyF && !viewing) || modeKey || k == KeyDELETE || k == KeyD) && _Selection.empty())
 			|| (k == KeyZ && _Undo.empty()) || (k == KeyY && _Redo.empty())))
 			return false;
 		// held since before the builder could take it (repeatsTakenKey)
@@ -10413,6 +10681,8 @@ bool CWorldBuilder::handleEvent(const CEventDescriptor &event, bool repeat)
 	if (event.getType() != CEventDescriptor::mouse)
 		return false;
 	const CEventDescriptorMouse &mouse = (const CEventDescriptorMouse &)event;
+	if (!edits && _Drag != CameraDrag && mouse.getEventTypeExtended() != CEventDescriptorMouse::mousewheel)
+		return false;
 	sint32 x, y;
 	R2::CTool::getMousePos(x, y);
 
@@ -10465,14 +10735,16 @@ bool CWorldBuilder::handleEvent(const CEventDescriptor &event, bool repeat)
 			R2::CTool::getScreenSize(w, h);
 			sint32 idx;
 			CShapeInstanceReference ref = EntitiesMngr.getShapeInstanceUnderPos((float)x / (float)w, (float)y / (float)h, idx);
-			if (!ref.Instance.empty() && !ref.ContextURL.empty() && idx >= 0 && !_ShapeIds.count((uint32)idx))
+			if (!ref.Instance.empty() && !ref.ContextURL.empty())
 			{
 				_OwnsClick = false;
 				return false;
 			}
 		}
 		_OwnsClick = true;
-		if (axis >= 0)
+		pressClick(x, y);
+		// the second click of a double click is no drag before it moves
+		if (axis >= 0 && !_SecondClick)
 		{
 			startDrag(igs, axis, x, y);
 			// a drag startDrag refused, with its message, selects nothing either
@@ -10489,6 +10761,7 @@ bool CWorldBuilder::handleEvent(const CEventDescriptor &event, bool repeat)
 		else if (_Drag != GizmoDrag)
 		{
 			_Drag = ClickPending;
+			_DragAxis = axis;
 			_DragStartX = x;
 			_DragStartY = y;
 		}
@@ -10498,15 +10771,26 @@ bool CWorldBuilder::handleEvent(const CEventDescriptor &event, bool repeat)
 	case CEventDescriptorMouse::mousemove:
 		if (_DragKey != KeyCount)
 			return false;
+		// an armed click places where it is released, however far the pointer moved
+		if (_Drag == ClickPending && !_Placing && (abs(x - _DragStartX) > ClickPixels || abs(y - _DragStartY) > ClickPixels))
+		{
+			if (_DragAxis < 0)
+				_Drag = BoxSelect;
+			else
+			{
+				std::vector<CDecorIG> igs;
+				getDecorIGs(igs);
+				startDrag(igs, _DragAxis, _DragStartX, _DragStartY);
+				if (_Drag != GizmoDrag)
+					cancelDrag();
+			}
+		}
 		if (_Drag == GizmoDrag)
 		{
 			updateDrag(x, y);
 			callWorldBuilderLua("showTransform");
 			return true;
 		}
-		// an armed click places where it is released, however far the pointer moved
-		if (_Drag == ClickPending && !_Placing && (abs(x - _DragStartX) > ClickPixels || abs(y - _DragStartY) > ClickPixels))
-			_Drag = BoxSelect;
 		return _Drag != NoDrag;
 	case CEventDescriptorMouse::mouseleftup:
 	{
@@ -10520,6 +10804,7 @@ bool CWorldBuilder::handleEvent(const CEventDescriptor &event, bool repeat)
 			endStroke(true);
 			return true;
 		}
+		const bool onGizmo = _DragAxis >= 0;
 		stopDrag();
 		bool add = R2::CTool::isShiftDown() || R2::CTool::isCtrlDown();
 		if (drag == BoxSelect)
@@ -10535,8 +10820,11 @@ bool CWorldBuilder::handleEvent(const CEventDescriptor &event, bool repeat)
 		}
 		else if (drag == ClickPending)
 		{
+			const std::vector<CObjectId> before = _Selection;
 			CObjectId id;
-			if (pickObject(x, y, id))
+			const bool hit = pickObject(x, y, id);
+			const bool done = (hit && doubleClick(id, add)) || onGizmo;
+			if (hit && !done)
 			{
 				CObjectId clicked = clickedObject(id);
 				// the objects of a group may be selected one by one (selectGroup, Alt): they go out as the group
@@ -10552,11 +10840,19 @@ bool CWorldBuilder::handleEvent(const CEventDescriptor &event, bool repeat)
 				else
 					select(clicked, add);
 			}
-			else if (!add)
+			else if (!add && !done)
 			{
 				clearSelection();
 				onChange();
 			}
+			releaseClick(id, before);
+		}
+		// a click on the gizmo, which moved nothing, is the first of a double click too
+		else if (!_SecondClick && x == _LastClick.X && y == _LastClick.Y)
+		{
+			CObjectId id;
+			pickObject(x, y, id);
+			releaseClick(id, _Selection);
 		}
 		return true;
 	}
@@ -10592,6 +10888,15 @@ bool CWorldBuilder::openContextMenu()
 	return true;
 }
 
+bool CWorldBuilder::selectMenuObject(const CObjectId &object)
+{
+	_MenuObject = windowObject(object);
+	_HasMenuPos = false;
+	if (!isSelected(_MenuObject))
+		select(_MenuObject, false);
+	return isSelected(_MenuObject);
+}
+
 // ***************************************************************************
 // free camera
 // ***************************************************************************
@@ -10620,17 +10925,14 @@ void CWorldBuilder::farTPJoined()
 	_TeleportWheelDrop = false;
 }
 
-// players keep the game camera: free flight is the team's
 void CWorldBuilder::readFreeCamera()
 {
-	_FreeCamera = isAllowed() && NLGUI::CDBManager::getInstance()->getDbProp(FreeCameraLeaf)->getValueBool();
+	_FreeCamera = NLGUI::CDBManager::getInstance()->getDbProp(FreeCameraLeaf)->getValueBool();
 }
 
 // the check box follows, and its link calls readFreeCamera
 void CWorldBuilder::toggleFreeCamera()
 {
-	if (!isAllowed())
-		return;
 	NLGUI::CDBManager::getInstance()->getDbProp(FreeCameraLeaf)->setValueBool(!_FreeCamera);
 }
 
@@ -10752,10 +11054,18 @@ float CWorldBuilder::flyRise() const
 
 bool CWorldBuilder::getBounds(const std::vector<CObjectId> &ids, CAABBox &bounds) const
 {
-	bool found = false;
+	std::vector<CObjectRef> objects;
 	for (uint i = 0; i < ids.size(); ++i)
+		objects.push_back(resolve(ids[i]));
+	return getBounds(objects, bounds);
+}
+
+bool CWorldBuilder::getBounds(const std::vector<CObjectRef> &objects, CAABBox &bounds) const
+{
+	bool found = false;
+	for (uint i = 0; i < objects.size(); ++i)
 	{
-		CObjectRef object = resolve(ids[i]);
+		const CObjectRef &object = objects[i];
 		CTransform place;
 		CMatrix box;
 		CAABBox objectBounds;
@@ -11101,14 +11411,13 @@ static void getColumnHits(const CVector &pos, std::vector<CLineHit> &hits)
 	}
 }
 
-CVector CWorldBuilder::getCollisionPlace(const CObjectId &id) const
+CVector CWorldBuilder::getCollisionPlace(uint32 shapeIdx) const
 {
-	const uint32 idx = (uint32)getShapeIdx(id);
-	const CVector pos = EntitiesMngr.getInstanceColFinalPos(idx);
+	const CVector pos = EntitiesMngr.getInstanceColFinalPos(shapeIdx);
 	// a continent without walk data has only the container (initPACS)
 	if (!GR)
 		return pos;
-	std::map<uint32, std::pair<CVector, CVector> >::const_iterator known = _CollisionPlaces.find(idx);
+	std::map<uint32, std::pair<CVector, CVector> >::const_iterator known = _CollisionPlaces.find(shapeIdx);
 	if (known != _CollisionPlaces.end() && known->second.first == pos)
 		return known->second.second;
 	CVector place = pos;
@@ -11139,7 +11448,7 @@ CVector CWorldBuilder::getCollisionPlace(const CObjectId &id) const
 		}
 	}
 	if (!missing)
-		_CollisionPlaces[idx] = std::make_pair(pos, place);
+		_CollisionPlaces[shapeIdx] = std::make_pair(pos, place);
 	return place;
 }
 
@@ -11835,7 +12144,8 @@ void CWorldBuilder::updateCamera(bool steering, const CVector &stepFrom)
 		zoomCamera(_ZoomNotches, reach);
 		_ZoomNotches = 0;
 	}
-	if (_Focusing)
+	bool focusing = _Focusing;
+	if (focusing)
 	{
 		_FocusTime = std::min(_FocusTime + DT, FocusSeconds);
 		float t = _FocusTime / FocusSeconds;
@@ -11844,6 +12154,15 @@ void CWorldBuilder::updateCamera(bool steering, const CVector &stepFrom)
 		CVector to = _FocusCenter - View.view().normed() * _FocusDist;
 		View.viewPos(_FocusFrom + (to - _FocusFrom) * ease);
 		_Focusing = _FocusTime < FocusSeconds;
+	}
+	CVector character = UserEntity->pos();
+	CVector away = View.viewPos() - character;
+	if (isPlayer() && !isAllowed() && away.norm() > PlayerCameraReach)
+	{
+		View.viewPos(character + away.normed() * PlayerCameraReach);
+		// a focus out of reach looks at the selection from there
+		if (focusing)
+			View.view((_FocusCenter - View.viewPos()).normed());
 	}
 }
 
@@ -12363,6 +12682,51 @@ void CWorldBuilder::drawThickLine(const CVector &v0, const CVector &v1, CRGBA co
 	Driver->drawQuad(quad, _LineMat);
 }
 
+void CWorldBuilder::drawRing(const CVector &middle, const CVector &u, const CVector &v, float radius, CRGBA color)
+{
+	for (uint s = 0; s < GizmoRingSegments; ++s)
+	{
+		const float a0 = 2.f * (float)Pi * s / GizmoRingSegments;
+		const float a1 = 2.f * (float)Pi * (s + 1) / GizmoRingSegments;
+		drawThickLine(middle + (u * cosf(a0) + v * sinf(a0)) * radius, middle + (u * cosf(a1) + v * sinf(a1)) * radius, color);
+	}
+}
+
+// _LineMat has no depth test: only the faces of the head that look at the eye are drawn, and the line over the base where
+// that is one of them
+void CWorldBuilder::drawArrow(const CMatrix &gizmo, uint axis, float size, CRGBA color)
+{
+	const CVector eye = MainCam.getMatrix().getPos(), dir = getAxis(gizmo, axis), origin = gizmo.getPos();
+	const CVector tip = origin + dir * size, base = origin + dir * (size * (1.f - GizmoArrowLength));
+	const bool showsBase = (base - eye) * dir > 0.f;
+	if (!showsBase)
+		drawThickLine(origin, base, color);
+	CVector u, v;
+	getRingBasis(gizmo, axis, u, v);
+	CTriangleColor side, bottom;
+	side.V0 = tip;
+	side.Color0 = side.Color1 = side.Color2 = color;
+	bottom.V0 = base;
+	bottom.Color0.modulateFromuiRGBOnly(color, GizmoArrowShade);
+	bottom.Color0.A = color.A;
+	bottom.Color1 = bottom.Color2 = bottom.Color0;
+	for (uint s = 0; s < GizmoArrowSides; ++s)
+	{
+		const float a0 = 2.f * (float)Pi * s / GizmoArrowSides;
+		const float a1 = 2.f * (float)Pi * (s + 1) / GizmoArrowSides;
+		const CVector out0 = (u * cosf(a0) + v * sinf(a0)) * (size * GizmoArrowRadius);
+		const CVector out1 = (u * cosf(a1) + v * sinf(a1)) * (size * GizmoArrowRadius);
+		side.V1 = bottom.V1 = base + out0;
+		side.V2 = bottom.V2 = base + out1;
+		if (((side.V1 - tip) ^ (side.V2 - tip)) * (eye - tip) > 0.f)
+			Driver->drawTriangle(side, _LineMat);
+		if (showsBase)
+			Driver->drawTriangle(bottom, _LineMat);
+	}
+	if (showsBase)
+		drawThickLine(origin, base, color);
+}
+
 void CWorldBuilder::drawGizmo(const CMatrix &gizmo, float size, sint hoverAxis)
 {
 	static const CRGBA axisColors[3] = { CRGBA::Red, CRGBA::Green, CRGBA::Blue };
@@ -12370,22 +12734,21 @@ void CWorldBuilder::drawGizmo(const CMatrix &gizmo, float size, sint hoverAxis)
 	for (uint a = 0; a < 3; ++a)
 	{
 		CRGBA color = ((sint)a == hoverAxis || (sint)a == _DragAxis) ? CRGBA::Yellow : axisColors[a];
-		CVector axis = getAxis(gizmo, a);
 		if (_GizmoMode == Rotate && _CollisionMode && a != 2)
 			continue;
 		if (_GizmoMode == Rotate)
 		{
 			CVector u, v;
 			getRingBasis(gizmo, a, u, v);
-			for (uint s = 0; s < GizmoRingSegments; ++s)
-			{
-				float a0 = 2.f * (float)Pi * s / GizmoRingSegments;
-				float a1 = 2.f * (float)Pi * (s + 1) / GizmoRingSegments;
-				drawThickLine(origin + (u * cosf(a0) + v * sinf(a0)) * size, origin + (u * cosf(a1) + v * sinf(a1)) * size, color);
-			}
+			drawRing(origin, u, v, size, color);
 			continue;
 		}
-		CVector end = origin + axis * size;
+		if (_GizmoMode == Move)
+		{
+			drawArrow(gizmo, a, size, color);
+			continue;
+		}
+		CVector end = origin + getAxis(gizmo, a) * size;
 		drawThickLine(origin, end, color);
 		CMatrix head;
 		head.setPos(end);
@@ -12393,12 +12756,41 @@ void CWorldBuilder::drawGizmo(const CMatrix &gizmo, float size, sint hoverAxis)
 		head.scale(size * GizmoHandleRatio);
 		drawBox(head, color);
 	}
-	if (_GizmoMode != Rotate)
+	const CRGBA centerColor = (hoverAxis == GizmoCenter || _DragAxis == GizmoCenter) ? CRGBA::Yellow : CRGBA::White;
+	if (_GizmoMode == Move)
+	{
+		drawRing(origin, MainCam.getMatrix().getI(), MainCam.getMatrix().getK(), size * GizmoCenterRatio, centerColor);
+	}
+	else if (_GizmoMode == Scale)
 	{
 		CMatrix center;
 		center.setPos(origin);
 		center.scale(size * GizmoCenterRatio);
-		drawBox(center, (hoverAxis == GizmoCenter || _DragAxis == GizmoCenter) ? CRGBA::Yellow : CRGBA::White);
+		drawBox(center, centerColor);
+	}
+}
+
+void CWorldBuilder::drawCollisions(const std::vector<CObjectId> &selection)
+{
+	std::set<uint32> selected;
+	for (uint i = 0; i < selection.size(); ++i)
+		selected.insert((uint32)getShapeIdx(selection[i]));
+	const CVector eye = MainCam.getMatrix().getPos();
+	for (uint32 idx = 0; idx < EntitiesMngr.nbInstances(); ++idx)
+	{
+		UInstance inst = EntitiesMngr.getInstance(idx);
+		const bool inSelection = selected.count(idx) != 0;
+		// display draws those of the selection in Collision mode
+		if (inst.empty() || (inSelection && _CollisionMode))
+			continue;
+		CTransform t;
+		t.Pos = inst.getPos();
+		const CCollision collision = getShapeCollision(idx);
+		if (collision.Size == CVector::Null || isCollisionOff(t, collision) || (t.Pos + collision.Pos - eye).sqrnorm() > sqr(CollisionShowDist))
+			continue;
+		CMatrix box;
+		getCollisionBox(idx, collision, box);
+		drawBox(box, inSelection ? CRGBA::Yellow : OtherCollisionColor);
 	}
 }
 
@@ -13030,7 +13422,7 @@ bool CWorldBuilder::updateGridMiddle()
 			_GridMiddle = t.Pos + getAnchorOffset(_Selection[i]);
 	}
 	// a pivot while no member is loaded
-	if (_HasGridMiddle && _Sized.MiddleOf && (_Selection.size() > 1 || _Selection[0].Type == Pivot))
+	if (_HasGridMiddle && _Sized.MiddleOf && (_Selection.size() > 1 || _Selection[0].Type == Pivot || hasOwnMiddle()))
 		_GridMiddle = (_Sized.Middle + getDragWay(_DisplayIGs)).asVector();
 	return _HasGridMiddle;
 }
@@ -13574,6 +13966,7 @@ void CWorldBuilder::update()
 	// one go on from its end, so a Remove's question gets its form also then
 	updateArkPage(_ArkPage, _ArkBrowsing, "HtmlId");
 	updateArkPage(_RefreshPage, _RefreshBrowsing, "RefreshId");
+	updateArkPage(_RequestPage, _RequestBrowsing, "RequestId");
 
 	if (!_Active)
 	{
@@ -13596,6 +13989,13 @@ void CWorldBuilder::update()
 		return;
 	}
 	applyFreeCamera();
+	if (_FocusDue)
+	{
+		_FocusDue = false;
+		_FocusFrom = View.viewPos();
+		_FocusTime = 0.f;
+		_Focusing = true;
+	}
 	if (_EyeAtViewPos)
 		dropGameWheel();
 
@@ -13616,7 +14016,7 @@ void CWorldBuilder::update()
 			dropStroke();
 	}
 	// a drag holds the mouse (R2::CTool::captureMouse) and stopDrag leaves the click owned
-	if (!canEdit())
+	if (!canEdit() && _Drag != CameraDrag)
 	{
 		stopDrag();
 		_OwnsClick = false;
@@ -13710,9 +14110,13 @@ void CWorldBuilder::display()
 		drawGrid();
 	if (_Placing && _BrushOn && _Brush.getWidth() > 0.f && _StrokeSample.OnGround && !_StrokeAway && !R2::CTool::isMouseOnUI())
 		drawBrushCircle();
+	CObjectRef viewed;
+	CMatrix viewedBox;
+	if (getViewed(viewed) && getWorldBox(viewed, viewedBox))
+		drawBox(viewedBox, CRGBA::White);
 	// with nothing selected, no decor change and no box selection there is nothing else to draw
 	const TDecorChanges *changes = findContinentDecorChanges();
-	if (_Selection.empty() && !changes && _Drag != BoxSelect)
+	if (_Selection.empty() && !changes && _Drag != BoxSelect && !_CollisionsShown)
 		return;
 
 	const std::vector<CDecorIG> &igs = _DisplayIGs;
@@ -13738,6 +14142,8 @@ void CWorldBuilder::display()
 			color = CRGBA::Red;
 		drawBox(box, color);
 	}
+	if (_CollisionsShown)
+		drawCollisions(objects);
 	// the boxes where PACS has them, the gizmo's one in yellow; an off one is at x = 0
 	if (_CollisionMode)
 	{
@@ -13749,7 +14155,7 @@ void CWorldBuilder::display()
 			CMatrix box;
 			if (isCollisionTarget(objects[i], true, t, collision))
 			{
-				getCollisionBox(objects[i], collision, box);
+				getCollisionBox((uint32)getShapeIdx(objects[i]), collision, box);
 				drawBox(box, last ? CRGBA::Yellow : OtherCollisionColor);
 				last = false;
 			}

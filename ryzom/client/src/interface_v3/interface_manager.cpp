@@ -35,11 +35,15 @@
 
 // Globals
 #include "interface_manager.h"
+#include "action_handler_base.h"
 #include "interface_config.h"
+#include "add_on_storage.h"
 #include "task_bar_manager.h"
 #include "guild_manager.h"
 #include "../client_cfg.h"
 #include "encyclopedia_manager.h"
+#include "lua_web_get.h"
+#include "gm_window.h"
 // Expr
 #include "nel/gui/interface_expr.h"
 #include "register_interface_elements.h"
@@ -503,6 +507,7 @@ CInterfaceManager::CInterfaceManager()
 #endif
 
 	parser->setSetupOptionsCallback( this );
+	parser->setLuaFileCallback( this );
 	parser->addModule( "scene3d", new CIF3DSceneParser() );
 	parser->addModule( "ddx", new CIFDDXParser() );
 	parser->addModule( "action_category", new CActionCategoryParser() );
@@ -551,6 +556,7 @@ CInterfaceManager::CInterfaceManager()
 	_DescTextTarget = NULL;
 	_ConfigLoaded = false;
 	_LogState = false;
+	_LoadingUI = false;
 	_KeysLoaded = false;
 	CWidgetManager::getInstance()->resetColorProps();
 	CWidgetManager::getInstance()->resetAlphaRolloverSpeedProps();
@@ -677,6 +683,8 @@ void CInterfaceManager::resetShardSpecificData()
 	CGroupContainer *pGC = dynamic_cast<CGroupContainer*>(CWidgetManager::getInstance()->getElementFromId(WIN_TEMPINV));
 	if (pGC != nullptr)
 		pGC->setActive(false);
+
+	GM_WINDOW::reset();
 }
 
 // ------------------------------------------------------------------------------------------------
@@ -837,7 +845,7 @@ void CInterfaceManager::initLogin()
 	{
 		// parseInterface has logged the file. Without the interface there is no pointer, which the widget manager's
 		// mouse handling needs: the login screen cannot run.
-		nlerror("Cannot load the login interface, its XML data is broken");
+		nlerror("Cannot load the login interface: %s", CWidgetManager::getInstance()->getParser()->getParseError().c_str());
 	}
 
 	CWidgetManager::getInstance()->updateAllLocalisedElements();
@@ -871,6 +879,8 @@ void CInterfaceManager::uninitLogin()
 	}
 
 	// Close LUA Scripting
+	// (the callbacks of webGet() belong to the Lua state)
+	CLuaWebGet::getInstance().cancelAll();
 	parser->uninitLUA();
 }
 
@@ -928,7 +938,7 @@ void CInterfaceManager::initOutGame()
 	{
 		// parseInterface has logged the file. Without the interface there is no pointer, which the widget manager's
 		// mouse handling needs: the outgame screens cannot run.
-		nlerror("Cannot load the outgame interface, its XML data is broken");
+		nlerror("Cannot load the outgame interface: %s", CWidgetManager::getInstance()->getParser()->getParseError().c_str());
 	}
 
 	CWidgetManager::getInstance()->updateAllLocalisedElements();
@@ -1014,6 +1024,8 @@ void CInterfaceManager::uninitOutGame()
 	}
 
 	// Close LUA Scripting
+	// (the callbacks of webGet() belong to the Lua state)
+	CLuaWebGet::getInstance().cancelAll();
 	parser->uninitLUA();
 
 	//NLMEMORY::CheckHeap (true);
@@ -1077,6 +1089,16 @@ void CInterfaceManager::initInGame()
 	{
 		// without the interface there is nothing to display
 		nlerror("XMLInterfaceFiles is empty in the client configuration");
+	}
+
+	{
+		// Before loadInterfaceConfig(), CViewRenderer needs to know correct scale, because CWidgetManager asks it.
+		// Usually set in CInterfaceManager::drawViews(), but then its too late for loadInterfaceConfig()
+		// It must be the scale of the game: another one until the first drawViews() moves all windows to a wrong screen
+		// size and back, and they do not come back to where they were.
+		// The textures come with the hardware cursor, which can have the scale of the interface.
+		setInterfaceScale(ClientCfg.InterfaceScale, ClientCfg.InterfaceScaleAuto);
+		applyInterfaceScale();
 	}
 
 	// Textures
@@ -1144,15 +1166,6 @@ void CInterfaceManager::initInGame()
 
 	// Init macro manager
 	CMacroCmdManager::getInstance()->initInGame();
-
-	{
-		// Before loadInterfaceConfig(), CViewRenderer needs to know correct scale, because CWidgetManager asks it.
-		// Usually set in CInterfaceManager::drawViews(), but then its too late for loadInterfaceConfig()
-		// It must be the scale of the game: another one until the first drawViews() moves all windows to a wrong screen
-		// size and back, and they do not come back to where they were.
-		setInterfaceScale(ClientCfg.InterfaceScale, ClientCfg.InterfaceScaleAuto);
-		applyInterfaceScale();
-	}
 
 	{
 		H_AUTO( RZUpdAll )
@@ -1263,12 +1276,39 @@ void CInterfaceManager::loadUI()
 	// Copy the array of file to load
 	vector<string> xmlFilesToParse = getInGameXMLInterfaceFiles();
 
-	if (!parseInterface (xmlFilesToParse, false))
+	_LoadingUI = true;
+	const bool parsed = parseInterface (xmlFilesToParse, false);
+	_LoadingUI = false;
+	if (!parsed)
 	{
 		badXMLParseMessageBox();
 	}
+	CNiceInputAuto::updateCursor();
 
 	configureQuitDialogBox();
+}
+
+// ------------------------------------------------------------------------------------------------
+bool CInterfaceManager::quitOnCloseRequest()
+{
+	if (!isInGame() || !NLGUI::CDBManager::getInstance()->getDbProp("UI:SAVE:QUIT_ON_CLOSE_REQUEST")->getValueBool())
+		return false;
+
+	// The quit is already asked: the window that waits for the server is shown and offers to quit at once
+	if (game_exit_request)
+		return true;
+
+	// The dialog shows one of its two quit buttons, according to where the character is: press the one shown
+	configureQuitDialogBox();
+	CInterfaceElement *quit = CWidgetManager::getInstance()->getElementFromId("ui:interface:quit_dialog:indent_middle:ryzom");
+	CInterfaceElement *quitNow = CWidgetManager::getInstance()->getElementFromId("ui:interface:quit_dialog:indent_middle:ryzom_now");
+	if (quitNow && quitNow->getActive())
+		CAHManager::getInstance()->runActionHandler("proc", nullptr, "quit_dialog_ryzom_now");
+	else if (quit && quit->getActive())
+		CAHManager::getInstance()->runActionHandler("proc", nullptr, "quit_dialog_ryzom");
+	else
+		return false;
+	return true;
 }
 
 // ------------------------------------------------------------------------------------------------
@@ -1617,6 +1657,8 @@ void CInterfaceManager::uninitInGame1 ()
 	CGuildManager::release();
 
 	// Close LUA Scripting
+	// (the callbacks of webGet() belong to the Lua state)
+	CLuaWebGet::getInstance().cancelAll();
 	parser->uninitLUA();
 
 	setInGame( false );
@@ -1668,6 +1710,9 @@ void CInterfaceManager::updateFrameEvents()
 
 	// lua scripts from different thread
 	flushScriptQueue();
+
+	// answers for webGet()
+	CLuaWebGet::getInstance().update();
 
 	flushDebugWindow();
 
@@ -1803,6 +1848,32 @@ void CInterfaceManager::updateFrameViews(NL3D::UCamera camera)
 	// The interface manager may change usual Global setup. reset them.
 	CViewRenderer::getTextContext()->setShadeColor(CRGBA::Black);
 
+}
+
+// ------------------------------------------------------------------------------------------------
+int CInterfaceManager::pushLuaFileArguments(CLuaState &ls, const std::string &xmlFile, const std::string &luaFile)
+{
+	string directory;
+	string error;
+	// a page can run a command that loads a file of an add-on again: only the loading of the interface gives a storage
+	if (_LoadingUI && !xmlFile.empty())
+		directory = CAddOnStorage::getAddOnDirectory(xmlFile, luaFile, error);
+	else
+		error = "no storage: only a file named in the .xml of the add-on, not in a template, has one, and only when it is loaded at login";
+
+	// where the directory of the add-on is a link, its files have another path too
+	if (!directory.empty())
+		CPath::addClosedDirectory(CPath::standardizePath(CFile::getResolvedPath(directory)) + CAddOnStorage::SavedName);
+
+	CAddOnStorage::push(ls, directory, error);
+	return 1;
+}
+
+// ------------------------------------------------------------------------------------------------
+bool CInterfaceManager::isLuaFileOptional(const std::string &xmlFile, const std::string &luaFile)
+{
+	// (an add-on can replace a script of the client by one of its name)
+	return xmlFile.empty() || CAddOnStorage::isAddOnFile(xmlFile) || (!luaFile.empty() && CAddOnStorage::isAddOnFile(luaFile));
 }
 
 void CInterfaceManager::setupOptions()

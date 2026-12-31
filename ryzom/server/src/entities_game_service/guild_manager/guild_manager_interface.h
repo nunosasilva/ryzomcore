@@ -47,6 +47,10 @@ public:
 
 	virtual void	updateGuildMembersStringIds() =0;
 	virtual void	createGuildStep2		(uint32 guildId, const ucstring &guildName, CHARSYNC::TCharacterNameResult result) =0;
+	/// the shard unifier has renamed a guild: for a GM, or to resolve a name conflict. oldName is the name the guild had here
+	virtual void	guildRenamed			(uint32 guildId, const ucstring &oldName, const ucstring &newName) =0;
+	/// the shard unifier went down, it does not answer the renames that wait for it
+	virtual void	refusePendingRenames	() =0;
 	virtual CGuild	*getGuildFromId			(uint32 guildId) =0;
 //	virtual void	addGuildsAwaitingString	( const ucstring & guildStr, uint32 guildId ) =0;
 

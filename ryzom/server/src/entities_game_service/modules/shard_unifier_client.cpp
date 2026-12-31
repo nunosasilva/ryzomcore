@@ -34,10 +34,10 @@
 #include "client_messages.h"
 #include "player_manager/player_manager_interface.h"
 #include "player_manager/character_interface.h"
+#include "player_manager/gm_window.h"
 #include "guild_manager/guild_interface.h"
 #include "guild_manager/guild_manager_interface.h"
 #include "modules/char_name_mapper_client.h"
-#include "modules/guild_unifier.h"
 
 // Send to client if name is valide (true for valide)
 void sendIfNameIsValide( uint32 userId, bool nameValide );
@@ -255,8 +255,8 @@ public:
 		}
 	}
 
-	/// Refuses the name validations and the character creations that wait for the unifier: when it goes down, and
-	/// when the service stops (IShardUnifierEvent::refusePendingNameRequests).
+	/// Refuses the name validations, the character creations and the requests of the GM windows that wait for the
+	/// unifier: when it goes down, and when the service stops (IShardUnifierEvent::refusePendingNameRequests).
 	void refusePendingNameRequests() NL_OVERRIDE
 	{
 		while (!_PendingNameToValidate.empty())
@@ -276,6 +276,11 @@ public:
 
 			_CreateCharPending.erase(_CreateCharPending.begin());
 		}
+
+		// when the service stops, the guild manager is released before the modules are
+		if (IGuildManager::hasInstance())
+			IGuildManager::getInstance().refusePendingRenames();
+		CGmWindow::dropPending(true);
 	}
 
 	void onModuleDown(IModuleProxy *module) NL_OVERRIDE
@@ -293,6 +298,9 @@ public:
 
 			// a shard unifier that restarts chooses another one
 			FastDisconnectionSecret.clear();
+
+			gmAccountsUnknown();
+			CGmWindow::dropPending(false);
 
 			nldebug("Uni : onModuleDown : Entity locator down ! removing online %u player info", _OnlineEntities.size());
 
@@ -674,6 +682,36 @@ public:
 		nu.removeGuild(this, IService::getInstance()->getShardId(), guildId);
 	}
 
+	virtual bool csrRenameCharacter(uint32 requestId, uint32 charId, const ucstring &oldName, const ucstring &newName) NL_OVERRIDE
+	{
+		if (_CharacterSynch == NULL)
+			return false;
+		CNameUnifierProxy nu(_CharacterSynch);
+
+		nu.csrRenameCharacter(this, requestId, charId, oldName, newName);
+		return true;
+	}
+
+	virtual bool csrRenameGuild(uint32 requestId, uint32 guildId, const ucstring &oldName, const ucstring &newName) NL_OVERRIDE
+	{
+		if (_CharacterSynch == NULL)
+			return false;
+		CNameUnifierProxy nu(_CharacterSynch);
+
+		nu.csrRenameGuild(this, requestId, IService::getInstance()->getShardId(), guildId, oldName, newName);
+		return true;
+	}
+
+	virtual bool requestCharacterInfos(uint32 requestId, const std::vector<uint32> &charIds, uint32 userId) NL_OVERRIDE
+	{
+		if (_EntityLocator == NULL)
+			return false;
+		CEntityLocatorProxy el(_EntityLocator);
+
+		el.getCharacterInfos(this, requestId, charIds, userId);
+		return true;
+	}
+
 	virtual void validateCharacterNameBeforeCreate(uint32 userId, uint8 charIndex, const ucstring &name, uint32 homeSessionId) NL_OVERRIDE
 	{
 		if (DontUseSU.get() == 1)
@@ -851,6 +889,7 @@ public:
 			nldebug("EID : begin init of EID translator...");
 			// clear the translator to remove any parasitics data
 			eidt->clear();
+			_EIdTranslatorInitialized = false;
 
 			IService::getInstance()->addStatusTag("InitEId");
 		}
@@ -1022,21 +1061,16 @@ public:
 	}
 
 
-	// The name unifier has renamed a guild to resolve a name conflict
-	virtual void guildRenamed(NLNET::IModuleProxy *sender, uint32 guildId, const ucstring &newName) NL_OVERRIDE
+	// The name unifier has renamed a guild to resolve a name conflict or for a CSR
+	virtual void guildRenamed(NLNET::IModuleProxy *sender, uint32 guildId, const ucstring &oldName, const ucstring &newName) NL_OVERRIDE
 	{
-		IGuild *guild = IGuild::getGuildInterface(IGuildManager::getInstance().getGuildFromId(guildId));
+		IGuildManager::getInstance().guildRenamed(guildId, oldName, newName);
+	}
 
-		if (guild == NULL)
-			return;
-
-		guild->setNameWrap(newName);
-
-		if (IGuildUnifier::getInstance() != NULL)
-			IGuildUnifier::getInstance()->broadcastGuildUpdate(guild);
-
-//		IGuildManager::getInstance().addGuildsAwaitingString(newName, guild->getIdWrap());
-
+	// The name unifier has renamed a character or a guild for a CSR, or has refused it
+	virtual void csrRenameResult(NLNET::IModuleProxy *sender, uint32 requestId, bool guild, uint32 id, const ucstring &newName, TCharacterNameResult result) NL_OVERRIDE
+	{
+		CGmWindow::renameResult(requestId, guild, id, newName, result);
 	}
 
 	// The name unifier respond to EGS about guild name validation request
@@ -1095,6 +1129,12 @@ public:
 	{
 		nldebug("Uni : setFastDisconnectionSecret: received the fast disconnection secret from '%s'", sender->getModuleName().c_str());
 		FastDisconnectionSecret = secret;
+	}
+
+	// The entity locator answers requestCharacterInfos
+	virtual void characterInfos(NLNET::IModuleProxy *sender, uint32 requestId, const std::vector < TCharacterDate > &dates, const TAccountInfo &account) NL_OVERRIDE
+	{
+		CGmWindow::characterInfos(requestId, dates, account);
 	}
 
 	// The entity locator send a list of connection event to EGS

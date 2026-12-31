@@ -37,10 +37,12 @@
 #include "nel/net/module.h"
 #include "nel/net/module_builder_parts.h"
 
+#include "game_share/backup_service_interface.h"
 #include "game_share/character_sync_itf.h"
 #include "game_share/utils.h"
 #include "game_share/shard_names.h"
 #include "game_share/ryzom_entity_id.h"
+#include "server_share/mail_forum_validator.h"
 #include "server_share/mysql_wrapper.h"
 
 #include "database_mapping.h"
@@ -161,6 +163,12 @@ namespace CHARSYNC
 
 			// update the name manager
 			_NameManager.update();
+			sendNameChanges();
+		}
+
+		/// Send the names changed since the last call to all the EGS
+		void sendNameChanges()
+		{
 			if (!_NameManager._ReleasedNames.empty() || !_NameManager._ChangedNames.empty())
 			{
 				// build the vector to send
@@ -185,7 +193,7 @@ namespace CHARSYNC
 						ne.setCharIndex(cs.CharIndex);
 						
 						// retrieve the account name
-						ne.setUserName(_NameManager._AccountNames[cs.UserId]);
+						ne.setUserName(getAccountName(cs.UserId));
 						
 						ne.setShardId(pname->HomeSessionId.asInt());
 					}
@@ -223,6 +231,20 @@ namespace CHARSYNC
 			}
 
 			return user->getUserName();
+		}
+
+		/// Get the account name of a user. The name manager only loads the accounts that exist when it starts.
+		std::string getAccountName(uint32 userId)
+		{
+			CNameManager::TAccountNames::iterator it(_NameManager._AccountNames.find(userId));
+			if (it != _NameManager._AccountNames.end())
+				return it->second;
+
+			// without an answer of the database the name is asked again the next time
+			const std::string userName = getUserName(userId);
+			if (!userName.empty())
+				_NameManager._AccountNames.insert(make_pair(userId, userName));
+			return userName;
 		}
 
 		/** Get the name of a character */
@@ -287,38 +309,59 @@ namespace CHARSYNC
 			if (playerCharId == 0)
 				return false;
 
-			// ok, we have the correct char id !, resolve the new name (we don't realy now what the csr have typed)
-			string newName;
-			TSessionId notUsed;
-			CShardNames::getInstance().parseRelativeName(playerSessionId, newNameIn, newName, notUsed);
+			string newName = newNameIn;
+			return csrRename(playerCharId, oldNameIn, newName) == TCharacterNameResult::cnr_ok;
+		}
 
-			// ok, we can rename the character !
+		/// Rename a character for a CSR. Refused when the character has no more the old name. newName gets the name without a shard.
+		TCharacterNameResult csrRename(uint32 charId, const string &oldNameIn, string &newName)
+		{
+			const CNameManager::TFullName *current = _NameManager._Names.getA(CNameManager::TCharSlot(charId));
+			if (current == NULL)
+				return TCharacterNameResult::cnr_renamed_meanwhile;
+			TSessionId sessionId = current->HomeSessionId;
+
+			string oldName;
+			TSessionId oldSessionId;
+			CShardNames::getInstance().parseRelativeName(sessionId, oldNameIn, oldName, oldSessionId);
+			if (oldSessionId != sessionId || nlstricmp(oldName, current->Name) != 0)
+				return TCharacterNameResult::cnr_renamed_meanwhile;
+
+			CCharacterPtr character = CCharacter::load(_RingDB, charId, __FILE__, __LINE__);
+			BOMB_IF(character == NULL, "Failed to load character "<<charId<<" from database to rename it", return TCharacterNameResult::cnr_not_available);
+
+			// resolve the new name (we don't realy now what the csr have typed)
+			const string newNameIn = newName;
+			TSessionId notUsed;
+			CShardNames::getInstance().parseRelativeName(sessionId, newNameIn, newName, notUsed);
+
+			// check the name validity
 			ucstring ucNewName;
 			ucNewName.fromUtf8(newName);
-			// check the name validity
-			if (_NameManager.isNameUsable(ucNewName, playerCharId >> 4, uint8(playerCharId & 0xf), playerSessionId.asInt()) != TCharacterNameResult::cnr_ok)
-			{
-				return false;
-			}
-			// assign the name
-			if (!_NameManager.assignName(playerCharId, ucNewName, playerSessionId.asInt()))
-			{
-				return false;
-			}
+			TCharacterNameResult result = _NameManager.isNameUsable(ucNewName, charId >> 4, uint8(charId & 0xf), sessionId.asInt());
+			if (result != TCharacterNameResult::cnr_ok)
+				return result;
 
-			// ok, save the name in the database
-			CCharacterPtr playerCharacter = CCharacter::load(_RingDB, playerCharId, __FILE__, __LINE__);
-			BOMB_IF(playerCharacter == NULL, "Failed to load renamed character "<<playerCharId<<" from database", return false);
-			playerCharacter->setCharName(newName);
-			playerCharacter->update(_RingDB);
+			// save the name in the database, where the list of names comes from after a restart
+			const string savedName = character->getCharName();
+			character->setCharName(newName);
+			// the character can stay loaded, and its next update would save the new name after all
+			BOMB_IF(!character->update(_RingDB), "Failed to save the new name of character "<<charId, character->setCharName(savedName); return TCharacterNameResult::cnr_not_available);
+
+			// ok, we can rename the character !
+			_NameManager.assignName(charId, ucNewName, sessionId.asInt(), true);
 
 			// inform EGS that the character is renamed
+			string newFullName = CShardNames::getInstance().makeFullName(newName, sessionId);
 			CNameUnifierClientProxy::broadcast_characterRenamed(
 				_UnifierClients.begin(), _UnifierClients.end(), 
-				this, playerCharId, CShardNames::getInstance().makeFullName(newName, playerSessionId), false);
+				this, charId, newFullName, false);
+			sendNameChanges();
 
-			// all done. New name will be dispatched at next module update 
-			return true;
+			// callback char sync clients
+			NLMISC_BROADCAST_TO_LISTENER(ICharacterSyncCb, onCharacterNameUpdated(charId, CShardNames::getInstance().makeFullName(oldName, sessionId), newFullName));
+
+			return result;
 		}
 
 		string makeRingAccessString(const CONTINENT::TRespawnPointCounters &respawnPoints)
@@ -461,7 +504,7 @@ namespace CHARSYNC
 					ne.setCharIndex(first->first.CharIndex);
 					
 					// retrieve the account name
-					ne.setUserName(_NameManager._AccountNames[first->first.UserId]);
+					ne.setUserName(getAccountName(first->first.UserId));
 					
 					ne.setShardId(first->second.HomeSessionId.asInt());
 				}
@@ -726,7 +769,7 @@ namespace CHARSYNC
 				// we need to warn EGS that the guild name has been changed by name manager
 				CNameUnifierClientProxy nuc(sender);
 
-				nuc.guildRenamed(this, guildId, newName);
+				nuc.guildRenamed(this, guildId, guildName, newName);
 				name = newName;
 			}
 			else
@@ -754,6 +797,61 @@ namespace CHARSYNC
 
 			// delete the record in the database
 			WARN_IF(!CGuild::removeById(_RingDB, guildId), "Failed to erase guild "<<guildId<<" from database");
+		}
+
+		// A CSR renames a character
+		virtual void csrRenameCharacter(NLNET::IModuleProxy *sender, uint32 requestId, uint32 charId, const ucstring &oldName, const ucstring &newName)
+		{
+			string name = newName.toUtf8();
+			TCharacterNameResult result = csrRename(charId, oldName.toUtf8(), name);
+
+			CNameUnifierClientProxy nuc(sender);
+			nuc.csrRenameResult(this, requestId, false, charId, ucstring::makeFromUtf8(name), result);
+		}
+
+		// A CSR renames a guild
+		virtual void csrRenameGuild(NLNET::IModuleProxy *sender, uint32 requestId, uint32 shardId, uint32 guildId, const ucstring &oldName, const ucstring &newName)
+		{
+			// without a backup service, saving the guild names would stop the shard unifier
+			TCharacterNameResult result = TCharacterNameResult::cnr_not_available;
+			if (Bsi.isConnected())
+			{
+				// a guild and a character of the same name would share a mail forum folder
+				if (_NameManager.isCharacterName(newName))
+					result = TCharacterNameResult::cnr_already_exist;
+				else
+					result = _NameManager.isGuildNameUsable(newName, guildId);
+			}
+
+			CNameUnifierClientProxy nuc(sender);
+			if (result == TCharacterNameResult::cnr_ok)
+			{
+				_NameManager.releaseGuildName(shardId, guildId);
+				_NameManager.assignGuildName(shardId, guildId, newName);
+
+				// update the database
+				CGuildPtr guild = CGuild::load(_RingDB, guildId, __FILE__, __LINE__);
+				if (guild != NULL)
+				{
+					guild->setGuildName(newName.toUtf8());
+					WARN_IF(!guild->update(_RingDB), "Failed to save the new name of guild "<<guildId);
+				}
+				else
+				{
+					nlwarning("CCharacterSync::csrRenameGuild : guild %u is not in the database", guildId);
+				}
+
+				// the forum goes with the guild, or the next guild to take the old name would read it
+				if (!CMailForumValidator::changeUserName(shardId, oldName.toUtf8(), newName.toUtf8()))
+				{
+					nlwarning("CCharacterSync::csrRenameGuild : no mail forum service got the rename of guild %u, its forum stays under the old name '%s'",
+						guildId, oldName.toUtf8().c_str());
+				}
+
+				nuc.guildRenamed(this, guildId, oldName, newName);
+			}
+
+			nuc.csrRenameResult(this, requestId, true, guildId, newName, result);
 		}
 
 		//////////////////////////////////////////////////

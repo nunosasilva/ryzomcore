@@ -821,6 +821,8 @@ NLMISC_COMMAND(outpostUnbanPlayer, "Unban player for an outpost", "<outpost_id> 
 	if( args.size() < 2 || args.size() > 3 ) return false;
 
 	CEntityId eid(args[1]);
+	if (!checkCallerGrade(eid, log))
+		return true;
 
 	CSmartPtr<COutpost> outpost = getOutpostFromString(args[0], log);
 	if (outpost == NULL)
@@ -880,6 +882,8 @@ NLMISC_COMMAND(outpostBanPlayer, "Ban player for an outpost", "<outpost_id> <eid
 	if( args.size() < 2 || args.size() > 3 ) return false;
 
 	CEntityId eid(args[1]);
+	if (!checkCallerGrade(eid, log, true))
+		return true;
 
 	CSmartPtr<COutpost> outpost = getOutpostFromString(args[0], log);
 	if (outpost == NULL)

@@ -123,7 +123,6 @@
 #include "nel/gui/lua_ihm.h"
 #include "interface_v3/lua_ihm_ryzom.h"
 #include "far_tp.h"
-#include "zone_util.h"
 #include "session_browser_impl.h"
 #include "bg_downloader_access.h"
 #include "login_progress_post_thread.h"
@@ -1578,7 +1577,7 @@ bool mainLoop()
 					if (!zoneAdded.empty())
 						ContinentMngr.loadZoneLua(zoneAdded);
 					if (!zoneRemoved.empty())
-						EntitiesMngr.removeInstancesInIgZone(getZoneIdFromName(zoneRemoved));
+						ContinentMngr.unloadZoneLua(zoneRemoved);
 					if (!zoneAdded.empty() || !zoneRemoved.empty())
 						WorldBuilder.landscapeZonesChanged();
 				}
@@ -1975,8 +1974,8 @@ bool mainLoop()
 						displayPACSPrimitive();
 					}
 
-					// Display PACS borders only (for ARK).
-					if (ARKPACSBorders)
+					// Display PACS borders only (for ARK and the world builder).
+					if (ARKPACSBorders || WorldBuilder.showsCollisions())
 					{
 						displayPACSPrimitive();
 					}
@@ -3214,6 +3213,9 @@ void displayPACSPrimitive()
 
 	PACS->getPrimitives(movePrimitives);
 
+	// the builder's free camera may be far from the character
+	const CVector eye = WorldBuilder.showsCollisions() ? MainCam.getMatrix().getPos() : (CVector)UserEntity->pos();
+
 	uint i;
 	for (i=0; i<movePrimitives.size(); i++)
 	{
@@ -3221,9 +3223,13 @@ void displayPACSPrimitive()
 		const UMovePrimitive *prim = movePrimitives[i];
 		uint8 wI = prim->getFirstWorldImageV();
 
+		// CWorldBuilder::drawCollisions draws them over everything
+		if (prim->UserData == UserDataShape && WorldBuilder.showsCollisions())
+			continue;
+
 		// Distance
 		CVector position = prim->getFinalPosition(wI);
-		if ((position-UserEntity->pos()).sqrnorm() < (200*200))
+		if ((position-eye).sqrnorm() < (200*200))
 		{
 			// Choose a color
 			CLineColor line;

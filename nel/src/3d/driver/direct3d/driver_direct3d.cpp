@@ -1403,6 +1403,10 @@ static LRESULT CALLBACK WndProc(HWND hWnd, UINT message, WPARAM wParam, LPARAM l
 		return (wParam == UNICODE_NOCHAR);
 #endif
 
+	// the side buttons of the mouse are keys (see CWinEventEmitter), not "browser back" and "browser forward"
+	if (message == WM_XBUTTONDOWN || message == WM_XBUTTONUP || message == WM_XBUTTONDBLCLK)
+		return TRUE;
+
 	return DefWindowProcW(hWnd, message, wParam, lParam);
 }
 

@@ -883,7 +883,7 @@ void CGroupInSceneBubbleManager::chatOpen (uint32 nUID, const std::string &ucsTe
 	string::size_type pos = 0;
 	string::size_type textSize = ucsText.size();
 	string::size_type startTr = ucsText.find(string("{:"));
-	string::size_type endOfOriginal = ucsText.find(string("}@{"));
+	string::size_type endOfOriginal = ucsText.find(string("}@{"), startTr);
 
 	if (startTr != string::npos && endOfOriginal != string::npos) {
 		bool inverse = false;
@@ -894,7 +894,7 @@ void CGroupInSceneBubbleManager::chatOpen (uint32 nUID, const std::string &ucsTe
 
 		if (!inverse)
 		{
-			pos = endOfOriginal+4;
+			pos = min(endOfOriginal+4, textSize);
 		}
 		else
 		{

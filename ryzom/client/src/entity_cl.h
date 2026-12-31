@@ -454,6 +454,14 @@ public:
 	void pacsPos(const NLMISC::CVectorD &vect, const NLPACS::UGlobalPosition &globPos = NLPACS::UGlobalPosition());
 	/// Move the PACS position and the entity position too. This is fast. The PACS position will be available after the PACS::evalCollsion call.
 	void pacsMove(const NLMISC::CVectorD &vect);
+	/// Put the entity on the floor of a position it has reached. PACS moves without the height and can take it to another one.
+	void pacsFloor(const NLMISC::CVectorD &vect);
+	/// Like pacsPos, but keep the height if there is no floor or only one far from it. A floor between vect.z and otherHeight is not far.
+	void pacsPosOnFloor(const NLMISC::CVectorD &vect, double otherHeight);
+	/// Return the height the entity is moving to.
+	virtual double heightToReach() const {return pos().z;}
+	/// Return the height of the entity in water, height for the water fauna.
+	float swimHeight(float waterHeight, float height);
 	/**	Update the PACS position after the evalCollision. The entity position is set too. This is fast.
 	 *	If the entity position is too far from its PACS position, setGlobalPosition is called.
 	 *	After this call, the position.z is valid.
@@ -1052,6 +1060,10 @@ protected:
 	bool							_SetGlobalPositionDone   : 1;
 	// Snap to ground not done for this entity
 	bool							_SnapToGroundDone        : 1;
+	// 'true' while PACS has no floor at the height of the entity: it keeps its height.
+	bool							_FloorLost               : 1;
+	// Is the entity in water ? Without a floor PACS cannot tell, the last answer stays.
+	bool							_InWater                 : 1;
 	// Do we have to display or not this entity.
 	bool							_Displayable             : 1;
 	// Was the entity visible during the last frame ? This is updated during the call to CEntityManager::updatePostCamera

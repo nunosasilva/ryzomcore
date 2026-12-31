@@ -20,9 +20,7 @@ include_once(RYAPI_PATH.'server/guilds.php');
 
 function ryzom_authenticate_with_serverkey($cid, $name, $authserver, $authkey) {
 	$rawkey = RYAPI_COOKIE_KEY.$name.$cid.$authserver;
-	$authkey = md5($rawkey);
-	if ($authkey != $authkey) return false;
-	return true;
+	return $authkey === md5($rawkey);
 }
 
 function ryzom_authenticate_ingame($shardid, $cid, $name, $authkey) {

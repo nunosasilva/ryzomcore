@@ -35,6 +35,8 @@
 
 static const std::string PriviliegeGameMaster = "GM";
 
+const uint MaxCharacterCountPerPlayer = 5;
+
 class CCharacter;
 class CPlayer;
 
@@ -387,6 +389,8 @@ public:
 
 	// return true if the user have the privilege
 	bool havePriv( const std::string &priv ) const;
+	// the same for the privilege text of an account that is not connected
+	static bool havePriv( const std::string &userPriv, const std::string &privs );
 
 	// return true is the user have any privilege
 	bool haveAnyPriv() const { return !_UserPriv.empty(); }

@@ -282,6 +282,11 @@ function ArkLessons:onDraw(scriptid)
 end
 
 
+-- outside the ig zones as game:doSpawnShapesByZone, which deletes this chest before it spawns its own
+local function spawnLessonBox(box)
+	game:spawnBoxShape(box, 9, box[12]..".shape", box[4], box[8]["no collisons"] == nil)
+end
+
 function ArkLessons:openLessonBox(continent, name, text)
 	if game.spawnShapesByZone == nil then return end
 
@@ -292,7 +297,7 @@ function ArkLessons:openLessonBox(continent, name, text)
 			game:deleteBoxShape(box, 9)
 			if box[8] and box[8]["action"] then
 				box[8]["action"]= text
-				game:setBoxShape(box, 9, SceneEditor:spawnShape(box[12]..".shape", box[2], box[3], box[4], box[5], box[6], box[7], box[8]))
+				spawnLessonBox(box)
 			end
 		end
 	end
@@ -312,7 +317,7 @@ function ArkLessons:finishLessonBox(continent, name, text)
 
 			if box[8] and box[8]["action"] then
 				box[8]["action"] = text
-				game:setBoxShape(box, 9, SceneEditor:spawnShape(box[12]..".shape", box[2], box[3], box[4], box[5], box[6], box[7], box[8]))
+				spawnLessonBox(box)
 				game:setBoxShape(box, 10, nil)
 			end
 		end

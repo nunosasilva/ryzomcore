@@ -621,12 +621,14 @@ void CDriverGL3::setCapture (bool b)
 	{
 		// capture the cursor
 		XGrabPointer(_dpy, _win, True, 0, GrabModeAsync, GrabModeAsync, _win, None, CurrentTime);
+		_EventEmitter.setPointerGrabbed(true);
 		_MouseCaptured = true;
 	}
 	else if (!b/* && isSystemCursorCaptured()*/)
 	{
 		// release the cursor
 		XUngrabPointer(_dpy, CurrentTime);
+		_EventEmitter.setPointerGrabbed(false);
 		_MouseCaptured = false;
 	}
 
