@@ -165,6 +165,19 @@ static void showInjectedButtons(const NLMISC::CEvent &event)
 }
 
 // ***************************************************************************
+/// Home and End in an edit box: left to the game, they run its actions (auto walk, camera) while the player types
+static bool gotoLineEdge(const CEventKeyDown &key)
+{
+	if ((key.Key != KeyHOME && key.Key != KeyEND) || (key.Button & (ctrlKeyButton | shiftKeyButton | altKeyButton)))
+		return false;
+	CGroupEditBox *editBox = dynamic_cast<CGroupEditBox *>(CWidgetManager::getInstance()->getCaptureKeyboard());
+	if (!editBox)
+		return false;
+	CAHManager::getInstance()->runActionHandler(key.Key == KeyHOME ? "edit_goto_line_begin" : "edit_goto_line_end", editBox);
+	return true;
+}
+
+// ***************************************************************************
 void CInputHandlerManager::operator ()(const NLMISC::CEvent &event)
 {
 	// The events of a control tool reach the interface whether the window has the focus or not, so what a tool lets go
@@ -255,14 +268,16 @@ void CInputHandlerManager::operator ()(const NLMISC::CEvent &event)
 			 event == EventCharId ||
 			 event == EventStringId)
 	{
-		// Esc closes the world builder's help, or ends the sorting of its list or the placing of a shape, before the interface
-		// closes a window or opens the quit dialog with it; a modal keeps it, and a focused edit box unless the help is open, as
-		// the click that opened the help left it the keyboard. The repeats of that press are taken too.
+		// Esc closes the world builder's help or field for a group's name, or ends the sorting of its list or the placing of a
+		// shape, before the interface closes a window or opens the quit dialog with it; a modal keeps it, and another focused edit
+		// box unless the help is open, as the click that opened the help left it the keyboard. The repeats of that press are taken
+		// too.
 		if (event == EventKeyDownId && ((const CEventKeyDown &) event).Key == KeyESCAPE)
 		{
 			if (((const CEventKeyDown &) event).FirstTime)
 				_EscTaken = !CWidgetManager::getInstance()->hasModal()
-					&& (WorldBuilder.closeHelp() || (!CWidgetManager::getInstance()->getCaptureKeyboard() && (WorldBuilder.cancelSorting() || WorldBuilder.cancelPlacing())));
+					&& (WorldBuilder.closeHelp() || (!CWidgetManager::getInstance()->getCaptureKeyboard() && (WorldBuilder.cancelSorting() || WorldBuilder.cancelPlacing()))
+						|| WorldBuilder.cancelNaming());
 			if (_EscTaken)
 			{
 				if (injected)
@@ -295,13 +310,21 @@ void CInputHandlerManager::operator ()(const NLMISC::CEvent &event)
 				bool repeat = event == EventKeyDownId && !((const CEventKeyDown &) event).FirstTime;
 				handled = WorldBuilder.handleEvent(NLGUI::CEventDescriptorKey((const CEventKey &) event), repeat);
 			}
+			if (!handled && event == EventKeyDownId && ((const CEventKeyDown &) event).Key == KeyMBUTTON)
+			{
+				// the free camera of the world builder is dragged with the middle button
+				handled = WorldBuilder.eyeAtViewPos();
+				const CEventKeyDown &down = (const CEventKeyDown &) event;
+				UserControls.setMiddleButtonAssigned(!handled && (Actions.isKeyAssigned(down)
+					|| (CWidgetManager::getInstance()->getCaptureKeyboard() && EditActions.isKeyAssigned(down))));
+			}
 			if (!handled)
 			{
 				// Event from the Keyboard (DOWN KEYS)
 				if(event == EventKeyDownId)
 				{
 					CEventKeyDown* downEvent=(CEventKeyDown*)&event;
-					if (!CWidgetManager::getInstance()->getCaptureKeyboard () || !EditActions.keyPushed (*downEvent))
+					if (!CWidgetManager::getInstance()->getCaptureKeyboard () || (!EditActions.keyPushed (*downEvent) && !gotoLineEdge (*downEvent)))
 						Actions.keyPushed (*downEvent);
 				}
 				// Event from the Keyboard (UP KEYS)

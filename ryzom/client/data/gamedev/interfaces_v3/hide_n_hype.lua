@@ -2937,7 +2937,7 @@ function Ryzhide:build_loos_hunter(hunter_name,most_wanted_name,pox_mostwanted,p
 				</tr>
 
 				<tr>
-					<td align="center"><img src="https://api.bmsite.net/maps/static?center=]]..pox_mostwanted..[[,]]..poy_mostwanted..[[&zoom=7&language=auto&markers=icon:npc|color:0xef4e4e|]]..pox_mostwanted..[[,]]..poy_mostwanted..[[&maptype=atys&mapmode=world&size=300x200" width="300" height="200" ></td>
+					<td align="center"><img src="https://api.ryzom.com/api/v1/map?center=]]..pox_mostwanted..[[,]]..poy_mostwanted..[[&zoom=7&language=auto&markers=icon:npc|color:0xef4e4e|]]..pox_mostwanted..[[,]]..poy_mostwanted..[[&maptype=atys&mapmode=world&size=300x200" width="300" height="200" ></td>
 				</tr>
 			</table>]]
 
@@ -3000,7 +3000,7 @@ function Ryzhide:build_most_wanted_not_found_hunter(most_wanted_name,pox_mostwan
 				</tr>
 
 				<tr>
-					<td align="center"><img src="https://api.bmsite.net/maps/static?center=]]..pox_mostwanted..[[,]]..poy_mostwanted..[[&zoom=7&language=auto&markers=icon:npc|color:0xef4e4e|]]..pox_mostwanted..[[,]]..poy_mostwanted..[[&maptype=atys&mapmode=world&size=300x200" width="300" height="200" ></td>
+					<td align="center"><img src="https://api.ryzom.com/api/v1/map?center=]]..pox_mostwanted..[[,]]..poy_mostwanted..[[&zoom=7&language=auto&markers=icon:npc|color:0xef4e4e|]]..pox_mostwanted..[[,]]..poy_mostwanted..[[&maptype=atys&mapmode=world&size=300x200" width="300" height="200" ></td>
 				</tr>
 			</table>]]
 

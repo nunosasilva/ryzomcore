@@ -123,6 +123,9 @@ namespace NLGUI
 
 		static SWebOptions options;
 
+		/// Is it the web server of the shard or one of options.trustedDomains? An empty host never is.
+		static bool isTrustedHost(const std::string &host);
+
 		// ImageDownload system
 		enum TDataType {ImgType= 0, BnpType, StylesheetType};
 		enum TImageType {NormalImage=0, OverImage};

@@ -1559,10 +1559,10 @@ void CEntityBase::serial(NLMISC::IStream &f)
 	}
 
 	// process pending Tp command for this character if exist
-	if(f.isReading())
+	if(f.isReading() && !IsRingShard)
 	{
 		COfflineEntityState state;
-		if( CGmTpPendingCommand::getInstance()->getTpPendingforCharacter( _Name.toString(), state, (CCharacter&)*this ) )
+		if( CGmTpPendingCommand::getInstance()->getTpPendingforCharacter( (CCharacter&)*this, state ) )
 		{
 			_EntityState= state;
 		}

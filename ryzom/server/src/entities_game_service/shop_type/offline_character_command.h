@@ -36,6 +36,8 @@ class IOfflineCommand
 {
 	NL_INSTANCE_COUNTER_DECL(IOfflineCommand);
 public:
+	virtual ~IOfflineCommand() {}
+
 	// apply command, offline = true if command are sended during character are offline
 	virtual bool apply(bool offline) = 0;
 
@@ -111,6 +113,7 @@ class CAdminOfflineCommand : public IOfflineCommand
 {
 public:
 	static const std::string	_Token;
+	static const std::string	_TokenWithPriv;
 
 	// factory
 	CAdminOfflineCommand( const std::string& command );
@@ -121,11 +124,12 @@ public:
 	// return character id of concerned character
 	const NLMISC::CEntityId& getEntityId() NL_OVERRIDE { return _EntityId; }
 	
-	// make string command
-	static void makeStringCommande( std::string& command, const NLMISC::CEntityId& id, const std::string& adminCommand );
+	// make string command, callerPriv is the privilege of the character who typed it, empty when nobody did
+	static void makeStringCommande( std::string& command, const NLMISC::CEntityId& id, const std::string& adminCommand, const std::string& callerPriv );
 		
 private:
 	NLMISC::CEntityId	_EntityId;
+	std::string			_CallerPriv;
 	std::string			_AdminCommand;
 };
 

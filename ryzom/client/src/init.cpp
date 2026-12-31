@@ -100,6 +100,7 @@
 
 #include "input.h"
 #include "interface_v3/add_on_manager.h"
+#include "interface_v3/add_on_storage.h"
 
 #include "bg_downloader_access.h"
 #include "user_agent.h"
@@ -867,7 +868,7 @@ void addSearchPaths(IProgressCallback &progress)
 {
 	// Add search path of UI addon. Allow only a subset of files.
 	// Must do it first because take precedence other standard files
-	InterfaceAddOnManager.addSearchFiles("uiaddon", "*.xml;*.lua;*.tga", "login_*.xml;out_v2_*.xml", &progress);
+	InterfaceAddOnManager.addSearchFiles(CAddOnStorage::AddOnRoot, "*.xml;*.lua;*.tga", "login_*.xml;out_v2_*.xml", &progress);
 
 	// Add Standard search paths
 	{
@@ -1240,6 +1241,12 @@ void prelogInit()
 		// Start memory allocation log
 // 		if (ClientCfg.LogMemoryAllocation)
 // 			NLMEMORY::StartAllocationLog ("alloc.memlog", ClientCfg.LogMemoryAllocationSize);
+
+		// What the add-ons save is not loaded
+		CPath::setClosedDirectories(CAddOnStorage::AddOnRoot, CAddOnStorage::SavedName);
+		// (listed before the data paths, as an add-on can be a link to a directory of them)
+		std::vector<std::string> addOns;
+		CPath::getPathContent(CAddOnStorage::AddOnRoot, true, true, false, addOns);
 
 		// Remap tga files on dds files.
 		CPath::remapExtension ("dds", "tga", true);

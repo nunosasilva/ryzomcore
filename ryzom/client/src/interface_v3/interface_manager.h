@@ -96,7 +96,7 @@ namespace NLGUI
  * \author Nevrax France
  * \date 2002
  */
-class CInterfaceManager : public NLGUI::CInterfaceParser::ISetupOptionCallbackClass, public NLGUI::IInputEventListener
+class CInterfaceManager : public NLGUI::CInterfaceParser::ISetupOptionCallbackClass, public NLGUI::CInterfaceParser::ILuaFileCallbackClass, public NLGUI::IInputEventListener
 {
 public:
 
@@ -183,6 +183,12 @@ public:
 
 	/// Configure the Quit dialog box
 	void configureQuitDialogBox();
+
+	/** A request to close the window (close button, Alt+F4) quits as the quit button of the quit dialog does,
+	 *  without showing the dialog, when the user chose so in the game configuration.
+	 *  \return false when the dialog has to be shown (option off, or the dialog does not exist)
+	 */
+	bool quitOnCloseRequest();
 
 	/// Part of initInGame()
 	void loadKeys();
@@ -306,6 +312,11 @@ public:
 	NLMISC::CRGBA getSystemInfoColor(const std::string &Category = "SYS");
 
 	void setupOptions() NL_OVERRIDE;
+
+	/// A script of an add-on gets its storage, see CAddOnStorage
+	int pushLuaFileArguments(CLuaState &ls, const std::string &xmlFile, const std::string &luaFile) NL_OVERRIDE;
+	/// An add-on that is not complete, or a document of a script, does not end the client
+	bool isLuaFileOptional(const std::string &xmlFile, const std::string &luaFile) NL_OVERRIDE;
 
 	/** Open a MessageBox. this is a simple ModalWindow with a Ok button
 	 *	ui:interface:message_box must be defined in xml, with a "text" ViewText son
@@ -668,6 +679,9 @@ private:
 	// Does the interface config file as been loaded ?
 	bool				_ConfigLoaded;
 	bool				_LogState;
+
+	// Is loadUI() parsing the interface files?
+	bool				_LoadingUI;
 
 	// Does the keys config file for as been loaded ?
 	bool				_KeysLoaded;

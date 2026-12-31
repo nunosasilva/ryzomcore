@@ -148,9 +148,10 @@ public:
 
 	static void removeShardFromName(ucstring& name);
 
-private:
 	// get all eid for a user using the user name or the user id
 	void				getByUser (uint32 uid, std::vector<NLMISC::CEntityId> &res);
+
+private:
 	void				getByUser (const std::string &userName, std::vector<NLMISC::CEntityId> &res, bool exact=true);
 
 	void				getByEntity (const ucstring &entityName, std::vector<NLMISC::CEntityId> &res, bool exact);

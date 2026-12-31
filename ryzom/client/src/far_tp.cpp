@@ -1356,6 +1356,7 @@ void CFarTP::disconnectFromPreviousShard()
 		WorldBuilder.teleported();
 		WorldBuilder.clearShapes(true);
 		EntitiesMngr.reinit();
+		ContinentMngr.forgetZonesLua();
 	}
 	LoginSM.pushEvent(CLoginStateMachine::ev_connect);
 }

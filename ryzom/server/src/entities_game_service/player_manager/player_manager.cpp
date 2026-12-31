@@ -57,6 +57,7 @@
 #include "modules/r2_mission_item.h"
 #include "modules/animation_session_manager.h"
 #include "entities_game_service.h"
+#include "admin.h"
 
 
 using namespace NLMISC;
@@ -960,7 +961,17 @@ void CPlayerManager::reloadPlayerActiveChar( uint32 userId, uint32 charIndex, co
 		CCharIdReplaced cir;
 		cir.CharIndex = charIndex;
 		cir.Filename = *filename;
-		UserCharIdReplaced.insert( make_pair(userId, cir));
+		cir.CallerPriv = CallerPriv;
+		TMapUserCharFileReplaced::iterator it = UserCharIdReplaced.find(userId);
+		if (it == UserCharIdReplaced.end())
+			UserCharIdReplaced.insert( make_pair(userId, cir));
+		else if (CallerPriv.empty() || (!(*it).second.CallerPriv.empty() && hasBetterCSRGrade(CallerPriv, (*it).second.CallerPriv)))
+			(*it).second = cir;
+		else
+		{
+			nlwarning("ADMIN: A caller of a higher grade already chose file %s for user %u, file %s is not used", (*it).second.Filename.c_str(), userId, filename->c_str());
+			return;
+		}
 	}
 	CCharacter * c = getActiveChar(userId);
 	if(c)
@@ -1619,6 +1630,17 @@ void CPlayerManager::onNPCIconTimerChanged(NLMISC::IVariable &var)
 }
 
 //---------------------------------------------------
+// sendMuteToIOS
+//---------------------------------------------------
+static void sendMuteToIOS( const char * msgName, CEntityId targetId, bool mute )
+{
+	CMessage msgOut( msgName );
+	msgOut.serial( targetId );
+	msgOut.serial( mute );
+	CUnifiedNetwork::getInstance()->send( "IOS", msgOut );
+}
+
+//---------------------------------------------------
 // tickUpdate :
 //---------------------------------------------------
 void CPlayerManager::tickUpdate()
@@ -1671,11 +1693,7 @@ void CPlayerManager::tickUpdate()
 		if ( _UsersMutedByGM.front().EndDate <= CTickEventHandler::getGameCycle() )
 		{
 			CCharacter::sendDynamicSystemMessage( _UsersMutedByGM.front().Id,"CSR_MUTE_ENDS" );
-			CMessage msgOut("MUTE_PLAYER");
-			bool mute = false;
-			msgOut.serial( const_cast<CEntityId&>(_UsersMutedByGM.front().Id) );
-			msgOut.serial( mute );
-			CUnifiedNetwork::getInstance()->send( "IOS", msgOut );
+			sendMuteToIOS( "MUTE_PLAYER", _UsersMutedByGM.front().Id, false );
 			_UsersMutedByGM.pop_front();
 		}
 		else
@@ -1688,11 +1706,7 @@ void CPlayerManager::tickUpdate()
 		if ( _UsersUniversChatMutedByGM.front().EndDate <= CTickEventHandler::getGameCycle() )
 		{
 			CCharacter::sendDynamicSystemMessage( _UsersUniversChatMutedByGM.front().Id,"CSR_UNIVERSE_MUTE_ENDS" );
-			CMessage msgOut("MUTE_UNIVERSE");
-			bool mute = false;
-			msgOut.serial( const_cast<CEntityId&>(_UsersUniversChatMutedByGM.front().Id) );
-			msgOut.serial( mute );
-			CUnifiedNetwork::getInstance()->send( "IOS", msgOut );
+			sendMuteToIOS( "MUTE_UNIVERSE", _UsersUniversChatMutedByGM.front().Id, false );
 			_UsersUniversChatMutedByGM.pop_front();
 		}
 		else
@@ -1988,13 +2002,13 @@ void CPlayerManager::addGMRoot( const NLMISC::CEntityId & gmId , const NLMISC::C
 		if ( (*it).EndDate > endDateInTicks )
 			break;
 	}
-	_UsersRootedByGM.insert( it , CUserCursedByGM( targetId, endDateInTicks ) );
+	_UsersRootedByGM.insert( it , CUserCursedByGM( targetId, endDateInTicks, CEntityIdTranslator::getInstance()->getByEntity(gmId).toUtf8() ) );
 }
 
 //---------------------------------------------------
 // removeGMRoot
 //---------------------------------------------------
-void CPlayerManager::removeGMRoot( const NLMISC::CEntityId & gmId , const NLMISC::CEntityId & targetId )
+bool CPlayerManager::removeGMRoot( const NLMISC::CEntityId & gmId , const NLMISC::CEntityId & targetId )
 {
 	SM_STATIC_PARAMS_1(params, STRING_MANAGER::player);
 	for ( std::list<CUserCursedByGM>::iterator it = _UsersRootedByGM.begin(); it != _UsersRootedByGM.end(); ++it )
@@ -2006,11 +2020,40 @@ void CPlayerManager::removeGMRoot( const NLMISC::CEntityId & gmId , const NLMISC
 			params[0].setEIdAIAlias( gmId, CAIAliasTranslator::getInstance()->getAIAlias(gmId) );
 			CCharacter::sendDynamicSystemMessage( targetId,"CSR_IS_UNROOTED_BY",params );
 			_UsersRootedByGM.erase(it);
-			return;
+			return true;
 		}
 	}
 	params[0].setEIdAIAlias( targetId, CAIAliasTranslator::getInstance()->getAIAlias(targetId) );
 	CCharacter::sendDynamicSystemMessage( gmId,"CSR_NOT_ROOTED",params );
+	return false;
+}
+
+//---------------------------------------------------
+// getGMCurseTime
+//---------------------------------------------------
+uint32 CPlayerManager::getGMCurseTime( const std::list<CUserCursedByGM> & users, const NLMISC::CEntityId & userId, std::string & gmName )
+{
+	for ( std::list<CUserCursedByGM>::const_iterator it = users.begin(); it != users.end(); ++it )
+	{
+		if ( (*it).Id == userId && (*it).EndDate > CTickEventHandler::getGameCycle() )
+		{
+			gmName = (*it).GMName;
+			return (uint32)ceil( ( (*it).EndDate - CTickEventHandler::getGameCycle() ) * CTickEventHandler::getGameTimeStep() );
+		}
+	}
+	return 0;
+}
+
+//---------------------------------------------------
+// sendMutesToIOS
+//---------------------------------------------------
+void CPlayerManager::sendMutesToIOS()
+{
+	std::list<CUserCursedByGM>::const_iterator it;
+	for ( it = _UsersMutedByGM.begin(); it != _UsersMutedByGM.end(); ++it )
+		sendMuteToIOS( "MUTE_PLAYER", (*it).Id, true );
+	for ( it = _UsersUniversChatMutedByGM.begin(); it != _UsersUniversChatMutedByGM.end(); ++it )
+		sendMuteToIOS( "MUTE_UNIVERSE", (*it).Id, true );
 }
 
 //---------------------------------------------------
@@ -2044,19 +2087,18 @@ void CPlayerManager::addGMMute( const NLMISC::CEntityId & gmId , const NLMISC::C
 		if ( (*it).EndDate > endDateInTicks )
 			break;
 	}
-	_UsersMutedByGM.insert( it , CUserCursedByGM( targetId, endDateInTicks ) );
-	CMessage msgOut("MUTE_PLAYER");
-	bool mute = true;
-	msgOut.serial( const_cast<CEntityId&>(targetId) );
-	msgOut.serial( mute );
-	CUnifiedNetwork::getInstance()->send( "IOS", msgOut );
+	_UsersMutedByGM.insert( it , CUserCursedByGM( targetId, endDateInTicks, CEntityIdTranslator::getInstance()->getByEntity(gmId).toUtf8() ) );
+	sendMuteToIOS( "MUTE_PLAYER", targetId, true );
 }
 
 //---------------------------------------------------
 // removeGMMute
 //---------------------------------------------------
-void CPlayerManager::removeGMMute( const NLMISC::CEntityId & gmId , const NLMISC::CEntityId & targetId )
+bool CPlayerManager::removeGMMute( const NLMISC::CEntityId & gmId , const NLMISC::CEntityId & targetId )
 {
+	// also when there is no mute here: the IOS may still have one
+	sendMuteToIOS( "MUTE_PLAYER", targetId, false );
+
 	SM_STATIC_PARAMS_1(params, STRING_MANAGER::player);
 	for ( std::list<CUserCursedByGM>::iterator it = _UsersMutedByGM.begin(); it != _UsersMutedByGM.end(); ++it )
 	{
@@ -2070,18 +2112,13 @@ void CPlayerManager::removeGMMute( const NLMISC::CEntityId & gmId , const NLMISC
 				CCharacter::sendDynamicSystemMessage( targetId,"CSR_IS_UNMUTED_BY",params );
 			}
 			_UsersMutedByGM.erase(it);
-			break;
+			return true;
 		}
 	}
 	params[0].setEIdAIAlias( targetId, CAIAliasTranslator::getInstance()->getAIAlias(targetId) );
 	if (gmId != NLMISC::CEntityId::Unknown)
 		CCharacter::sendDynamicSystemMessage( gmId,"CSR_NOT_MUTED",params );
-
-	CMessage msgOut("MUTE_PLAYER");
-	bool mute = false;
-	msgOut.serial( const_cast<CEntityId&>(targetId) );
-	msgOut.serial( mute );
-	CUnifiedNetwork::getInstance()->send( "IOS", msgOut );
+	return false;
 }
 
 //---------------------------------------------------
@@ -2117,19 +2154,17 @@ void CPlayerManager::muteUniverse( const NLMISC::CEntityId & gmId, NLMISC::TGame
 		if ( (*it).EndDate > endDateInTicks )
 			break;
 	}
-	_UsersUniversChatMutedByGM.insert( it, CUserCursedByGM( targetId, endDateInTicks ) );
-	CMessage msgOut("MUTE_UNIVERSE");
-	bool mute = true;
-	msgOut.serial( const_cast<CEntityId&>(targetId) );
-	msgOut.serial( mute );
-	CUnifiedNetwork::getInstance()->send( "IOS", msgOut );
+	_UsersUniversChatMutedByGM.insert( it, CUserCursedByGM( targetId, endDateInTicks, CEntityIdTranslator::getInstance()->getByEntity(gmId).toUtf8() ) );
+	sendMuteToIOS( "MUTE_UNIVERSE", targetId, true );
 }
 
 //---------------------------------------------------
 // un-mute the universe channel
 //---------------------------------------------------
-void CPlayerManager::unmuteUniverse( const NLMISC::CEntityId & gmId, const NLMISC::CEntityId & targetId )
+bool CPlayerManager::unmuteUniverse( const NLMISC::CEntityId & gmId, const NLMISC::CEntityId & targetId )
 {
+	sendMuteToIOS( "MUTE_UNIVERSE", targetId, false );
+
 	SM_STATIC_PARAMS_1(params, STRING_MANAGER::player);
 	for ( std::list<CUserCursedByGM>::iterator it = _UsersUniversChatMutedByGM.begin(); it != _UsersUniversChatMutedByGM.end(); ++it )
 	{
@@ -2143,18 +2178,13 @@ void CPlayerManager::unmuteUniverse( const NLMISC::CEntityId & gmId, const NLMIS
 				CCharacter::sendDynamicSystemMessage( targetId,"CSR_IS_UNIVERSE_UNMUTED_BY",params );
 			}
 			_UsersUniversChatMutedByGM.erase(it);
-			break;
+			return true;
 		}
 	}
 	params[0].setEIdAIAlias( targetId, CAIAliasTranslator::getInstance()->getAIAlias(targetId) );
 	if (gmId != NLMISC::CEntityId::Unknown) // Happens when CS use app_admin
 		CCharacter::sendDynamicSystemMessage( gmId,"CSR_NOT_UNIVERSE_MUTED",params );
-	
-	CMessage msgOut("MUTE_UNIVERSE");
-	bool mute = false;
-	msgOut.serial( const_cast<CEntityId&>(targetId) );
-	msgOut.serial( mute );
-	CUnifiedNetwork::getInstance()->send( "IOS", msgOut );
+	return false;
 }
 
 //---------------------------------------------------
@@ -2262,40 +2292,64 @@ bool CPlayerManager::hasBetterCSRGrade( CPlayer* p1, CPlayer *p2, bool devIsNorm
 {
 	if (p1 == NULL || p2 == NULL)
 		return false;
+	return hasBetterCSRGrade( p1->getUserPriv(), p2->getUserPriv(), devIsNormalPlayer );
+}
+
+//---------------------------------------------------
+// getHighestGrade : an account can have several grades (":GM:SGM:")
+//---------------------------------------------------
+static string getHighestGrade( const string& userPriv )
+{
+	static const char *grades[] = { ":DEV:", ":SGM:", ":EM:", ":GM:", ":EG:", ":VG:", ":SG:", ":G:", ":OBSERVER:", ":PR:" };
+	for ( uint i = 0; i < sizeof(grades) / sizeof(grades[0]); ++i )
+	{
+		if ( userPriv.find(grades[i]) != string::npos )
+			return grades[i];
+	}
+	return userPriv;
+}
+
+//---------------------------------------------------
+// hasBetterCSRGrade
+//---------------------------------------------------
+bool CPlayerManager::hasBetterCSRGrade( const std::string& userPriv1, const std::string& userPriv2, bool devIsNormalPlayer )
+{
+	const string priv1 = getHighestGrade(userPriv1);
+	const string priv2 = getHighestGrade(userPriv2);
 
 	// grades order: DEV > SGM > EM > GM > EG > VG > SG > G > OBSERVER > PR
 
-	if ( (!devIsNormalPlayer) && p1->havePriv(":DEV:") )
+	if ( (!devIsNormalPlayer) && CPlayer::havePriv(priv1, ":DEV:") )
 		return true;
 
 	// devs can only be affected by other devs
-	if ( (!devIsNormalPlayer) && p2->havePriv(":DEV:") )
+	if ( (!devIsNormalPlayer) && CPlayer::havePriv(priv2, ":DEV:") )
 		return false;
 
-	if ( p2->havePriv(":SGM:") )
-		return ( p1->havePriv(":SGM:") );
-	if ( p2->havePriv(":EM:") )
-		return ( p1->havePriv(":SGM:EM:GM:") );
-	if ( p2->havePriv(":GM:") )
-		return ( p1->havePriv(":SGM:EM:GM:") );
-	if ( p2->havePriv(":EG:") )
-		return ( p1->havePriv(":SGM:EM:GM:EG:") );
-	if ( p2->havePriv(":VG:") )
-		return ( p1->havePriv(":SGM:EM:GM:EG:VG:") );
-	if ( p2->havePriv(":SG:") )
-		return ( p1->havePriv(":SGM:EM:GM:EG:VG:SG:") );
-	if ( p2->havePriv(":G:") )
-		return ( p1->havePriv(":SGM:EM:GM:EG:VG:SG:G:") );
-	if ( p2->havePriv(":OBSERVER:") )
-		return ( p1->havePriv(":SGM:EM:GM:EG:VG:SG:G:OBSERVER:") );
-	if ( p2->havePriv(":PR:") )
-		return ( p1->havePriv(":SGM:EM:GM:EG:VG:SG:G:OBSERVER:PR:") );
+	if ( CPlayer::havePriv(priv2, ":SGM:") )
+		return ( CPlayer::havePriv(priv1, ":SGM:") );
+	if ( CPlayer::havePriv(priv2, ":EM:") )
+		return ( CPlayer::havePriv(priv1, ":SGM:EM:GM:") );
+	if ( CPlayer::havePriv(priv2, ":GM:") )
+		return ( CPlayer::havePriv(priv1, ":SGM:EM:GM:") );
+	if ( CPlayer::havePriv(priv2, ":EG:") )
+		return ( CPlayer::havePriv(priv1, ":SGM:EM:GM:EG:") );
+	if ( CPlayer::havePriv(priv2, ":VG:") )
+		return ( CPlayer::havePriv(priv1, ":SGM:EM:GM:EG:VG:") );
+	if ( CPlayer::havePriv(priv2, ":SG:") )
+		return ( CPlayer::havePriv(priv1, ":SGM:EM:GM:EG:VG:SG:") );
+	if ( CPlayer::havePriv(priv2, ":G:") )
+		return ( CPlayer::havePriv(priv1, ":SGM:EM:GM:EG:VG:SG:G:") );
+	if ( CPlayer::havePriv(priv2, ":OBSERVER:") )
+		return ( CPlayer::havePriv(priv1, ":SGM:EM:GM:EG:VG:SG:G:OBSERVER:") );
+	if ( CPlayer::havePriv(priv2, ":PR:") )
+		return ( CPlayer::havePriv(priv1, ":SGM:EM:GM:EG:VG:SG:G:OBSERVER:PR:") );
 
 	// observers cannot affect other players
-	if ( p1->havePriv(":OBSERVER:") )
+	if ( CPlayer::havePriv(priv1, ":OBSERVER:") )
 		return false;
 
-	return p1->havePriv(":SGM:EM:GM:EG:VG:SG:G:OBSERVER:PR:");
+	return CPlayer::havePriv(priv1, ":SGM:EM:GM:EG:VG:SG:G:OBSERVER:PR:");
 }
 
 //---------------------------------------------------
@@ -2431,18 +2485,23 @@ void CPlayerManager::forceDisconnectUserWithoutPrivileges()
 //			havePrivilege = havePrivilege || player->havePriv( ":GM:" );
 
 			if(!player->havePriv(NoForceDisconnectPriv))
-			{
-				// ask to front-end for disconnect client
-				CMessage msgOut("DISCONNECT_CLIENT");
-				uint32 userId = player->getUserId(); 
-				msgOut.serial( userId );
-				CUnifiedNetwork::getInstance()->send( getPlayerFrontEndId( player->getUserId() ), msgOut );
-				
-				// disconnect user now for prevent to save it again
-				disconnectPlayer( player->getUserId() );
-			}
+				forceDisconnectUser( player->getUserId() );
 		}
 	}		
+}
+
+//--------------------------------------------------------------
+// disconnect the client of a user, then save and remove the user
+//--------------------------------------------------------------
+void CPlayerManager::forceDisconnectUser( uint32 userId )
+{
+	// ask to front-end for disconnect client
+	CMessage msgOut("DISCONNECT_CLIENT");
+	msgOut.serial( userId );
+	CUnifiedNetwork::getInstance()->send( getPlayerFrontEndId( userId ), msgOut );
+
+	// disconnect user now for prevent to save it again
+	disconnectPlayer( userId );
 }
 
 //--------------------------------------------------------------

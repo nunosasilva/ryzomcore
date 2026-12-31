@@ -137,6 +137,8 @@ public:
 	 * \param target : pointer on the current target.
 	 */
 	virtual void updatePos(const NLMISC::TTime &currentTimeInMs, CEntityCL *target) NL_OVERRIDE;
+	/// Return the height of the first position or the current one if there is none.
+	virtual double heightToReach() const NL_OVERRIDE;
 	/** Update the entity after all positions done.
 	 */
 	virtual void updateVisiblePostPos(const NLMISC::TTime &time, CEntityCL *target) NL_OVERRIDE;

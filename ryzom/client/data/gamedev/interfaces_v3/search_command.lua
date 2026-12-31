@@ -17,7 +17,8 @@ if not SearchCommand then
 		command_token_list = {},
 		cursor_on_empty_slot = false,
 		continent_suffix = "",
-		list_is_numbered = true
+		list_is_numbered = true,
+		searched_input = {}
 	}
 end
 
@@ -124,6 +125,8 @@ table.insert(SearchCommand.commands_list,{"client", "player", "em_desc", "em", "
 table.insert(SearchCommand.commands_list,{"client", ":DEV:SGM:GM:VG:PR:OBSERVER:EM:EG:TESTER:", "tp_desc", "tp", "", {{"<PositionX>,<PositionY>[,<PositionZ>]","tp_1_desc"},{"Text:<PlayerName>",""},{"Text:<BotName>",""}}})
 table.insert(SearchCommand.commands_list,{"client", ":DEV:SGM:GM:VG:PR:OBSERVER:EM:EG:", "shape_desc", "shape", "", {{"Text:<ShapeFile>",""}}})
 table.insert(SearchCommand.commands_list,{"client", ":DEV:SGM:GM:EM:", "builder_desc", "builder", "", ""})
+table.insert(SearchCommand.commands_list,{"client", ":DEV:SGM:GM:", "playerinfo_desc", "playerinfo", "", {{"Text:<PlayerName>",""}}})
+table.insert(SearchCommand.commands_list,{"client", ":DEV:SGM:GM:", "guildinfo_desc", "guildinfo", "", {{"Text:<GuildName>",""}}})
 --END client commands
 
 
@@ -1150,7 +1153,16 @@ function SearchCommand:search_mention(uiId, prefix, start, friends, complete)
 	end
 end
 
+--A pasted text can end on a digit as well: only one that was typed picks an entry.
+function SearchCommand:is_one_char_typed(uiId, previous_text)
+	local input_text = getUI(uiId).input_string
+	local cursor_pos = SearchCommand:get_input_cursor(uiId)
+	return string.sub(input_text, 1, cursor_pos - 1)..string.sub(input_text, cursor_pos + 1) == previous_text
+end
+
 function SearchCommand:search(uiId)
+	local previous_text = self.searched_input[uiId] or ""
+	self.searched_input[uiId] = getUI(uiId).input_string
 	if self.mention_completing then return end
 	if self.mention_input and self.mention_input ~= uiId then
 		SearchCommand:clear_mention(self.mention_input)
@@ -1167,7 +1179,8 @@ function SearchCommand:search(uiId)
 	--##########################################################
 	
     --debug("now_onchange "..uiId)
-    if self.mention_input == uiId then
+    local char_typed = SearchCommand:is_one_char_typed(uiId, previous_text)
+    if self.mention_input == uiId and char_typed then
         local edit = getUI(uiId)
         local input_text = edit.input_string
         runAH(edit, "chat_mention", "number")
@@ -1181,7 +1194,9 @@ function SearchCommand:search(uiId)
         SearchCommand:check_autocomplet(uiId)
     end
     --trigger command by onchange a singel input
-    SearchCommand:check_autocomplet_number(uiId)
+    if(char_typed)then
+        SearchCommand:check_autocomplet_number(uiId)
+    end
     local text_from_input = getUI(uiId)
     local input_text = text_from_input.input_string
     command_identifier = string.sub(input_text, 0, 1)

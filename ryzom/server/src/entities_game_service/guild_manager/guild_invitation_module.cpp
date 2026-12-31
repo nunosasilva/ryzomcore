@@ -78,12 +78,24 @@ void CGuildInvitationModule::accept()
 		CGuildManager::getInstance()->removeInvitation(_Invitation);
 		return;
 	}
+	// the allegiance of the character or of the guild can have changed since the invitation
+	if ( !proxy.setGuildId(guild->getId()) )
+	{
+		const CGuild::TAllegiances allegiance = PlayerManager.getChar( proxy.getId() )->getAllegiance();
+		const bool cultRefused = !CGuild::isAllegianceCompatible( guild->getAllegiance().first, allegiance.first );
+		SM_STATIC_PARAMS_2(params,STRING_MANAGER::player,STRING_MANAGER::faction);
+		params[0].setEIdAIAlias( proxy.getId(), CAIAliasTranslator::getInstance()->getAIAlias( proxy.getId()) );
+		params[1].Enum = PVP_CLAN::getFactionIndex( cultRefused ? allegiance.first : allegiance.second );
+		if ( TheDataset.isAccessible( _Invitation->getInvitor() ) )
+			CCharacter::sendDynamicSystemMessage( _Invitation->getInvitor(), "GUILD_INCOMPATIBLE_ALLEGIANCE", params);
+		proxy.sendSystemMessage( "GUILD_INCOMPATIBLE_ALLEGIANCE", params );
+		CGuildManager::getInstance()->removeInvitation(_Invitation);
+		return;
+	}
 	// send message to the guild
 	SM_STATIC_PARAMS_1(params2,STRING_MANAGER::player);
 	params2[0].setEIdAIAlias( proxy.getId(), CAIAliasTranslator::getInstance()->getAIAlias( proxy.getId()) );
 	_Invitation->getGuild()->sendMessageToGuildMembers("GUILD_JOIN", params2);
-
-	proxy.setGuildId(guild->getId());
 
 	// inform user
 	SM_STATIC_PARAMS_1(params1,STRING_MANAGER::string_id);

@@ -1,5 +1,4 @@
 <client_messages_description>
-  <!-- deployed_signature content="58bff78dc823847d7b18d78857870d73" md5="7981f9a9a905e37b74e58748f96325c7" (what this file says, and the MD5 of the file as it is deployed: CGenericXmlMsgHeaderManager::findDeployedSignature) -->
   <!-- stream_class:
     The classes of messages that the frontend sends on QUIC streams instead of in the datagrams, to the clients of
     protocol level ryzomcore/4.2. Each class is one stream, in this order, of which a client allows 16. A branch or a
@@ -19,6 +18,7 @@
   <stream_class name="chat" drop_above="65536" />
   <stream_class name="login" />
   <stream_class name="gateway" />
+  <stream_class name="gm" drop_above="65536" />
   <branch name="TARGET">
     <leaf name="PARTY" />
     <leaf name="INVENTORY" />
@@ -271,6 +271,8 @@
     <leaf name="RANDOM" sendto="EGS" format="s16 s16" description="client asks EGS to roll a dice and tell result around" />
     <leaf name="GUILDMOTD" sendto="EGS" format="s" description="client asks EGS to set the guild message of the day" />
     <leaf name="AUTOPACT" sendto="EGS" format="u8" description="client want set AUTOPACT to TRUE or FALSE" />
+    <leaf name="GM_REQUEST" sendto="EGS" format="u32 s s s s s" description="a GM window asks EGS for a section or an action (request id, window, action, subject, value, reason)" />
+    <leaf name="GM_INFO" stream="gm" description="server answers a GM window (CGmInfoMsg)" />
   </branch>
   <!-- MP Exotic Price Evaluation (discontinued) -->
   <branch name="MP_EVAL">

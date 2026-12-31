@@ -73,6 +73,7 @@ extern const uint16 UserDataTree;
 extern const uint16 UserDataLift;
 extern const uint16 UserDataDoor;
 extern const uint16 UserDataEntity;
+extern const uint16 UserDataShape;
 
 ///////////////
 // FUNCTIONS //

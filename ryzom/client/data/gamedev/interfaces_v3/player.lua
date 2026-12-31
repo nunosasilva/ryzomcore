@@ -1125,12 +1125,12 @@ function game:staticMapImage(x_pos, y_pos, zoom, icon, label, imageId)
 	if imageId then
 		attributes = [[ id="]]..imageId..[[" width="200" height="200"]]
 	end
-	return [[<img]]..attributes..[[ src="https://api.bmsite.net/maps/static?center=]]..x_pos..[[,]]..y_pos..
+	return [[<img]]..attributes..[[ src="https://api.ryzom.com/api/v1/map?center=]]..x_pos..[[,]]..y_pos..
 		[[&zoom=]]..zoom..markers..[[&maptype=atys&mapmode=server&size=200x200" />]]
 end
 
 -------------------------------------------------------------------
-function game:animalMouse_over_map_over(x_pos, y_pos, zoom, index)
+function game:animalMouse_over_map_over(x_pos, y_pos, zoom, name)
 	--save_old_mouse_pos
 	game.Animal.mouse_old_x, game.Animal.mouse_old_y = getMousePos()
 
@@ -1143,7 +1143,7 @@ function game:animalMouse_over_map_over(x_pos, y_pos, zoom, index)
 	local html_display_map_img = ""
 	html_display_map_img = [[<table width="100%">
 				<tr align="left">
-					<td>]]..game:staticMapImage(x_pos, y_pos, game.Animal.zoom, "mektoub", game:animalGetName(index))..[[</td>
+					<td>]]..game:staticMapImage(x_pos, y_pos, game.Animal.zoom, "mektoub", (name:gsub(" ", "%%20")))..[[</td>
 				</tr>
 			</table>]]
 
@@ -1193,23 +1193,25 @@ function game:animalGetPos(encodedValue)
 end
 -------------------------------------------------------------------
 function game:animalGetName(index)
-	local name = tostring(i18n.get(getUI("ui:interface"):find("userpa" .. index).title))
-	name = name:gsub(" ", "%%20")
-
-	return name
+	return tostring(i18n.get(getUI("ui:interface"):find("userpa" .. index).title))
 end
 -------------------------------------------------------------------
 function game:animalShowTooltipMap(index)
-	if(game.Animal.index_old ~= index)then
+	local i64Pos = getDbProp64("SERVER:PACK_ANIMAL:BEAST" .. tostring(index - 1) .. ":POS")
+	local pos = game:animalGetPos(i64Pos)
+	game:animalShowTooltipMapAt(index, pos.x, pos.y, game:animalGetName(index))
+end
+-------------------------------------------------------------------
+-- id: tells the animals under the mouse apart
+-------------------------------------------------------------------
+function game:animalShowTooltipMapAt(id, x_pos, y_pos, name)
+	if(game.Animal.index_old ~= id)then
 		game:animalClose_modal()
 	end
 
 	if(not getUI("ui:interface:webig_html_modal").active)then
-		local i64Pos = getDbProp64("SERVER:PACK_ANIMAL:BEAST" .. tostring(index - 1) .. ":POS")
-		local pos = game:animalGetPos(i64Pos)
-
-		game:animalMouse_over_map_over(pos.x, pos.y, game.Animal.zoom, index)
-		game.Animal.index_old = index
+		game:animalMouse_over_map_over(x_pos, y_pos, game.Animal.zoom, name)
+		game.Animal.index_old = id
 	end
 end
 

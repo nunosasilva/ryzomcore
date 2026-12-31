@@ -11,6 +11,12 @@
 <define id="action_param_user"			value="2" />
 <define id="action_param_user_name"		value="3" />
 
+<!-- An animal slot without an animal is named like the usual mount and three packers -->
+<define id="animal_name0"			value="switch(@%pa_beast0:TYPE, 'uimMtPaMount0', 'uimMtPaMount0', 'uimMtPaPacker0', 'uimMtPaDemon0')" />
+<define id="animal_name1"			value="switch(@%pa_beast1:TYPE, 'uimMtPaPacker1', 'uimMtPaMount1', 'uimMtPaPacker1', 'uimMtPaDemon1')" />
+<define id="animal_name2"			value="switch(@%pa_beast2:TYPE, 'uimMtPaPacker2', 'uimMtPaMount2', 'uimMtPaPacker2', 'uimMtPaDemon2')" />
+<define id="animal_name3"			value="switch(@%pa_beast3:TYPE, 'uimMtPaPacker3', 'uimMtPaMount3', 'uimMtPaPacker3', 'uimMtPaDemon3')" />
+
 <template name="openable_window_list">
 
 	<value value="connection"	hardtext="uiConnection"/>
@@ -90,14 +96,10 @@
 	<action name="beast_order" hardtext="uimFollowMe">
 		<parameter name="order" value="follow" type="%action_param_hidden" />
 		<parameter hardtext="uiAnimals" name="beast_index" value="1">
-			<value value="1" hardtext="uimMtPaMount0"/>
-			<value value="2" hardtext="uimMtPaMount1"/>
-			<value value="3" hardtext="uimMtPaMount2"/>
-			<value value="4" hardtext="uimMtPaMount3"/>
-			<value value="1" hardtext="uimMtPaPacker0"/>
-			<value value="2" hardtext="uimMtPaPacker1"/>
-			<value value="3" hardtext="uimMtPaPacker2"/>
-			<value value="4" hardtext="uimMtPaPacker3"/>
+			<value value="1" expr="%animal_name0"/>
+			<value value="2" expr="%animal_name1"/>
+			<value value="3" expr="%animal_name2"/>
+			<value value="4" expr="%animal_name3"/>
 			<value value="5" hardtext="uitabInvPAZig1"/>
 			<value value="6" hardtext="uitabInvPAZig2"/>
 			<value value="7" hardtext="uitabInvPAZig3"/>
@@ -106,14 +108,10 @@
 	<action name="beast_order" hardtext="uimStop">
 		<parameter name="order" value="stop" type="%action_param_hidden"/>
 		<parameter hardtext="uiAnimals" name="beast_index" value="1">
-			<value value="1" hardtext="uimMtPaMount0"/>
-			<value value="2" hardtext="uimMtPaMount1"/>
-			<value value="3" hardtext="uimMtPaMount2"/>
-			<value value="4" hardtext="uimMtPaMount3"/>
-			<value value="1" hardtext="uimMtPaPacker0"/>
-			<value value="2" hardtext="uimMtPaPacker1"/>
-			<value value="3" hardtext="uimMtPaPacker2"/>
-			<value value="4" hardtext="uimMtPaPacker3"/>
+			<value value="1" expr="%animal_name0"/>
+			<value value="2" expr="%animal_name1"/>
+			<value value="3" expr="%animal_name2"/>
+			<value value="4" expr="%animal_name3"/>
 			<value value="5" hardtext="uitabInvPAZig1"/>
 			<value value="6" hardtext="uitabInvPAZig2"/>
 			<value value="7" hardtext="uitabInvPAZig3"/>
@@ -121,14 +119,10 @@
 	</action>
 	<action name="do_beast_free" hardtext="uimFree">
 		<parameter hardtext="uiAnimals" type="%action_param_constant" value="1">
-			<value value="1" hardtext="uimMtPaMount0"/>
-			<value value="2" hardtext="uimMtPaMount1"/>
-			<value value="3" hardtext="uimMtPaMount2"/>
-			<value value="4" hardtext="uimMtPaMount3"/>
-			<value value="1" hardtext="uimMtPaPacker0"/>
-			<value value="2" hardtext="uimMtPaPacker1"/>
-			<value value="3" hardtext="uimMtPaPacker2"/>
-			<value value="4" hardtext="uimMtPaPacker3"/>
+			<value value="1" expr="%animal_name0"/>
+			<value value="2" expr="%animal_name1"/>
+			<value value="3" expr="%animal_name2"/>
+			<value value="4" expr="%animal_name3"/>
 			<value value="5" hardtext="uitabInvPAZig1"/>
 			<value value="6" hardtext="uitabInvPAZig2"/>
 			<value value="7" hardtext="uitabInvPAZig3"/>
@@ -137,14 +131,10 @@
 	<action name="beast_order" hardtext="uimEnterStable">
 		<parameter name="order" value="enter_stable" type="%action_param_hidden"/>
 		<parameter hardtext="uiAnimals" name="beast_index" value="1">
-			<value value="1" hardtext="uimMtPaMount0"/>
-			<value value="2" hardtext="uimMtPaMount1"/>
-			<value value="3" hardtext="uimMtPaMount2"/>
-			<value value="4" hardtext="uimMtPaMount3"/>
-			<value value="1" hardtext="uimMtPaPacker0"/>
-			<value value="2" hardtext="uimMtPaPacker1"/>
-			<value value="3" hardtext="uimMtPaPacker2"/>
-			<value value="4" hardtext="uimMtPaPacker3"/>
+			<value value="1" expr="%animal_name0"/>
+			<value value="2" expr="%animal_name1"/>
+			<value value="3" expr="%animal_name2"/>
+			<value value="4" expr="%animal_name3"/>
 			<value value="5" hardtext="uitabInvPAZig1"/>
 			<value value="6" hardtext="uitabInvPAZig2"/>
 			<value value="7" hardtext="uitabInvPAZig3"/>
@@ -153,14 +143,10 @@
 	<action name="beast_order" hardtext="uimLeaveStable">
 		<parameter name="order" value="leave_stable" type="%action_param_hidden"/>
 		<parameter hardtext="uiAnimals" name="beast_index" value="1">
-			<value value="1" hardtext="uimMtPaMount0"/>
-			<value value="2" hardtext="uimMtPaMount1"/>
-			<value value="3" hardtext="uimMtPaMount2"/>
-			<value value="4" hardtext="uimMtPaMount3"/>
-			<value value="1" hardtext="uimMtPaPacker0"/>
-			<value value="2" hardtext="uimMtPaPacker1"/>
-			<value value="3" hardtext="uimMtPaPacker2"/>
-			<value value="4" hardtext="uimMtPaPacker3"/>
+			<value value="1" expr="%animal_name0"/>
+			<value value="2" expr="%animal_name1"/>
+			<value value="3" expr="%animal_name2"/>
+			<value value="4" expr="%animal_name3"/>
 			<value value="5" hardtext="uitabInvPAZig1"/>
 			<value value="6" hardtext="uitabInvPAZig2"/>
 			<value value="7" hardtext="uitabInvPAZig3"/>
@@ -346,10 +332,10 @@
 		<parameter hardtext="uiMacroItemGroupName" type="%action_param_user_name" name="name" />
 		<parameter hardtext="uiMacroItemGroupDestination" type="%action_param_constant" name="destination" value="bag">
 			<value value="bag" hardtext="uimMtBag" />
-			<value value="pet_animal1" hardtext="uimMtPaPacker0" />
-			<value value="pet_animal2" hardtext="uimMtPaPacker1" />
-			<value value="pet_animal3" hardtext="uimMtPaPacker2" />
-			<value value="pet_animal4" hardtext="uimMtPaPacker3" />
+			<value value="pet_animal1" expr="%animal_name0" />
+			<value value="pet_animal2" expr="%animal_name1" />
+			<value value="pet_animal3" expr="%animal_name2" />
+			<value value="pet_animal4" expr="%animal_name3" />
 			<value value="pet_animal5" hardtext="uitabInvPAZig1" />
 			<value value="pet_animal6" hardtext="uitabInvPAZig2" />
 			<value value="pet_animal7" hardtext="uitabInvPAZig3" />

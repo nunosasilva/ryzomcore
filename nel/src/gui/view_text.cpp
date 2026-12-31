@@ -2621,14 +2621,16 @@ namespace NLGUI
 	// ***************************************************************************
 	void CViewText::getLineEndIndex(uint line, sint &index, bool &endOfPreviousLine) const
 	{
-		sint startIndex = getLineStartIndex(line);
-		if (startIndex == -1)
+		if (line >= _Lines.size())
 		{
 			index = -1;
 			endOfPreviousLine = false;
 			return;
 		}
-		index = startIndex + _Lines[line]->getNumChars() + _Lines[line]->getEndSpaces();
+		// not from getLineStartIndex, which skips the spaces at the start of the line
+		index = 0;
+		for (uint i = 0; i <= line; ++i)
+			index += _Lines[i]->getNumChars() + _Lines[i]->getEndSpaces() + (i < line && _Lines[i]->getLF() ? 1 : 0);
 		endOfPreviousLine = !_Lines[line]->getLF();
 	}
 

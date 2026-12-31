@@ -261,7 +261,7 @@ void CInterfaceDDX::CParam::backupDB()
 			RTBackupValue = intCol;
 		}
 	}
-	else if (Widget == ScrollBarInt)
+	else if (Widget == ScrollBarInt || Widget == BoolButton)
 	{
 		sint32 nVal = 0;
 		CCDBNodeLeaf *pNL = NLGUI::CDBManager::getInstance()->getDbProp(Link,false);
@@ -316,7 +316,7 @@ void CInterfaceDDX::CParam::restoreDB()
 	{
 		// TODO
 	}
-	else if (Widget == ScrollBarInt)
+	else if (Widget == ScrollBarInt || Widget == BoolButton)
 	{
 		CCDBNodeLeaf *pNL = NLGUI::CDBManager::getInstance()->getDbProp(Link,false);
 		if (pNL != nullptr)

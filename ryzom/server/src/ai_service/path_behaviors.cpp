@@ -187,7 +187,45 @@ inline void logTimeConsumingAStar(CModEntityPhysical* bot, float dist, CPathCont
 	}
 }
 
+// The longest move made in one go, in meters. The direction of a move is read once, at the cell the bot stands on,
+// and the straight line to the destination is only checked one cell ahead. Measured on the maps of the eleven
+// continents of the live shard: no bot loops with moves of up to 1.5 m, a few do with moves of 2 m and more.
+static const float FollowPathMaxStep = 1.f;
+
 NLMISC::CMustConsume<CFollowPath::TFollowStatus> CFollowPath::followPath(
+		CModEntityPhysical* bot,
+		CPathPosition& pathPos,
+		CPathCont& pathCont,
+		float dist,
+		float modecalageDist,
+		float angleAmort,
+		bool focusOnTargetDirection,
+		CAIVector* realDestination,
+		float repulsSpeed,
+		bool updateOrient)
+{
+	if (dist<=FollowPathMaxStep)
+		return followPathStep(bot, pathPos, pathCont, dist, modecalageDist, angleAmort, focusOnTargetDirection, realDestination, repulsSpeed, updateOrient);
+
+	// A group with no player around is updated every 32 ticks, so its bots move by several meters at once. Such a
+	// move overshoots the turns of the path, and where the destination lies behind a wall the bot goes back and
+	// forth between the same few cells until a player comes near and the moves get short again. Make the long move
+	// as a series of short ones, each with its own direction.
+	const float decalageRatio = modecalageDist/dist;
+	TFollowStatus status = FOLLOWING;
+	float left = dist;
+	while (left>0.f)
+	{
+		const float part = std::min(left, FollowPathMaxStep);
+		left -= part;
+		status = followPathStep(bot, pathPos, pathCont, part, part*decalageRatio, angleAmort, focusOnTargetDirection, realDestination, repulsSpeed, updateOrient).consumeValue();
+		if (status!=FOLLOWING)
+			break;
+	}
+	return status;
+}
+
+NLMISC::CMustConsume<CFollowPath::TFollowStatus> CFollowPath::followPathStep(
 		CModEntityPhysical* bot,
 		CPathPosition& pathPos,
 		CPathCont& pathCont,

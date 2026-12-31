@@ -216,6 +216,9 @@ public:
 	// reset the camera Delta Yaw (smooth over time, canceled by user)
 	void	resetSmoothCameraDeltaYaw();
 
+	// the middle button runs an action the player assigned to it, and no longer resets the camera Delta Yaw
+	void	setMiddleButtonAssigned(bool assigned) { _MiddleButtonAssigned = assigned; }
+
 	// append to the camera Delta Yaw (NB: any smooth reset is then canceled)
 	void	appendCameraDeltaYaw(float dYaw);
 
@@ -318,6 +321,7 @@ private:
 	// Forced mode is related to moveTo/follow feature
 	enum	TResetCDY {ResetCDYOff=0, ResetCDYOn, ResetCDYForced};
 	TResetCDY	_ResetSmoothCameraDeltaYaw;
+	bool		_MiddleButtonAssigned;
 
 	/// when true user has to release forward key before he can go forward again
 	bool _NeedReleaseForward;

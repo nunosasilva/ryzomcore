@@ -534,15 +534,20 @@ namespace NLGUI
 	// Check if domain is on TrustedDomain
 	bool CGroupHTML::isTrustedDomain(const string &domain)
 	{
+		return isTrustedHost(domain);
+	}
+
+	bool CGroupHTML::isTrustedHost(const string &host)
+	{
 		// an empty host (an empty or relative url) is never trusted, in particular it must not match an
 		// empty web server domain when the shard has not sent one
-		if (domain.empty())
+		if (host.empty())
 			return false;
-		if (domain == options.webServerDomain)
+		if (host == options.webServerDomain)
 			return true;
 
 		vector<string>::iterator it;
-		it = find(options.trustedDomains.begin(), options.trustedDomains.end(), domain);
+		it = find(options.trustedDomains.begin(), options.trustedDomains.end(), host);
 		return it != options.trustedDomains.end();
 	}
 
@@ -912,6 +917,9 @@ namespace NLGUI
 
 		// initial connection timeout, curl default is 300sec
 		curl_easy_setopt(curl, CURLOPT_CONNECTTIMEOUT, download->ConnectionTimeout);
+		// and a transfer that stalls: a page waits for its stylesheets
+		curl_easy_setopt(curl, CURLOPT_LOW_SPEED_LIMIT, 1L);
+		curl_easy_setopt(curl, CURLOPT_LOW_SPEED_TIME, (long)download->ConnectionTimeout);
 
 		curl_easy_setopt(curl, CURLOPT_NOPROGRESS, true);
 		curl_easy_setopt(curl, CURLOPT_URL, escapeUrlSpaces(download->url).c_str());
@@ -3135,7 +3143,10 @@ namespace NLGUI
 			if (style.FontOblique)
 				templateParams.push_back (std::pair<std::string,std::string> ("fontstyle", "oblique"));
 			if (multiLine)
+			{
 				templateParams.push_back (std::pair<std::string,std::string> ("multi_min_line", toString(rows)));
+				templateParams.push_back (std::pair<std::string,std::string> ("max_num_return", toString(std::numeric_limits<uint32>::max())));
+			}
 			templateParams.push_back (std::pair<std::string,std::string> ("want_return", multiLine?"true":"false"));
 			templateParams.push_back (std::pair<std::string,std::string> ("onenter", ""));
 			templateParams.push_back (std::pair<std::string,std::string> ("enter_recover_focus", "false"));
@@ -4213,7 +4224,12 @@ namespace NLGUI
 		curl_easy_getinfo(_CurlWWW->Request, CURLINFO_RESPONSE_CODE, &code);
 		LOG_DL("(%s) web transfer '%p' completed with http code %d, url (len %d) '%s'", _Id.c_str(), _CurlWWW->Request, code, _CurlWWW->Url.size(), _CurlWWW->Url.c_str());
 
-		if ((code >= 301 && code <= 303) || code == 307 || code == 308)
+		const bool redirected = (code >= 301 && code <= 303) || code == 307 || code == 308;
+		if (redirected && _BrowseNextTime)
+		{
+			LOG_DL("(%s) redirect not followed, another page was asked meanwhile", _Id.c_str());
+		}
+		else if (redirected)
 		{
 			// DEFAULT_RYZOM_REDIRECT_LIMIT redirects are followed, the next one is refused
 			if (_RedirectsRemaining <= 0)
@@ -4430,10 +4446,14 @@ namespace NLGUI
 			CLuaManager::getInstance().executeLuaScript(_LuaScript, false);
 			_LuaScript.clear();
 
-			// disable refresh button
-			clearRefresh();
-			// disable redo into this url
-			_AskedUrl.clear();
+			// a page asked meanwhile, by the script too, keeps its url
+			if (!_BrowseNextTime)
+			{
+				// disable refresh button
+				clearRefresh();
+				// disable redo into this url
+				_AskedUrl.clear();
+			}
 		}
 		else
 		{
@@ -6436,7 +6456,7 @@ namespace NLGUI
 			string ucValue = elm.getAttribute("value");
 
 			uint size = 20;
-			uint maxlength = 1024;
+			uint maxlength = std::numeric_limits<uint>::max();
 			if (elm.hasNonEmptyAttribute("size"))
 				fromString(elm.getAttribute("size"), size);
 			if (elm.hasNonEmptyAttribute("maxlength"))
@@ -7345,7 +7365,7 @@ namespace NLGUI
 		_TextAreaName.clear();
 		_TextAreaRow = 1;
 		_TextAreaCols = 10;
-		_TextAreaMaxLength = 1024;
+		_TextAreaMaxLength = std::numeric_limits<uint>::max();
 		if (elm.hasNonEmptyAttribute("name"))
 			_TextAreaName = elm.getAttribute("name");
 		if (elm.hasNonEmptyAttribute("rows"))

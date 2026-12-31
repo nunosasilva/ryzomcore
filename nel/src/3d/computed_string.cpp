@@ -259,17 +259,10 @@ void CComputedString::render2DClip (IDriver& driver, CRenderStringBuffer &rdrBuf
 		{
 			if(count==4)
 			{
-				if(!LetterColors.empty())
+				while(lastIndex<LetterColors.size() && LetterColors.getIndex(lastIndex)<=SelectStart+i/4)
 				{
-					if(LetterColors.getIndex(lastIndex)==i/4)
-					{
-						mCol.modulateFromColor(Color, LetterColors.getColor(lastIndex));
-
-						if(lastIndex+1<LetterColors.size())
-						{
-							lastIndex++;
-						}
-					}
+					mCol.modulateFromColor(Color, LetterColors.getColor(lastIndex));
+					lastIndex++;
 				}
 
 				count = 0;
@@ -322,6 +315,12 @@ void CComputedString::render2DClip (IDriver& driver, CRenderStringBuffer &rdrBuf
 
 		for (uint32 i = 0; i < numVerts; i+=4)
 		{
+			while(lastIndex<LetterColors.size() && LetterColors.getIndex(lastIndex)<=SelectStart+i/4)
+			{
+				mCol.modulateFromColor(Color, LetterColors.getColor(lastIndex));
+				lastIndex++;
+			}
+
 			if (((x+pIniPos0->x) > xmax) || ((x+pIniPos2->x) < xmin) ||
 				((z+pIniPos0->z) > zmax) || ((z+pIniPos2->z) < zmin))
 			{
@@ -329,19 +328,6 @@ void CComputedString::render2DClip (IDriver& driver, CRenderStringBuffer &rdrBuf
 			}
 			else
 			{
-				if(!LetterColors.empty())
-				{
-					if(LetterColors.getIndex(lastIndex)==(i/4))
-					{
-						mCol.modulateFromColor(Color, LetterColors.getColor(lastIndex));
-
-						if(lastIndex+1<LetterColors.size())
-						{
-							lastIndex++;
-						}
-					}
-				}
-
 				// copy with no clip
 				// v0
 				*((CVector*) (dstPtr + dstSize*0))= *((CVector*) (srcPtr + srcSize*0));

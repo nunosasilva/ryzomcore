@@ -382,11 +382,20 @@ static bool isMouseEvent(NSEventType type)
 	case NSMouseMoved:
 	case NSLeftMouseDragged:
 	case NSRightMouseDragged:
+	case NSOtherMouseDragged:
 	case NSScrollWheel:
 		return true;
 	default:
 		return false;
 	}
+}
+
+/// the index of the middle button (0) or a side button of the mouse, -1 for the other buttons
+static int keyButtonIndex(NSEvent* event)
+{
+	// 0 and 1 are the left and the right button
+	const int index = (int)[event buttonNumber] - 2;
+	return index >= 0 && index < 3 ? index : -1;
 }
 
 /// check whether a given event represents input text
@@ -469,8 +478,7 @@ bool CCocoaEventEmitter::processMessage(NSEvent* event, CEventServer* server)
 	mousePos.y /= (float)viewRect.size.height;
 
 	// a relative mouse leaves the cursor where it is: each move adds its delta to NeL's position, kept in
-	// the view, which all the mouse events report (the drags with the other buttons are not reported,
-	// their moves still count)
+	// the view, which all the mouse events report
 	if (m_MouseRelative)
 	{
 		if (event.type == NSMouseMoved || event.type == NSLeftMouseDragged || event.type == NSRightMouseDragged || event.type == NSOtherMouseDragged)
@@ -489,7 +497,7 @@ bool CCocoaEventEmitter::processMessage(NSEvent* event, CEventServer* server)
 	// if the mouse event was placed outside the view, don't tell NeL :)
 	// except the drags and the release of a button pressed in the view: Cocoa sends them to the window
 	// of the press wherever the cursor is, and without the release NeL would keep the button held
-	if (!m_MouseRelative && (mousePos.x < 0.0 || mousePos.x > 1.0 || mousePos.y < 0.0 || mousePos.y > 1.0) && event.type != NSKeyDown && event.type != NSKeyUp && !(m_ButtonsDown & draggedOrReleasedButton(event.type)))
+	if (!m_MouseRelative && (mousePos.x < 0.0 || mousePos.x > 1.0 || mousePos.y < 0.0 || mousePos.y > 1.0) && event.type != NSKeyDown && event.type != NSKeyUp && event.type != NSOtherMouseUp && !(m_ButtonsDown & draggedOrReleasedButton(event.type)))
 	{
 		return false;
 	}
@@ -537,6 +545,7 @@ bool CCocoaEventEmitter::processMessage(NSEvent* event, CEventServer* server)
 		break;
 	}
 	case NSMouseMoved:
+	case NSOtherMouseDragged:
 	{
 		NLMISC::CEvent* nelEvent;
 
@@ -631,9 +640,27 @@ bool CCocoaEventEmitter::processMessage(NSEvent* event, CEventServer* server)
 	}
 	case NSTabletPoint:break;
 	case NSTabletProximity:break;
-	case NSOtherMouseDown:break;
-	case NSOtherMouseUp:break;
-	case NSOtherMouseDragged:break;
+	case NSOtherMouseDown:
+	{
+		// the middle button and the side buttons are keys, so that the player can assign actions to them
+		const int index = keyButtonIndex(event);
+		if (index >= 0)
+		{
+			m_KeyButtons[index] = true;
+			server->postEvent(new NLMISC::CEventKeyDown((NLMISC::TKey)(NLMISC::KeyMBUTTON + index), modifiers, true, this));
+		}
+		break;
+	}
+	case NSOtherMouseUp:
+	{
+		const int index = keyButtonIndex(event);
+		if (index >= 0 && m_KeyButtons[index])
+		{
+			m_KeyButtons[index] = false;
+			server->postEvent(new NLMISC::CEventKeyUp((NLMISC::TKey)(NLMISC::KeyMBUTTON + index), modifiers, this));
+		}
+		break;
+	}
 #ifdef NL_MAC_VERSION_10_6_UP
 	case NSEventTypeGesture:break;
 	case NSEventTypeMagnify:break;
@@ -670,7 +697,15 @@ void CCocoaEventEmitter::postFocusEvent(bool focused)
 {
 	// a button released while another window has the focus is never seen
 	if (!focused)
+	{
 		m_ButtonsDown = 0;
+		for (int i = 0; i < 3; ++i)
+		{
+			if (m_KeyButtons[i] && _server)
+				_server->postEvent(new CEventKeyUp((TKey)(KeyMBUTTON + i), noKeyButton, this));
+			m_KeyButtons[i] = false;
+		}
+	}
 
 	if (_server)
 		_server->postEvent(new CEventSetFocus(focused, this));

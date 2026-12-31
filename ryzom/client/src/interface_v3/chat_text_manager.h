@@ -37,7 +37,6 @@ class CChatMessageParagraph;
 namespace NLGUI
 {
 	class CViewBase;
-	class CInterfaceGroup;
 	class CGroupEditBox;
 	class CGroupParagraph;
 	class CCtrlTabButton;
@@ -95,7 +94,8 @@ public:
 	std::string getMessageText(const CChatMessage &message, CChatGroup::TGroupType group) const;
 	bool isChatInput(NLGUI::CGroupEditBox *editBox) const;
 	void setMessageTarget(NLGUI::CViewBase *view, CChatGroup::TGroupType group,
-		uint32 dynamicChatDbIndex, const std::string &receiver, const std::string &sender);
+		uint32 dynamicChatDbIndex, const std::string &receiver, const std::string &sender,
+		const std::string &channel = std::string());
 	bool getSelectedMessageTarget(CChatGroup::TGroupType &group,
 		NLMISC::CEntityId &dynamicChannelId, std::string &receiver) const;
 	std::string getQuoteMessageId(const NLGUI::CGroupEditBox *editBox) const;
@@ -147,7 +147,7 @@ private:
 
 	bool showTimestamps() const;
 
-	NLGUI::CViewBase *createMsgTextSimple(const std::string &msg, NLMISC::CRGBA col, bool justified, NLGUI::CInterfaceGroup *commandGroup);
+	NLGUI::CViewBase *createMsgTextSimple(const std::string &msg, NLMISC::CRGBA col, bool justified);
 	// Append msg[from, to) with the format tags in effect at from.
 	void addTextSegment(NLGUI::CGroupParagraph *para, const std::string &msg,
 		std::string::size_type from, std::string::size_type to,
@@ -157,8 +157,8 @@ private:
 	void updateReactionViews(CChatMessageParagraph *paragraph);
 	void addMsgText(NLGUI::CGroupParagraph *paragraph, const std::string &msg, NLMISC::CRGBA col, bool justified,
 		const std::vector<std::pair<size_t, size_t> > *mentions = NULL);
-	NLGUI::CViewBase *createMsgTextComplex(const std::string &msg, NLMISC::CRGBA col, bool justified, bool plaintext,
-		NLGUI::CInterfaceGroup *commandGroup, const std::vector<std::pair<size_t, size_t> > *mentions = NULL);
+	NLGUI::CGroupParagraph *createMsgTextComplex(const std::string &msg, NLMISC::CRGBA col, bool justified, bool plaintext,
+		const std::vector<std::pair<size_t, size_t> > *mentions = NULL);
 };
 
 // shortcut to get text manager instance

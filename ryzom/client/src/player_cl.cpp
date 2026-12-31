@@ -1676,6 +1676,6 @@ void CPlayerCL::computePrimitive()
 	if(_Primitive)
 		_Primitive->insertInWorldImage(dynamicWI);
 	// Set the position.
-	pacsPos(pos());
+	pacsPosOnFloor(pos(), pos().z);
 }// computePrimitive //
 

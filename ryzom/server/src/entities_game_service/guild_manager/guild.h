@@ -219,6 +219,8 @@ public:
 	void removeMember(const EGSPD::TCharacterId &id) NL_OVERRIDE;
 	/// delete a member from the guild
 	void deleteMember( CGuildMember* member );
+	/// kick a member, on or off line: the guild is told who did it, nobody when kicker is Unknown
+	void kickMember( CGuildMember* member, const NLMISC::CEntityId &kicker );
 	/// get a member of the guild from its index in the guild
 	CGuildMember* getMemberByIndex(uint16 index) const;
 	/// return the number members in the guild
@@ -386,6 +388,9 @@ public:
 	{
 		return memberClan == guildClan || memberClan == PVP_CLAN::None || memberClan == PVP_CLAN::Neutral;
 	}
+	/// true if a character may join a guild: both his cult and his civ fit, and marauders only join neutral guilds.
+	/// refusedClan is the clan that does not fit when it returns false
+	static bool mayJoin(const TAllegiances &guildAllegiance, const TAllegiances &allegiance, uint32 organization, PVP_CLAN::TPVPClan &refusedClan);
 	/// Sets new declared cult, returns if parameter was within bounds, and thus if new clan as set.
 	bool setDeclaredCult(PVP_CLAN::TPVPClan newClan, bool noCheck = false);
 	/// Sets new declared civ, returns if parameter was within bounds, and thus if new clan as set.

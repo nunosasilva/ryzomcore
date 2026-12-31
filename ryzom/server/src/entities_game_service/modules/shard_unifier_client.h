@@ -59,6 +59,13 @@ public:
 	virtual void addGuild						(uint32 guildId, const ucstring &guildName) =0;
 	virtual void removeGuild					(uint32 guildId) =0;
 
+	// interface for the GM windows: each returns false when the unifier is not there, and nothing is called back then
+	/// The dates of the last connection of the characters and, for a userId that is not 0, its account: CGmWindow::characterInfos
+	virtual bool requestCharacterInfos			(uint32 requestId, const std::vector<uint32> &charIds, uint32 userId) =0;
+	/// Renames without asking for a right. Answered by CGmWindow::renameResult, also for request 0
+	virtual bool csrRenameCharacter				(uint32 requestId, uint32 charId, const ucstring &oldName, const ucstring &newName) =0;
+	virtual bool csrRenameGuild					(uint32 requestId, uint32 guildId, const ucstring &oldName, const ucstring &newName) =0;
+
 	// interface for player and char status
 	virtual void playerConnected		(uint32 playerId) =0;
 	virtual void playerDisconnected		(uint32 playerId) =0;

@@ -344,47 +344,17 @@ void CGuildMemberModule::_inviteCharacterInGuild(CGuildCharProxy& invitor, CGuil
 	}
 
 	/// check guild and invited member allegiances compatibilities
-	CGuild::TAllegiances guildAllegiance, invitedAllegiance;
-	guildAllegiance = guild->getAllegiance();
-
 	CCharacter * invitedChar = PlayerManager.getChar(target.getId());
 	if (invitedChar == NULL) return;
-	invitedAllegiance = invitedChar->getAllegiance();
 
-	// the test the character passes again when it joins (CCharacter::canBelongToGuild)
-	if (!CGuild::isAllegianceCompatible(guildAllegiance.first, invitedAllegiance.first))
+	PVP_CLAN::TPVPClan refusedClan;
+	if (!CGuild::mayJoin(guild->getAllegiance(), invitedChar->getAllegiance(), invitedChar->getOrganization(), refusedClan))
 	{
 		SM_STATIC_PARAMS_2( params, STRING_MANAGER::player, STRING_MANAGER::faction );
 		params[0].setEIdAIAlias( target.getId(), CAIAliasTranslator::getInstance()->getAIAlias( target.getId()) );
-		params[1].Enum = PVP_CLAN::getFactionIndex(invitedAllegiance.first);
+		params[1].Enum = PVP_CLAN::getFactionIndex(refusedClan);
 		invitor.sendSystemMessage("GUILD_INCOMPATIBLE_ALLEGIANCE",params);
 		return;
-	}
-
-	if (!CGuild::isAllegianceCompatible(guildAllegiance.second, invitedAllegiance.second))
-	{
-		SM_STATIC_PARAMS_2( params, STRING_MANAGER::player, STRING_MANAGER::faction );
-		params[0].setEIdAIAlias( target.getId(), CAIAliasTranslator::getInstance()->getAIAlias( target.getId()) );
-		params[1].Enum = PVP_CLAN::getFactionIndex(invitedAllegiance.second);
-		invitor.sendSystemMessage("GUILD_INCOMPATIBLE_ALLEGIANCE",params);
-		return;
-	}
-	
-	// check marauders case (character is neutral/neutral)
-	if (invitedAllegiance.first == PVP_CLAN::Neutral && invitedAllegiance.second == PVP_CLAN::Neutral && invitedChar->getOrganization() == 5)
-	{
-		// check if the guild is neutral (only neutral guilds can guild marauders)
-		if (guildAllegiance.first != PVP_CLAN::Neutral || guildAllegiance.second != PVP_CLAN::Neutral)
-		{
-			SM_STATIC_PARAMS_2( params, STRING_MANAGER::player, STRING_MANAGER::faction );
-			params[0].setEIdAIAlias( target.getId(), CAIAliasTranslator::getInstance()->getAIAlias( target.getId()) );
-			if (guildAllegiance.first != PVP_CLAN::Neutral)
-				params[1].Enum = PVP_CLAN::getFactionIndex(invitedAllegiance.first);
-			else
-				params[1].Enum = PVP_CLAN::getFactionIndex(invitedAllegiance.second);
-			invitor.sendSystemMessage("GUILD_INCOMPATIBLE_ALLEGIANCE",params);
-			return;
-		}
 	}
 
 	// build a new invitation
@@ -628,21 +598,7 @@ void CGuildMemberModule::kickMember( uint16 index,uint8 session )const
 		proxy.sendSystemMessage("GUILD_INSUFFICIENT_GRADE");
 		return;
 	}
-	// if the user is online reset its guild id
-	CGuildMemberModule * module = NULL;
-
-	if (member->getReferencingModule(module))
-	{
-		module->clearOnlineGuildProperties();
-	}
-
-	// send system message
-	SM_STATIC_PARAMS_2(params,STRING_MANAGER::player,STRING_MANAGER::string_id);
-	params[0].setEIdAIAlias( proxy.getId(), CAIAliasTranslator::getInstance()->getAIAlias(proxy.getId()) );
-	params[1].StringId = CEntityIdTranslator::getInstance()->getEntityNameStringId(member->getIngameEId());
-	sendMessageToGuildMembers("GUILD_KICK_MEMBER",params);
-
-	guild->deleteMember( member );
+	guild->kickMember( member, proxy.getId() );
 }
 
 //----------------------------------------------------------------------------

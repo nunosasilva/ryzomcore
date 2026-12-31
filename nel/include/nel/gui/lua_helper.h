@@ -205,10 +205,11 @@ namespace NLGUI
 		bool				executeScriptNoThrow(const std::string &code, int numRet = 0);
 
 		/** Load a Script from a File (maybe in a BNP), and execute it
-		 *	\return false if file not found
-		 *	\throw ELuaParseError, ELuaExecuteError
+		 *	\param numArgs number of values on top of the stack that the script gets as its "..."; they are popped
+		 *	\return false if file not found or empty
+		 *	\throw ELuaParseError, ELuaExecuteError, and EStream if the file cannot be read (numArgs values stay on the stack)
 		 */
-		bool				executeFile(const std::string &pathName);
+		bool				executeFile(const std::string &pathName, int numArgs = 0);
 
 		/** execute a very Small Script (a function call for instance)
 		 *	It is different from doString() in such there is a cache (where the key is the script itself)
@@ -397,7 +398,7 @@ namespace NLGUI
 		CLuaState(const CLuaState &/* other */):NLMISC::CRefCount() { nlassert(0); }
 		CLuaState &operator=(const CLuaState &/* other */) { nlassert(0); return *this; }
 
-		void				executeScriptInternal(const std::string &code, const std::string &dbgSrc, int numRet = 0);
+		void				executeScriptInternal(const std::string &code, const std::string &dbgSrc, int numRet = 0, int numArgs = 0);
 		int                 pcallByNameInternal(const char *functionName, int nargs, int nresults, int errfunc, int initialStackSize);
 
 	};
