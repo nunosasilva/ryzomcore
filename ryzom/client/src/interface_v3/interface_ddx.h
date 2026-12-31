@@ -29,7 +29,6 @@
 
 // Values for float (scrollbar float) must not exceed 200,00 this is due to storing on
 // an integer value with a precision of 10,000
-// For the moment realtime parameters are only valid on scrollbar
 // ***************************************************************************
 class CInterfaceDDX : public CInterfaceElement
 {

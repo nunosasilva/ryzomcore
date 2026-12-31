@@ -1,0 +1,431 @@
+<interface_config>
+
+	<root id="interface" x="0" y="0" w="800" h="600" active="true" />
+
+	<!-- *********************************************************************************** -->
+	<!-- * The windows of the GMs: player, account, search, and the question before an     * -->
+	<!-- * action. gm_window.lua asks the server for their content and fills them. The     * -->
+	<!-- * templates are used by gm_guild.xml too                                          * -->
+	<!-- *********************************************************************************** -->
+
+	<lua file="gm_window.lua" />
+
+	<!-- the page of items that is shown -->
+	<variable entry="UI:TEMP:GM_INV_PLAYER:$i:SHEET" type="sint32" value="0" size="100" />
+	<variable entry="UI:TEMP:GM_INV_PLAYER:$i:QUALITY" type="sint32" value="0" size="100" />
+	<variable entry="UI:TEMP:GM_INV_PLAYER:$i:QUANTITY" type="sint32" value="0" size="100" />
+	<variable entry="UI:TEMP:GM_INV_PLAYER:$i:WEIGHT" type="sint32" value="0" size="100" />
+	<variable entry="UI:TEMP:GM_INV_PLAYER:$i:USER_COLOR" type="sint32" value="0" size="100" />
+	<variable entry="UI:TEMP:GM_INV_PLAYER:$i:NAMEID" type="sint32" value="0" size="100" />
+	<variable entry="UI:TEMP:GM_INV_PLAYER:$i:ENCHANT" type="sint32" value="0" size="100" />
+	<variable entry="UI:TEMP:GM_INV_PLAYER:$i:RM_CLASS_TYPE" type="sint32" value="0" size="100" />
+	<variable entry="UI:TEMP:GM_INV_PLAYER:$i:RM_FABER_STAT_TYPE" type="sint32" value="0" size="100" />
+	<variable entry="UI:TEMP:GM_INV_PLAYER:$i:PREREQUISIT_VALID" type="sint32" value="1" size="100" />
+
+	<!-- head of a column of a table -->
+	<template name="gm_head" id="" w="" label="">
+		<group type="hbox" id="#id" w="#w">
+			<view type="text" id="text" style="line_label" case_mode="%case_first_string_letter_up" auto_clamp="true" hardtext="#label" />
+		</group>
+	</template>
+
+	<!-- one cell of a row. Its text can come from a player: never localized, never a format -->
+	<template name="gm_cell" keep="true" id="" w="">
+		<group type="hbox" id="#id" w="#w">
+			<view type="text" id="text" fontsize="12" shadow="true" localize="false" auto_clamp="true" over_extend_view_text="true" />
+		</group>
+	</template>
+
+	<!-- a cell with a text that opens another window, and one beside it that does not -->
+	<template name="gm_link" keep="true" id="" w="">
+		<group type="hbox" id="#id" w="#w" space="4" group_onclick_l="lua" group_params_l="GmWindow:openLink(getUICaller())">
+			<view type="text" id="link" color="255 215 106 255" global_color="false" underlined="true" fontsize="12" shadow="true" localize="false" auto_clamp="true" over_extend_view_text="true" />
+			<view type="text" id="text" fontsize="12" shadow="true" localize="false" auto_clamp="true" over_extend_view_text="true" />
+		</group>
+	</template>
+
+	<!-- the rows of the tables, one template for each section: c1 is the first column -->
+	<template name="gm_row_skills" keep="true" id="">
+		<group type="hbox" id="#id">
+			<instance template="gm_cell" id="c1" w="50%" />
+			<instance template="gm_cell" id="c2" w="24%" />
+			<instance template="gm_cell" id="c3" w="24%" />
+		</group>
+	</template>
+
+	<template name="gm_row_fame" keep="true" id="">
+		<group type="hbox" id="#id">
+			<instance template="gm_cell" id="c1" w="60%" />
+			<instance template="gm_cell" id="c2" w="38%" />
+		</group>
+	</template>
+
+	<template name="gm_row_missions" keep="true" id="">
+		<group type="hbox" id="#id" bgcolor="0 0 0 0" group_onclick_l="lua" group_params_l="GmWindow:selectRow(getUICaller())">
+			<instance template="gm_cell" id="c1" w="50%" />
+			<instance template="gm_cell" id="c2" w="30%" />
+			<instance template="gm_cell" id="c3" w="18%" />
+		</group>
+	</template>
+
+	<template name="gm_row_animals" keep="true" id="">
+		<group type="hbox" id="#id" bgcolor="0 0 0 0" group_onclick_l="lua" group_params_l="GmWindow:selectRow(getUICaller())">
+			<instance template="gm_cell" id="c1" w="24%" />
+			<instance template="gm_cell" id="c2" w="46%" />
+			<instance template="gm_cell" id="c3" w="14%" />
+			<!-- the marker of the animals of the player, with the same map -->
+			<ctrl type="button" id="map" button_type="push_button" w="14" h="14" scale="true" tx_normal="location.tga" tx_pushed="location.tga" tx_over="location.png" global_color_normal="false" global_color_over="true" global_color_pushed="true" onover="lua" params_over="GmWindow:showAnimalMap(getUICaller())" onclick_l="lua" params_l="GmWindow:selectRow(getUICaller())" tooltip="uittLocation_of_the_animal" tooltip_parent="win" />
+		</group>
+	</template>
+
+	<!-- a wider window gives its room to the reason -->
+	<template name="gm_row_history" keep="true" id="">
+		<group type="hbox" id="#id" expand="c4">
+			<instance template="gm_cell" id="c1" w="130" />
+			<instance template="gm_cell" id="c2" w="14%" />
+			<instance template="gm_cell" id="c3" w="30%" />
+			<instance template="gm_cell" id="c4" w="" />
+		</group>
+	</template>
+
+	<template name="gm_row_characters" keep="true" id="">
+		<group type="hbox" id="#id">
+			<instance template="gm_link" id="c1" w="32%" />
+			<instance template="gm_link" id="c2" w="44%" />
+			<instance template="gm_cell" id="c3" w="22%" />
+		</group>
+	</template>
+
+	<template name="gm_row_result" keep="true" id="">
+		<group type="hbox" id="#id">
+			<instance template="gm_link" id="c1" w="24%" />
+			<instance template="gm_cell" id="c2" w="28%" />
+			<instance template="gm_cell" id="c3" w="30%" />
+			<instance template="gm_cell" id="c4" w="16%" />
+		</group>
+	</template>
+
+	<!-- one line of an overview: hidden without a value -->
+	<template name="gm_line" id="" label="">
+		<view type="text" id="label_#id" style="line_label" case_mode="%case_first_string_letter_up" hardtext="#label" />
+		<group type="hbox" id="#id" active="false" expand="text">
+			<view type="text" id="text" style="line_value" localize="false" multi_line="true" />
+		</group>
+	</template>
+
+	<!-- the same with a text that opens another window -->
+	<template name="gm_line_link" id="" label="">
+		<view type="text" id="label_#id" style="line_label" case_mode="%case_first_string_letter_up" hardtext="#label" />
+		<group type="hbox" id="#id" active="false" space="4" group_onclick_l="lua" group_params_l="GmWindow:openLink(getUICaller())">
+			<view type="text" id="link" color="255 215 106 255" global_color="false" underlined="true" fontsize="12" shadow="true" localize="false" auto_clamp="true" over_extend_view_text="true" />
+			<view type="text" id="text" style="line_value" localize="false" auto_clamp="true" over_extend_view_text="true" />
+		</group>
+	</template>
+
+	<!-- what holds for all that is shown (saved data, Team guild ...) and how the last request went -->
+	<template name="gm_note">
+		<group type="hbox" id="note" style="note" expand="text">
+			<view type="text" id="text" style="note_text" localize="false" multi_line="true" active="false" />
+		</group>
+	</template>
+
+	<template name="gm_foot" window="">
+		<group type="hbox" id="foot" space="8" expand="left" valign="middle">
+			<view type="text" id="left" style="line_label" localize="false" auto_clamp="true" />
+			<view type="text" id="right" style="line_label" localize="false" />
+			<ctrl style="text_button_16" id="refresh" hardtext="uiBrowseRefresh" onclick_l="lua" params_l="GmWindow:refresh('#window')" />
+		</group>
+	</template>
+
+	<!-- the slots of an inventory, a page at a time -->
+	<template name="gm_slots" window="" value="">
+		<group type="list_sheet" id="slots" nature="item" value="#value" array="true" maxitem="100" wspace="2" hspace="2" lmargin="12"
+			dragable="false" onclick_l="lua" params_l="GmWindow:openItem('#window', getUICaller())">
+			<ctrl style="skin_scroll" id="scroll_row" posref="TL TL" />
+		</group>
+		<group type="hbox" id="pages" space="8" valign="middle" active="false">
+			<ctrl style="text_button_16" id="previous" hardtext="uiMFPrevious" onclick_l="lua" params_l="GmWindow:turnPage('#window', -1)" />
+			<view type="text" id="text" fontsize="12" shadow="true" localize="false" />
+			<ctrl style="text_button_16" id="next" hardtext="uiMFNext" onclick_l="lua" params_l="GmWindow:turnPage('#window', 1)" />
+		</group>
+	</template>
+
+	<!-- a penalty: its minutes, the button that gives it and the one that takes it away -->
+	<template name="gm_penalty" id="" label="" on="" on_label="" off="" off_label="">
+		<view type="text" id="label_#id" style="line_label" case_mode="%case_first_string_letter_up" hardtext="#label" />
+		<group type="hbox" id="#id" space="4" valign="middle">
+			<instance template="edit_box_widget" id="minutes" w="60" entry_type="positive_integer" max_num_chars="5" max_historic="0" prompt=""
+				enter_loose_focus="false" enter_recover_focus="false" onenter="lua" params="GmWindow:ask('player', '#on')"
+				onchange="lua" onchange_params="GmWindow:updateButtons('player')" />
+			<view type="text" id="unit" style="line_label" hardtext="uiGmMinutes" />
+			<ctrl style="text_button_16" id="#on" hardtext="#on_label" onclick_l="lua" params_l="GmWindow:ask('player', '#on')" />
+			<ctrl style="text_button_16" id="#off" hardtext="#off_label" onclick_l="lua" params_l="GmWindow:ask('player', '#off')" />
+		</group>
+	</template>
+
+	<!-- one window, used again for each player -->
+	<group type="container" id="gm_player" title="uiRAP_CharName"
+		x="200" y="700" w="480" h="420"
+		pop_min_w="440" pop_max_w="1200" pop_min_h="300" pop_max_h="1200"
+		header_color="UI:SAVE:WIN:COLORS:COM" global_color="false"
+		movable="true" resizer="true" openable="false" opened="true" lockable="true"
+		active="false" savable="true" active_savable="false" escapable="true" help_button="false"
+		on_deactive="lua" on_deactive_params="GmWindow:closeQuestionOf('player')">
+
+		<group id="header_closed" posref="TL TL" x="0" y="0" w="0" h="16" />
+		<group id="header_opened" posref="TL TL" x="0" y="0" w="0" h="16"
+			group_onclick_r="active_menu" group_params_r="menu=ui:interface:base_menu_with_color" />
+
+		<group id="content" posref="TL TL" x="0" y="0" w="0" h="0">
+			<group type="vbox" id="page" h="100%" margin="8" space="8" expand="main">
+				<group type="tab" id="tabs" h="48">
+					<ctrl style="tab_button_new" id="tab0" x="0" posref="TL TL" hardtext="uiGmOverview" group="main:body:overview" onclick_l="lua" params_l="GmWindow:selectTab('player', 'overview')" />
+					<ctrl style="tab_button_new" id="tab1" posparent="tab0" hardtext="uimSkills" group="main:body:skills" onclick_l="lua" params_l="GmWindow:selectTab('player', 'skills')" />
+					<ctrl style="tab_button_new" id="tab2" posparent="tab1" hardtext="uiFameTitle" group="main:body:fame" onclick_l="lua" params_l="GmWindow:selectTab('player', 'fame')" />
+					<ctrl style="tab_button_new" id="tab3" posparent="tab2" hardtext="uihMission" group="main:body:missions" onclick_l="lua" params_l="GmWindow:selectTab('player', 'missions')" />
+					<ctrl style="tab_button_new" id="tab4" posparent="tab3" hardtext="uiInventory" group="main:body:items" onclick_l="lua" params_l="GmWindow:selectTab('player', 'items')" />
+					<ctrl style="tab_button_new" id="tab5" posparent="tab4" hardtext="uiAnimalsTitle" group="main:body:animals" onclick_l="lua" params_l="GmWindow:selectTab('player', 'animals')" />
+					<ctrl style="tab_button_new" id="tab6" posparent="tab0" posref="BL TL" hardtext="uimCommands" group="main:body:commands" onclick_l="lua" params_l="GmWindow:selectTab('player', 'commands')" />
+					<ctrl style="tab_button_new" id="tab7" posparent="tab6" hardtext="uiGmHistory" group="main:body:history" onclick_l="lua" params_l="GmWindow:selectTab('player', 'history')" />
+				</group>
+
+				<instance template="gm_note" />
+
+				<group type="vbox" id="main" space="4" separator="true" expand="body">
+					<group type="vbox" id="body">
+						<group type="vbox" id="overview" h="100%" scroll="true">
+							<group type="grid" id="lines" columns="2" expand="2" space="6" skip_empty="true">
+								<instance template="gm_line" id="name" label="uiSearchCommandName" />
+								<instance template="gm_line_link" id="username" label="uiUsername" />
+								<instance template="gm_line" id="state" label="uiOutpostTitleStatus" />
+								<instance template="gm_line" id="penalty" label="uiGmPenalties" />
+								<instance template="gm_line" id="title" label="uiSearchCommandTitle" />
+								<instance template="gm_line" id="race" label="uiRAP_CharRace" />
+								<instance template="gm_line" id="position" label="uiWbPosition" />
+								<instance template="gm_line" id="hp" label="uiHP" />
+								<instance template="gm_line" id="sap" label="uiSap" />
+								<instance template="gm_line" id="sta" label="uiStamina" />
+								<instance template="gm_line" id="focus" label="uiFocus" />
+								<instance template="gm_line" id="money" label="uiMoney" />
+								<instance template="gm_line_link" id="guild" label="uiGuild" />
+							</group>
+						</group>
+
+						<group type="vbox" id="skills" h="100%" space="2" expand="rows" active="false">
+							<group type="hbox" id="head">
+								<instance template="gm_head" id="c1" w="50%" label="uiSearchCommandSkill" />
+								<instance template="gm_head" id="c2" w="24%" label="uiGmCurrent" />
+								<instance template="gm_head" id="c3" w="24%" label="uiGmBase" />
+							</group>
+							<group type="vbox" id="rows" space="4" scroll="true" />
+						</group>
+
+						<group type="vbox" id="fame" h="100%" space="2" expand="rows" active="false">
+							<group type="hbox" id="head">
+								<instance template="gm_head" id="c1" w="60%" label="uiSearchCommandFaction" />
+								<instance template="gm_head" id="c2" w="38%" label="uiFameTitle" />
+							</group>
+							<group type="vbox" id="rows" space="4" scroll="true" />
+						</group>
+
+						<group type="vbox" id="missions" h="100%" space="2" expand="rows" active="false">
+							<group type="hbox" id="head">
+								<instance template="gm_head" id="c1" w="50%" label="uiLMMissionColor" />
+								<instance template="gm_head" id="c2" w="30%" label="uiGmGiver" />
+								<instance template="gm_head" id="c3" w="18%" label="uiGmStep" />
+							</group>
+							<group type="vbox" id="rows" space="4" scroll="true" />
+							<group type="hbox" id="buttons" space="6">
+								<ctrl style="text_button_16" id="advanceMission" hardtext="uiGmAdvanceStep" onclick_l="lua" params_l="GmWindow:ask('player', 'advanceMission')" />
+								<ctrl style="text_button_16" id="failMission" hardtext="uiGmFail" onclick_l="lua" params_l="GmWindow:ask('player', 'failMission')" />
+								<ctrl style="text_button_16" id="removeMission" text_color_normal="255 170 140 200" hardtext="uiRemove" onclick_l="lua" params_l="GmWindow:ask('player', 'removeMission')" />
+							</group>
+						</group>
+
+						<!-- the numbers are INVENTORIES::TInventory -->
+						<group type="vbox" id="items" h="100%" space="4" expand="slots" active="false">
+							<group type="tab" id="inventories" h="48">
+								<ctrl style="tab_button_new" id="tab0" x="0" posref="TL TL" hardtext="uitabBag" onclick_l="lua" params_l="GmWindow:selectInventory('player', 4, false)" />
+								<ctrl style="tab_button_new" id="tab1" posparent="tab0" hardtext="uiInvEquipTitle" onclick_l="lua" params_l="GmWindow:selectInventory('player', 4, true)" />
+								<ctrl style="tab_button_new" id="tab2" posparent="tab1" hardtext="uitabInvRoom" onclick_l="lua" params_l="GmWindow:selectInventory('player', 18, false)" />
+								<ctrl style="tab_button_new" id="tab3" posparent="tab2" hardtext="uiPATitleMount5" onclick_l="lua" params_l="GmWindow:selectInventory('player', 9, false)" />
+								<ctrl style="tab_button_new" id="tab4" posparent="tab3" hardtext="uiPATitleMount6" onclick_l="lua" params_l="GmWindow:selectInventory('player', 10, false)" />
+								<ctrl style="tab_button_new" id="tab5" posparent="tab4" hardtext="uiPATitleMount7" onclick_l="lua" params_l="GmWindow:selectInventory('player', 11, false)" />
+								<ctrl style="tab_button_new" id="tab6" posparent="tab0" posref="BL TL" hardtext="uitabPacker0" onclick_l="lua" params_l="GmWindow:selectInventory('player', 5, false)" />
+								<ctrl style="tab_button_new" id="tab7" posparent="tab6" hardtext="uitabPacker1" onclick_l="lua" params_l="GmWindow:selectInventory('player', 6, false)" />
+								<ctrl style="tab_button_new" id="tab8" posparent="tab7" hardtext="uitabPacker2" onclick_l="lua" params_l="GmWindow:selectInventory('player', 7, false)" />
+								<ctrl style="tab_button_new" id="tab9" posparent="tab8" hardtext="uitabPacker3" onclick_l="lua" params_l="GmWindow:selectInventory('player', 8, false)" />
+							</group>
+							<instance template="gm_slots" window="player" value="UI:TEMP:GM_INV_PLAYER" />
+						</group>
+
+						<group type="vbox" id="animals" h="100%" space="2" expand="rows" active="false">
+							<group type="hbox" id="head">
+								<instance template="gm_head" id="c1" w="24%" label="uiAnimalsTitle" />
+								<instance template="gm_head" id="c2" w="46%" label="uiOutpostTitleStatus" />
+								<instance template="gm_head" id="c3" w="14%" label="uiGmFood" />
+								<instance template="gm_head" id="c4" w="14%" label="uiWbPosition" />
+							</group>
+							<group type="vbox" id="rows" space="4" scroll="true" />
+							<group type="hbox" id="buttons" space="6">
+								<ctrl style="text_button_16" id="feedAnimal" hardtext="uiGmFeed" onclick_l="lua" params_l="GmWindow:ask('player', 'feedAnimal')" />
+								<ctrl style="text_button_16" id="allowSummon" hardtext="uiGmAllowSummon" onclick_l="lua" params_l="GmWindow:ask('player', 'allowSummon')" />
+								<ctrl style="text_button_16" id="teleportToAnimal" hardtext="uiGmGoTo" onclick_l="lua" params_l="GmWindow:ask('player', 'teleportToAnimal')" />
+							</group>
+						</group>
+
+						<group type="vbox" id="commands" h="100%" scroll="true" active="false">
+							<group type="grid" id="lines" columns="2" expand="2" space="8" valign="middle">
+								<instance template="gm_penalty" id="chat" label="uiGmMute" on="mute" on_label="uiGmMute" off="unmute" off_label="uiGmUnmute" />
+								<instance template="gm_penalty" id="universe" label="uiUNIVERSE" on="muteUniverse" on_label="uiGmMute" off="unmuteUniverse" off_label="uiGmUnmute" />
+								<instance template="gm_penalty" id="move" label="uiGmRoot" on="root" on_label="uiGmRoot" off="unroot" off_label="uiGmUnroot" />
+
+								<view type="text" id="label_place" style="line_label" hardtext="uiWbPosition" />
+								<group type="hbox" id="place" space="4">
+									<ctrl style="text_button_16" id="teleport" hardtext="uiGmGoTo" onclick_l="lua" params_l="GmWindow:ask('player', 'teleport')" />
+									<ctrl style="text_button_16" id="summon" hardtext="uiGmSummon" onclick_l="lua" params_l="GmWindow:ask('player', 'summon')" />
+									<ctrl style="text_button_16" id="dismiss" hardtext="uiGmSendBack" onclick_l="lua" params_l="GmWindow:ask('player', 'dismiss')" />
+								</group>
+
+								<view type="text" id="label_name" style="line_label" hardtext="uiSearchCommandName" />
+								<group type="hbox" id="name" space="4">
+									<ctrl style="text_button_16" id="rename" hardtext="uittRename" onclick_l="lua" params_l="GmWindow:ask('player', 'rename')" />
+								</group>
+
+								<view type="text" id="label_connection" style="line_label" hardtext="uiConnection" />
+								<group type="hbox" id="connection" space="4">
+									<ctrl style="text_button_16" id="kick" text_color_normal="255 170 140 200" hardtext="uiMK_Kick_1" onclick_l="lua" params_l="GmWindow:ask('player', 'kick')" />
+								</group>
+							</group>
+						</group>
+
+						<group type="vbox" id="history" h="100%" space="2" expand="rows" active="false">
+							<group type="hbox" id="head" expand="c4">
+								<instance template="gm_head" id="c1" w="130" label="uiMFDate" />
+								<instance template="gm_head" id="c2" w="14%" label="uiGmGameMaster" />
+								<instance template="gm_head" id="c3" w="30%" label="uiAction" />
+								<instance template="gm_head" id="c4" w="" label="uiGmReason" />
+							</group>
+							<group type="vbox" id="rows" space="4" scroll="true" />
+						</group>
+					</group>
+
+					<instance template="gm_foot" window="player" />
+				</group>
+			</group>
+		</group>
+	</group>
+
+	<tree node="gm_player" />
+
+	<!-- the characters of an account -->
+	<group type="container" id="gm_account" title="uiGmAccount"
+		x="240" y="660" w="480" h="240"
+		pop_min_w="320" pop_max_w="1200" pop_min_h="160" pop_max_h="1200"
+		header_color="UI:SAVE:WIN:COLORS:COM" global_color="false"
+		movable="true" resizer="true" openable="false" opened="true" lockable="true"
+		active="false" savable="true" active_savable="false" escapable="true" help_button="false">
+
+		<group id="header_closed" posref="TL TL" x="0" y="0" w="0" h="16" />
+		<group id="header_opened" posref="TL TL" x="0" y="0" w="0" h="16"
+			group_onclick_r="active_menu" group_params_r="menu=ui:interface:base_menu_with_color" />
+
+		<group id="content" posref="TL TL" x="0" y="0" w="0" h="0">
+			<group type="vbox" id="page" h="100%" margin="8" space="8" expand="main">
+				<instance template="gm_note" />
+				<group type="vbox" id="main" space="4" separator="true" expand="body">
+					<group type="vbox" id="body">
+						<group type="vbox" id="characters" h="100%" space="2" expand="rows">
+							<group type="hbox" id="head">
+								<instance template="gm_head" id="c1" w="32%" label="uiRAP_CharName" />
+								<instance template="gm_head" id="c2" w="44%" label="uiGuild" />
+								<instance template="gm_head" id="c3" w="22%" label="uiGmLastOnline" />
+							</group>
+							<group type="vbox" id="rows" space="4" scroll="true" />
+						</group>
+					</group>
+					<instance template="gm_foot" window="account" />
+				</group>
+			</group>
+		</group>
+	</group>
+
+	<tree node="gm_account" />
+
+	<!-- the characters that fit to the text of /playerinfo -->
+	<group type="container" id="gm_search" title="uittInventorySearch"
+		x="280" y="620" w="480" h="300"
+		pop_min_w="320" pop_max_w="1200" pop_min_h="160" pop_max_h="1200"
+		header_color="UI:SAVE:WIN:COLORS:COM" global_color="false"
+		movable="true" resizer="true" openable="false" opened="true" lockable="true"
+		active="false" savable="true" active_savable="false" escapable="true" help_button="false">
+
+		<group id="header_closed" posref="TL TL" x="0" y="0" w="0" h="16" />
+		<group id="header_opened" posref="TL TL" x="0" y="0" w="0" h="16"
+			group_onclick_r="active_menu" group_params_r="menu=ui:interface:base_menu_with_color" />
+
+		<group id="content" posref="TL TL" x="0" y="0" w="0" h="0">
+			<group type="vbox" id="page" h="100%" margin="8" space="8" expand="main">
+				<group type="hbox" id="search" space="4" expand="text" valign="middle">
+					<instance template="edit_box_widget" id="text" max_num_chars="255" max_historic="0" prompt=""
+						enter_loose_focus="false" enter_recover_focus="false" onenter="lua" params="GmWindow:search()" onchange="" onchange_params="" />
+					<ctrl style="text_button_16" id="start" hardtext="uittInventorySearch" onclick_l="lua" params_l="GmWindow:search()" />
+				</group>
+				<instance template="gm_note" />
+				<group type="vbox" id="main" space="4" separator="true" expand="body">
+					<group type="vbox" id="body">
+						<group type="vbox" id="result" h="100%" space="2" expand="rows">
+							<group type="hbox" id="head">
+								<instance template="gm_head" id="c1" w="24%" label="uiRAP_CharName" />
+								<instance template="gm_head" id="c2" w="28%" label="uiUsername" />
+								<instance template="gm_head" id="c3" w="30%" label="uiGuild" />
+								<instance template="gm_head" id="c4" w="16%" label="uiOutpostTitleStatus" />
+							</group>
+							<group type="vbox" id="rows" space="4" scroll="true" />
+						</group>
+					</group>
+					<instance template="gm_foot" window="search" />
+				</group>
+			</group>
+		</group>
+	</group>
+
+	<tree node="gm_search" />
+
+	<!-- asked before each action. The fields that the action does not need are hidden -->
+	<group type="container" id="gm_question" title="uiAction"
+		x="320" y="560" w="380"
+		header_color="UI:SAVE:WIN:COLORS:COM" global_color="false"
+		movable="true" resizer="false" openable="false" opened="true"
+		active="false" savable="false" escapable="true" help_button="false">
+
+		<group id="header_closed" posref="TL TL" x="0" y="0" w="0" h="16" />
+		<group id="header_opened" posref="TL TL" x="0" y="0" w="0" h="16"
+			group_onclick_r="active_menu" group_params_r="menu=ui:interface:base_menu_with_color" />
+
+		<group id="content" posref="TL TL" x="0" y="0" w="0" h="0" child_resize_h="true">
+			<group type="vbox" id="page" margin="8" space="8">
+				<view type="text" id="text" fontsize="12" shadow="true" localize="false" multi_line="true" />
+				<instance template="edit_box_widget" id="value" max_historic="0" prompt="" max_num_chars="200"
+					enter_loose_focus="false" enter_recover_focus="false" onenter="lua" params="GmWindow:confirm()"
+					onchange="lua" onchange_params="GmWindow:updateQuestion()" />
+				<group type="combo_box" id="grade" h="20" linked_to_db="false">
+					<instance template="combo_box_def1" />
+				</group>
+				<group type="hbox" id="reason" space="4" expand="edit" valign="middle">
+					<view type="text" id="label" style="line_label" hardtext="uiGmReason" />
+					<instance template="edit_box_widget" id="edit" max_historic="0" prompt="" max_num_chars="200"
+						enter_loose_focus="false" enter_recover_focus="false" onenter="lua" params="GmWindow:confirm()"
+						onchange="lua" onchange_params="GmWindow:updateQuestion()" />
+				</group>
+				<group type="hbox" id="buttons" space="8">
+					<ctrl style="text_button_16" id="confirm" onclick_l="lua" params_l="GmWindow:confirm()" />
+					<ctrl style="text_button_16" id="cancel" hardtext="uiGCCancel" onclick_l="lua" params_l="GmWindow:closeQuestion()" />
+				</group>
+			</group>
+		</group>
+	</group>
+
+	<tree node="gm_question" />
+
+</interface_config>

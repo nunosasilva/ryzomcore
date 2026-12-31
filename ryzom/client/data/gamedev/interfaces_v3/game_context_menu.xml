@@ -112,6 +112,7 @@
 	<action id="invisible"				name="Invisible"				handler="command"				params="a Invisible toggle"	icon="ico_fear.tga" />
 	<action id="invulnerable"			name="Invulnerable"				handler="command"			params="a Invulnerable toggle"	icon="ico_invulnerability.tga" />
 	<action id="god"					name="God"						handler="command"					params="a God toggle"	icon="forage_spawn.tga" />
+	<action id="gm_player_info"			name="uiGmPlayerInfo"			handler="command"					params="b playerinfo"	icon="spe_status.tga" />
 
 	<!-- Action with no selection -->
 	<action id="free_look"				name="uiMouseHead"				handler="context_free_look"				params=""	icon="ico_visibility.tga" />

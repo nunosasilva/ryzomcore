@@ -96,6 +96,7 @@ CContinentManager::CContinentManager()
 {
 	_Current = nullptr;
 	_Hibernated = nullptr;
+	_ZoneLuaId = 0;
 }// CContinentManager //
 
 
@@ -109,6 +110,8 @@ void CContinentManager::reset()
 	// Unselect continent
 	if (_Current)
 		_Current->unselect();
+
+	forgetZonesLua();
 
 	// Shared data must be NULL now
 	_Current = nullptr;
@@ -252,6 +255,9 @@ void CContinentManager::load ()
 
 void CContinentManager::loadZoneLua(const string &zone)
 {
+	if (!_ZonesLua.insert(zone).second)
+		return;
+
 	string luaScriptName = CPath::lookup(zone+".lua", false, false);
 
 	if (!zone.empty())
@@ -263,19 +269,39 @@ void CContinentManager::loadZoneLua(const string &zone)
 			string luaScript;
 			if (in.readAll(luaScript))
 			{
+				_ZoneLuaId = getZoneIdFromName(zone);
 				CLuaManager::getInstance().executeLuaScript(luaScript, true);
+				_ZoneLuaId = 0;
 				nlinfo("loading %s", luaScriptName.c_str());
 			}
 		}
 	}
 }
 
-void CContinentManager::loadZonesLua(const vector<string> &zones)
+void CContinentManager::unloadZoneLua(const string &zone)
 {
-	for (uint i = 0; i < zones.size(); i++)
-	{
-		loadZoneLua(zones[i]);
-	}
+	if (_ZonesLua.erase(zone))
+		EntitiesMngr.removeInstancesInIgZone(getZoneIdFromName(zone));
+}
+
+void CContinentManager::forgetZonesLua()
+{
+	_ZonesLua.clear();
+}
+
+void CContinentManager::updateZonesLua()
+{
+	// the zones that are loaded now, not the ones a refresh reported: a zone can come and go within one refresh
+	vector<string> loaded, gone;
+	Landscape->getAllZoneLoaded(loaded);
+	sort(loaded.begin(), loaded.end());
+
+	set_difference(_ZonesLua.begin(), _ZonesLua.end(), loaded.begin(), loaded.end(), back_inserter(gone));
+	for (uint i = 0; i < gone.size(); i++)
+		unloadZoneLua(gone[i]);
+
+	for (uint i = 0; i < loaded.size(); i++)
+		loadZoneLua(loaded[i]);
 }
 
 //-----------------------------------------------

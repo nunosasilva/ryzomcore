@@ -105,8 +105,9 @@ class ZulipFetcher(ZulipService):
 				raw_msg, quoted_zulip_id = extract_quote(msg, self.base_url, get_original,
 					lambda message_id: bool(self.getChatMessageId(message_id)))
 			except ValueError as error:
-				print(f"Cannot forward quoted message {msg['id']}: {error}")
-				return
+				# The answer is still a message of the conversation: the game gets it without the quote
+				print(f"Quote of message {msg['id']} not sent to the game: {error}")
+				raw_msg, quoted_zulip_id = quote[2], None
 		message = self.convert_zulip_upload_links(raw_msg)
 		# Drop the "!" from image markdown: Zulip auto-embeds a plain [alt](url)
 		# link to an image just as well, and this sidesteps every issue caused

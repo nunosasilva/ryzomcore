@@ -132,6 +132,8 @@
 </proc>
 
 <proc id="proc_reset_interface">
+	<!-- the window puts its old values back when it closes, so it closes before the reset -->
+	<action handler="set" params="target='ui:interface:game_config:active'|value=0" />
 	<action handler="set" params="dblink=UI:SAVE:DAY_COLOR|value=makeRGB(255,255,255)" />
 	<action handler="set" params="dblink=UI:SAVE:NIGHT_COLOR|value=makeRGB(255,255,255)" />
 	<!-- Reset all the items that are trivial -->
@@ -273,6 +275,7 @@
 	<action handler="set" params="dblink=UI:SAVE:USER_CHAR_FADE|value=0" />
 	<action handler="set" params="dblink=UI:SAVE:USER_CHAR_OPA_MIN|value=160" />
 	<action handler="set" params="dblink=UI:SAVE:PLAYER_LIGHT|value=0" />
+	<action handler="reset_variables" params="entry=UI:SAVE:AUTO_LIGHT" />
 	<action handler="set" params="dblink=UI:SAVE:DAY_COLOR|value=makeRGB(219,254,174)" />
 	<action handler="set" params="dblink=UI:SAVE:NIGHT_COLOR|value=makeRGB(127,190,254)" />
 	<action handler="set" params="dblink=UI:SAVE:SHOW_3D_ITEM_PREVIEW|value=1" />
@@ -281,6 +284,7 @@
 	<action handler="reset_variables" params="entry=UI:SAVE:SHOW_CLOCK_12H" />
 	<action handler="reset_variables" params="entry=UI:SAVE:SHOW_RETICLE" />
 	<action handler="reset_variables" params="entry=UI:SAVE:RADAR:USE_CAMERA" />
+	<action handler="reset_variables" params="entry=UI:SAVE:QUIT_ON_CLOSE_REQUEST" />
 	<action handler="reset_variables" params="entry=UI:SAVE:WORLD_BUILDER:WINDOW_STYLE" />
 
 	<action handler="set" params="dblink=UI:SAVE:PLAYER:DISP_SAP|value=1" />

@@ -18,6 +18,7 @@
 
 // misc
 #include "nel/misc/file.h"
+#include "nel/misc/eid_translator.h"
 #include "nel/net/service.h"
 #include "game_share/backup_service_interface.h"
 
@@ -34,7 +35,7 @@ using namespace NLNET;
 NL_INSTANCE_COUNTER_IMPL(CGmTpPendingCommand);
 
 //-----------------------------------------------------------------------------
-CGmTpPendingCommand::CGmTpPendingCommand()
+CGmTpPendingCommand::CGmTpPendingCommand() : _Unsaved(false)
 {
 	CIFile f;
 	string fileName = Bsi.getLocalPath() + toString("gm_pending_tp.bin");
@@ -73,12 +74,21 @@ void CGmTpPendingCommand::saveMap()
 	CBackupMsgSaveFile msg( fileName, CBackupMsgSaveFile::SaveFile, Bsi );
 	msg.DataMsg.serialBuffer((uint8*)stream.buffer(), stream.size());
 	Bsi.sendFile( msg );
+	_Unsaved = false;
 }
 
 //-----------------------------------------------------------------------------
-bool CGmTpPendingCommand::getTpPendingforCharacter( const std::string& CharacterName, COfflineEntityState& state, CCharacter& character )
+static string getTpPendingKey( const CEntityId& characterId )
 {
-	TCharacterTpPending::iterator it = _CharacterTpPending.find( CharacterName );
+	return toString( characterId.getShortId() );
+}
+
+//-----------------------------------------------------------------------------
+bool CGmTpPendingCommand::getTpPendingforCharacter( CCharacter& character, COfflineEntityState& state ) const
+{
+	TCharacterTpPending::const_iterator it = _CharacterTpPending.find( getTpPendingKey( character.getId() ) );
+	if( it == _CharacterTpPending.end() )
+		it = _CharacterTpPending.find( character.getName().toString() );
 	if( it == _CharacterTpPending.end() )
 	{
 		return false;
@@ -86,8 +96,6 @@ bool CGmTpPendingCommand::getTpPendingforCharacter( const std::string& Character
 	else
 	{
 		state = (*it).second;
-		_CharacterTpPending.erase( it );
-		saveMap();
 		if( character.getCurrentContinent() == CONTINENT::NEWBIELAND )
 		{
 			CContinent * cont = CZoneManager::getInstance().getContinent(state.X, state.Y);
@@ -101,16 +109,25 @@ bool CGmTpPendingCommand::getTpPendingforCharacter( const std::string& Character
 }
 
 //-----------------------------------------------------------------------------
-void CGmTpPendingCommand::addTpPendingforCharacter( const std::string& CharacterName, const COfflineEntityState& state )
+void CGmTpPendingCommand::addTpPendingforCharacter( const CEntityId& characterId, const COfflineEntityState& state )
 {
-	TCharacterTpPending::iterator it = _CharacterTpPending.find( CharacterName );
-	if( it == _CharacterTpPending.end() )
-	{
-		_CharacterTpPending.insert( make_pair( CharacterName, state ) );
-	}
-	else
-	{
-		(*it).second = state;
-	}
+	_CharacterTpPending[ getTpPendingKey( characterId ) ] = state;
 	saveMap();
+}
+
+//-----------------------------------------------------------------------------
+void CGmTpPendingCommand::removeTpPendingforCharacter( const CCharacter& character )
+{
+	// a save can have the name without its shard
+	ucstring shortName = character.getName();
+	CEntityIdTranslator::removeShardFromName( shortName );
+
+	size_t nbRemoved = _CharacterTpPending.erase( getTpPendingKey( character.getId() ) );
+	nbRemoved += _CharacterTpPending.erase( character.getName().toString() );
+	nbRemoved += _CharacterTpPending.erase( shortName.toString() );
+	if( nbRemoved != 0 )
+		_Unsaved = true;
+	// without the backup service the file is written when the next character enters
+	if( _Unsaved && Bsi.isConnected() )
+		saveMap();
 }

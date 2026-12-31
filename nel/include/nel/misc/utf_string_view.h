@@ -72,6 +72,11 @@ public:
 	std::wstring toWide() const; // Platform dependent, UTF-16 or UTF-32. Makes a copy.
 	std::string toAscii() const; // Returns only values 0-127, 7-bit ASCII. Makes a copy.
 
+	/// Decodes the character of UTF-8 text at the offset, which is below the size, and moves the offset behind it.
+	/// Unlike the lenient iterator, returns false, with the offset unchanged, for a truncated, malformed or overlong
+	/// sequence (which would decode "\xC0\xAF" as '/'), a surrogate or a code point above U+10FFFF.
+	static bool decodeStrict(const std::string &s, std::string::size_type &offset, uint32 &c);
+
 	inline bool isUtf8() const { return m_Iterator == utf8Iterator; }
 	inline bool isUtf16() const { return m_Iterator == utf16Iterator; }
 	inline bool isUtf32() const { return m_Iterator == utf32Iterator; }

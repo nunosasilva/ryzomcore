@@ -85,6 +85,12 @@ namespace NLGUI
 		return c;
 	}
 
+	// The server and the chat count UTF-16 units, where an emoji has two
+	static uint32 getNumChars(const ::u32string &str)
+	{
+		return (uint32)CUtfStringView(str).toUtf16().size();
+	}
+
 	// For now, just trim unsupported codepoints to make emoji fallback to text form
 	static ::u32string trimUnsupported(const ::u32string str)
 	{
@@ -1136,7 +1142,6 @@ namespace NLGUI
 				}
 			}
 		}
-		length = (sint)toAppend.size();
 		sint32	minPos;
 		sint32	maxPos;
 		if (_CurrSelection == this)
@@ -1151,12 +1156,12 @@ namespace NLGUI
 		}
 
 		const uint32 replacedLength = replace ? (uint32)(maxPos - minPos) : 0;
-		const uint32 keptLength = (uint32)_InputString.length() - replacedLength;
-		if (keptLength >= _MaxNumChar)
-			length = 0;
-		else if ((uint32)length > _MaxNumChar - keptLength)
-			length = (sint)(_MaxNumChar - keptLength);
-		::u32string toAdd = toAppend.substr(0, length);
+		const uint32 keptChars = getNumChars(_InputString) - getNumChars(_InputString.substr(minPos, replacedLength));
+		const uint32 maxChars = keptChars < _MaxNumChar ? _MaxNumChar - keptChars : 0;
+		::u32string toAdd = toAppend;
+		while (getNumChars(toAdd) > maxChars)
+			toAdd.resize(toAdd.size() - std::max((getNumChars(toAdd) - maxChars) / 2, (uint32)1));
+		length = (sint)toAdd.size();
 		if (_MaxNumBytes && length)
 		{
 			sint baseBytes = CUtfStringView(_InputString).toUtf8().length();
@@ -1376,7 +1381,7 @@ namespace NLGUI
 								return;
 						}
 						// verify max num char
-						if ((uint) _InputString.length() < _MaxNumChar)
+						if (getNumChars(_InputString + c) <= _MaxNumChar)
 						{
 							if (!_MaxNumBytes || CUtfStringView(_InputString + c).toUtf8().size() <= _MaxNumBytes)
 							{
@@ -1782,9 +1787,17 @@ namespace NLGUI
 			// if the length of the view text exceed the max w we allow, cut it
 			while (_ViewText->getWReal() > _MaxCharsSize)
 			{
-				// Suppr last char
-				updateTextTags((uint32)_InputString.size() - 1, 1, 0);
-				_InputString = _InputString.substr(0, _InputString.size()-1);
+				// Suppr the chars behind the max w, at least the last char
+				uint fitting;
+				bool endOfPreviousLine;
+				_ViewText->getCharacterIndexFromPosition((float)_MaxCharsSize, 0.f, fitting, endOfPreviousLine);
+				const uint32 size = (uint32)_InputString.size();
+				const uint32 newSize = std::min(size - 1, (uint32)std::max((sint)fitting - (sint)_Prompt.size(), 0));
+				updateTextTags(newSize, size - newSize, 0);
+				_InputString.resize(newSize);
+				_CursorPos = min(_CursorPos, (sint32)newSize);
+				if (_CurrSelection == this)
+					_SelectCursorPos = min(_SelectCursorPos, (sint32)newSize);
 				++_InputRevision;
 
 				setupDisplayText();

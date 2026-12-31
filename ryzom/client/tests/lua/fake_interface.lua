@@ -13,8 +13,10 @@ local PROPERTIES = {
 	bitmap = { texture = "", color = "" },
 	button = { frozen = false, pushed = false },
 	text_button = { frozen = false, pushed = false, hardtext = "" },
-	container = { opened = false, title = "" },
-	edit_box = { input_string = "" }
+	container = { opened = false, title = "", localize = true },
+	edit_box = { input_string = "", cursor_pos = 0 },
+	tab = { selection = 0 },
+	combo_box = { selection = -1 }
 }
 
 local function unescape(text)
@@ -60,9 +62,54 @@ function Group:getGroup(index)
 	return rawget(self, "groups")[index + 1]
 end
 
+function Group:addGroup(group)
+	local id = rawget(group, "attributes").id
+	assert(rawget(self, "children")[id] == nil, "same id twice: " .. id)
+	rawget(self, "children")[id] = group
+	table.insert(rawget(self, "groups"), group)
+end
+
+function Group:delGroup(group)
+	rawget(self, "children")[rawget(group, "attributes").id] = nil
+	for i, child in ipairs(rawget(self, "groups")) do
+		if child == group then
+			table.remove(rawget(self, "groups"), i)
+		end
+	end
+end
+
+function Group:resetTexts()
+	rawset(self, "texts", {})
+end
+
+function Group:addText(text)
+	table.insert(rawget(self, "texts"), text)
+end
+
 function Element:renderHtml(html)
 	assert(rawget(self, "type") == "html")
 	rawset(self, "html", html)
+end
+
+local run
+
+-- Shows the group of a tab and hides those of the others, then runs the script of its button
+local function selectTab(tab, selection)
+	for id, button in pairs(rawget(tab, "children")) do
+		local attributes = rawget(button, "attributes")
+		local index = tonumber(id:match("^tab(%d+)$"))
+		local parent = rawget(tab, "id")
+		local group
+		while attributes.group and not group do
+			parent = assert(parent:match("^(.*):[^:]*$"), "no group " .. attributes.group)
+			group = getUI(parent .. ":" .. attributes.group)
+		end
+		if group then
+			group.active = index == selection
+		end
+	end
+	local button = rawget(tab, "children")["tab" .. selection]
+	run(rawget(button, "attributes").params_l, button)
 end
 
 -- element:method(), element.property, element.child
@@ -79,6 +126,12 @@ local meta = {
 		assert(old ~= nil, rawget(self, "id") .. " has no property " .. name)
 		assert(type(old) == type(value), rawget(self, "id") .. "." .. name .. " cannot be a " .. type(value))
 		rawget(self, "properties")[name] = value
+		local attributes = rawget(self, "attributes")
+		if name == "selection" and rawget(self, "type") == "tab" then
+			selectTab(self, value)
+		elseif name == "active" and old and not value and attributes.on_deactive == "lua" then
+			run(attributes.on_deactive_params, self)
+		end
 	end
 }
 
@@ -222,6 +275,17 @@ function getUI(id)
 	return element
 end
 
+-- An instance of a template that is not in the interface yet (addGroup)
+function createGroupInstance(name, parentId, parameters)
+	local template = assert(FakeInterface.templates[name], "no template " .. name)
+	assert(template.attributes.keep == "true", name .. " is not kept")
+	local all = {}
+	for _, values in ipairs({ template.attributes, parameters }) do
+		for key, value in pairs(values) do all[key] = value end
+	end
+	return build(replaceParameters(template.children[1], all), parentId)
+end
+
 function getUICaller()
 	return FakeInterface.caller
 end
@@ -245,10 +309,11 @@ function FakeInterface.draw()
 	end
 end
 
-local function run(script, caller)
+run = function(script, caller)
+	local before = FakeInterface.caller
 	FakeInterface.caller = caller
 	assert((loadstring or load)(script))()
-	FakeInterface.caller = nil
+	FakeInterface.caller = before
 end
 
 -- A value of the database changes: the scripts of the links that depend on it
@@ -273,7 +338,14 @@ end
 function FakeInterface.act(id, trigger)
 	assert(isShown(id), id .. " is hidden")
 	local element = getUI(id)
-	local names = rawget(element, "tag") == "group" and { click = { "group_onclick_l", "group_params_l" } } or { click = { "onclick_l", "params_l" } }
+	local parentId, index = id:match("^(.*):tab(%d+)$")
+	if rawget(element, "properties").frozen then
+		return
+	elseif parentId and rawget(getUI(parentId), "type") == "tab" then
+		getUI(parentId).selection = tonumber(index)
+		return
+	end
+	local names = rawget(element, "tag") == "group" and { click = { "group_onclick_l", "group_params_l" } } or { click = { "onclick_l", "params_l" }, over = { "onover", "params_over" } }
 	names.enter, names.change = { "onenter", "params" }, { "onchange", "onchange_params" }
 	local attributes = rawget(element, "attributes")
 	assert(attributes[names[trigger][1]] == "lua", id .. " runs no script")

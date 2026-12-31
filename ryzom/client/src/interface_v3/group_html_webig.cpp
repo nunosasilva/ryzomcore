@@ -268,7 +268,7 @@ public:
 
 		_Running = true;
 		// first time, we wait a small amount of time to be sure everything is initialized
-		nlSleep(30*1000);
+		sleepLoop(30*1000);
 		uint c = 0;
 		while (_Running)
 		{

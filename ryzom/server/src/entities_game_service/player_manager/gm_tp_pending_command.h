@@ -36,6 +36,7 @@ class CGmTpPendingCommand
 	NL_INSTANCE_COUNTER_DECL(CGmTpPendingCommand);
 public:
 
+	/// by character id, entries of older files by character name
 	typedef std::map< std::string, COfflineEntityState > TCharacterTpPending;
 	
 	// constructor
@@ -47,11 +48,14 @@ public:
 	// get singleton instance
 	static CGmTpPendingCommand * getInstance();
 	
-	// return true if we have tp pending and file state
-	bool getTpPendingforCharacter( const std::string& CharacterName, COfflineEntityState& state, CCharacter& character );
+	// return true if we have tp pending and file state. The command stays: all characters of an account are loaded at once
+	bool getTpPendingforCharacter( CCharacter& character, COfflineEntityState& state ) const;
 
 	// add tp pending command
-	void addTpPendingforCharacter( const std::string& CharacterName, const COfflineEntityState& state );
+	void addTpPendingforCharacter( const NLMISC::CEntityId& characterId, const COfflineEntityState& state );
+
+	// remove tp pending command, when the character has entered or is deleted
+	void removeTpPendingforCharacter( const CCharacter& character );
 
 	// save map of tp pending
 	void saveMap();
@@ -63,6 +67,7 @@ protected:
 
 private:
 	TCharacterTpPending _CharacterTpPending;
+	bool _Unsaved;
 
 	static CGmTpPendingCommand * _Instance;
 };

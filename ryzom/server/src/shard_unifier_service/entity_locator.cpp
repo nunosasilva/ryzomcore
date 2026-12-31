@@ -451,15 +451,14 @@ namespace ENTITYLOC
 		void onCharacterNameUpdated(uint32 charId, const std::string &oldName, const std::string &newName)
 		{
 			// lookup this char in online players map
-			TCharNameMap::iterator it(_ConnectedCharsByName.find(toLower(oldName)));
+			TCharMap::iterator it(_ConnectedChars.find(charId));
 
-			if (it != _ConnectedCharsByName.end())
+			if (it != _ConnectedChars.end())
 			{
-				// this character is online, update the container
-				nlassert(charId == it->second);
-
-				_ConnectedCharsByName.erase(it);
-				_ConnectedCharsByName.insert(make_pair(toLower(newName), charId));
+				// this character is online, update the containers
+				_ConnectedCharsByName.erase(it->second.CharName);
+				it->second.CharName = toLower(newName);
+				_ConnectedCharsByName.insert(make_pair(it->second.CharName, charId));
 			}
 		}
 
@@ -679,6 +678,60 @@ namespace ENTITYLOC
 			TShardId shardId = locIt->second;
 
 			_charDisconnected(sender, charId, shardId);
+		}
+
+		// Ask for the last connection of some characters and for an account
+		void getCharacterInfos(NLNET::IModuleProxy *sender, uint32 requestId, const std::vector < uint32 > &charIds, uint32 userId)
+		{
+			vector<TCharacterDate> dates;
+			if (!charIds.empty())
+			{
+				CSString query;
+				// a character that never connected has the date 0000-00-00, which is no date to convert
+				query << "SELECT char_id, last_played_date, last_played_date > '1970-01-02' FROM characters WHERE char_id IN (";
+				for (uint i = 0; i < charIds.size(); ++i)
+				{
+					if (i != 0)
+						query << ",";
+					query << charIds[i];
+				}
+				query << ")";
+
+				if (_RingDB.query(query))
+				{
+					CUniquePtr<MSW::CStoreResult> result(_RingDB.storeResult());
+					uint32 nbRows = result->getNumRows();
+					dates.resize(nbRows);
+					for (uint32 i = 0; i < nbRows; ++i)
+					{
+						uint32 charId;
+						uint32 lastPlayedDate = 0;
+						bool hasPlayed;
+						result->fetchRow();
+						result->getField(0, charId);
+						result->getField(2, hasPlayed);
+						if (hasPlayed)
+							result->getDateField(1, lastPlayedDate);
+						dates[i].setCharId(charId);
+						dates[i].setLastPlayedDate(lastPlayedDate);
+					}
+				}
+			}
+
+			TAccountInfo account;
+			account.setUserId(userId);
+			if (userId != 0)
+			{
+				CNelUserPtr nelUser = CNelUser::load(_NelDb, userId, __FILE__, __LINE__);
+				if (nelUser != NULL)
+				{
+					account.setFound(true);
+					account.setPrivilege(nelUser->getPrivilege());
+				}
+			}
+
+			CEntityLocatorClientProxy elc(sender);
+			elc.characterInfos(this, requestId, dates, account);
 		}
 
 		void _charDisconnected(NLNET::IModuleProxy *sender, uint32 charId, uint32 shardId)

@@ -440,7 +440,7 @@ void CCharacterCL::computePrimitive()
 	if(_Primitive)
 		_Primitive->insertInWorldImage(dynamicWI);
 	// Set the position.
-	pacsPos(pos());
+	pacsPosOnFloor(pos(), pos().z);
 }// computePrimitive //
 
 
@@ -1193,7 +1193,7 @@ void CCharacterCL::updateVisualPropertyPos(const NLMISC::TGameCycle &gameCycle, 
 	// First position Managed -> set the PACS Position
 	if(_FirstPosManaged)
 	{
-		pacsPos(CVectorD(x, y, z));
+		pacsPosOnFloor(CVectorD(x, y, z), z);
 		_FirstPosManaged = false;
 		return;
 	}
@@ -1311,7 +1311,9 @@ void CCharacterCL::updateVisualPropertyMode(const NLMISC::TGameCycle &gameCycle,
 		double x = (double)(nodeX->getValue64())/1000.0;
 		double y = (double)(nodeY->getValue64())/1000.0;
 		double z = (double)(nodeZ->getValue64())/1000.0;
-		// Set the primitive position.
+		// Set the primitive position. The mode comes with x and y only: the height in the database is the one of
+		// the last position received for this slot, which can be the one of the entity that had the slot before.
+		// It only helps to choose the floor, the first position puts the entity at its own height.
 		pacsPos(CVectorD(x, y, z));
 		// SET THE FIRST ORIENTATION
 		//--------------------------
@@ -5660,6 +5662,7 @@ void CCharacterCL::updateStages()
 			if((distToFirst   < ClientCfg.DestThreshold)
 			|| (distToLimiter <=  ClientCfg.PositionLimiterRadius))
 			{
+				pacsFloor(posInStage);
 				// The FIRST POSITION is the SAME as the CURRENT entity POSITION -> REMOVE POSITION in the stage
 				stage.removeProperty(CLFECOMMON::PROPERTY_POSX);
 				stage.removeProperty(CLFECOMMON::PROPERTY_POSY);
@@ -6381,7 +6384,9 @@ void CCharacterCL::updatePostCollision(const TTime &/* currentTimeInMs */, CEnti
 				UGlobalPosition gPos;
 				_Primitive->getGlobalPosition(gPos, dynamicWI);
 				float waterHeight;
-				if(GR->isWaterPosition(gPos, waterHeight))
+				if(!_FloorLost)
+					_InWater = GR->isWaterPosition(gPos, waterHeight);
+				if(_InWater)
 				{
 					if(isSwimming()==false)
 					{
@@ -6823,6 +6828,7 @@ ADD_METHOD(void CCharacterCL::updatePos(const TTime &currentTimeInMs, CEntityCL 
 				// Complete the Stage.
 				if(_Mode != MBEHAV::COMBAT_FLOAT || _IsThereAMode)
 				{
+					pacsFloor(_FirstPos);
 					if(posInStage)
 						stageReach = true;
 					else
@@ -6961,6 +6967,7 @@ ADD_METHOD(void CCharacterCL::updatePos(const TTime &currentTimeInMs, CEntityCL 
 							child->animOffset(MOVE, 0.0);
 						child->processFrame(currentTimeInMs);
 					}
+					child->pacsFloor(pos());
 					child->pacsMove(pos());	// Move the child at the same position than the parent.
 				}
 				else
@@ -6971,6 +6978,15 @@ ADD_METHOD(void CCharacterCL::updatePos(const TTime &currentTimeInMs, CEntityCL 
 		}
 	}
 }// updatePos //
+
+//-----------------------------------------------
+// heightToReach :
+// Return the height of the first position or the current one if there is none.
+//-----------------------------------------------
+double CCharacterCL::heightToReach() const	// virtual
+{
+	return (_FirstPos != INVALID_POS) ? _FirstPos.z : pos().z;
+}// heightToReach //
 
 //-----------------------------------------------
 // updateVisiblePostRender :

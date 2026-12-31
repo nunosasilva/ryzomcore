@@ -27,6 +27,7 @@
 #include "guild_char_proxy.h"
 #include "guild_member_module.h"
 #include "guild_invitation_module.h"
+#include "gm_guild_actions.h"
 
 #include "guild_manager.h"
 #include "primitives_parser.h"
@@ -177,46 +178,9 @@ NLMISC_COMMAND(guildAddMember, "add a new member to a guild", "<guildName|<shard
 
 	CEntityId eId;
 	eId.fromString( args[1].c_str() );
-	GET_CHAR( eId );
 
-	CGuildCharProxy proxy(user);
-
-	CGuildMemberModule * module;
-	if ( proxy.getModule(module) )
-	{
-		log.displayNL("%s already is a member of a guild", args[1].c_str() );
-		return true;
-	}
-
-	// message for all guild members about the new member
-	{
-		SM_STATIC_PARAMS_1(params, STRING_MANAGER::player);
-		params[0].setEIdAIAlias( proxy.getId(), CAIAliasTranslator::getInstance()->getAIAlias(proxy.getId()) );
-		guild->sendMessageToGuildMembers("GUILD_JOIN", params);
-	}
-
-	proxy.setGuildId( guild->getId() );
-
-	// message for the new member
-	{
-		SM_STATIC_PARAMS_1(params, STRING_MANAGER::string_id);
-		params[0].StringId = guild->getNameId();
-		proxy.sendSystemMessage("GUILD_YOU_JOIN", params);
-	}
-
-	CGuildMember * member = guild->newMember( proxy.getId() );
-	BOMB_IF( !member, "created null guild member!", return true );
-
-	// ask the client to open it's guild interface
-	PlayerManager.sendImpulseToClient( proxy.getId(),"GUILD:OPEN_GUILD_WINDOW" );
-
-//	module = new CGuildMemberModule( proxy, member );
-//	BOMB_IF( !module, "created null guild member module!", return true );
-
-//	member->setMemberGrade( EGSPD::CGuildGrade::Member );
-//	guild->setMemberOnline( member, proxy.getId().getDynamicId() );
-
-	log.displayNL("%s now is a member of guild '%s'", args[1].c_str(), args[0].c_str() );
+	GM_GUILD::addMember( GM_GUILD::getTypedRequest("add", guild), guild->getId(), guild->getName().toUtf8(), CEntityIdTranslator::getInstance()->getByEntity(eId).toUtf8() );
+	log.displayNL("Adding %s to guild %s requested, see the log for the result", args[1].c_str(), args[0].c_str());
 
 	return true;
 }
@@ -234,14 +198,7 @@ NLMISC_COMMAND(guildSetGrade, "set the grade of a guild member", "<guildName|<sh
 	eId.fromString( args[1].c_str() );
 	EGSPD::CGuildGrade::TGuildGrade grade = EGSPD::CGuildGrade::fromString( args[2] );
 
-	CGuildMember * member = guild->getMemberFromEId( eId );
-	if ( !member )
-	{
-		log.displayNL("%s is not a member of guild '%s'", args[1].c_str(), args[0].c_str() );
-		return true;
-	}
-
-	guild->setMemberGrade( member, grade, &log );
+	GM_GUILD::setGrade( GM_GUILD::getTypedRequest("grade", guild, CEntityId::Unknown, &log), guild->getId(), guild->getName().toUtf8(), eId, "", grade );
 
 	return true;
 }
@@ -257,26 +214,7 @@ NLMISC_COMMAND(guildSetLeader, "set the leader of a guild", "<guildName|<shardId
 	CEntityId eId;
 	eId.fromString( args[1].c_str() );
 
-	CGuildMember * member = guild->getMemberFromEId( eId );
-	if ( !member )
-	{
-		log.displayNL("%s is not a member of guild '%s'", args[1].c_str(), args[0].c_str() );
-		return true;
-	}
-
-	if (member->getGrade() == EGSPD::CGuildGrade::Leader)
-	{
-		log.displayNL("%s already is leader of guild '%s'", args[1].c_str(), args[0].c_str() );
-		return true;
-	}
-
-	CGuildMember * leader = guild->getLeader();
-	if (leader)
-	{
-		guild->setMemberGrade( leader, EGSPD::CGuildGrade::Member, &log );
-	}
-
-	guild->setMemberGrade( member, EGSPD::CGuildGrade::Leader, &log );
+	GM_GUILD::setLeader( GM_GUILD::getTypedRequest("leader", guild, CEntityId::Unknown, &log), guild->getId(), guild->getName().toUtf8(), eId, "", CEntityId::Unknown );
 
 	return true;
 }
@@ -386,6 +324,10 @@ NLMISC_COMMAND(guildMOTD,"Set the guild message of the day","<userId><message of
 	CGuild * guild = CGuildManager::getInstance()->getGuildFromId( user->getGuildId() );
 	if( guild )
 	{
+		// with /b and /c a GM acts as a member of the guild
+		if (CGmCaller::get() != user && !callerMayEditGuild(guild))
+			return true;
+
 		string motd;
 		if(args.size() == 2)
 			motd = args[1];

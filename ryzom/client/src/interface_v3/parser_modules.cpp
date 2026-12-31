@@ -292,6 +292,11 @@ bool CActionCategoryParser::parse( xmlNodePtr cur, NLGUI::CInterfaceGroup *paren
 							if (ptr)
 								value.LocalizedValue = (const char*)ptr;
 
+							// Expression of the localized value
+							ptr = (char*) xmlGetProp( valueNode, (xmlChar*)"expr" );
+							if (ptr)
+								value.LocalizedExpr = (const char*)ptr;
+
 							valueIndex++;
 						}
 						while((valueNode = CIXml::getNextChildNode(valueNode, "value")));

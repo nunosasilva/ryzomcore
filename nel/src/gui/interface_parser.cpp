@@ -136,6 +136,8 @@ namespace NLGUI
 		linkId = 0;
 		editorMode = false;
 		setupCallback = nullptr;
+		m_LuaFileCallback = nullptr;
+		m_LuaNodeFiles = nullptr;
 	}
 
 	CInterfaceParser::~CInterfaceParser()
@@ -181,6 +183,14 @@ namespace NLGUI
 	}
 
 	// ----------------------------------------------------------------------------
+	bool CInterfaceParser::failParse(const std::string &error)
+	{
+		nlwarning("CInterfaceParser: skipping xml parsing: %s", error.c_str());
+		m_ParseError = error;
+		return false;
+	}
+
+	// ----------------------------------------------------------------------------
 	bool CInterfaceParser::parseInterface (const std::vector<std::string> & strings, bool reload, bool isFilename, bool checkInData)
 	{
 		bool	ok;
@@ -206,18 +216,20 @@ namespace NLGUI
 		nlassert (!strings.empty());
 		CIXml read;
 		string nextFileName;
+		string currentFile; // for error msg
+		TLuaNodeFiles luaNodeFiles;
 		static const char *SCRIPT_AS_STRING = "<script as string>";
 		try
 		{
 			CIFile file;
 			CMemStream scriptStream;
-			string firstFileName;
 			vector<string>::const_iterator it = strings.begin();
 			if (isFilename)
 			{
 				//get the first file document pointer
-				firstFileName = *it;
-				string filename = lookup( firstFileName );
+				currentFile = *it;
+				string filename = lookup( *it );
+				currentFile += " (" + filename + ")";
 				bool isInData = false;
 				string::size_type pos = filename.find ("@");
 				if (pos != string::npos)
@@ -230,17 +242,16 @@ namespace NLGUI
 						isInData = true;
 				}
 
-				if ((needCheck && !isInData) || !file.open (lookup(firstFileName)))
+				if ((needCheck && !isInData) || !file.open (filename))
 				{
 					// todo hulud interface syntax error
-					nlwarning ("could not open file %s, skipping xml parsing",firstFileName.c_str());
-					return false;
+					return failParse("could not open file " + currentFile + ", or it is empty");
 				}
 				read.init (file);
 			}
 			else
 			{
-				firstFileName = SCRIPT_AS_STRING; // for error msg
+				currentFile = SCRIPT_AS_STRING;
 				interfaceScriptAsMemStream(*it, scriptStream);
 				read.init(scriptStream);
 			}
@@ -249,18 +260,23 @@ namespace NLGUI
 			if (!globalEnclosing)
 			{
 				// todo hulud interface syntax error
-				nlwarning ("no root element in xml file %s, skipping xml parsing",firstFileName.c_str());
-				return false;
+				return failParse("no root element in xml file " + currentFile);
 			}
 			if (strcmp( (char*)globalEnclosing->name,"interface_config") )
 			{
 				// todo hulud interface syntax error
-				nlwarning ("wrong root element in xml file %s, skipping xml parsing",firstFileName.c_str());
-				return false;
+				return failParse("wrong root element in xml file " + currentFile + ", should be interface_config");
 			}
 			if (isFilename)
 			{
 				file.close();
+
+				const string xmlFile = lookup(*it);
+				for (xmlNodePtr node = globalEnclosing->children; node; node = node->next)
+				{
+					if (!strcmp((const char *)node->name, "lua"))
+						luaNodeFiles[node] = xmlFile;
+				}
 			}
 
 			// Get all other xml files, and add their nodes to the first xml document
@@ -270,6 +286,7 @@ namespace NLGUI
 			{
 				//nlwarning("Parsing interface file : %s", it->c_str());
 				nextFileName = *it;
+				currentFile = isFilename ? nextFileName : SCRIPT_AS_STRING;
 				CIXml nextRead;
 				xmlNodePtr cur = nullptr;
 				bool saveParseResult = false;
@@ -298,11 +315,12 @@ namespace NLGUI
 				{
 					if (isFilename)
 					{
-						if (!file.open(lookup(nextFileName)))
+						const string filename = lookup(nextFileName);
+						currentFile += " (" + filename + ")";
+						if (!file.open(filename))
 						{
 							// todo hulud interface syntax error
-							nlwarning ("could not open file %s, skipping xml parsing",nextFileName.c_str());
-							return false;
+							return failParse("could not open file " + currentFile + ", or it is empty");
 						}
 						nextRead.init (file);
 					}
@@ -316,8 +334,7 @@ namespace NLGUI
 					if (!cur)
 					{
 						// todo hulud interface syntax error
-						nlwarning ("no root element in  xml file %s, skipping xml parsing", it->c_str() );
-						return false;
+						return failParse("no root element in xml file " + currentFile);
 					}
 				}
 				if (saveParseResult)
@@ -334,14 +351,15 @@ namespace NLGUI
 				if (strcmp( (char*)cur->name,"interface_config") )
 				{
 					// todo hulud interface syntax error
-					nlwarning ("wrong root element in xml file %s. should be interface config, skipping xml parsing", nextFileName.c_str());
-					return false;
+					return failParse("wrong root element in xml file " + currentFile + ", should be interface_config");
 				}
 				xmlNodePtr curSon = cur->children;
 				while (curSon)
 				{
 					xmlNodePtr bufNode = xmlCopyNode (curSon, 1);
 					xmlAddChild (globalEnclosing,bufNode);
+					if (isFilename && !strcmp((const char *)curSon->name, "lua"))
+						luaNodeFiles[bufNode] = lookup(nextFileName);
 					curSon = curSon->next;
 				}
 				if (!readFromUncompressedXML)
@@ -359,7 +377,7 @@ namespace NLGUI
 		{
 			// Output error
 			// todo hulud interface syntax error
-			nlwarning ("CInterfaceParser: Error while loading the xml interface file %s, skipping xml parsing : %s", nextFileName.c_str(), e.what());
+			failParse("error while loading the xml interface file " + currentFile + ": " + e.what());
 			if (testWildCard(nextFileName, "save/keys_?*.xml"))
 			{
 				// if file matches 'save/keys_?*.xml', move this file as a backup
@@ -371,7 +389,20 @@ namespace NLGUI
 			return false;
 		}
 		//parse the built doc
-		ok = parseXMLDocument(globalEnclosing, reload);
+		{
+			struct CRestorer
+			{
+				CRestorer(const TLuaNodeFiles *&files) : Files(files), Previous(files) { }
+				~CRestorer() { Files = Previous; }
+				const TLuaNodeFiles *&Files;
+				const TLuaNodeFiles *Previous;
+			};
+			CRestorer restorer(m_LuaNodeFiles);
+			if (!m_LuaNodeFiles)
+				m_LuaNodeFiles = &luaNodeFiles;
+			ok = parseXMLDocument(globalEnclosing, reload);
+		}
+		m_ParseError.clear();
 	//	freeXMLNodeAndSibblings(globalEnclosing); // Done by the ~CIXml
 
 
@@ -3071,12 +3102,39 @@ namespace NLGUI
 			return false;
 		}
 
+		string xmlFile;
+		if (m_LuaNodeFiles)
+		{
+			TLuaNodeFiles::const_iterator it = m_LuaNodeFiles->find(cur);
+			if (it != m_LuaNodeFiles->end())
+				xmlFile = it->second;
+		}
+
+		// (a closed file is not replaced by another one of its name, which lookup() would find; a network path would connect to its host)
+		if (CFile::isNetworkOrDevicePath(fileName) || CPath::isClosed(fileName))
+		{
+			nlwarning("LUA Script '%s' of '%s' is closed or on the network, go on without it", fileName.c_str(), xmlFile.c_str());
+			return true;
+		}
+
+		const string luaFile = lookup(fileName, false);
+		const bool optional = m_LuaFileCallback && m_LuaFileCallback->isLuaFileOptional(xmlFile, luaFile);
+		if (optional && luaFile.empty())
+		{
+			nlwarning("LUA Script '%s' of '%s' is not found, go on without it", fileName.c_str(), xmlFile.c_str());
+			return true;
+		}
+
 		// Append to set of reloadable FileScripts
 		_LuaFileScripts.insert(fileName);
 
 		// just display warning here.
 		string	dummyError;
-		return loadLUA(fileName, dummyError);
+		if (loadLUA(fileName, xmlFile, dummyError))
+			return true;
+		if (optional)
+			nlwarning("LUA Script '%s' of '%s' failed, go on without it", fileName.c_str(), xmlFile.c_str());
+		return optional;
 	}
 
 	// ***************************************************************************
@@ -3185,6 +3243,12 @@ namespace NLGUI
 	// ***************************************************************************
 	bool	CInterfaceParser::loadLUA(const std::string &fileName, std::string &error)
 	{
+		return loadLUA(fileName, "", error);
+	}
+
+	// ***************************************************************************
+	bool	CInterfaceParser::loadLUA(const std::string &fileName, const std::string &xmlFile, std::string &error)
+	{
 		// get file
 
 		bool needCheck = false;
@@ -3196,7 +3260,8 @@ namespace NLGUI
 		string pathName = lookup(fileName, false);
 		if(pathName.empty())
 		{
-			nlwarning("LUA Script '%s' not found", fileName.c_str());
+			error = "LUA Script '" + fileName + "' not found";
+			nlwarning("%s", error.c_str());
 			return false;
 		}
 
@@ -3220,13 +3285,21 @@ namespace NLGUI
 		// Parse script
 		try
 		{
-			CLuaManager::getInstance().getLuaState()->executeFile(pathName);
+			CLuaState &ls = *CLuaManager::getInstance().getLuaState();
+			CLuaStackRestorer restorer(&ls, ls.getTop());
+			const int numArgs = m_LuaFileCallback ? m_LuaFileCallback->pushLuaFileArguments(ls, xmlFile, pathName) : 0;
+			if (!ls.executeFile(pathName, numArgs))
+				nlwarning("LUA Script '%s' cannot be opened or is empty, go on without it", pathName.c_str());
 		}
 		catch(const ELuaError &e)
 		{
-			nlwarning("%s", e.luaWhat().c_str());
-			error= e.luaWhat();
+			error = "LUA Script '" + pathName + "': " + e.luaWhat();
+			nlwarning("%s", error.c_str());
 			return false;
+		}
+		catch(const EStream &e)
+		{
+			nlwarning("LUA Script '%s' cannot be read, go on without it: %s", pathName.c_str(), e.what());
 		}
 
 		return true;

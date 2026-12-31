@@ -43,6 +43,8 @@ public:
 	inline uint64 getRealEnterTime() const;
 	/// get the real enter time (ERA + EnterTime) in seconds timestamp
 	inline uint64 getRealEnterTimestamp() const;
+	/// convert a real time (ERA + game cycle) in seconds timestamp
+	static inline uint64 getTimestamp(uint64 realTime);
 	/// return the dynamic (ingame id of the member )
 	NLMISC::CEntityId getIngameEId() const
 	{
@@ -103,11 +105,15 @@ inline uint64 CGuildMember::getRealEnterTime()const
 //----------------------------------------------------------------------------
 inline uint64 CGuildMember::getRealEnterTimestamp()const
 {
-	uint64 realEnterTime = getRealEnterTime();
+	return getTimestamp(getRealEnterTime());
+}
 
-	NLMISC::TGameCycle tick_dt = CTickEventHandler::getGameCycle(CurrentEra) - realEnterTime;
-	uint32 s_dt = tick_dt / 10;
-	return NLMISC::CTime::getSeconds64bSince1970() - s_dt;
+
+//----------------------------------------------------------------------------
+inline uint64 CGuildMember::getTimestamp(uint64 realTime)
+{
+	const uint64 tick_dt = CTickEventHandler::getGameCycle(CurrentEra) - realTime;
+	return NLMISC::CTime::getSeconds64bSince1970() - tick_dt / 10;
 }
 
 

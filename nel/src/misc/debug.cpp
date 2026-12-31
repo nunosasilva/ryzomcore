@@ -274,7 +274,7 @@ static void abortAfterError()
 void nlFatalError (const char *format, ...)
 {
 	char *str;
-	NLMISC_CONVERT_VARGS (str, format, 256/*NLMISC::MaxCStringSize*/);
+	NLMISC_CONVERT_VARGS (str, format, 1024/*NLMISC::MaxCStringSize*/);
 
 	INelContext::getInstance().setDebugNeedAssert( NLMISC::DefaultMsgBoxDisplayer == nullptr);
 
@@ -510,13 +510,18 @@ typedef enum _NEL_MINIDUMP_TYPE
 // then blocks the crashed thread until done.
 static google_breakpad::ExceptionHandler *DumpHandler = NULL;
 
-static void WriteMiniDumpNow()
+// The folder of the minidumps, as Breakpad wants it. The log directory is UTF-8: widened byte by byte, a path with a
+// character outside ASCII (a Windows user name with an accent) named a folder that does not exist, and no dump was written.
+static std::wstring dumpPathWide()
 {
 	string dumpPath = getLogDirectory();
+	return dumpPath.empty() ? std::wstring(L".") : utf8ToWide(dumpPath);
+}
 
-	std::wstring wpath = dumpPath.empty() ? L"." : std::wstring(dumpPath.begin(), dumpPath.end());
+static void WriteMiniDumpNow()
+{
 	google_breakpad::ExceptionHandler handler(
-		wpath,
+		dumpPathWide(),
 		NULL,
 		NULL,
 		NULL,
@@ -530,9 +535,7 @@ static void WriteMiniDumpNow()
 // ensureDumpHandler() created the persistent handler, so the path can't just be baked in once.
 static void refreshDumpHandlerPath()
 {
-	string dumpPath = getLogDirectory();
-	std::wstring wpath = dumpPath.empty() ? L"." : std::wstring(dumpPath.begin(), dumpPath.end());
-	DumpHandler->set_dump_path(wpath);
+	DumpHandler->set_dump_path(dumpPathWide());
 }
 
 // Last-resort, process-wide filter: catches anything that falls through
@@ -565,10 +568,8 @@ static void ensureDumpHandler()
 	ULONG stackGuaranteeBytes = 64 * 1024;
 	SetThreadStackGuarantee(&stackGuaranteeBytes);
 
-	string dumpPath = getLogDirectory();
-	std::wstring wpath = dumpPath.empty() ? L"." : std::wstring(dumpPath.begin(), dumpPath.end());
 	DumpHandler = new google_breakpad::ExceptionHandler(
-		wpath,
+		dumpPathWide(),
 		NULL,
 		NULL,
 		NULL,

@@ -48,6 +48,8 @@ class CCocoaEventEmitter : public IEventEmitter
 
 	// buttons pressed in the view and not released yet
 	uint             m_ButtonsDown;
+	// KeyMBUTTON, KeyXBUTTON1 and KeyXBUTTON2 are down for the application
+	bool             m_KeyButtons[3];
 
 	// while the mouse is relative, its moves add their deltas to NeL's position and the cursor stays where it is
 	bool             m_MouseRelative;
@@ -72,7 +74,10 @@ public:
 		m_ButtonsDown(0),
 		m_MouseRelative(false),
 		m_MouseX(0.5f),
-		m_MouseY(0.5f) { }
+		m_MouseY(0.5f)
+	{
+		m_KeyButtons[0] = m_KeyButtons[1] = m_KeyButtons[2] = false;
+	}
 
 	void         init(NL3D::IDriver*, CocoaOpenGLView*, bool eventLoop);
 	bool         processMessage(NSEvent* event, CEventServer* server = NULL);

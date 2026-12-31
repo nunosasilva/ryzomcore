@@ -33,6 +33,7 @@
 #include "entities.h"
 #include "interface_v3/bot_chat_manager.h"
 #include "interface_v3/guild_manager.h"
+#include "interface_v3/gm_window.h"
 #include "interface_v3/people_interraction.h"
 #include "continent_manager.h"
 #include "main_loop.h"
@@ -151,6 +152,7 @@ void		CGameContextMenu::init(const std::string &srcMenuId)
 	_TextInvisible = "ui:interface:" + menuId + ":invisible";
 	_TextInvulnerable = "ui:interface:" + menuId + ":invulnerable";
 	_TextGod = "ui:interface:" + menuId + ":god";
+	_TextGmPlayerInfo = "ui:interface:" + menuId + ":gm_player_info";
 
 
 	// Mission DB and Text link
@@ -278,6 +280,9 @@ void		CGameContextMenu::update()
 
 	if (_TextGod)
 		_TextGod->setActive(showGMOptions);
+
+	if (_TextGmPlayerInfo)
+		_TextGmPlayerInfo->setActive(selection && selection->isPlayer() && GM_WINDOW::isAllowed());
 
 
 	// If mode Combat (no talk, no give, no mount, no extract_rm)

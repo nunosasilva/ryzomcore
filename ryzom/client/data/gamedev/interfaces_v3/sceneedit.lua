@@ -37,6 +37,8 @@ SceneEditor.RetiredEpochs = SceneEditor.RetiredEpochs or {}
 SceneEditor.HtmlId = "ui:interface:world_builder:content:ark"
 -- the page of Ark's show_group requests (WorldBuilder:showGroupAgain)
 SceneEditor.RefreshId = "ui:interface:world_builder:content:ark_refresh"
+-- the page of the builder's own requests (WorldBuilder:sendArkRequest)
+SceneEditor.RequestId = "ui:interface:world_builder_shapes:content:ark_request"
 
 -- Ark opened the window for the scene shown now; Ark passes the scene ids as strings, its rev lines as numbers
 function SceneEditor:isWindowScene()
@@ -301,7 +303,7 @@ function SceneEditor:editGroup(group)
 	if self.sceneId and not self:isWindowScene() then
 		return
 	end
-	-- the group left stays shown; its shapes in edit carry no action or url, so it loads again. A Hide of it asked
+	-- the group left stays shown, without the changes made in edit, so it loads again. A Hide of it asked
 	-- after this reply leaves it hidden, also when its own reply never comes. One Ark's list no longer names goes.
 	local left = self.LastEditedGroup
 	if left and left ~= group then
@@ -416,8 +418,7 @@ end
 -- The shape of a stored row: nil without a scene, -1 for a row it cannot load from, which is kept as a shape that did
 -- not load, so the rest of the group loads with its rev line and a save leaves the row as stored. A text value of
 -- another type leaves the row's record, so a copy of it (duplicate, undo, the link fields) does not meet it either.
--- actions: the row's context and url go to the shape (not in edit)
-local function addRowShape(row, actions)
+local function addRowShape(row)
 	if type(row.file) ~= "string" or not isVector(row.pos) or not isVector(row.rot) or not isSetup(row.setup) then
 		return -1
 	end
@@ -426,18 +427,10 @@ local function addRowShape(row, actions)
 			row.setup[key] = nil
 		end
 	end
-	local context, url = "", ""
-	if actions then
-		context, url = row.setup.context or "", row.setup.url or ""
-	end
-	local id = SceneEditor:addStoredShape(row.file, row.pos, context, url, row.setup.textures or "")
+	local id = SceneEditor:addStoredShape(row.file, row.pos, row.setup.context or "", row.setup.url or "", row.setup.textures or "")
 	if id ~= nil and id >= 0 then
 		rotateShape(id, tostring(row.rot[1]), tostring(row.rot[2]), tostring(row.rot[3]))
 		setupShape(id, row.setup)
-		-- which has the link too
-		if not actions then
-			setupShape(id, {context = "", url = ""})
-		end
 	end
 	return id
 end
@@ -468,7 +461,7 @@ function SceneEditor:addFromDb(group, db_id, json_shape, edit, fp, scene)
 	-- the rows of Ark's scene (keepRows)
 	shape.scene = scene
 
-	local shape_id = addRowShape(shape, not edit)
+	local shape_id = addRowShape(shape)
 	-- nil without a scene: nothing changes, and a group sent again keeps the row's old shape
 	if shape_id == nil then
 		if edit then
@@ -542,7 +535,7 @@ function SceneEditor:addSceneRow(scene, group, db_id, json_shape)
 	if entry == nil or not entry.show then
 		return
 	end
-	local shape_id = addRowShape(shapeRow(group, db_id, json_shape), true)
+	local shape_id = addRowShape(shapeRow(group, db_id, json_shape))
 	if shape_id == nil then
 		return
 	end
@@ -820,9 +813,9 @@ local function htmlText(text)
 	return (tostring(text):gsub("&", "&amp;"):gsub("<", "&lt;"):gsub(">", "&gt;"):gsub('"', "&quot;"):gsub("'", "&#39;"))
 end
 
--- two Euler triples of one orientation read back differ by float noise; a typed 0.0005 degree turn (8.7e-6 rad) is
--- a turn
-local RotMatch = 0.000001
+-- two Euler triples of one orientation read back differ by float noise, and after a save by what it rounded off (Fine);
+-- a typed 0.0005 degree turn (8.7e-6 rad) is a turn
+local RotMatch = 0.000002
 -- a collision box turned with its shape and back comes back with float noise too, in metres
 local ColPosMatch = 0.00001
 
@@ -847,25 +840,49 @@ local function sameOrientation(a, b)
 	return sum <= 8 * math.sin(RotMatch / 2) ^ 2
 end
 
--- json writes numbers to 3 decimals (encode_number): every number posted goes as text, which Ark reads back as the
--- same number (mSceneEditor cleanNumber)
-function SceneEditor:numberText(value)
-	return string.format("%.17g", value)
+-- What Ark stores of a number, as the team reads and edits its rows: millimetres of a place, and more of an angle in
+-- radians, of a scale, which can be as small as 0.0001, and of a collision's size, which goes with it
+local Metres, Fine = "%.3f", "%.6f"
+local PosDecimals, RotDecimals = {Metres, Metres, Metres}, {Fine, Fine, Fine}
+local SetupDecimals = {["col orientation"] = Fine}
+for i = 1, 3 do
+	SetupDecimals[ScaleKeys[i]], SetupDecimals[ColPosKeys[i]], SetupDecimals[ColSizeKeys[i]] = Fine, Metres, Fine
+end
+
+-- json writes every number to 3 decimals (encode_number): the numbers posted go as text, which Ark reads back as the
+-- same number (mSceneEditor cleanNumber), also the sign of a -0.000. Without decimals the number in full.
+function SceneEditor:numberText(value, decimals)
+	return (string.format(decimals or "%.17g", value):gsub("^%-([0.]+)$", "%1"))
 end
 
 -- the values of a new row, its numbers as text (numberText)
-local function exactValues(values)
-	local exact = {}
+local function storedValues(values, decimals)
+	local stored = {}
 	for k, v in pairs(values) do
-		exact[k] = type(v) == "number" and SceneEditor:numberText(v) or v
+		stored[k] = type(v) == "number" and SceneEditor:numberText(v, decimals[k]) or v
 	end
-	return exact
+	return stored
+end
+
+-- a number that Ark would store as the one loaded is no edit, as the redo of one just saved
+local function differs(now, was, decimals)
+	return now ~= was and SceneEditor:numberText(now, decimals) ~= SceneEditor:numberText(was, decimals)
+end
+
+-- an off box stands at x = 0 (Ark's SceneEditorDisableCol)
+local function isColOff(pose)
+	return pose.pos[1] + pose.colPos[1] == 0
+end
+
+-- where the box of a pose stands on axis i once Ark stores the shape at pos (texts): rounded with it, the offset stays
+local function colPlace(pose, pos, i)
+	return i == 1 and isColOff(pose) and 0 or tonumber(pos[i]) + pose.colPos[i]
 end
 
 -- The rows of a merge save (Ark's mergeShapes): changed loaded shapes on the row they were loaded from, with only
 -- what changed written over it and the rest of pos and rot as stored; new shapes with a temporary id; removed loaded
--- shapes. An untouched shape reads back the float32 pose it was given at its load, so any difference is an edit, also
--- one below json's three decimals. Untouched shapes are not posted, nor shapes that did not load. Returns the changed
+-- shapes. An untouched shape reads back the float32 pose it was given at its load, so any difference Ark would store is
+-- an edit (differs). Untouched shapes are not posted, nor shapes that did not load. Returns the changed
 -- and new rows as {id, values}, which saveMerge packs, the deleted[] values and the db_ids of the loaded rows posted;
 -- nothing when a shape is not the instance it was created on, unless partly is set: the rest comes without that shape,
 -- and the fourth value is true.
@@ -886,8 +903,12 @@ function SceneEditor:mergeRows(group, partly)
 				stray = true
 			elseif entry == nil then
 				local record = WorldBuilder:shapeRecord(id)
-				local row = {file = record.file, pos = exactValues(record.pos), rot = exactValues(record.rot), setup = exactValues(record.setup),
-					tmp = "new:"..math.floor(shape.db_id)}
+				local row = {file = record.file, pos = storedValues(record.pos, PosDecimals), rot = storedValues(record.rot, RotDecimals),
+					setup = storedValues(record.setup, SetupDecimals), tmp = "new:"..math.floor(shape.db_id)}
+				local pose = self:shapePose(id)
+				for i, key in ipairs(ColPosKeys) do
+					row.setup[key] = self:numberText(colPlace(pose, row.pos, i), Metres)
+				end
 				table.insert(rows, {id = "", values = row})
 			elseif entry.pose then
 				local now = self:shapePose(id)
@@ -902,9 +923,9 @@ function SceneEditor:mergeRows(group, partly)
 				-- only the axes that changed, as for the collision position below
 				local moved = {}
 				for i = 1, 3 do
-					moved[i] = now.pos[i] ~= was.pos[i]
+					moved[i] = differs(now.pos[i], was.pos[i], Metres)
 					stepped[i] = entry.record.setup[MoveKeys[i]] ~= nil
-					row.pos[i] = self:numberText((moved[i] or stepped[i]) and now.pos[i] or entry.record.pos[i])
+					row.pos[i] = self:numberText((moved[i] or stepped[i]) and now.pos[i] or entry.record.pos[i], Metres)
 					changed = changed or moved[i]
 				end
 				-- another triple of the same orientation (+-pi, the other Euler branch) is no turn
@@ -919,14 +940,14 @@ function SceneEditor:mergeRows(group, partly)
 				-- a turn about one axis gives the others back with float noise (the quaternion round trip): they keep
 				-- their stored text. After a step the triple read back is an orientation of its own: all three are posted.
 				for i = 1, 3 do
-					row.rot[i] = self:numberText((turnStepped or (turned and math.abs(now.rot[i] - was.rot[i]) > RotMatch)) and now.rot[i] or entry.record.rot[i])
+					row.rot[i] = self:numberText((turnStepped or (turned and math.abs(now.rot[i] - was.rot[i]) > RotMatch)) and now.rot[i] or entry.record.rot[i], Fine)
 				end
 				-- Ark keeps each setup key the post leaves out, so an untouched one stays as stored, also a mirrored
 				-- scale
 				row.setup = {}
 				for i, key in ipairs(ScaleKeys) do
-					if now.scale[i] ~= was.scale[i] then
-						row.setup[key] = self:numberText(now.scale[i])
+					if differs(now.scale[i], was.scale[i], Fine) then
+						row.setup[key] = self:numberText(now.scale[i], Fine)
 						changed = true
 					end
 				end
@@ -934,30 +955,27 @@ function SceneEditor:mergeRows(group, partly)
 				-- posted plus the offset. Only the axes that changed are written. An offset left as it was comes from
 				-- the stored row, as the one read back is off it by up to a float32 step; a row without the key (Ark
 				-- lets col pos z out) or with a text value, a changed offset and an axis with a step (stepped) take the one
-				-- read back, as shown. An off box (at x = 0, Ark's SceneEditorDisableCol) is written as 0 itself;
-				-- switching it on or off counts on its own, a step alone does not.
-				local off = now.pos[1] + now.colPos[1] == 0
-				local switched = off ~= (was.pos[1] + was.colPos[1] == 0)
+				-- read back, as shown. Switching the box on or off counts on its own, a step alone does not. The redo of an
+				-- offset just saved is as far off the one read back, so it counts only when Ark would store another one.
+				local switched = isColOff(now) ~= isColOff(was)
 				for i, key in ipairs(ColPosKeys) do
-					local shifted = math.abs(now.colPos[i] - was.colPos[i]) > ColPosMatch
+					local storedCol = entry.record.setup[key]
+					local stored = not stepped[i] and type(storedCol) == "number" and tonumber(row.pos[i]) + storedCol - entry.record.pos[i]
+					local place = colPlace(now, row.pos, i)
+					local shifted = math.abs(now.colPos[i] - was.colPos[i]) > ColPosMatch and (not stored or differs(place, stored, Metres))
 					if moved[i] or stepped[i] or shifted or (i == 1 and switched) then
-						local storedCol = entry.record.setup[key]
-						local offset = now.colPos[i]
-						if not shifted and not stepped[i] and type(storedCol) == "number" then
-							offset = storedCol - entry.record.pos[i]
-						end
-						row.setup[key] = (i == 1 and off) and 0 or self:numberText(tonumber(row.pos[i]) + offset)
+						row.setup[key] = self:numberText(not shifted and stored or place, Metres)
 						changed = changed or shifted or (i == 1 and switched)
 					end
 				end
 				for i, key in ipairs(ColSizeKeys) do
-					if now.colSize[i] ~= was.colSize[i] then
-						row.setup[key] = self:numberText(now.colSize[i])
+					if differs(now.colSize[i], was.colSize[i], Fine) then
+						row.setup[key] = self:numberText(now.colSize[i], Fine)
 						changed = true
 					end
 				end
 				if not sameOrientation({0, 0, now.colOrient[1]}, {0, 0, was.colOrient[1]}) then
-					row.setup["col orientation"] = self:numberText(now.colOrient[1])
+					row.setup["col orientation"] = self:numberText(now.colOrient[1], Fine)
 					changed = true
 				end
 				if changed then
@@ -1051,7 +1069,7 @@ function SceneEditor:sendPendingSave()
 	if save == nil or not WorldBuilder:ownsSave(save) or WorldBuilder:removeWaits() then
 		return
 	end
-	WorldBuilder:queueBrowse({page = self.HtmlId, send = function()
+	WorldBuilder:queueBrowse({page = self.HtmlId, save = save, send = function()
 		-- a Remove asked after the save goes after it in the queue. A save whose window ended (dropWindowWork) still
 		-- goes, once: Ark's show_group after it is to show its rows. One too large to post (WorldBuilder:saveTooLarge)
 		-- never goes again, also from a retry queued before Ark's refusal.

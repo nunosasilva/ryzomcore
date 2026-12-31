@@ -40,6 +40,7 @@ public:
 	CWinEventEmitter () : _Utf16Pair(0), _MouseEventsEnabled(true), _KeyboardEventsEnabled(true), _IMEEventsEnabled(false)
 	{
 		_HWnd=NULL;
+		_KeyButtons[0] = _KeyButtons[1] = _KeyButtons[2] = false;
 		resetButtonFlagState ();
 	}
 	void setHWnd (HWND hWnd)
@@ -85,7 +86,10 @@ public:
 	// Test whether keyboard events are enabled.
 	bool areKeyboardEventsEnabled() const { return _KeyboardEventsEnabled; }
 private:
-
+	// Post the press or the release of a button of the mouse that is a key too: 0 is KeyMBUTTON, then KeyXBUTTON1 and KeyXBUTTON2
+	void postKeyButton(CEventServer *server, int button, bool down);
+	// Post the release of those that went up without a message to this window
+	void releaseKeyButtons();
 
 	// Private internal server message
 	class CWinEventServer : CEventServer
@@ -117,6 +121,7 @@ private:
 	CWinEventServer		_InternalServer;
 	HWND				_HWnd;
 	wchar_t				_Utf16Pair;
+	bool				_KeyButtons[3]; // KeyMBUTTON, KeyXBUTTON1 and KeyXBUTTON2 are down for the application
 public:
 	// private: may need to be in sync with direct input flags however...
 	bool				_CtrlButton;

@@ -1707,7 +1707,8 @@ namespace NLGUI
 			path = s_ListableDirectory;
 		}
 		std::vector<std::string> files;
-		NLMISC::CPath::getPathContent(path, recurse, false, true, files);
+		if (!NLMISC::CPath::isClosed(path))
+			NLMISC::CPath::getPathContent(path, recurse, false, true, files);
 		ls.newTable();
 		for(uint k = 0; k < files.size(); ++k)
 		{

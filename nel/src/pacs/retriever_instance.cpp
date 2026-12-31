@@ -431,6 +431,9 @@ void	NLPACS::CRetrieverInstance::retrievePosition(const NLMISC::CVectorD &estima
 				// if it is closer to the estimation than the previous remembered...
 				found = true;
 				float	distance = sortByDistance ? (float)fabs(localEstimated.z-meanHeight) : meanHeight;
+				// a swimmer is at the water height, meanHeight is the bottom
+				if (sortByDistance && retriever.getSurface(surf).isUnderWater() && localEstimated.z > meanHeight)
+					distance = std::max(localEstimated.z-retriever.getSurface(surf).getWaterHeight(), 0.0f);
 				cst.SortedSurfaces.push_back(CCollisionSurfaceTemp::CDistanceSurface(distance, (uint16)surf, (uint16)_InstanceId, cst.SurfaceLUT[surf].FoundCloseEdge));
 
 			}

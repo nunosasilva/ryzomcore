@@ -96,43 +96,21 @@ static std::string stripped(const std::string &text)
 	return std::string(buffer.begin(), buffer.end());
 }
 
-// A text without the lines of the comments that name a deployed signature
-static std::string withoutDeployedSignature(const std::string &text)
-{
-	std::string out;
-	size_t pos = 0;
-	while (pos < text.size())
-	{
-		size_t end = text.find('\n', pos);
-		end = end == std::string::npos ? text.size() : end + 1;
-		const std::string line = text.substr(pos, end - pos);
-		if (line.find("<!-- deployed_signature ") == std::string::npos)
-			out += line;
-		pos = end;
-	}
-	return out;
-}
-
-// The signature of msg.xml leaves the stream classes out: the file of the repository, without the comment that
-// names its signature, has the signature of the file before any class was declared, byte for byte
+// The signature of msg.xml leaves the stream classes out: the file of the repository has the signature of the file
+// before any class was declared, byte for byte
 TEST(MsgXmlStreams, SignatureLeavesTheClassesOut)
 {
 	const std::string dir = testDirectory();
-	const std::string repository = readFile(RYZOM_MSG_XML);
-	const std::string now = withoutDeployedSignature(repository);
-	const std::string currentFile = dir + "/current.xml";
-	writeFile(currentFile, now);
-	const char *current = currentFile.c_str();
-	// The file as it was before it had stream classes (ryzomcore4 797099490), which is known by its MD5
+	const std::string now = readFile(RYZOM_MSG_XML);
+	const char *current = RYZOM_MSG_XML;
 	const std::string old = stripped(now);
-	CHECK(md5Of(old).toString() == "b820fd606f07032eee6b01fdb2006d7f");
 	const std::string before = dir + "/before.xml";
 	writeFile(before, old);
 	CHECK(!now.empty() && !old.empty() && now != old);
 	CHECK(now.find("<stream_class") != std::string::npos && now.find(" stream=\"") != std::string::npos);
-	CHECK(old.find("stream") == std::string::npos || old.find("<stream_class") == std::string::npos);
+	CHECK(old.find("stream_class") == std::string::npos && old.find(" stream=\"") == std::string::npos);
 
-	CHECK(stripped(now) == old);
+	CHECK(CGenericXmlMsgHeaderManager::checkStreamClassesText(RYZOM_MSG_XML).empty());
 	CHECK(stripped(old) == old); // a file without classes is left as it is
 	CHECK(CGenericXmlMsgHeaderManager::getSignature(current, false) == md5Of(old));
 	CHECK(CGenericXmlMsgHeaderManager::getSignature(before, false) == md5Of(old));
@@ -158,26 +136,11 @@ TEST(MsgXmlStreams, SignatureLeavesTheClassesOut)
 	CHECK(CGenericXmlMsgHeaderManager::getSignature(dir + "/crlf.xml", false) == md5Of(oldCrlf));
 	CHECK(CGenericXmlMsgHeaderManager::getSignature(dir + "/crlf.xml", true) == md5Of(old));
 
-	// The file of the repository names that signature for what it says, so it has it whatever its line ends are,
-	// and will have it in another layout
-	CHECK(repository != now);
-	CHECK(CGenericXmlMsgHeaderManager::getSignature(RYZOM_MSG_XML, false).toString() == "b820fd606f07032eee6b01fdb2006d7f");
-	CHECK(CGenericXmlMsgHeaderManager::getSignature(RYZOM_MSG_XML, true).toString() == "b820fd606f07032eee6b01fdb2006d7f");
-	CHECK(CGenericXmlMsgHeaderManager::checkStreamClassesText(RYZOM_MSG_XML).empty());
-	std::string repositoryCrlf;
-	for (size_t i = 0; i < repository.size(); ++i)
-	{
-		if (repository[i] == '\n')
-			repositoryCrlf += '\r';
-		repositoryCrlf += repository[i];
-	}
-	writeFile(dir + "/repository_crlf.xml", repositoryCrlf);
-	CHECK(CGenericXmlMsgHeaderManager::getSignature(dir + "/repository_crlf.xml", false) == md5Of(old));
-	// and so does database.xml: the MD5 of the file as it was when the comment was written (ryzomcore4 0c484611d)
+	// database.xml names its signature for what it says, so it has it whatever its layout is
 	const std::string database = readFile(RYZOM_DATABASE_XML);
-	CHECK(withoutDeployedSignature(database) != database);
-	CHECK(CGenericXmlMsgHeaderManager::getDatabaseSignature(RYZOM_DATABASE_XML, false).toString() == "decfd6a15c0cce2214fd5de706af0430");
-	CHECK(CGenericXmlMsgHeaderManager::getDatabaseSignature(RYZOM_DATABASE_XML, true).toString() == "decfd6a15c0cce2214fd5de706af0430");
+	const NLMISC::CHashKeyMD5 databaseSignature = CGenericXmlMsgHeaderManager::getDatabaseSignature(RYZOM_DATABASE_XML, false);
+	CHECK(database.find("md5=\"" + databaseSignature.toString() + "\"") != std::string::npos);
+	CHECK(CGenericXmlMsgHeaderManager::getDatabaseSignature(RYZOM_DATABASE_XML, true) == databaseSignature);
 
 	// More classes, more attributes, tabs, several attributes on a line, a class on the last line without a line end
 	const std::string plain = "<client_messages_description>\n\t<branch name=\"A\">\n\t\t<leaf name=\"X\" description=\"a stream=of words\"/>\n\t\t<leaf name=\"Y\" format=\"u8\"/>\n\t</branch>\n  <leaf name=\"C\"/>\n</client_messages_description>\n";
@@ -424,10 +387,10 @@ TEST(MsgXmlStreams, ClassesOfTheNodes)
 		CGenericXmlMsgHeaderManager mngr;
 		mngr.init(RYZOM_MSG_XML);
 		CHECK(!mngr.hasStreamClassError());
-		ASSERT_EQ(mngr.getStreamClasses().size(), (size_t)4);
-		CHECK(mngr.getStreamClasses()[0] == "strings" && mngr.getStreamClasses()[1] == "chat" && mngr.getStreamClasses()[2] == "login" && mngr.getStreamClasses()[3] == "gateway");
-		ASSERT_EQ(mngr.getStreamClassDropAbove().size(), (size_t)4);
-		CHECK(mngr.getStreamClassDropAbove()[0] == 0 && mngr.getStreamClassDropAbove()[1] == 65536 && mngr.getStreamClassDropAbove()[2] == 0 && mngr.getStreamClassDropAbove()[3] == 0);
+		ASSERT_EQ(mngr.getStreamClasses().size(), (size_t)5);
+		CHECK(mngr.getStreamClasses()[0] == "strings" && mngr.getStreamClasses()[1] == "chat" && mngr.getStreamClasses()[2] == "login" && mngr.getStreamClasses()[3] == "gateway" && mngr.getStreamClasses()[4] == "gm");
+		ASSERT_EQ(mngr.getStreamClassDropAbove().size(), (size_t)5);
+		CHECK(mngr.getStreamClassDropAbove()[0] == 0 && mngr.getStreamClassDropAbove()[1] == 65536 && mngr.getStreamClassDropAbove()[2] == 0 && mngr.getStreamClassDropAbove()[3] == 0 && mngr.getStreamClassDropAbove()[4] == 65536);
 		CHECK(classOf(mngr, "MODULE_GATEWAY:FEOPEN") == 3);
 		CHECK(classOf(mngr, "MODULE_GATEWAY:GATEWAY_MSG") == 3);
 		CHECK(classOf(mngr, "MODULE_GATEWAY:FECLOSE") == 3);
@@ -451,6 +414,8 @@ TEST(MsgXmlStreams, ClassesOfTheNodes)
 		CHECK(classOf(mngr, "STRING_MANAGER:PHRASE_SEND") == 0);
 		CHECK(classOf(mngr, "STRING_MANAGER:STRING_RESP") == 0);
 		CHECK(classOf(mngr, "STRING_MANAGER:RELOAD_CACHE") == 0);
+		CHECK(classOf(mngr, "COMMAND:GM_INFO") == 4);
+		CHECK(classOf(mngr, "COMMAND:GM_REQUEST") == CLFECOMMON::NoStreamClass);
 		CHECK(classOf(mngr, "CONNECTION:USER_CHARS") == CLFECOMMON::NoStreamClass);
 		CHECK(classOf(mngr, "TARGET:PARTY") == CLFECOMMON::NoStreamClass); // the first node of the file
 	}

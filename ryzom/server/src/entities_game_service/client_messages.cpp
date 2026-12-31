@@ -53,6 +53,8 @@
 #include "pvp_manager/pvp.h"
 #include "building_manager/room_instance.h"
 #include "player_manager/gear_latency.h"
+#include "player_manager/gm_window.h"
+#include "admin_log.h"
 #include "outpost_manager/outpost_manager.h"
 #include "pvp_manager/pvp_faction_reward_manager/pvp_faction_reward_manager.h"
 #include "guild_manager/guild_member.h"
@@ -2614,6 +2616,58 @@ void cbClientSit( NLNET::CMessage& msgin, const std::string &serviceName, NLNET:
 }
 
 
+// a GM window asks for a section or an action
+void cbClientGmRequest( NLNET::CMessage& msgin, const std::string &serviceName, NLNET::TServiceId serviceId )
+{
+	H_AUTO(cbClientGmRequest);
+
+	CGmRequest request;
+	string subject, value;
+	try
+	{
+		msgin.serial( request.Gm );
+		msgin.serial( request.Request );
+		msgin.serial( request.Window );
+		msgin.serial( request.Action );
+		msgin.serial( subject );
+		msgin.serial( value );
+		msgin.serial( request.Reason );
+	}
+	catch(const Exception &e)
+	{
+		nlwarning("Bad GM request serialisation '%s'", e.what());
+		return;
+	}
+
+	if (refuseClientTextTooLong(request.Gm, "COMMAND:GM_REQUEST", ucstring::makeFromUtf8(request.Window + request.Action), serviceId)
+		|| refuseClientTextTooLong(request.Gm, "COMMAND:GM_REQUEST", ucstring::makeFromUtf8(subject), serviceId)
+		|| refuseClientTextTooLong(request.Gm, "COMMAND:GM_REQUEST", ucstring::makeFromUtf8(value), serviceId)
+		|| refuseClientTextTooLong(request.Gm, "COMMAND:GM_REQUEST", ucstring::makeFromUtf8(request.Reason), serviceId))
+		return;
+
+	CCharacter *gm = request.getGm();
+	if (!gm)
+	{
+		nlwarning("<cbClientGmRequest>'%s' is not in the game", request.Gm.toString().c_str());
+		return;
+	}
+
+	// a refused request is logged with both, a line break would let any player write lines of his own
+	if ((request.Window + request.Action).find_first_of("\r\n") != string::npos)
+	{
+		nlwarning("<cbClientGmRequest>'%s' sent a line break", request.Gm.toString().c_str());
+		return;
+	}
+
+	if (gmMay(gm))
+	{
+		ADMINLOG("window %s: %s %s '%s' '%s' '%s'", CEntityIdTranslator::getInstance()->getByEntity(request.Gm).toUtf8().c_str(),
+			request.Window.c_str(), request.Action.c_str(), subject.c_str(), value.c_str(), request.Reason.c_str());
+	}
+	CGmWindow::request(gm, request, subject, value);
+}
+
+
 // client send a command to change guild motd
 void cbClientGuildMotd( NLNET::CMessage& msgin, const std::string &serviceName, NLNET::TServiceId serviceId )
 {
@@ -4106,6 +4160,7 @@ TUnifiedCallbackItem CbClientArray[]=
 	{ "CLIENT:COMMAND:SELFKILL",			cbClientSelfKill }, { "CLIENT:COMMAND:RANDOM",				cbClientRollDice },
 	{ "CLIENT:COMMAND:GUILDMOTD",			cbClientGuildMotd },
 	{ "CLIENT:COMMAND:AUTOPACT",			cbClientAutoPact },
+	{ "CLIENT:COMMAND:GM_REQUEST",			cbClientGmRequest },
 
 
 // For all these commented commands, now you have to use the CLIENT:COMMAND:ADMIN message using /a client command

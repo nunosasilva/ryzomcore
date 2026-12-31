@@ -337,12 +337,28 @@ sint CNiceInputAuto::_Count = 0;
 
 CNiceInputAuto::CNiceInputAuto()
 {
-	if (_Count == 0)
+	++_Count;
+	if (_Count == 1)
 	{
-		Driver->setCursor("curs_default.tga", CRGBA::White, 0, 0x15, 0x18);
+		updateCursor();
 		Driver->showCursor(true); // keep cursor visible in windowed mode
 	}
-	++_Count;
+}
+
+void CNiceInputAuto::updateCursor()
+{
+	if (_Count == 0)
+		return;
+	// before an interface is loaded: the place of the pointer in config.xml
+	uint32 hotSpotX = 0x15, hotSpotY = 0x18;
+	CViewPointer *pointer = static_cast< CViewPointer* >( CWidgetManager::getInstance()->getPointer() );
+	if (pointer)
+	{
+		CViewRenderer &viewRender = *CViewRenderer::getInstance();
+		pointer->updateCoords();
+		pointer->getHotspot(viewRender.getTextureScaleFromId(viewRender.getTextureIdFromName("curs_default.tga")), hotSpotX, hotSpotY);
+	}
+	Driver->setCursor("curs_default.tga", CRGBA::White, 0, hotSpotX, hotSpotY);
 }
 
 CNiceInputAuto::~CNiceInputAuto()

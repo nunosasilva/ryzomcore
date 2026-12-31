@@ -150,6 +150,15 @@ namespace NLGUI
 		l_free_func(b, os);
 		return newB;
 	}
+
+	// Lua does not verify bytecode, so a crafted chunk corrupts the VM and gets past every other restriction
+	static const char *const BinaryChunkError = "attempt to load a binary chunk (only text chunks are allowed)";
+
+	static bool isBinaryChunk(const std::string &chunk)
+	{
+		return !chunk.empty() && chunk[0] == LUA_SIGNATURE[0];
+	}
+
 #if defined(LUA_VERSION_NUM) && LUA_VERSION_NUM >= 501
 	namespace
 	{
@@ -242,13 +251,12 @@ namespace NLGUI
 			return 2;
 		}
 
-		// Compile a text chunk and leave the function on the stack. A binary chunk is refused: Lua does not
-		// verify bytecode, so a crafted chunk corrupts the VM and gets past every other restriction. In 5.2+ an
-		// environment argument becomes the chunk's _ENV, as with load().
+		// Compile a text chunk and leave the function on the stack. In 5.2+ an environment argument becomes the
+		// chunk's _ENV, as with load().
 		int loadTextChunk(lua_State *L, const std::string &chunk, const std::string &chunkName, int envIndex)
 		{
-			if (!chunk.empty() && chunk[0] == LUA_SIGNATURE[0])
-				return loadFailure(L, "attempt to load a binary chunk (only text chunks are allowed)");
+			if (isBinaryChunk(chunk))
+				return loadFailure(L, BinaryChunkError);
 			if (luaL_loadbuffer(L, chunk.data(), chunk.size(), chunkName.c_str()) != 0)
 			{
 				const char *err = lua_tostring(L, -1);
@@ -296,8 +304,15 @@ namespace NLGUI
 				return loadFailure(L, std::string("cannot open ") + arg);
 			std::string chunk;
 			chunk.resize(file.getFileSize());
-			if (!chunk.empty())
-				file.serialBuffer((uint8 *)&chunk[0], (uint)chunk.size());
+			try
+			{
+				if (!chunk.empty())
+					file.serialBuffer((uint8 *)&chunk[0], (uint)chunk.size());
+			}
+			catch (const NLMISC::EStream &)
+			{
+				return loadFailure(L, std::string("cannot read ") + arg);
+			}
 			return loadTextChunk(L, chunk, "@" + name, 3);
 		}
 
@@ -639,6 +654,8 @@ namespace NLGUI
 	{
 		//H_AUTO(Lua_CLuaState_loadScript)
 		if (code.empty()) return;
+		if (isBinaryChunk(code))
+			throw ELuaParseError(BinaryChunkError);
 		struct CHelper
 		{
 			static const char *luaChunkReaderFromString(lua_State * /* L */,   void *ud,   size_t *sz)
@@ -678,16 +695,20 @@ namespace NLGUI
 	}
 
 	// ***************************************************************************
-	void CLuaState::executeScriptInternal(const std::string &code,   const std::string &dbgSrc, int numRet)
+	void CLuaState::executeScriptInternal(const std::string &code,   const std::string &dbgSrc, int numRet, int numArgs)
 	{
 		//H_AUTO(Lua_CLuaState_executeScriptInternal)
-		CLuaStackChecker lsc(this, numRet);
+		CLuaStackChecker lsc(this, numRet - numArgs);
 
 		// load the script
 		loadScript(code,   dbgSrc);
 
+		// the function goes below its arguments
+		if (numArgs > 0)
+			insert(-numArgs - 1);
+
 		// execute
-		if (pcall(0,   numRet) != 0)
+		if (pcall(numArgs,   numRet) != 0)
 		{
 			// pop the error code
 			string	err= toString();
@@ -722,13 +743,16 @@ namespace NLGUI
 	}
 
 	// ***************************************************************************
-	bool CLuaState::executeFile(const std::string &pathName)
+	bool CLuaState::executeFile(const std::string &pathName, int numArgs)
 	{
 		//H_AUTO(Lua_CLuaState_executeFile)
 
 		CIFile	inputFile;
 		if(!inputFile.open(pathName))
+		{
+			pop(numArgs);
 			return false;
+		}
 
 		#ifdef LUA_NEVRAX_VERSION
 			if (LuaDebuggerIDE)
@@ -750,8 +774,15 @@ namespace NLGUI
 			script+= "\n";
 		}
 		*/
-		script.resize(CFile::getFileSize(pathName));
+		script.resize(inputFile.getFileSize());
 		inputFile.serialBuffer((uint8 *) &script[0],  (uint)script.size());
+
+		// an archive can hold an empty file
+		if (script.empty())
+		{
+			pop(numArgs);
+			return false;
+		}
 
 
 		// execute the script text,   with dbgSrc==filename (use @ for lua internal purpose)
@@ -771,7 +802,7 @@ namespace NLGUI
 #else
 		const std::string &pathNameStandardized = pathName;
 #endif
-		executeScriptInternal(script, string("@") + pathNameStandardized);
+		executeScriptInternal(script, string("@") + pathNameStandardized, 0, numArgs);
 
 		return true;
 	}

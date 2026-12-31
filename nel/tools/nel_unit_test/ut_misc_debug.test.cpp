@@ -642,7 +642,7 @@ static int crashInChild(void (*crash)(), std::string &report, uint *reportCount 
 	for (size_t i = 0; i < names.size(); ++i)
 	{
 		std::string path = std::string(directory) + "/" + names[i];
-		if (names[i].compare(0, 11, "nel_report_") == 0)
+		if (names[i].compare(0, 11, "nel_report_") == 0 || names[i] == "crash.log")
 		{
 			std::ifstream file(path.c_str(), std::ios::binary);
 			std::stringstream content;
@@ -749,6 +749,14 @@ static void fatalErrorWithoutTheReportTool()
 	nlerror("a fatal error without the report tool");
 }
 
+static void fatalErrorWithALongText()
+{
+	unsetenv("NEL_IGNORE_ASSERT");
+	NLMISC::setReportToolEnabled(false);
+	// a path of an interface file and the error of the XML library, which quotes a line of the file
+	nlerror("%s, the reason: %s", std::string(600, 'a').c_str(), "case_mode=\"%case_upper %s\"");
+}
+
 TEST_F(CUTMiscDebugTest, crashSignalWritesAReportAndStillEndsTheProcess)
 {
 	std::string report;
@@ -827,6 +835,14 @@ TEST_F(CUTMiscDebugTest, fatalErrorWithoutTheReportToolAbortsAfterItsReport)
 	ASSERT_EQ(crashInChild(fatalErrorWithoutTheReportTool, report, &reportCount), SIGABRT);
 	EXPECT_EQ(reportCount, 1u);
 	EXPECT_NE(report.find("a fatal error without the report tool"), std::string::npos) << report;
+}
+
+TEST_F(CUTMiscDebugTest, fatalErrorReportsALongTextToItsEnd)
+{
+	std::string report;
+	ASSERT_EQ(crashInChild(fatalErrorWithALongText, report), SIGABRT);
+	// the log at the end of the report has the text too, the one of the report itself is asked for
+	EXPECT_NE(report.find("Reason: " + std::string(600, 'a') + ", the reason: case_mode=\"%case_upper %s\""), std::string::npos) << report;
 }
 
 #endif // defined(NL_OS_UNIX) && !defined(__EMSCRIPTEN__)
