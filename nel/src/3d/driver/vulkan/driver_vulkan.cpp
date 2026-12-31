@@ -329,6 +329,7 @@ CDriverVulkan::CDriverVulkan()
 	_DescriptorSetLayout = VK_NULL_HANDLE;
 	_VertexShader = VK_NULL_HANDLE;
 	_FragmentShader = VK_NULL_HANDLE;
+	_FragmentShaderCube = VK_NULL_HANDLE;
 	_TestPipeline = VK_NULL_HANDLE;
 	_SupportsBC = false;
 	// samplerAnisotropy / maxSamplerAnisotropy are filled in once the device
