@@ -301,7 +301,7 @@ function DynE:SetMap(name, x, y, desc)
 end
 
 function DynE:OpenMap(x, y)
-	local html = [[<img src="https://api.bmsite.net/maps/static?flags=0&language=]]..tostring(getClientCfg("LanguageCode"))..[[&markers=icon:lm_marker|]]..x..[[,]]..y..[[&maptype=atys&size=380x90"/>]]..tostring(i18n.get("uiMovingTargetWarning"))
+	local html = [[<img src="https://api.ryzom.com/api/v1/map?flags=0&language=]]..tostring(getClientCfg("LanguageCode"))..[[&markers=icon:lm_marker|]]..x..[[,]]..y..[[&maptype=atys&size=380x90"/>]]..tostring(i18n.get("uiMovingTargetWarning"))
 	runAH(nil, "enter_modal", "group=ui:interface:webig_html_modal")
 	local whm = getUI("ui:interface:webig_html_modal")
 	whm.child_resize_h=false
