@@ -1125,7 +1125,7 @@ function game:staticMapImage(x_pos, y_pos, zoom, icon, label, imageId)
 	if imageId then
 		attributes = [[ id="]]..imageId..[[" width="200" height="200"]]
 	end
-	return [[<img]]..attributes..[[ src="https://api.bmsite.net/maps/static?center=]]..x_pos..[[,]]..y_pos..
+	return [[<img]]..attributes..[[ src="https://api.ryzom.com/api/v1/map?center=]]..x_pos..[[,]]..y_pos..
 		[[&zoom=]]..zoom..markers..[[&maptype=atys&mapmode=server&size=200x200" />]]
 end
 
